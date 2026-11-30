@@ -56,7 +56,12 @@ export default function SlotSpecs({ showToast, askDelete }) {
   const loadDefaults = () => {
     setBusy(true);
     apiJson('/api/reviews/slots/load/', jsonBody('POST', {}))
-      .then(r => { showToast(r.added.length ? `사양서 초안 ${r.added.length}개 모델을 넣었습니다.` : '새로 넣을 모델이 없습니다. (이미 있거나 지운 모델은 건너뜀)'); load(); })
+      .then(r => {
+        const done = [r.added.length && `새 모델 ${r.added.length}개`, r.updated.length && `새 초안으로 바꾼 모델 ${r.updated.length}개`].filter(Boolean);
+        showToast(done.length ? `${done.join(', ')}를 반영했습니다.${r.kept.length ? ` 화면에서 고친 ${r.kept.length}개는 그대로 뒀습니다.` : ''}`
+          : '바꿀 내용이 없습니다. (화면에서 고친 모델과 지운 모델은 건너뜀)');
+        load();
+      })
       .catch(err => showToast(err.message, 'error')).finally(() => setBusy(false));
   };
 
@@ -88,7 +93,7 @@ export default function SlotSpecs({ showToast, askDelete }) {
           <span className="text-xs text-slate-500">{data.items.length}개 모델 · 확인 필요 {count('CHECK')} · 확인 완료 {count('OK')}</span>
           <div className="ml-auto flex flex-wrap gap-2">
             <button onClick={() => setHistory({ title: 'PCIe 슬롯 전체' })} className={btnGhost}><Clock size={14} /> 변경 이력</button>
-            <button onClick={loadDefaults} disabled={busy} className={btnGhost} title="제조사 사양서 초안 중 아직 없는 모델만 넣습니다">
+            <button onClick={loadDefaults} disabled={busy} className={btnGhost} title="제조사 사양서 초안을 넣습니다. 화면에서 고친 모델과 지운 모델은 건드리지 않습니다">
               {busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />} 사양서 초안 넣기</button>
             <button onClick={() => setEdit({ model: '', maker: '', sockets: 2, status: 'CHECK', note: '', source: '', gpu_note: '', configs: '기본 | x16 FH, x16 LP', nic_slots: 'OCP 3.0' })}
               className={btnPrimary}><Plus size={14} /> 모델 추가</button>

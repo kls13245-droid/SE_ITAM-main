@@ -700,6 +700,22 @@ class SlotCheckTest(ReviewBase):
         # 사용자가 지운 모델은 다시 넣지 않는다
         ServerSlotSpec.objects.get(model='R240').delete()
         self.assertEqual(self.slots.load_defaults()['added'], [])
+        # 화면에서 고치지 않은 모델은 새 초안으로 바뀌고, 고친 모델은 그대로
+        from . import slot_data
+        r760 = ServerSlotSpec.objects.get(model='R760')
+        r660 = ServerSlotSpec.objects.get(model='R660')
+        self.slots.save_spec(dict(self.slots.spec_dict(r660), note='직접 확인함'), r660)
+        new = [dict(row, note=row['note'] + ' (갱신)') for row in SPECS]
+        orig = slot_data.SPECS
+        slot_data.SPECS = new
+        try:
+            r = self.slots.load_defaults()
+        finally:
+            slot_data.SPECS = orig
+        self.assertIn('R760', r['updated'])
+        self.assertIn('R660', r['kept'])
+        self.assertTrue(ServerSlotSpec.objects.get(pk=r760.pk).note.endswith('(갱신)'))
+        self.assertEqual(ServerSlotSpec.objects.get(pk=r660.pk).note, '직접 확인함')
         # 'Gen10+'와 'Gen10 Plus'는 같은 모델
         self.assertIsNotNone(self.slots.Index.from_db().get('DL380 Gen10 Plus'))
 
@@ -717,8 +733,13 @@ class SlotCheckTest(ReviewBase):
         r = self.slots.check_item(self.server('R660', 2, gpus=1, hbas=2, maker='DELL'), idx)
         self.assertEqual(r['level'], 'error')
         # 슬롯 정보가 '확인 필요'인 모델은 넘쳐도 경고만
-        r = self.slots.check_item(self.server('R760', 2, hbas=12, maker='DELL'), idx)
+        r = self.slots.check_item(self.server('DL385 Gen12', 2, hbas=12), idx)
         self.assertEqual(r['level'], 'warn')
+        # 라이저 구성마다 전용 NIC 슬롯이 다를 수 있다 (R770: x16 6개 구성은 OCP 2개, 8슬롯 구성은 OCP 1개)
+        r = self.slots.check_item(self.server('R770', 2, nics=2, hbas=6, maker='DELL'), idx)
+        self.assertEqual((r['level'], r['nic_slot_used'], r['pcie_need']), ('ok', 2, 6))
+        r = self.slots.check_item(self.server('R770', 2, nics=2, hbas=7, maker='DELL'), idx)
+        self.assertEqual((r['level'], r['nic_slot_used'], r['pcie_need']), ('ok', 1, 8))
         r = self.slots.check_item(self.server('SR650 V3', 2, hbas=1, maker='LENOVO'), idx)
         self.assertEqual(r['level'], 'unknown')
 
@@ -733,8 +754,8 @@ class SlotCheckTest(ReviewBase):
     def test_slot_api_edit_and_master_check(self):
         r = self.c.get('/api/reviews/slots/')
         items = {s['model']: s for s in r.json()['items']}
-        self.assertEqual(items['R250']['status'], 'CHECK')
-        s = items['R250']
+        self.assertEqual(items['R6715']['status'], 'CHECK')
+        s = items['R6715']
         s.update(status='OK', configs=[{'name': '기본', 'slots': [{'lanes': 'x8', 'height': 'LP'}, {'lanes': 'x16', 'height': 'FH'}]}])
         r = self.json('put', f"/api/reviews/slots/{s['id']}/", s)
         self.assertEqual((r.status_code, r.json()['status'], r.json()['pcie_max']), (200, 'OK', 2))
@@ -744,9 +765,10 @@ class SlotCheckTest(ReviewBase):
         hist = self.c.get(f"/api/reviews/master/history/?kind=slots&id={s['id']}").json()['items']
         self.assertTrue(any(c['field'] == '확인 상태' for h in hist for c in h['changes']))
         # 검증 탭: 기준정보 서버 모델 중 슬롯 정보가 없거나 확인 필요인 것
-        MasterList.objects.create(name='서버모델_DELL', values=['R660', 'R760', 'R9999'])
+        MasterList.objects.create(name='서버모델_DELL', values=['R660', 'R6715', 'R9999'])   # R6715는 위에서 '확인 완료'
+        MasterList.objects.create(name='서버모델_HPE', values=['DL380 Gen12', 'DL385 Gen12'])
         issues = [i for i in self.c.get('/api/reviews/master/check/').json()['issues'] if i['area'] == 'PCIe 슬롯']
-        self.assertEqual(sorted(i['target'] for i in issues), ['R760', 'R9999'])
+        self.assertEqual(sorted(i['target'] for i in issues), ['DL385 Gen12', 'R9999'])
 
 # ---------------------------------------------------------------------------
 # 완성된 심의 PPT → 심의건·구매 사양
