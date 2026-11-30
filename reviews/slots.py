@@ -241,24 +241,41 @@ def save_spec(data, obj=None):
     return obj
 
 
+SEED_REASON = '사양서 초안'
+
+
+def _untouched(obj):
+    """화면에서 고친 적이 없는 슬롯 정보인지 (만든 기록과 사양서 초안 갱신 기록만 있음)"""
+    return all(h.history_type == '+' or h.history_change_reason == SEED_REASON for h in obj.history.all())
+
+
 def load_defaults(overwrite=False):
-    """제조사 사양서 초안(slot_data.SPECS)을 DB에 넣는다. 이미 있는 모델은 건드리지 않는다 (overwrite면 덮어씀).
-    사용자가 지운 모델도 다시 넣지 않는다 (변경 이력에 삭제가 남아 있으면 건너뜀)"""
+    """제조사 사양서 초안(slot_data.SPECS)을 DB에 넣는다.
+    - 없는 모델은 추가. 사용자가 지운 모델은 다시 넣지 않는다 (변경 이력에 삭제가 남아 있으면 건너뜀)
+    - 이미 있는 모델은 화면에서 고친 적이 없을 때만 새 초안으로 바꾼다 (overwrite면 고친 것도 덮어씀)"""
     from .models import ServerSlotSpec
     from .slot_data import SPECS
-    have = {norm_model(m) for m in ServerSlotSpec.objects.values_list('model', flat=True)}
+    have = {norm_model(o.model): o for o in ServerSlotSpec.objects.all()}
     deleted = {norm_model(h.model) for h in ServerSlotSpec.history.filter(history_type='-')}
-    added, updated = [], []
+    added, updated, kept = [], [], []
     for row in SPECS:
         key = norm_model(row['model'])
-        if key in have:
-            if overwrite:
-                obj = ServerSlotSpec.objects.get(model__iexact=row['model'])
-                save_spec(row, obj)
-                updated.append(row['model'])
+        obj = have.get(key)
+        if obj is not None:
+            if not overwrite and not _untouched(obj):
+                kept.append(row['model'])
+                continue
+            fields = clean_spec(row)
+            if all(getattr(obj, k) == v for k, v in fields.items()):
+                continue
+            obj._change_reason = SEED_REASON
+            save_spec(row, obj)
+            updated.append(row['model'])
             continue
         if key in deleted and not overwrite:
             continue
-        save_spec(row)
+        obj = ServerSlotSpec()
+        obj._change_reason = SEED_REASON
+        save_spec(row, obj)
         added.append(row['model'])
-    return {'added': added, 'updated': updated}
+    return {'added': added, 'updated': updated, 'kept': kept}
