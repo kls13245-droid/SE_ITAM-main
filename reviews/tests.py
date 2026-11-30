@@ -672,3 +672,176 @@ class PartRegisterTest(ReviewBase):
         self.assertEqual(MasterList.objects.get(name='List_R760').values, ['Xeon Gold 5515'])
         data = self.c.get('/api/reviews/master/').json()
         self.assertEqual([c['key'] for c in data['part_categories']][:3], ['server', 'storage', 'cpu'])
+
+
+# ---------------------------------------------------------------------------
+# 완성된 심의 PPT → 심의건·구매 사양
+# ---------------------------------------------------------------------------
+COST_HEAD = ['', '항목', '제조사명', '제품명', '사양', '수량', '단가(원)', '금액(원)', 'CIS CODE', '장비 표준 여부', '예가확인 방식', '내역']
+
+
+def make_irb_ppt(server_count_text='1ea'):
+    """투자심의 PPT를 흉내 낸 작은 PPT: 추진 내용·HW 자원 현황·비용 내역(2장으로 나뉨)·SW 구성도"""
+    from pptx.util import Inches
+    prs = Presentation()
+    blank = prs.slide_layouts[6]
+
+    def table(slide, rows, top=1.0):
+        shp = slide.shapes.add_table(len(rows), len(rows[0]), Inches(0.3), Inches(top), Inches(9), Inches(0.2 * len(rows)))
+        for i, r in enumerate(rows):
+            for j, v in enumerate(r):
+                shp.table.cell(i, j).text = v
+
+    def text(slide, s, x, y, w=2.0):
+        slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(0.3)).text_frame.text = s
+
+    s1 = prs.slides.add_slide(blank)
+    text(s1, '▣ DMS (Data Mgmt System) – 수집 기능', 0.3, 0.2, 6)
+    table(s1, [['항목', '내용', '비고'], ['라인명', 'P3L (메모리)', '']], 0.6)
+    table(s1, [['항목', '', '내용'], ['H/W', 'Server', server_count_text], ['', 'Storage', '1ea'],
+               ['S/W', 'DMS-Collector', '1ea'], ['', 'RHEL', '1ea']], 2.0)
+    s2 = prs.slides.add_slide(blank)
+    hw_head = ['구분', '제조사', '제품명', 'Host명', '사양', '용도 및 사용 범위', '도입년월', 'AMS', 'AS-IS', '', 'TO-BE', '']
+    table(s2, [hw_head,
+               ['', '', '', '', '', '사용 범위', '', '', '보유 수량', '사용률', '구매 수량', '최종 수량'],
+               ['신규', 'DELL', 'R660', 'DMS-DB-A', '2.0Ghz 2P/16C, 64GB', 'DMS DB 서버', '', '', '-', '-', '1', '1'],
+               ['신규', 'DELL', 'Unity380H', 'DMS-UNITY', '7.68TB * 8ea (Usable 32.3TB)', 'DMS 스토리지', '', '', '-', '-', '1', '1']])
+    s3 = prs.slides.add_slide(blank)
+    table(s3, [COST_HEAD,
+               ['HW', 'DMS-DB-A', 'DELL', 'R660 - Mainboard', 'R660', '1', '', '', 'Q430-1', '표준', '', ''],
+               ['', '', '', 'R660 - CPU', 'Xeon_Gold_5515  (8Core 3.2Ghz)', '2', '', '', 'Q430-2', '', '', ''],
+               ['', '', '', 'R660 - Memory', 'DDR5_32GB', '4', '', '', '', '', '', ''],
+               ['', '', '', 'R660 - Disk', 'SSD 960GB', '2', '', '', '', '', '', ''],
+               ['', '', '', 'R660 - Disk', 'NVME 3.2TB', '4', '', '', '', '', '', ''],
+               ['', '', '', 'R660 - GPU', 'NVIDIA L40', '1', '', '', '', '', '', ''],
+               ['', '', '', 'R660 - Service', 'WARRANTY 5yr', '1', '', '', '', '', '', '']])
+    s4 = prs.slides.add_slide(blank)   # 다음 장으로 이어지는 비용 표
+    table(s4, [COST_HEAD,
+               ['HW', 'DMS-UNITY', 'DELL', 'Controller', 'Unity380H', '1', '', '', '', '', '', ''],
+               ['', '', '', 'DISK', 'SSD 7.68TB', '8', '', '', '', '', '', ''],
+               ['', '', '', 'Service', 'WARRANTY 5yr', '1', '', '', '', '', '', ''],
+               ['', 'SAN Storage Switch', 'CISCO', 'MDS9148T', '32G 48Port', '2', '', '', '', '', '', ''],
+               ['', '', '', 'Warranty', 'WARRANTY 1yr', '2', '', '', '', '', '', ''],
+               ['HW 소계', '', '', '', '', '', '', '', '', '', '', ''],
+               ['NW', '10G L2 Switch', 'DELL', 'S4128F ON', 'SFP*24', '1', '', '', '', '', '', ''],
+               ['NW 소계', '', '', '', '', '', '', '', '', '', '', ''],
+               ['SW', 'License', '미래로', 'DMS-Collector', '1.0', '1', '', '', '', '', '', ''],
+               ['', 'OS', 'RedHat', 'RedHatLinux_구독 (5년)', '9.5 Standard', '1', '', '', '', '', '', ''],
+               ['', 'ROSE HA', 'RoseDataSystems', 'RoseHA_SAN', '10 Linux', '1', '', '', '', '', '', ''],
+               ['SW 소계', '', '', '', '', '', '', '', '', '', '', ''],
+               ['합 계', '', '', '', '', '', '', '', '', '', '', '']])
+    s5 = prs.slides.add_slide(blank)
+    text(s5, 'Ⅲ. Architecture – 2. Technical Architecture 변화 (SW Configuration)', 0.2, 0.1, 9)
+    text(s5, 'DMS-DB-A', 2.0, 2.0, 1.5)
+    text(s5, 'RedHatEnterprise 9.X', 1.8, 5.0, 2.0)
+    buf = io.BytesIO()
+    prs.save(buf)
+    return buf.getvalue()
+
+
+PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+
+
+class PptReadTest(TestCase):
+    def lists(self):
+        from .ppt_read import Lists
+        return Lists({'제조사_서버': ['DELL'], '서버모델_DELL': ['R660'], 'List_R660': ['Xeon Gold 5515'],
+                      'MEMORY': ['DDR5 32GB'], 'DiskType': ['SSD', 'NVMe'], 'OS': ['RHEL 9.4', 'RHEL 9.5'],
+                      '제조사_스토리지': ['DELL'], '스토리지모델_DELL': ['Unity380H'], 'SW_RedHat': ['RedHatLinux 구독'],
+                      '제조사_OS': ['RedHat']}, ['Xeon Gold 5515'])
+
+    def test_reads_cost_tables_into_spec_items(self):
+        from .ppt_read import read_ppt
+        out = read_ppt(make_irb_ppt(), self.lists())
+        self.assertEqual(out['info'], {'title': 'DMS-Collector', 'line': 'P3L', 'product': 'DMS'})
+        by = {it['name'] or it['model']: it for it in out['items']}
+        sv = by['DMS-DB-A']
+        self.assertEqual((sv['maker'], sv['model'], sv['qty'], sv['note']), ('DELL', 'R660', 1, 'DMS DB 서버'))
+        d = sv['data']
+        # 기준정보 값으로 맞춤 (Xeon_Gold_5515 → Xeon Gold 5515, NVME → NVMe)
+        self.assertEqual((d['cpu'], d['cpu_qty'], d['mem'], d['mem_qty']), ('Xeon Gold 5515', 2, 'DDR5 32GB', 4))
+        self.assertEqual(d['disks'], [{'type': 'SSD', 'size': 960, 'unit': 'GB', 'qty': 2},
+                                      {'type': 'NVMe', 'size': 3.2, 'unit': 'TB', 'qty': 4}])
+        self.assertEqual(d['gpus'], [{'model': 'L40', 'qty': 1}])
+        self.assertEqual(d['os'], 'RHEL 9.5')   # 구성도의 9.X + 라이선스 버전 9.5
+        st = by['DMS-UNITY']
+        self.assertEqual((st['block'], st['model'], st['usage']), ('storage', 'Unity380H', 'DMS 스토리지'))
+        self.assertEqual(st['data']['disks'][0]['count'], 8)
+        self.assertAlmostEqual(st['data']['disks'][0]['ratio'], round(32.3 / (7.68 * 6), 4))
+        self.assertEqual((by['SAN Storage Switch']['block'], by['SAN Storage Switch']['kind']), ('etc', 'SAN'))
+        self.assertEqual((by['10G L2 Switch']['block'], by['10G L2 Switch']['kind']), ('nw', '10G L2 Switch'))
+        lic = [it for it in out['items'] if it['block'] == 'license']
+        self.assertEqual([(x['kind'], x['model'], x['data']['version'], x['data']['edition'], x['qty']) for x in lic],
+                         [('SW', 'DMS-Collector', '1.0', '', 1), ('OS', 'RedHatLinux 구독', '9.5', 'Standard', 1),
+                          ('HA', 'RoseHA SAN', '10', 'Linux', 1)])
+        self.assertTrue(all(x['data']['basis'] == '' for x in lic))   # PPT 수량 그대로 (직접 입력)
+        # 기준정보에 없는 값은 그대로 두고 경고만 (목록에 추가하지 않음)
+        text = '\n'.join(out['warnings'])
+        self.assertIn('제조사 "CISCO"', text)
+        self.assertIn('GPU "L40"', text)
+        self.assertNotIn('Xeon', text)
+
+    def test_warns_when_summary_disagrees(self):
+        from .ppt_read import read_ppt
+        out = read_ppt(make_irb_ppt('없음'), self.lists())
+        self.assertTrue(any('Server 없음' in w and '1대' in w for w in out['warnings']), out['warnings'])
+        out = read_ppt(make_irb_ppt('1ea'), self.lists())
+        self.assertFalse(any('추진 내용' in w for w in out['warnings']), out['warnings'])
+
+    def test_not_a_review_ppt(self):
+        from .ppt_read import read_ppt
+        prs = Presentation()
+        prs.slides.add_slide(prs.slide_layouts[6])
+        buf = io.BytesIO()
+        prs.save(buf)
+        with self.assertRaises(ValueError):
+            read_ppt(buf.getvalue())
+        with self.assertRaises(ValueError):
+            read_ppt(b'not a pptx')
+
+    def test_spec_excel_round_trip(self):
+        """PPT에서 읽은 줄로 만든 구매 사양 엑셀을 PPT 엔진이 다시 읽으면 같은 장비가 나온다"""
+        from .ppt_read import read_ppt
+        out = read_ppt(make_irb_ppt(), self.lists())
+        wb = spec.build_workbook(out['info']['title'], out['items'])
+        sh = make_ppt.Sheet(wb[spec.SRC_SHEET])
+        items = make_ppt.hw_items(sh, make_ppt.CpuDB(wb))
+        self.assertEqual([(o['host'], o['model'], o['qty']) for o in items],
+                         [('DMS-DB-A', 'R660', 1), ('DMS-UNITY', 'Unity380H', 1), ('SAN Storage Switch', 'MDS9148T', 2),
+                          ('10G L2 Switch', 'S4128F ON', 1)])
+        self.assertIn('SSD 960GB * 2', items[0]['spec'])
+
+
+class PptApiTest(ReviewBase):
+    def test_create_case_from_ppt(self):
+        f = SimpleUploadedFile('마스크_DMS_IRB.pptx', make_irb_ppt('없음'), content_type=PPTX)
+        r = self.c.post('/api/reviews/', {'file': f, 'title': '', 'line': '', 'product': '', 'year': '2027'},
+                        HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 201, r.content)
+        d = r.json()
+        self.assertEqual((d['title'], d['line'], d['product'], d['year'], d['input_mode']),
+                         ('DMS-Collector', 'P3L', 'DMS', '2027', 'FORM'))
+        self.assertEqual(d['item_count'], 7)
+        self.assertTrue(any('추진 내용' in w for w in d['import_warnings']))
+        case = ReviewCase.objects.get()
+        self.assertFalse(case.source_excel)   # PPT는 보관하지 않음 (DB 구조 변경 없음)
+        self.assertEqual(MasterList.objects.count(), 0)   # 기준정보는 자동으로 추가하지 않음
+        # 기존 '구매 사양 엑셀' 내려받기가 그대로 동작
+        r = self.c.get(f'/api/reviews/{case.id}/items/excel/')
+        self.assertEqual(r.status_code, 200)
+        ws = openpyxl.load_workbook(io.BytesIO(r.content))[spec.SRC_SHEET]
+        self.assertEqual((ws['C3'].value, ws['F3'].value, ws['J3'].value), ('DMS-DB-A', 'R660', 'Xeon_Gold_5515'))
+
+    def test_import_ppt_replaces_items(self):
+        case_id = self.json('post', '/api/reviews/', {'title': 'DMS'}).json()['id']
+        self.json('put', f'/api/reviews/{case_id}/items/', {'items': SAMPLE_ITEMS})
+        r = self.upload(f'/api/reviews/{case_id}/items/import/', make_irb_ppt(), name='심의.pptx')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(len(r.json()['items']), 7)
+        self.assertEqual(SpecItem.objects.filter(case_id=case_id).count(), 7)
+        self.assertEqual(ReviewCase.objects.get(id=case_id).title, 'DMS')   # 업무명은 그대로
+
+    def test_bad_ppt_is_400(self):
+        r = self.upload('/api/reviews/', b'garbage', name='x.pptx')
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(ReviewCase.objects.count(), 0)

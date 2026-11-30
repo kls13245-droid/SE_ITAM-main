@@ -1,0 +1,612 @@
+"""
+완성된 투자심의 PPT → 심의건 정보 + 구매 사양 줄 (PPT 만들기의 반대 방향)
+
+PPT 엔진(engine/make_ppt.py)이 구매 사양 엑셀로 채우는 표를 거꾸로 읽는다. 표는 위치가 아니라 머리글 모양으로 찾는다.
+  - 비용 내역 표 (항목·제조사명·제품명·사양·수량·단가·CIS CODE)  → 서버(부품별 줄)·스토리지·ETC·NW·SW 줄 (주 원본)
+  - HW 자원 현황 표 (구분·제조사·제품명·Host명·사양·용도)         → 장비 용도(비고), 스토리지 usable. 비용 표가 없으면 장비 목록
+  - SW 자원 현황 표 (구분·제조사·제품명·버전·Edition·라이선스…)   → 비용 표에 SW가 없을 때 라이선스 줄
+  - 추진 내용 표 (H/W Server Nea, S/W 제품)                       → 업무명, 장비 수 비교(다르면 경고)
+  - SW 구성도 (호스트명 아래 OS 상자)                              → 서버 OS (추정)
+
+기준정보(선택 목록·CPU)에 없는 값은 바꾸거나 추가하지 않고 그대로 넣은 뒤 경고로 알린다
+(구매 사양 화면에서도 '목록에 없음'으로 표시됨).
+
+read_ppt(data, master_lists=None, cpu_names=None) → {'info': {...}, 'items': [...], 'warnings': [...]}
+"""
+import io
+import re
+
+from pptx import Presentation
+from pptx.util import Emu
+
+from . import spec
+
+# ---------------------------------------------------------------------------
+# 글자 다루기
+# ---------------------------------------------------------------------------
+_SPACES = re.compile(r'[\s　 ​\x0b]+')
+
+
+def clean(s):
+    """셀 글자: 줄바꿈·전각공백을 공백 하나로"""
+    return _SPACES.sub(' ', str(s or '')).strip()
+
+
+def squash(s):
+    """비교용: 공백·기호 없이 대문자 (+는 PLUS로. DL380 Gen10+ = DL380_Gen10Plus)"""
+    s = str(s or '').upper().replace('+', 'PLUS')
+    return re.sub(r'[^0-9A-Z가-힣]', '', s)
+
+
+def to_num(s):
+    """'1', '2ea', '₩5,292,000' → 숫자. 없으면 None"""
+    s = clean(s).replace(',', '')
+    m = re.search(r'-?\d+(?:\.\d+)?', s)
+    return spec.clean_num(float(m.group(0))) if m else None
+
+
+# ---------------------------------------------------------------------------
+# 기준정보와 맞추기 (없으면 그대로 두고 경고)
+# ---------------------------------------------------------------------------
+class Lists:
+    def __init__(self, lists=None, cpus=None):
+        self.lists = {k.upper(): v for k, v in (lists or {}).items()}   # 이름 관리자 이름은 대소문자 무시
+        self.cpus = list(cpus or [])
+        self.empty = not self.lists
+
+    def values(self, *names):
+        out = []
+        for n in names:
+            out += [v for v in self.lists.get(n.upper(), []) if v not in out]
+        return out
+
+    def match(self, value, *names, extra=()):
+        """목록 값 중 글자 모양이 같은 값 (공백·_·- 차이 무시). (값, 찾음 여부)"""
+        value = clean(value)
+        if not value:
+            return '', True
+        key = squash(value)
+        for v in list(self.values(*names)) + list(extra):
+            if squash(v) == key:
+                return v, True
+        return value, False
+
+
+def _us(s):
+    """모델명 → 이름 관리자 이름 조각 (SpecEditor의 us()와 같은 규칙)"""
+    return str(s or '').strip().replace(' ', '_').replace('+', 'Plus')
+
+
+# ---------------------------------------------------------------------------
+# PPT 읽기: 표와 글상자
+# ---------------------------------------------------------------------------
+def _table_rows(tbl):
+    return [[clean(c.text) for c in r.cells] for r in tbl.rows]
+
+
+def _kind_of(rows):
+    """머리글 모양으로 표 종류 판단"""
+    head = squash(''.join(rows[0])) if rows else ''
+    if all(k in head for k in ('항목', '제조사', '제품명', '사양', '수량')) and ('CIS' in head or '단가' in head):
+        return 'cost'
+    if all(k in head for k in ('구분', '제조사', '제품명', 'HOST', '사양')):
+        return 'hw'
+    if all(k in head for k in ('구분', '제조사', '제품명', '버전', 'EDITION')):
+        return 'sw'
+    if head.startswith('항목') and '내용' in head and any(r and r[0].upper() in ('H/W', 'S/W') for r in rows[1:]):
+        return 'summary'
+    return ''
+
+
+def _iter_shapes(shapes, ox=0, oy=0, sx=1.0, sy=1.0):
+    """도형을 그룹 안까지 펼쳐서 (도형, 절대 좌표 x, y, w, h)로 (단위 EMU)"""
+    for sh in shapes:
+        if sh.shape_type == 6:  # 그룹
+            xfrm = sh._element.grpSpPr.xfrm
+            if xfrm is not None and xfrm.chExt is not None and xfrm.chExt.cx and xfrm.chExt.cy:
+                gx, gy = ox + (xfrm.off.x * sx), oy + (xfrm.off.y * sy)
+                nsx, nsy = sx * xfrm.ext.cx / xfrm.chExt.cx, sy * xfrm.ext.cy / xfrm.chExt.cy
+                yield from _iter_shapes(sh.shapes, gx - xfrm.chOff.x * nsx, gy - xfrm.chOff.y * nsy, nsx, nsy)
+            else:
+                yield from _iter_shapes(sh.shapes, ox, oy, sx, sy)
+            continue
+        if sh.left is None or sh.top is None:
+            continue
+        yield sh, ox + sh.left * sx, oy + sh.top * sy, (sh.width or 0) * sx, (sh.height or 0) * sy
+
+
+def _texts(slide):
+    out = []
+    for sh, x, y, w, h in _iter_shapes(slide.shapes):
+        if getattr(sh, 'has_text_frame', False) and sh.text_frame.text.strip():
+            out.append({'text': sh.text_frame.text.strip(), 'x': x, 'y': y, 'w': w, 'h': h})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 표별 읽기
+# ---------------------------------------------------------------------------
+_STOP = ('소계', '합계', 'IT기타', '인건비', '비IT')
+
+
+def cost_groups(rows_list):
+    """비용 내역 표(여러 장) → 장비 묶음 목록 [{'cat', 'eq', 'maker', 'rows': [{prod, spec, qty, cis}]}]
+
+    표가 슬라이드 여러 장으로 나뉘어 있어도 이어서 읽는다. 세로 병합된 칸(구분·항목·제조사)은 위 값을 이어받는다.
+    """
+    groups, cat = [], ''
+    for rows in rows_list:
+        cur = None
+        for r in rows[1:]:
+            r = (r + [''] * 12)[:12]
+            first = squash(r[0])
+            if any(squash(k) in first for k in _STOP) or any(squash(k) in squash(r[1]) for k in ('소계', '합계')):
+                cur = None
+                continue
+            if r[0]:
+                cat = r[0].upper().replace(' ', '')
+            if not any(r[1:6]):
+                continue
+            if r[1] or cur is None:
+                cur = {'cat': cat, 'eq': r[1], 'maker': r[2], 'rows': []}
+                groups.append(cur)
+            elif r[2] and not cur['maker']:
+                cur['maker'] = r[2]
+            cur['rows'].append({'prod': r[3], 'spec': r[4], 'qty': to_num(r[5]), 'cis': r[8].strip(),
+                                'maker': r[2] or cur['maker']})
+    return groups
+
+
+def hw_rows(rows):
+    """HW 자원 현황 표 → [{maker, model, host, spec, use, qty}] (구매 수량 칸)"""
+    head = rows[0]
+    col = {squash(h): i for i, h in enumerate(head)}
+    i_host = next((i for k, i in col.items() if 'HOST' in k), 3)
+    i_use = next((i for k, i in col.items() if '용도' in k), 5)
+    out = []
+    for r in rows[1:]:
+        if len(r) < 6 or not (r[1] or r[2]) or r[1] == '제조사':
+            continue
+        qty = to_num(r[-2]) if len(r) >= 12 else None   # TO-BE 구매 수량
+        if qty is None and len(r) >= 12:
+            qty = to_num(r[-1])                           # 최종 수량
+        out.append({'maker': r[1], 'model': r[2], 'host': r[i_host], 'spec': r[4], 'use': r[i_use], 'qty': qty})
+    return out
+
+
+def sw_rows(rows):
+    """SW 자원 현황 표 → [{maker, model, version, edition, license, unit, use, qty}]"""
+    out = []
+    for r in rows[1:]:
+        if len(r) < 8 or not r[2] or r[1] in ('제조사',):
+            continue
+        if not r[1] and not r[3] and not r[4]:
+            continue
+        out.append({'maker': r[1], 'model': r[2], 'version': r[3], 'edition': r[4], 'license': r[5], 'unit': r[6],
+                    'use': r[7], 'qty': to_num(r[-2]) if len(r) >= 12 else None})
+    return out
+
+
+def summary_counts(rows):
+    """추진 내용 표 → ({'Server': 2, ...}, [S/W 이름...]). '없음'은 0"""
+    hw, sw, sec = {}, [], ''
+    for r in rows[1:]:
+        if len(r) < 3:
+            continue
+        if r[0]:
+            sec = r[0].upper()
+        if sec == 'H/W' and r[1]:
+            n = to_num(r[2])
+            hw[r[1]] = 0 if (n is None and '없음' in r[2]) else n
+        elif sec == 'S/W' and r[1]:
+            sw.append({'name': r[1], 'qty': r[2]})
+    return hw, sw
+
+
+# ---------------------------------------------------------------------------
+# 장비 묶음 → 구매 사양 줄
+# ---------------------------------------------------------------------------
+_CPU_SPEC = re.compile(r'^(?P<name>.*?)\s*\((?P<core>\d+)\s*Core\s*(?P<clock>[\d.]+)\s*Ghz\)\s*$', re.I)
+_DISK = re.compile(r'^(?P<type>[A-Za-z][\w-]*)?\s*(?P<size>\d+(?:\.\d+)?)\s*(?P<unit>TB|GB)\b', re.I)
+
+
+def _part(prod):
+    """'DL380Gen11 - CPU' → 'CPU'"""
+    m = re.search(r'-\s*([A-Za-z]+)\s*$', prod)
+    return m.group(1).upper() if m else squash(prod)
+
+
+def _disk(text):
+    m = _DISK.search(clean(text))
+    if not m:
+        return None
+    return {'type': (m.group('type') or '').upper() if (m.group('type') or '').upper() in ('SSD', 'SAS', 'SATA', 'NVME', 'NLSAS', 'HDD') else (m.group('type') or ''),
+            'size': spec.clean_num(float(m.group('size'))), 'unit': m.group('unit').upper()}
+
+
+def _etc_kind(eq, model):
+    u = squash(f'{eq} {model}')
+    if 'SAN' in u or u.startswith('MDS') or 'MDS' in squash(model):
+        return 'SAN'
+    for k in ('PDU', 'KVM', 'RACK'):
+        if k in u:
+            return 'Rack' if k == 'RACK' else k
+    return eq or 'ETC'
+
+
+def _nw_kind(eq, spec_text):
+    u = squash(f'{eq} {spec_text}')
+    for k in ('25G', '10G', '1G'):
+        if k in u:
+            return {'25G': '25G L3 Switch', '10G': '10G L2 Switch', '1G': '1G L2 Switch'}[k] if ('SWITCH' in u or '스위치' in u) else eq
+    return eq or 'NW'
+
+
+# 비용 표 '항목' 칸(또는 제품·제조사) → License 유형. 'OS'는 ROSEHA 같은 단어에도 들어 있어 칸 전체가 같을 때만
+_SW_KIND = [('ROSE', 'HA'), ('DBMS', 'DBMS'), ('ORACLE', 'DBMS'), ('MSSQL', 'DBMS'), ('VSPHERE', 'HyperVisor'),
+            ('VCENTER', 'HyperVisor'), ('HYPERVISOR', 'HyperVisor'), ('VMWARE', 'HyperVisor'), ('WINDOWS', 'OS'),
+            ('REDHAT', 'OS'), ('RHEL', 'OS'), ('UBUNTU', 'OS')]
+
+
+def _sw_kind(eq, maker, model):
+    if squash(eq) in ('OS', 'HA', 'DBMS'):
+        return {'OS': 'OS', 'HA': 'HA', 'DBMS': 'DBMS'}[squash(eq)]
+    for key in (squash(eq), squash(model), squash(maker)):
+        for k, v in _SW_KIND:
+            if k in key:
+                return v
+    return 'SW'
+
+
+def _split_version(text):
+    """'2022 Standard' → ('2022', 'Standard'), '1.0' → ('1.0', ''), '19C Enterprise' → ('19C', 'Enterprise')"""
+    parts = clean(text).split(' ', 1)
+    if not parts[0] or parts[0] == '-':
+        return '', ''
+    if re.match(r'^[\d.]+[A-Za-z]?$', parts[0]):
+        return parts[0], (parts[1] if len(parts) > 1 else '')
+    return '', clean(text)
+
+
+# OS 이름 → (계열, 버전)
+_OS_PAT = [
+    ('vsphere', re.compile(r'v\s*sphere\s*(?P<v>\d+(?:\.\d+)?)?', re.I)),
+    ('windows', re.compile(r'windows\s*(?:server)?\s*(?P<v>20\d\d)', re.I)),
+    ('rhel', re.compile(r'(?:rhel|red\s*hat(?:\s*enterprise)?(?:\s*linux)?)\s*(?P<v>\d+(?:\.\d+)?)?', re.I)),
+    ('ubuntu', re.compile(r'ubuntu\s*(?P<v>\d+(?:\.\d+)?)?', re.I)),
+    ('centos', re.compile(r'cent\s*os\s*(?P<v>\d+(?:\.\d+)?)?', re.I)),
+]
+_OS_NAME = {'vsphere': 'vSphere', 'windows': 'Windows', 'rhel': 'RHEL', 'ubuntu': 'Ubuntu', 'centos': 'CentOS'}
+_OS_KEY = {'vsphere': 'VSPHERE', 'windows': 'WINDOWS', 'rhel': ('RHEL', 'REDHAT'), 'ubuntu': 'UBUNTU', 'centos': 'CENTOS'}
+
+
+def os_of(text):
+    for fam, pat in _OS_PAT:
+        m = pat.search(text or '')
+        if m:
+            return fam, (m.group('v') or '')
+    return None
+
+
+def os_value(fam, ver, lists, prefer=''):
+    """OS 계열·버전 → 기준정보 OS 목록 값 (없으면 만든 이름, 찾음 여부)"""
+    keys = _OS_KEY[fam] if isinstance(_OS_KEY[fam], tuple) else (_OS_KEY[fam],)
+    major = ver.split('.')[0] if ver else ''
+    cands = []
+    for v in lists.values('OS'):
+        u = squash(v)
+        if any(k in u for k in keys):
+            nums = re.findall(r'\d+(?:\.\d+)?', v)
+            if not major or any(n.split('.')[0] == major for n in nums):
+                cands.append(v)
+    for want in (prefer, ver):
+        if want:
+            hit = [c for c in cands if want in re.findall(r'\d+(?:\.\d+)?', c)]
+            if hit:
+                return hit[0], True
+    if len(cands) == 1:
+        return cands[0], True
+    name = _OS_NAME[fam]
+    if fam == 'vsphere':
+        return f"vSphere {ver if '.' in ver else (ver + '.0' if ver else '')}".strip(), False
+    return f'{name} {prefer or ver}'.strip(), False
+
+
+def _role_members(label, hosts):
+    """구성도 이름표 → 해당 호스트 목록. 'P4M-AGS-ANZ-A / S' → [P4M-AGS-ANZ-A, P4M-AGS-ANZ-S]"""
+    norm = re.sub(r'\s+', '', label).upper()
+    by = {h.upper(): h for h in hosts}
+    if norm in by:
+        return [by[norm]]
+    if '/' not in norm:
+        return []
+    first, *rest = norm.split('/')
+    m = re.match(r'^(.*?)(\d{1,3}|[A-Z])$', first)
+    if not m:
+        return []
+    base = m.group(1)
+    return [by[base + t] for t in [m.group(2)] + rest if base + t in by]
+
+
+def diagram_os(prs, hosts):
+    """SW 구성도에서 서버별 OS 글자 모음 {호스트: [OS 글자...]} (이름표 아래, 가로로 겹치는 상자)"""
+    found = {}
+    for slide in prs.slides:
+        texts = _texts(slide)
+        if not any('SW' in t['text'] and 'Configuration' in t['text'] for t in texts) \
+                and not any('SW 구성' in t['text'] for t in texts):
+            continue
+        labels = []
+        for t in texts:
+            members = _role_members(t['text'], hosts)
+            if members:
+                labels.append((t, members))
+        if not labels:
+            continue
+        for t in texts:
+            if os_of(t['text']) is None or len(t['text']) > 40:
+                continue
+            cx = t['x'] + t['w'] / 2
+            near = [(abs((lb['x'] + lb['w'] / 2) - cx), lb, m) for lb, m in labels
+                    if lb['y'] < t['y'] and t['x'] <= lb['x'] + lb['w'] / 2 <= t['x'] + t['w']]
+            if not near:
+                continue
+            _, lb, members = min(near, key=lambda x: x[0])
+            for h in members:
+                found.setdefault(h, [])
+                if t['text'] not in found[h]:
+                    found[h].append(t['text'])
+    return found
+
+
+# ---------------------------------------------------------------------------
+# 전체
+# ---------------------------------------------------------------------------
+def _info(prs, file_name=''):
+    """업무명·라인명·제품 (1쪽 '▣ 제품 – 기능', '라인명' 표, 추진 내용 표 S/W 첫 줄)"""
+    info = {'title': '', 'line': '', 'product': ''}
+    for slide in prs.slides:
+        for sh, *_ in _iter_shapes(slide.shapes):
+            if getattr(sh, 'has_table', False):
+                rows = _table_rows(sh.table)
+                for r in rows:
+                    if r and squash(r[0]) == '라인명' and len(r) > 1 and r[1] and not info['line']:
+                        info['line'] = r[1].split('(')[0].strip()
+                if _kind_of(rows) == 'summary' and not info['title']:
+                    _, sw = summary_counts(rows)
+                    if sw:
+                        info['title'] = sw[0]['name']
+            elif getattr(sh, 'has_text_frame', False) and not info['product']:
+                m = re.match(r'^\s*▣\s*(.+?)\s*(?:\(|[–-]\s|$)', sh.text_frame.text.strip())
+                if m and '과제' not in m.group(1):
+                    info['product'] = clean(m.group(1))
+    if not info['title']:
+        info['title'] = info['product'] or re.sub(r'\.pptx$', '', file_name, flags=re.I)
+    return info
+
+
+def read_ppt(data, lists=None, cpu_names=None, file_name=''):
+    try:
+        prs = Presentation(io.BytesIO(data))
+    except Exception as e:
+        raise ValueError(f'PPT 파일을 열 수 없습니다. 회사 보안(DRM)이 걸려 있으면 해제한 뒤 다시 올려 주세요. ({type(e).__name__})')
+    lists = lists if isinstance(lists, Lists) else Lists(lists, cpu_names)
+    tables = {'cost': [], 'hw': [], 'sw': [], 'summary': []}
+    for slide in prs.slides:
+        for sh, *_ in _iter_shapes(slide.shapes):
+            if getattr(sh, 'has_table', False):
+                rows = _table_rows(sh.table)
+                kind = _kind_of(rows)
+                if kind:
+                    tables[kind].append(rows)
+    if not any(tables[k] for k in ('cost', 'hw', 'sw')):
+        raise ValueError('투자심의 PPT의 비용 내역·HW 자원 현황·SW 자원 현황 표를 찾지 못했습니다. 투자심의 PPT가 맞는지 확인해 주세요.')
+
+    warnings = []
+    info = _info(prs, file_name)
+    hw = [r for rows in tables['hw'] for r in hw_rows(rows)]
+    hw_by_host = {squash(r['host']): r for r in hw if r['host']}
+    groups = cost_groups(tables['cost'])
+    items = []
+    unknown = {}   # 기준정보에 없는 값 {(칸, 값): [장비...]}
+
+    def check(found, where, field, value):
+        if not found and value and not lists.empty:
+            unknown.setdefault((field, value), []).append(where)
+
+    def matched(value, where, field, *names, extra=()):
+        v, ok = lists.match(value, *names, extra=extra)
+        check(ok, where, field, v)
+        return v
+
+    # 서버·스토리지·ETC·NW·SW (비용 내역 표)
+    for g in groups:
+        prods = [_part(r['prod']) for r in g['rows']]
+        eq, maker = g['eq'], g['maker']
+        where = eq or maker
+        if g['cat'] in ('HW', 'H/W') and 'MAINBOARD' in prods:
+            board = g['rows'][prods.index('MAINBOARD')]
+            model_raw = board['spec'] or re.sub(r'\s*-\s*Mainboard\s*$', '', board['prod'], flags=re.I)
+            maker = matched(maker, where, '제조사', '제조사_서버')
+            model = matched(model_raw, where, '모델', f'서버모델_{maker}')
+            d = {'os': '', 'cpu': '', 'cpu_qty': '', 'mem': '', 'mem_qty': '', 'vm_win': '', 'vm_linux': '', 'core': '',
+                 'sw': {}, 'disks': [], 'hbas': [], 'nics': [], 'gpus': []}
+            for r, p in zip(g['rows'], prods):
+                if p == 'CPU':
+                    m = _CPU_SPEC.match(r['spec'])
+                    name = (m.group('name') if m else r['spec']).strip()
+                    d['cpu'], ok = lists.match(name, f'List_{_us(model)}', extra=lists.cpus)
+                    hint = f" (PPT: {m.group('core')}Core {m.group('clock')}GHz)" if m else ''
+                    check(ok, where, 'CPU', d['cpu'] + hint)
+                    d['cpu_qty'] = r['qty'] if r['qty'] is not None else ''
+                elif p in ('MEMORY', 'RAM', 'MEM'):
+                    d['mem'] = matched(r['spec'], where, '메모리', 'MEMORY')
+                    d['mem_qty'] = r['qty'] if r['qty'] is not None else ''
+                elif p in ('DISK', 'SSD', 'HDD'):
+                    dk = _disk(r['spec'])
+                    if dk:
+                        dk['type'] = matched(dk['type'], where, '디스크 종류', 'DiskType')
+                        d['disks'].append(dict(dk, qty=r['qty'] if r['qty'] is not None else ''))
+                    else:
+                        warnings.append(f"{where}: 디스크 '{r['spec']}'을(를) 읽지 못했어요.")
+                elif p == 'GPU':
+                    gm = re.sub(r'^\s*NVIDIA\s+', '', r['spec'], flags=re.I)
+                    d['gpus'].append({'model': matched(gm, where, 'GPU', f'GPU_{_us(model)}'), 'qty': r['qty'] or ''})
+                elif p in ('NIC', 'HBA'):
+                    key = 'nics' if p == 'NIC' else 'hbas'
+                    d[key].append({'model': matched(r['spec'], where, p, p), 'qty': r['qty'] or ''})
+            hwr = hw_by_host.get(squash(eq))
+            items.append({'block': 'server', 'kind': '서버', 'name': eq, 'usage': '', 'maker': maker, 'model': model,
+                          'qty': 1, 'note': hwr['use'] if hwr else '', 'data': d})
+        elif g['cat'] in ('HW', 'H/W') and 'CONTROLLER' in prods:
+            ctrl = g['rows'][prods.index('CONTROLLER')]
+            maker = matched(maker, where, '제조사', '제조사_스토리지')
+            model = matched(ctrl['spec'], where, '모델', f'스토리지모델_{maker}')
+            disks = []
+            for r, p in zip(g['rows'], prods):
+                if p == 'DISK':
+                    dk = _disk(r['spec'])
+                    if dk:
+                        dk['type'] = matched(dk['type'], where, '디스크 종류', 'DiskType')
+                        disks.append({**dk, 'count': r['qty'] if r['qty'] is not None else '', 'ratio': ''})
+            hwr = hw_by_host.get(squash(eq))
+            # HW 표의 'Usable 25.65TB'로 가용율 역산 (usable = 크기 × (개수-2) × 가용율)
+            if hwr and len(disks) == 1:
+                m = re.search(r'usable\s*([\d.]+)\s*(TB|GB)', hwr['spec'], re.I)
+                dk = disks[0]
+                if m and isinstance(dk['size'], (int, float)) and isinstance(dk['count'], (int, float)) and dk['count'] > 2:
+                    usable = float(m.group(1)) * (1000 if m.group(2).upper() != dk['unit'] and dk['unit'] == 'GB' else 1)
+                    dk['ratio'] = round(usable / (dk['size'] * (dk['count'] - 2)), 4)
+            items.append({'block': 'storage', 'kind': '스토리지', 'name': eq, 'usage': hwr['use'] if hwr else '',
+                          'maker': maker, 'model': model, 'qty': ctrl['qty'] or 1, 'note': '', 'data': {'disks': disks}})
+        elif g['cat'] in ('HW', 'H/W', 'NW'):
+            r = g['rows'][0]
+            block = 'nw' if g['cat'] == 'NW' else 'etc'
+            kind = _nw_kind(eq, r['spec']) if block == 'nw' else _etc_kind(eq, r['prod'])
+            hwr = hw_by_host.get(squash(eq))
+            group = {'SAN': '스위치', 'Rack': 'Rack', 'KVM': 'KVM'}.get(kind, '스위치' if block == 'nw' else '기타')
+            maker_lists = [f'제조사_{kind}'] if block == 'etc' else ['제조사_10G스위치', '제조사_25G스위치', '제조사_1G스위치']
+            maker = matched(maker, where, '제조사', *maker_lists)
+            model = matched(r['prod'], where, '모델', f'모델_{group}_{maker}')
+            items.append({'block': block, 'kind': kind, 'name': eq, 'usage': hwr['use'] if hwr else '',
+                          'maker': maker, 'model': model, 'qty': r['qty'] if r['qty'] is not None else 1,
+                          'note': '', 'data': {'spec': r['spec']}})
+            extra = [x['prod'] for x in g['rows'][1:] if _part(x['prod']) not in ('WARRANTY', 'SERVICE')
+                     and 'WARRANTY' not in x['spec'].upper()]
+            if extra:
+                warnings.append(f"{where}: 같은 묶음의 {', '.join(extra)} 줄은 구매 사양에 칸이 없어 넣지 않았어요.")
+        elif g['cat'] in ('SW', 'S/W'):
+            for r in g['rows']:
+                items.append(_license(g['eq'], r['maker'] or maker, r['prod'], r['spec'], r['qty'], lists, check))
+
+    # 비용 표에 SW가 없으면 SW 자원 현황 표에서
+    if not any(it['block'] == 'license' for it in items):
+        for rows in tables['sw']:
+            for r in sw_rows(rows):
+                it = _license('', r['maker'], r['model'], f"{r['version']} {r['edition']}".strip(' -'), r['qty'], lists, check)
+                it['note'] = r['use']
+                items.append(it)
+
+    # 비용 표가 없으면 HW 자원 현황 표에서 장비만 (세부 사양은 비움)
+    if not groups and hw:
+        warnings.append('비용 내역 표가 없어 HW 자원 현황 표에서 장비만 읽었어요. CPU·메모리·디스크는 직접 입력해 주세요.')
+        for r in hw:
+            if re.search(r'usable|\d+\s*TB\s*\*', r['spec'], re.I):
+                block = 'storage'
+            elif re.search(r'switch|스위치', f"{r['host']} {r['model']}", re.I) and not re.search(r'SAN', r['host'], re.I):
+                block = 'nw'
+            elif re.search(r'\dP/\d+C|Ghz', r['spec'], re.I):
+                block = 'server'
+            else:
+                block = 'etc'
+            it = {'block': block, 'kind': {'server': '서버', 'storage': '스토리지'}.get(block, ''), 'name': r['host'],
+                  'usage': '' if block == 'server' else r['use'], 'maker': r['maker'], 'model': r['model'],
+                  'qty': r['qty'] or 1, 'note': (r['use'] + ' / ' if block == 'server' and r['use'] else '') + r['spec'],
+                  'data': {}}
+            if block == 'etc':
+                it['kind'] = _etc_kind(r['host'], r['model'])
+                it['data'] = {'spec': r['spec']}
+            elif block == 'nw':
+                it['kind'] = _nw_kind(r['host'], r['spec'])
+                it['data'] = {'spec': r['spec']}
+            items.append(it)
+
+    # 서버 OS: SW 구성도에서 (추정)
+    servers = [it for it in items if it['block'] == 'server']
+    if servers:
+        lic_ver = {}
+        for it in items:
+            if it['block'] == 'license':
+                fam = os_of(f"{it['model']} {it['data'].get('version', '')}")
+                if fam and it['data'].get('version'):
+                    lic_ver[fam[0]] = it['data']['version']
+        texts = diagram_os(prs, [s['name'] for s in servers if s['name']])
+        no_os = []
+        for s in servers:
+            fams = [os_of(t) for t in texts.get(s['name'], [])]
+            fams = [f for f in fams if f]
+            pick = next((f for f in fams if f[0] == 'vsphere'), fams[0] if fams else None)
+            if not pick:
+                no_os.append(s['name'])
+                continue
+            value, ok = os_value(pick[0], pick[1], lists, lic_ver.get(pick[0], ''))
+            s['data']['os'] = value
+            check(ok, s['name'], 'OS', value)
+            guests = [f for f in fams if f[0] != 'vsphere']
+            if pick[0] == 'vsphere' and guests:
+                s['note'] = ' / '.join(x for x in (s['note'], 'VM: ' + ', '.join(sorted({_OS_NAME[g[0]] for g in guests}))) if x)
+        if len(no_os) < len(servers):
+            warnings.append('서버 OS는 SW 구성도에서 읽은 추정값이에요. 확인해 주세요.'
+                            + (' VM 수(Windows·Linux)와 코어 수는 PPT에 없어 비워 뒀어요.' if any(
+                                s['data']['os'].upper().startswith('VSPHERE') for s in servers) else ''))
+        if no_os:
+            warnings.append(f"OS를 찾지 못한 서버 {len(no_os)}대: {', '.join(no_os[:8])}{' …' if len(no_os) > 8 else ''}")
+
+    # 1쪽 추진 내용 표와 장비 수 비교
+    for rows in tables['summary'][:1]:
+        hw_sum, _ = summary_counts(rows)
+        counted = {'Server': sum((it['qty'] or 0) for it in items if it['block'] == 'server'),
+                   'Storage': sum((it['qty'] or 0) for it in items if it['block'] == 'storage')}
+        for k, n in counted.items():
+            said = next((v for kk, v in hw_sum.items() if kk.upper() == k.upper()), None)
+            if said is not None and spec.clean_num(said) != spec.clean_num(n):
+                warnings.append(f"1쪽 추진 내용 표에는 {k} {'없음' if not said else f'{spec.clean_num(said)}대'}인데, "
+                                f"비용 내역에는 {spec.clean_num(n)}대가 있어요. PPT 내용이 맞는지 확인해 주세요.")
+
+    if unknown:
+        warnings.append(f'기준정보 목록에 없는 값 {len(unknown)}개 (추가하지 않았어요. 구매 사양 화면에서 고르거나 목록에 추가해 주세요):')
+        for (field, value), wheres in unknown.items():
+            wheres = list(dict.fromkeys(wheres))
+            warnings.append(f'  · {field} "{value}" — {wheres[0]}' + (f' 외 {len(wheres) - 1}곳' if len(wheres) > 1 else ''))
+    if lists.empty:
+        warnings.append('기준정보 목록이 비어 있어 모델·CPU 이름을 PPT 글자 그대로 넣었어요.')
+    return {'info': info, 'items': items, 'warnings': warnings}
+
+
+def _license(eq, maker, prod, spec_text, qty, lists, check):
+    kind = _sw_kind(eq, maker, prod)
+    version, edition = _split_version(spec_text)
+    where = prod
+    m_maker, ok = lists.match(maker, f'제조사_{kind}', '제조사_SW', '제조사_License')
+    check(ok or kind == 'SW', where, '제조사', m_maker)
+    # 'RedHatLinux_구독 (5년)' → 'RedHatLinux 구독'
+    base = re.sub(r'\s*\([^)]*\)\s*$', '', prod)
+    model, ok = lists.match(base, f'SW_{m_maker}')
+    if not ok:
+        model2, ok2 = lists.match(prod, f'SW_{m_maker}')
+        model, ok = (model2, True) if ok2 else (clean(base.replace('_', ' ')), False)
+    check(ok or kind == 'SW', where, '제품', model)
+    if version:
+        version = lists.match(version, f'{_us(model)}_ver')[0]
+    if edition:
+        edition = lists.match(edition, f'{_us(model)}_Edition')[0]
+    return {'block': 'license', 'kind': kind, 'name': '', 'usage': '', 'maker': m_maker, 'model': model,
+            'qty': qty if qty is not None else 0, 'note': '',
+            'data': {'version': version, 'edition': edition, 'basis': ''}}
+
+
+def master_lists():
+    """DB 기준정보 → Lists"""
+    from .models import CpuSpec, MasterList
+    return Lists({m.name: list(m.values or []) for m in MasterList.objects.all()},
+                 [c.name for c in CpuSpec.objects.all()])
