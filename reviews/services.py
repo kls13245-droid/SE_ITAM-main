@@ -449,6 +449,38 @@ def import_items(case, data=None):
     return saved, warnings
 
 
+PPT_EXT = ('.pptx',)
+
+
+def is_ppt(upload):
+    return bool(upload) and upload.name.lower().endswith(PPT_EXT)
+
+
+def read_ppt(data, file_name=''):
+    """완성된 투자심의 PPT → {'info', 'items', 'warnings'} (기준정보에 없는 값은 그대로 두고 경고)"""
+    from . import ppt_read
+    try:
+        out = ppt_read.read_ppt(data, ppt_read.master_lists(), file_name=file_name)
+    except ValueError as e:
+        raise ValidationError(str(e))
+    if not out['items']:
+        raise ValidationError('PPT에서 장비·라이선스 줄을 찾지 못했습니다.')
+    return out
+
+
+def import_ppt_items(case, data, file_name=''):
+    """PPT 내용으로 구매 사양 표를 바꾼다 (기존 입력은 지워짐). (저장된 줄, 경고, PPT에서 읽은 심의건 정보)"""
+    out = read_ppt(data, file_name)
+    for it in out['items']:
+        it['id'] = None
+    with transaction.atomic():
+        case.spec_items.all().delete()
+        saved = save_items(case, out['items'])
+        case.input_mode = 'FORM'
+        case.save(update_fields=['input_mode', 'updated_at'])
+    return saved, out['warnings'], out['info']
+
+
 def build_spec_excel(case, path):
     """화면에서 입력한 구매 사양으로 엑셀을 만든다 (PPT 엔진이 읽는 칸 배치)"""
     items = case_items(case)

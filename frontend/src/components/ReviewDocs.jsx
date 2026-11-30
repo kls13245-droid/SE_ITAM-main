@@ -94,6 +94,7 @@ function Cases({ showToast, askDelete }) {
   const [creating, setCreating] = useState(false);
   const [q, setQ] = useState('');
   const [board, setBoard] = useState(null);
+  const [importNote, setImportNote] = useState(null); // PPT로 만든 직후 보여 줄 확인 사항 { id, warnings }
   const [pick, setPick] = useState(null); // 현황판에서 누른 칸 { year: null(전체) | '2026' | '', stage: null(총 건수) | 'WAIT' ... }
 
   const load = () => apiJson('/api/reviews/')
@@ -147,9 +148,14 @@ function Cases({ showToast, askDelete }) {
         <TemplateBar template={template} onChanged={(name) => { setTemplate(name); showToast('PPT 템플릿을 바꿨습니다.'); }} showToast={showToast} />
         {creating ? (
           <CreateCase showToast={showToast} onCancel={() => setCreating(false)}
-            onCreated={(c) => { load(); select(c.id); showToast('심의건을 만들었습니다.'); }} />
+            onCreated={(c) => {
+              setImportNote(c.import_warnings ? { id: c.id, warnings: c.import_warnings } : null);
+              load(); select(c.id);
+              showToast(c.import_warnings ? `PPT에서 구매 사양 ${c.item_count}줄을 읽어 심의건을 만들었습니다.` : '심의건을 만들었습니다.');
+            }} />
         ) : detail ? (
           <CaseDetail key={detail.id} c={detail} hasTemplate={!!template} showToast={showToast} onChanged={onChanged}
+            initialWarnings={importNote?.id === detail.id ? importNote.warnings : null}
             onDelete={() => askDelete({
               title: '심의건 삭제', target: detail.title, url: `/api/reviews/${detail.id}/`,
               warnings: ['올린 구매 사양 엑셀과 지금까지 만든 PPT·배포용 엑셀이 모두 함께 삭제됩니다.'],
@@ -256,6 +262,7 @@ function TemplateBar({ template, onChanged, showToast }) {
 function CreateCase({ onCreated, onCancel, showToast }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [busy, setBusy] = useState(false);
+  const isPpt = /\.pptx$/i.test(form.file?.name || '');
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }));
   const submit = (e) => {
     e.preventDefault();
@@ -271,17 +278,21 @@ function CreateCase({ onCreated, onCancel, showToast }) {
         <button type="button" onClick={onCancel} className="text-slate-400 hover:text-slate-700"><X size={18} /></button>
       </div>
       <div className="p-4 rounded-xl bg-violet-50 border border-violet-100">
-        <div className="text-sm font-bold text-violet-800 mb-2">구매 사양 엑셀 (.xlsm / .xlsx, 선택)</div>
+        <div className="text-sm font-bold text-violet-800 mb-2">구매 사양 엑셀 (.xlsm / .xlsx) 또는 완성된 심의 PPT (.pptx), 선택</div>
         <div className="flex items-center gap-3">
-          <FileButton accept=".xlsm,.xlsx" onPick={(f) => setForm(s => ({ ...s, file: f }))} className={btnGhost}><Upload size={14} /> 파일 고르기</FileButton>
+          <FileButton accept=".xlsm,.xlsx,.pptx" onPick={(f) => setForm(s => ({ ...s, file: f }))} className={btnGhost}><Upload size={14} /> 파일 고르기</FileButton>
           <span className="text-sm text-slate-600 truncate">{form.file?.name || '선택한 파일 없음'}</span>
         </div>
-        <p className="text-xs text-violet-700/80 mt-2">엑셀 없이 만들면 심의건 화면에서 구매 사양을 직접 입력합니다. 엑셀을 고르면 업무명을 비워 둬도 엑셀의 '구매 사양' 시트에서 읽어 옵니다.</p>
+        <p className="text-xs text-violet-700/80 mt-2">
+          {isPpt
+            ? "PPT의 비용 내역·HW/SW 자원 현황 표에서 구매 사양(서버·스토리지·ETC·NW·License)을 채웁니다. 업무명·라인명·제품을 비워 두면 PPT에서 읽어 옵니다. 만든 뒤 구매 사양 화면에서 확인하고 '구매 사양 엑셀'로 내려받을 수 있습니다."
+            : "파일 없이 만들면 심의건 화면에서 구매 사양을 직접 입력합니다. 엑셀을 고르면 업무명을 비워 둬도 엑셀의 '구매 사양' 시트에서 읽어 옵니다. 완성된 심의 PPT를 고르면 PPT 표에서 구매 사양을 채웁니다."}
+        </p>
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <label className="text-sm text-slate-600 md:col-span-2">업무명<input className={input} value={form.title} onChange={set('title')} placeholder="비우면 엑셀에서 자동으로" /></label>
-        <label className="text-sm text-slate-600">라인명<input className={input} value={form.line} onChange={set('line')} /></label>
-        <label className="text-sm text-slate-600">제품<input className={input} value={form.product} onChange={set('product')} /></label>
+        <label className="text-sm text-slate-600 md:col-span-2">업무명<input className={input} value={form.title} onChange={set('title')} placeholder={isPpt ? '비우면 PPT에서 자동으로' : '비우면 엑셀에서 자동으로'} /></label>
+        <label className="text-sm text-slate-600">라인명<input className={input} value={form.line} onChange={set('line')} placeholder={isPpt ? '비우면 PPT에서 자동으로' : ''} /></label>
+        <label className="text-sm text-slate-600">제품<input className={input} value={form.product} onChange={set('product')} placeholder={isPpt ? '비우면 PPT에서 자동으로' : ''} /></label>
         <label className="text-sm text-slate-600">심의 연도<input className={input} value={form.year} onChange={set('year')} maxLength={4} /></label>
       </div>
       <div className="flex justify-end gap-2">
@@ -294,7 +305,7 @@ function CreateCase({ onCreated, onCancel, showToast }) {
   );
 }
 
-function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete }) {
+function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWarnings }) {
   const [edit, setEdit] = useState(null);
   const [busy, setBusy] = useState('');
   const [openLog, setOpenLog] = useState(c.outputs?.[0]?.id ?? null);
@@ -379,7 +390,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete }) {
           </div>
         </div>
         {formMode ? (
-          <SpecEditor ref={editorRef} c={c} showToast={showToast} onCaseChanged={onChanged} />
+          <SpecEditor ref={editorRef} c={c} showToast={showToast} onCaseChanged={onChanged} initialWarnings={initialWarnings} />
         ) : (
           <div className="flex flex-wrap items-center gap-3">
             <FileSpreadsheet size={20} className={c.has_source ? 'text-emerald-600' : 'text-slate-300'} />

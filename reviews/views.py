@@ -2,6 +2,7 @@ import os
 import tempfile
 from pathlib import Path
 
+from django.db import transaction
 from django.db.models import Count
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.utils.http import content_disposition_header
@@ -10,8 +11,9 @@ from assets.services import ValidationError
 from assets.views import api, body, error, require_admin_confirm
 from .models import CpuSpec, MasterList, PartCode, PptTemplate, ReviewCase, ReviewOutput, ServerSlotSpec
 from . import master_check, master_edit, slots, spec
-from .services import (active_template, add_list_value, attach_source, build_spec_excel, calc_items, case_items, check_upload,
-                       clean_items, generate, import_items, import_master, list_dict, safe_stem, save_items)
+from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, attach_source, build_spec_excel, calc_items,
+                       case_items, check_upload, clean_items, generate, import_items, import_master, import_ppt_items, is_ppt,
+                       list_dict, read_ppt, safe_stem, save_items)
 
 CASE_FIELDS = ('title', 'line', 'product', 'year', 'status', 'note', 'input_mode')
 INPUT_MODES = [m for m, _ in ReviewCase.INPUT_CHOICES]
@@ -127,6 +129,8 @@ def cases(request):
     fields = clean_case(data)
     case = ReviewCase(created_by=request.user, **fields)
     upload = request.FILES.get('file')
+    if is_ppt(upload):
+        return _create_from_ppt(request, case, upload)
     if upload:
         info = attach_source(case, upload)
         case.input_mode = 'EXCEL'
@@ -136,6 +140,25 @@ def cases(request):
         raise ValidationError('업무명을 입력하거나 구매 사양 엑셀을 올려 주세요.')
     case.save()
     return JsonResponse(case_dict(case, outputs=True), status=201)
+
+
+def _create_from_ppt(request, case, upload):
+    """완성된 투자심의 PPT로 심의건 만들기: 업무명·라인명·제품은 비어 있으면 PPT에서, 구매 사양은 PPT 표에서 채운다"""
+    check_upload(upload, exts=PPT_EXT, label='PPT')
+    out = read_ppt(upload.read(), upload.name)
+    for k in ('title', 'line', 'product'):
+        if not getattr(case, k):
+            setattr(case, k, (out['info'].get(k) or '')[:ReviewCase._meta.get_field(k).max_length])
+    if not case.title:
+        case.title = os.path.splitext(upload.name)[0][:200]
+    case.input_mode = 'FORM'
+    for it in out['items']:
+        it['id'] = None
+    with transaction.atomic():
+        case.save()
+        save_items(case, out['items'])
+    case.refresh_from_db()
+    return JsonResponse({**case_dict(case, outputs=True), 'import_warnings': out['warnings']}, status=201)
 
 
 @api('GET', 'PUT', 'DELETE')
@@ -212,9 +235,14 @@ def case_items_calc(request, case_id):
 def case_items_import(request, case_id):
     case = ReviewCase.objects.get(id=case_id)
     upload = request.FILES.get('file')
+    if is_ppt(upload):
+        check_upload(upload, exts=PPT_EXT, label='PPT')
+        items, warnings, _ = import_ppt_items(case, upload.read(), upload.name)
+        case.refresh_from_db()
+        return items_response(case, items, warnings=warnings)
     data = None
     if upload:
-        check_upload(upload)
+        check_upload(upload, exts=EXCEL_EXT + PPT_EXT)
         data = upload.read()
     items, warnings = import_items(case, data)
     case.refresh_from_db()

@@ -183,7 +183,7 @@ function Section({ label, count, onAdd, children }) {
   );
 }
 
-const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged }, ref) {
+const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged, initialWarnings }, ref) {
   const [items, setItems] = useState(null);
   const [calc, setCalc] = useState({ rows: [], sw_total: {} });
   const [meta, setMeta] = useState({ sw_products: [], license_basis: {}, kinds: { etc: [], nw: [], license: [] } });
@@ -191,7 +191,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged 
   const [labels, setLabels] = useState({}); // 이름 관리자 이름 → 화면 이름
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState('');
-  const [warnings, setWarnings] = useState([]);
+  const [warnings, setWarnings] = useState(initialWarnings || []);
   const [addReq, setAddReq] = useState(null); // { name, on }
   const calcTimer = useRef(null);
   const fileRef = useRef(null);
@@ -339,7 +339,8 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged 
   }, [dirty]);
 
   const importExcel = (file) => {
-    if (items.length && !window.confirm('지금 입력한 구매 사양을 엑셀 내용으로 바꿉니다. 계속할까요?')) return;
+    const src = file && /\.pptx$/i.test(file.name) ? 'PPT' : '엑셀';
+    if (items.length && !window.confirm(`지금 입력한 구매 사양을 ${src} 내용으로 바꿉니다. 계속할까요?`)) return;
     setBusy('import');
     const fd = new FormData();
     if (file) fd.append('file', file);
@@ -347,7 +348,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged 
       .then(d => {
         clearTimeout(autoTimer.current); versionRef.current += 1; savedVersionRef.current = versionRef.current;
         setItems(withKeys(d.items)); setCalc(d.calc); setDirty(false); setWarnings(d.warnings || []); onCaseChanged(d.case);
-        showToast(`엑셀에서 ${d.items.length}줄을 불러왔습니다.`);
+        showToast(`${src}에서 ${d.items.length}줄을 불러왔습니다.`);
       })
       .catch(err => showToast(err.message, 'error')).finally(() => setBusy(''));
   };
@@ -393,10 +394,11 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged 
             : saveState.at ? <span className="text-slate-400">저장됨 {saveState.at.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}</span> : null}
         </span>
         <div className="ml-auto flex flex-wrap gap-2">
-          <input ref={fileRef} type="file" accept=".xlsm,.xlsx" className="hidden"
+          <input ref={fileRef} type="file" accept=".xlsm,.xlsx,.pptx" className="hidden"
             onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) importExcel(f); }} />
-          <button onClick={() => fileRef.current?.click()} disabled={!!busy} className={btnGhost}>
-            {busy === 'import' ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} 엑셀에서 불러오기
+          <button onClick={() => fileRef.current?.click()} disabled={!!busy} className={btnGhost}
+            title="구매 사양 엑셀(.xlsm/.xlsx) 또는 완성된 투자심의 PPT(.pptx)의 비용 내역·자원 현황 표에서 읽어 옵니다.">
+            {busy === 'import' ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} 엑셀·PPT에서 불러오기
           </button>
           {c.has_source && <button onClick={() => importExcel(null)} disabled={!!busy} className={btnGhost} title={c.source_name}>
             <Upload size={14} /> 올려 둔 엑셀에서 불러오기</button>}
