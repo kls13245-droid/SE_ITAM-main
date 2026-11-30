@@ -211,6 +211,19 @@ def check():
                     if get(f'{_us(prod)}{suffix}') is None:
                         _issue(out, 'info', '라이선스', _clean(prod), f'{word} 목록({_us(prod)}{suffix})이 없음')
 
+    # 9. 서버 모델별 PCIe 슬롯 정보: 없거나, 사양서로 확정 못 해 '확인 필요'인 모델
+    from .models import ServerSlotSpec
+    from .slots import norm_model
+    slot_specs = {norm_model(s.model): s for s in ServerSlotSpec.objects.all()}
+    for model, maker in models.items():
+        s = slot_specs.get(norm_model(model))
+        if s is None:
+            _issue(out, 'ask', 'PCIe 슬롯', model, f'{maker} 서버 모델인데 슬롯 정보가 없어 NIC·HBA·GPU 장착 검사를 못 함',
+                   "PCIe 슬롯 탭에서 '사양서 초안 넣기' 또는 직접 추가")
+        elif s.status == 'CHECK':
+            _issue(out, 'ask', 'PCIe 슬롯', model, f'슬롯 정보 확인 필요: {s.note or "사양서와 대조 필요"}',
+                   "제조사 사양서와 맞춰 본 뒤 PCIe 슬롯 탭에서 '확인 완료'로 바꾸기")
+
     order = {'fix': 0, 'ask': 1, 'info': 2}
     out.sort(key=lambda i: (order[i['level']], i['area'], i['target']))
     return out

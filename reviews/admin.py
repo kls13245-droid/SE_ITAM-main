@@ -1,7 +1,7 @@
 from django.contrib import admin
 from simple_history.admin import SimpleHistoryAdmin
 
-from .models import CpuSpec, MasterList, PartCode, PptTemplate, ReviewCase, ReviewOutput, SpecItem
+from .models import CpuSpec, MasterList, PartCode, PptTemplate, ReviewCase, ReviewOutput, ServerSlotSpec, SpecItem
 
 
 @admin.register(PartCode)
@@ -47,3 +47,10 @@ class ReviewCaseAdmin(SimpleHistoryAdmin):
 @admin.register(PptTemplate)
 class PptTemplateAdmin(admin.ModelAdmin):
     list_display = ('name', 'is_active', 'uploaded_by', 'uploaded_at')
+
+
+@admin.register(ServerSlotSpec)
+class ServerSlotSpecAdmin(SimpleHistoryAdmin):
+    list_display = ('model', 'maker', 'status', 'updated_at')
+    list_filter = ('maker', 'status')
+    search_fields = ('model',)

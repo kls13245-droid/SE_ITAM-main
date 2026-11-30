@@ -8,8 +8,8 @@ from django.utils.http import content_disposition_header
 
 from assets.services import ValidationError
 from assets.views import api, body, error, require_admin_confirm
-from .models import CpuSpec, MasterList, PartCode, PptTemplate, ReviewCase, ReviewOutput
-from . import master_check, master_edit, spec
+from .models import CpuSpec, MasterList, PartCode, PptTemplate, ReviewCase, ReviewOutput, ServerSlotSpec
+from . import master_check, master_edit, slots, spec
 from .services import (active_template, add_list_value, attach_source, build_spec_excel, calc_items, case_items, check_upload,
                        clean_items, generate, import_items, import_master, list_dict, safe_stem, save_items)
 
@@ -364,3 +364,46 @@ def part_code_update(request, code_id):
     require_admin_confirm(request)
     p.delete()
     return JsonResponse({'success': True})
+
+
+# ---------------------------------------------------------------------------
+# 서버 모델별 PCIe 슬롯
+# ---------------------------------------------------------------------------
+def _server_models():
+    """기준정보 서버 모델 목록 [(제조사, 모델)]"""
+    out = []
+    for m in MasterList.objects.filter(name__startswith='서버모델_'):
+        out += [(m.name[len('서버모델_'):], str(v).strip()) for v in m.values if str(v).strip()]
+    return out
+
+
+@api('GET', 'POST')
+def slot_specs(request):
+    """GET: 슬롯 정보 목록 + 슬롯 정보가 없는 서버 모델 / POST: 모델 추가"""
+    if request.method == 'POST':
+        return JsonResponse(slots.spec_dict(slots.save_spec(body(request))), status=201)
+    specs = list(ServerSlotSpec.objects.all())
+    have = {slots.norm_model(s.model) for s in specs}
+    listed = _server_models()
+    listed_keys = {slots.norm_model(m) for _, m in listed}
+    return JsonResponse({
+        'items': [dict(slots.spec_dict(s), listed=slots.norm_model(s.model) in listed_keys) for s in specs],
+        'missing': [{'maker': mk, 'model': m} for mk, m in listed if slots.norm_model(m) not in have],
+        'nic_kinds': list(slots.NIC_KINDS),
+    })
+
+
+@api('PUT', 'DELETE')
+def slot_spec_detail(request, spec_id):
+    s = ServerSlotSpec.objects.get(id=spec_id)
+    if request.method == 'PUT':
+        return JsonResponse(slots.spec_dict(slots.save_spec(body(request), s)))
+    require_admin_confirm(request)
+    s.delete()
+    return JsonResponse({'success': True})
+
+
+@api('POST')
+def slot_specs_load(request):
+    """제조사 사양서 초안 중 DB에 없는 모델만 넣는다"""
+    return JsonResponse(slots.load_defaults())

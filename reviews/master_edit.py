@@ -8,7 +8,7 @@ import re
 from django.db import transaction
 
 from assets.services import ValidationError
-from .models import CpuSpec, MasterList, PartCode
+from .models import CpuSpec, MasterList, PartCode, ServerSlotSpec
 from .spec import _code_key
 
 MAX_LEN = 150
@@ -191,15 +191,28 @@ def save_code(data, p=None):
 # ---------------------------------------------------------------------------
 # 변경 이력 (서버 장비 '상세 이력 조회'와 같은 모양으로 돌려준다)
 # ---------------------------------------------------------------------------
-HISTORY_MODELS = {'codes': PartCode, 'lists': MasterList, 'cpus': CpuSpec}
+HISTORY_MODELS = {'codes': PartCode, 'lists': MasterList, 'cpus': CpuSpec, 'slots': ServerSlotSpec}
 _SKIP = {'id', 'updated_at'}
+
+
+def _fmt_item(x):
+    """슬롯 정보(JSON)의 한 항목을 읽기 쉽게: 라이저 구성 '이름: x16 FH, x8 LP(CPU2)' / NIC 슬롯 'OCP 3.0(CPU2)'"""
+    if not isinstance(x, dict):
+        return str(x)
+    if 'slots' in x:
+        slots = ', '.join(' '.join(p for p in (s.get('lanes'), s.get('height')) if p) + ('(CPU2)' if s.get('cpu2') else '')
+                          for s in x.get('slots') or [])
+        return f"{x.get('name')}: {slots or '슬롯 없음'}"
+    if 'kind' in x:
+        return f"{x.get('kind')}{'(CPU2)' if x.get('cpu2') else ''}"
+    return str(x)
 
 
 def _fmt(v):
     if v is None:
         return ''
     if isinstance(v, list):
-        return ', '.join(str(x) for x in v)
+        return ' / '.join(_fmt_item(x) for x in v) if any(isinstance(x, dict) for x in v) else ', '.join(str(x) for x in v)
     return str(v)
 
 
@@ -239,7 +252,7 @@ def _changes(model, h, prev):
 def history_rows(kind, obj_id=None, limit=200):
     model = HISTORY_MODELS.get(kind)
     if model is None:
-        raise ValidationError('이력 종류는 codes, lists, cpus 중 하나여야 합니다.')
+        raise ValidationError('이력 종류는 codes, lists, cpus, slots 중 하나여야 합니다.')
     qs = model.history.select_related('history_user').order_by('-history_date', '-history_id')
     if obj_id:
         qs = qs.filter(id=obj_id)
@@ -249,7 +262,7 @@ def history_rows(kind, obj_id=None, limit=200):
         if h.history_type == '~' and not changes:
             continue
         rows.append({
-            'history_id': h.history_id, 'object_id': h.id, 'name': h.name,
+            'history_id': h.history_id, 'object_id': h.id, 'name': getattr(h, 'name', None) or getattr(h, 'model', ''),
             'date': h.history_date.isoformat(), 'user': h.history_user.username if h.history_user else 'System',
             'type': {'+': 'Created', '~': 'Updated', '-': 'Deleted'}[h.history_type],
             'reason': h.history_change_reason or '', 'changes': changes,

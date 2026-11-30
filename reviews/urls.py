@@ -27,4 +27,7 @@ urlpatterns = [
     path('api/reviews/master/cpus/<int:cpu_id>/', views.master_cpu_detail, name='review_master_cpu_detail'),
     path('api/reviews/master/codes/', views.part_codes, name='review_part_codes'),
     path('api/reviews/master/codes/<int:code_id>/', views.part_code_update, name='review_part_code_update'),
+    path('api/reviews/slots/', views.slot_specs, name='review_slot_specs'),
+    path('api/reviews/slots/load/', views.slot_specs_load, name='review_slot_specs_load'),
+    path('api/reviews/slots/<int:spec_id>/', views.slot_spec_detail, name='review_slot_spec_detail'),
 ]

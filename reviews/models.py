@@ -169,3 +169,39 @@ class PptTemplate(models.Model):
 
     def __str__(self):
         return self.name
+
+
+# ---------------------------------------------------------------------------
+# 서버 모델별 PCIe 슬롯 (구매 사양의 NIC·HBA·GPU 장착 가능 여부 검사용)
+#   기존 표는 건드리지 않는 추가 표. 슬롯 구성은 JSON 한 칸에 담아 DB 구조를 바꿀 때 옮기기 쉽게 둔다.
+# ---------------------------------------------------------------------------
+class ServerSlotSpec(models.Model):
+    """서버 모델 하나의 PCIe 슬롯 정보 (제조사 공개 사양서 기준 초안 + 사용자 확인)
+
+    configs   : 라이저 구성 목록. 앞에 있는 구성부터 맞춰 본다.
+                [{"name": "라이저 1+2 (기본)", "slots": [{"lanes": "x16", "height": "FH", "cpu2": false}, ...]}]
+                height: FH(전체 높이) / LP(로우 프로파일) / ""(사양서에 없음)
+                cpu2  : 두 번째 CPU가 있어야 쓰는 슬롯
+    nic_slots : 전용 NIC 슬롯 (OCP 3.0 / rNDC / FlexibleLOM). PCIe 슬롯과 따로 센다.
+                [{"kind": "OCP 3.0", "cpu2": false}]
+    """
+    STATUS_CHOICES = [('DRAFT', '사양서 초안'), ('CHECK', '확인 필요'), ('OK', '확인 완료')]
+
+    model = models.CharField(max_length=100, unique=True, verbose_name="서버 모델 (선택 목록 값과 같게)")
+    maker = models.CharField(max_length=50, blank=True, verbose_name="제조사")
+    sockets = models.PositiveSmallIntegerField(default=2, verbose_name="CPU 소켓 수")
+    configs = models.JSONField(default=list, blank=True, verbose_name="라이저 구성별 PCIe 슬롯")
+    nic_slots = models.JSONField(default=list, blank=True, verbose_name="전용 NIC 슬롯 (OCP·rNDC·FlexibleLOM)")
+    gpu_note = models.CharField(max_length=255, blank=True, verbose_name="GPU 장착 메모")
+    status = models.CharField(max_length=5, choices=STATUS_CHOICES, default='DRAFT', verbose_name="확인 상태")
+    note = models.TextField(blank=True, verbose_name="확인할 점·메모")
+    source = models.CharField(max_length=500, blank=True, verbose_name="근거 (제조사 사양서 주소)")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="수정 시각")
+    history = HistoricalRecords()
+
+    class Meta:
+        ordering = ['maker', 'model']
+        verbose_name = verbose_name_plural = "서버 PCIe 슬롯"
+
+    def __str__(self):
+        return self.model
