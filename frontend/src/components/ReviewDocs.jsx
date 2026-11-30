@@ -6,6 +6,7 @@ import {
 import { apiJson, jsonBody, API_BASE_URL } from '../api/client';
 import SpecEditor from './SpecEditor';
 import CisCodeAdmin from './CisCodeAdmin';
+import SlotSpecs from './SlotSpecs';
 import PartRegister from './PartRegister';
 
 /*
@@ -66,7 +67,7 @@ export default function ReviewDocs({ showToast, askDelete }) {
       <div className="flex items-center justify-between mb-5">
         <h2 className="text-2xl font-bold text-slate-800 flex items-center"><FileText className="mr-2 text-violet-500" /> ADB 심의</h2>
         <div className="flex bg-white border border-slate-200 rounded-lg p-1 shadow-sm">
-          {[['cases', '심의건'], ['codes', 'CIS 코드 관리'], ['parts', 'Part 등록'], ['master', '기준정보 (이름 관리자)']].map(([k, label]) => (
+          {[['cases', '심의건'], ['codes', 'CIS 코드 관리'], ['parts', 'Part 등록'], ['slots', 'PCIe 슬롯'], ['master', '기준정보 (이름 관리자)']].map(([k, label]) => (
             <button key={k} onClick={() => setTab(k)}
               className={`px-4 py-1.5 rounded-md text-sm font-medium ${tab === k ? 'bg-violet-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>{label}</button>
           ))}
@@ -75,6 +76,7 @@ export default function ReviewDocs({ showToast, askDelete }) {
       {tab === 'cases' && <Cases showToast={showToast} askDelete={askDelete} />}
       {tab === 'codes' && <CisCodeAdmin showToast={showToast} askDelete={askDelete} />}
       {tab === 'parts' && <PartRegister showToast={showToast} askDelete={askDelete} />}
+      {tab === 'slots' && <SlotSpecs showToast={showToast} askDelete={askDelete} />}
       {tab === 'master' && <Master showToast={showToast} />}
     </div>
   );

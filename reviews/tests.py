@@ -674,6 +674,80 @@ class PartRegisterTest(ReviewBase):
         self.assertEqual([c['key'] for c in data['part_categories']][:3], ['server', 'storage', 'cpu'])
 
 
+class SlotCheckTest(ReviewBase):
+    """서버 모델별 PCIe 슬롯 검사"""
+
+    def setUp(self):
+        super().setUp()
+        from . import slots
+        self.slots = slots
+        slots.load_defaults()
+        self.upload('/api/reviews/master/import/', make_workbook())
+        self.case_id = self.json('post', '/api/reviews/', {'title': 'DMS25'}).json()['id']
+        self.url = f'/api/reviews/{self.case_id}/items/'
+
+    def server(self, model, cpu_qty, nics=0, hbas=0, gpus=0, maker='HPE'):
+        data = {'cpu_qty': cpu_qty, 'nics': [{'model': '25G 2Port', 'qty': nics}] if nics else [],
+                'hbas': [{'model': '32G 2Port', 'qty': hbas}] if hbas else [],
+                'gpus': [{'model': 'L4', 'qty': gpus}] if gpus else []}
+        return {'block': 'server', 'name': 'APP01', 'maker': maker, 'model': model, 'qty': 1, 'data': data}
+
+    def test_seed_covers_server_model_lists_and_is_idempotent(self):
+        from .models import ServerSlotSpec
+        from .slot_data import SPECS
+        self.assertEqual(ServerSlotSpec.objects.count(), len(SPECS))
+        self.assertEqual(self.slots.load_defaults()['added'], [])
+        # 사용자가 지운 모델은 다시 넣지 않는다
+        ServerSlotSpec.objects.get(model='R240').delete()
+        self.assertEqual(self.slots.load_defaults()['added'], [])
+        # 'Gen10+'와 'Gen10 Plus'는 같은 모델
+        self.assertIsNotNone(self.slots.Index.from_db().get('DL380 Gen10 Plus'))
+
+    def test_nic_goes_to_ocp_first_and_cpu2_slots_drop_with_one_cpu(self):
+        idx = self.slots.Index.from_db()
+        ok = self.slots.check_item(self.server('DL380 Gen12', 2, nics=4, hbas=2), idx)
+        self.assertEqual((ok['level'], ok['nic_slot_used'], ok['pcie_need']), ('ok', 2, 4))
+        self.assertIn('+2차 라이저', ok['text'])        # 1차 라이저 3슬롯으로는 모자라 2차 라이저가 필요
+        over = self.slots.check_item(self.server('DL380 Gen12', 1, nics=3, hbas=4), idx)
+        self.assertEqual(over['level'], 'error')
+        self.assertIn('CPU2', over['text'])
+        # GPU는 x16 FH 슬롯에만: R660 LP 3개 구성에는 GPU가 안 들어가고 FH 2개 구성으로 간다
+        r = self.slots.check_item(self.server('R660', 2, gpus=1, hbas=1, maker='DELL'), idx)
+        self.assertEqual((r['level'], r['config']), ('ok', 'FH 2개 (R1P+R4P)'))
+        r = self.slots.check_item(self.server('R660', 2, gpus=1, hbas=2, maker='DELL'), idx)
+        self.assertEqual(r['level'], 'error')
+        # 슬롯 정보가 '확인 필요'인 모델은 넘쳐도 경고만
+        r = self.slots.check_item(self.server('R760', 2, hbas=12, maker='DELL'), idx)
+        self.assertEqual(r['level'], 'warn')
+        r = self.slots.check_item(self.server('SR650 V3', 2, hbas=1, maker='LENOVO'), idx)
+        self.assertEqual(r['level'], 'unknown')
+
+    def test_calc_shows_result_and_generate_is_blocked(self):
+        r = self.json('post', f'{self.url}calc/', {'items': [self.server('DL360 Gen10', 2, nics=1, hbas=5)]})
+        self.assertEqual(r.json()['calc']['rows'][0]['slots']['level'], 'error')
+        self.json('put', self.url, {'items': [self.server('DL20 Gen10+', 1, hbas=3)]})
+        r = self.c.post(f'/api/reviews/{self.case_id}/generate/', HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('PCIe 슬롯', r.json()['error'])
+
+    def test_slot_api_edit_and_master_check(self):
+        r = self.c.get('/api/reviews/slots/')
+        items = {s['model']: s for s in r.json()['items']}
+        self.assertEqual(items['R250']['status'], 'CHECK')
+        s = items['R250']
+        s.update(status='OK', configs=[{'name': '기본', 'slots': [{'lanes': 'x8', 'height': 'LP'}, {'lanes': 'x16', 'height': 'FH'}]}])
+        r = self.json('put', f"/api/reviews/slots/{s['id']}/", s)
+        self.assertEqual((r.status_code, r.json()['status'], r.json()['pcie_max']), (200, 'OK', 2))
+        bad = dict(s, configs=[{'name': 'x', 'slots': [{'lanes': 'x32', 'height': 'FH'}]}])
+        self.assertEqual(self.json('put', f"/api/reviews/slots/{s['id']}/", bad).status_code, 400)
+        self.assertEqual(self.json('post', '/api/reviews/slots/', dict(s, id=None)).status_code, 400)  # 같은 모델
+        hist = self.c.get(f"/api/reviews/master/history/?kind=slots&id={s['id']}").json()['items']
+        self.assertTrue(any(c['field'] == '확인 상태' for h in hist for c in h['changes']))
+        # 검증 탭: 기준정보 서버 모델 중 슬롯 정보가 없거나 확인 필요인 것
+        MasterList.objects.create(name='서버모델_DELL', values=['R660', 'R760', 'R9999'])
+        issues = [i for i in self.c.get('/api/reviews/master/check/').json()['issues'] if i['area'] == 'PCIe 슬롯']
+        self.assertEqual(sorted(i['target'] for i in issues), ['R760', 'R9999'])
+
 # ---------------------------------------------------------------------------
 # 완성된 심의 PPT → 심의건·구매 사양
 # ---------------------------------------------------------------------------

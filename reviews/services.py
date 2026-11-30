@@ -413,7 +413,12 @@ def save_items(case, rows):
 
 
 def calc_items(items):
-    return spec.compute(items, spec.Master.from_db())
+    from . import slots
+    out = spec.compute(items, spec.Master.from_db())
+    for row, r in zip(out['rows'], slots.check_items(items)):
+        if r is not None:
+            row['slots'] = r
+    return out
 
 
 def import_items(case, data=None):
@@ -492,6 +497,13 @@ def generate(case, user=None):
     use_form = case.input_mode == 'FORM'
     if use_form and not case.spec_items.exists():
         raise ValidationError('구매 사양을 먼저 입력해 주세요.')
+    if use_form:
+        from . import slots
+        over = slots.blocking_errors(case_items(case))
+        if over:
+            raise ValidationError('PCIe 슬롯이 모자란 서버가 있어 PPT를 만들지 않았습니다. NIC·HBA·GPU 수를 줄이거나 '
+                                  '모델을 바꿔 주세요. 슬롯 정보가 틀렸다면 PCIe 슬롯 탭에서 고칠 수 있습니다.\n'
+                                  + '\n'.join(over))
     if not use_form and not case.source_excel:
         raise ValidationError('먼저 구매 사양 엑셀을 올려 주세요.')
     tpl_path, _ = active_template()

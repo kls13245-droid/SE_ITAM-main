@@ -56,6 +56,21 @@ const cellCls = 'border border-slate-200 rounded px-1.5 py-1 text-xs outline-non
 const btn = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors disabled:opacity-50';
 const btnGhost = `${btn} bg-white border-slate-200 text-slate-600 hover:bg-slate-50`;
 const btnPrimary = `${btn} bg-blue-600 border-blue-600 text-white hover:bg-blue-700`;
+// PCIe 슬롯 검사 결과 (서버가 계산): ok 들어감 / warn 넘치지만 슬롯 정보가 '확인 필요' / error 넘침(PPT 만들기 막힘) / unknown 슬롯 정보 없음
+const SLOT_STYLE = {
+  ok: 'bg-emerald-50 text-emerald-700 border-emerald-200', warn: 'bg-amber-50 text-amber-700 border-amber-200',
+  error: 'bg-red-50 text-red-700 border-red-200', unknown: 'bg-slate-50 text-slate-500 border-slate-200',
+};
+const SLOT_SHORT = { ok: '장착 가능', warn: '확인 필요', error: '슬롯 부족', unknown: '정보 없음' };
+function SlotBadge({ r }) {
+  if (!r) return <span className="text-slate-300">-</span>;
+  return (
+    <div className={`border rounded px-1.5 py-1 text-[11px] leading-snug w-44 whitespace-normal ${SLOT_STYLE[r.level]}`} title={r.text}>
+      <div className="font-bold">{SLOT_SHORT[r.level]}</div>
+      <div>{r.text}</div>
+    </div>
+  );
+}
 const th = 'px-1.5 py-1.5 text-[11px] font-bold text-slate-500 whitespace-nowrap text-left';
 const td = 'px-1 py-1 align-middle';
 const tdTop = 'px-1 py-1 align-top';
@@ -403,7 +418,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-100"><tr>
             {['장비명', '제조사', '모델', '수량', 'OS', '장비 구분', 'CPU', '클럭 / 코어', 'CPU 수', '메모리', '수', 'Total',
-              'Disk (종류 · 크기 · 단위 · 수)', 'HBA (제품 · 수)', 'NIC (종류 · 수)', 'GPU (제품 · 수)', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+              'Disk (종류 · 크기 · 단위 · 수)', 'HBA (제품 · 수)', 'NIC (종류 · 수)', 'GPU (제품 · 수)', 'PCIe 슬롯 (1대 기준)', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
             {servers.map(it => {
@@ -446,6 +461,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                     <PartList parts={d.gpus} onChange={v => setData(k, 'gpus', v)} blank={blankPart.gpus} label="GPU">
                       {(p, set) => <>{sel(p.model, v => set('model', v), it.model ? [`GPU_${us(it.model)}`] : null, 'w-28', '모델 먼저')}<Inp v={p.qty} on={v => set('qty', v)} w="w-12" ph="수" /></>}
                     </PartList></td>
+                  <td className={tdTop}><SlotBadge r={cc.slots} /></td>
                   <td className={td}><Inp v={it.note} on={v => setField(k, 'note', v)} w="w-32" /></td>
                   <RowTools onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} />
                 </tr>
@@ -454,6 +470,18 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
           </tbody>
         </table>
       </Section>
+
+      {servers.some(it => ['error', 'warn'].includes(calcOf[it._k]?.slots?.level)) && (
+        <div className="text-xs bg-red-50 border border-red-200 rounded-lg p-3 space-y-1">
+          <div className="font-bold text-red-700 flex items-center gap-1"><AlertTriangle size={13} /> PCIe 슬롯을 넘는 서버가 있습니다.</div>
+          {servers.filter(it => ['error', 'warn'].includes(calcOf[it._k]?.slots?.level)).map(it => (
+            <div key={it._k} className={calcOf[it._k].slots.level === 'error' ? 'text-red-700' : 'text-amber-700'}>
+              {it.name || '(장비명 없음)'} · {it.model}: {calcOf[it._k].slots.text}</div>
+          ))}
+          <div className="text-slate-500">빨간 줄은 PPT 만들기가 막힙니다. NIC는 OCP 같은 전용 NIC 슬롯부터 채우고, GPU는 x16 전체 높이 슬롯에만 넣어 셉니다.
+            노란 줄은 슬롯 정보가 '확인 필요'라 경고만 합니다. 슬롯 정보는 'PCIe 슬롯' 탭에서 고칠 수 있습니다.</div>
+        </div>
+      )}
 
       {/* SW-수량산정 */}
       <div className="border border-violet-200 rounded-xl overflow-hidden">
