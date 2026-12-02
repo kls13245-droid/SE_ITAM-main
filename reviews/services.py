@@ -421,6 +421,24 @@ def calc_items(items):
     return out
 
 
+def missing_codes():
+    """심의건 구매 사양에서 'CIS 확인'(이름 관리자에 품목 없음)으로 나오는 품목과 그 품목을 쓰는 심의건.
+    CIS 코드 관리 화면에서 '품목 없음' 줄로 보여 주고 바로 추가할 수 있게 품목 이름·이름 관리자 이름을 같이 돌려준다."""
+    from .models import ReviewCase
+    master = spec.Master.from_db()
+    found = {}
+    for case in ReviewCase.objects.prefetch_related('spec_items').order_by('id'):
+        items = case_items(case)
+        if not items:
+            continue
+        master.missing = {}
+        spec.compute(items, master)
+        for k, (name, key) in master.missing.items():
+            row = found.setdefault(k, {'name': name, 'key': key, 'cases': []})
+            row['cases'].append({'id': case.id, 'title': case.title or f'#{case.id}'})
+    return sorted(found.values(), key=lambda r: r['name'].upper())
+
+
 def import_items(case, data=None):
     """올린 엑셀(없으면 심의건에 올려 둔 엑셀)의 구매 사양을 화면 표로 옮긴다. 기존 입력은 바뀐다"""
     if data is None:

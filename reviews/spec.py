@@ -126,6 +126,8 @@ class Master:
                 self.by_model.setdefault(m, v)
         # 엑셀 이름 관리자처럼 대소문자를 구분하지 않음 (code_Unity380H = code_UNITY380H)
         self.codes = {k.upper(): v for k, v in (codes or {}).items()}
+        # 이름 관리자에 없어 '확인필요'가 된 것: {KEY 대문자: (품목, key)} (CIS 코드 관리 화면에 '품목 없음'으로 보여 줌)
+        self.missing = {}
 
     @classmethod
     def from_db(cls):
@@ -144,9 +146,14 @@ class Master:
             return None
         return self.by_upper.get(name.upper()) or self.by_model.get(self.model_no(name))
 
-    def code(self, key):
-        """CIS 코드. 이름이 없으면 '확인필요', 이름은 있는데 코드가 비어 있으면 빈칸 (엑셀 수식과 같은 결과)"""
-        return self.codes.get(key.upper(), '확인필요')
+    def code(self, key, name=''):
+        """CIS 코드. 이름이 없으면 '확인필요', 이름은 있는데 코드가 비어 있으면 빈칸 (엑셀 수식과 같은 결과)
+        name: 화면에 보여 줄 품목 이름 (없는 품목을 CIS 코드 관리에서 바로 추가할 때 씀)"""
+        if key.upper() in self.codes:
+            return self.codes[key.upper()]
+        if key.upper() != 'CODE_':
+            self.missing.setdefault(key.upper(), (text(name) or key[5:].replace('_', ' '), key))
+        return '확인필요'
 
 
 # ---------------------------------------------------------------------------
@@ -246,17 +253,17 @@ def server_calc(item, master):
         'clock': text(clock) or '-', 'cores': text(cores) or '-',
         'mem_total': clean_num(mem_gb * num(d.get('mem_qty'))) if mem_gb is not None and num(d.get('mem_qty')) is not None else None,
         'disks': [{'total': _mul(p.get('size'), p.get('qty')),
-                   'code': master.code(_disk_key(p.get('type'), p.get('size'))) if p.get('type') else ''}
+                   'code': master.code(_disk_key(p.get('type'), p.get('size')), _disk_name(p.get('type'), p.get('size'))) if p.get('type') else ''}
                   for p in parts['disks']],
-        'gpus': [{'code': master.code(_code_key(text(p.get('model')), ' .-')) if text(p.get('model')) else ''}
+        'gpus': [{'code': master.code(_code_key(text(p.get('model')), ' .-'), text(p.get('model'))) if text(p.get('model')) else ''}
                  for p in parts['gpus']],
         'guest': guest,
         'sw': {k: clean_num(v) for k, v in sw.items()},
         'codes': {
-            'svr': master.code(_code_key((item.get('model') or '').strip(), ' .-(')) if item.get('model') else '',
-            'cpu': master.code(_code_key(d.get('cpu') or '', ' .-')) if d.get('cpu') else '',
-            'ram': master.code(_code_key(d.get('mem') or '', ' .-')) if d.get('mem') else '',
-            'war': master.code(f"code_{item.get('maker')}서버_WAR") if item.get('maker') else '',
+            'svr': master.code(_code_key((item.get('model') or '').strip(), ' .-('), (item.get('model') or '').strip()) if item.get('model') else '',
+            'cpu': master.code(_code_key(d.get('cpu') or '', ' .-'), d.get('cpu')) if d.get('cpu') else '',
+            'ram': master.code(_code_key(d.get('mem') or '', ' .-'), d.get('mem')) if d.get('mem') else '',
+            'war': master.code(f"code_{item.get('maker')}서버_WAR", f"{item.get('maker')}서버 WAR") if item.get('maker') else '',
         },
     }
 
@@ -266,6 +273,10 @@ def _disk_key(dtype, size):
     return _code_key(s, ' .')
 
 
+def _disk_name(dtype, size):
+    return f"{text(dtype)} {text(size).upper().replace('GB', '').replace('TB', '')}".strip()
+
+
 def storage_calc(item, master):
     disks = []
     for dk in (item.get('data') or {}).get('disks') or []:
@@ -273,12 +284,12 @@ def storage_calc(item, master):
         disks.append({
             'total': clean_num(size * count) if size is not None and count is not None else None,
             'usable': clean_num(size * (count - 2) * ratio) if None not in (size, count, ratio) else None,
-            'code': master.code(_disk_key(dk.get('type'), dk.get('size'))) if dk.get('type') else '',
+            'code': master.code(_disk_key(dk.get('type'), dk.get('size')), _disk_name(dk.get('type'), dk.get('size'))) if dk.get('type') else '',
         })
     model = (item.get('model') or '').strip()
     return {'disks': disks, 'codes': {
-        'war': master.code(_code_key(f'{model}_WAR', ' .-(')) if model else '',
-        'sto': master.code(_code_key(model, ' .-(')) if model else '',
+        'war': master.code(_code_key(f'{model}_WAR', ' .-('), f'{model} WAR') if model else '',
+        'sto': master.code(_code_key(model, ' .-('), model) if model else '',
     }}
 
 
@@ -298,7 +309,7 @@ def compute(items, master=None):
             if it['block'] in ('etc', 'nw'):
                 name, use = default_name(it)
                 c['name'], c['usage'] = name, use
-                c['codes'] = {'etc': master.code(_code_key((it.get('model') or '').strip(), ' .-('))}
+                c['codes'] = {'etc': master.code(_code_key((it.get('model') or '').strip(), ' .-('), (it.get('model') or '').strip())}
         rows.append(c)
     sw_total = {k: clean_num(v) for k, v in sw_total.items()}
     # License: 수량 산정 기준(basis)이 있으면 SW-수량산정 합계를 수량으로
@@ -311,7 +322,7 @@ def compute(items, master=None):
         c['license'] = 'subscription' if '구독' in (it.get('model') or '') else 'Perpetual'
         c['unit'] = SW_BY_KEY[basis]['unit'] if basis in SW_BY_KEY else ''
         sw_name = ' '.join(x for x in (text(it.get('model')), text(d.get('version')), text(d.get('edition'))) if x)
-        c['codes'] = {'sw': master.code(_code_key(sw_name, ' .-()')) if sw_name else ''}
+        c['codes'] = {'sw': master.code(_code_key(sw_name, ' .-()'), sw_name) if sw_name else ''}
     return {'rows': rows, 'sw_total': sw_total, 'license_needs': license_needs(items, sw_total)}
 
 
