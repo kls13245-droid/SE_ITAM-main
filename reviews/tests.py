@@ -12,7 +12,7 @@ from pptx import Presentation
 
 from . import spec
 from .engine import make_ppt
-from .models import CpuSpec, MasterList, PartCode, ReviewCase, ReviewOutput, SpecItem
+from .models import CpuSpec, MasterList, PartCode, ReviewCase, ReviewOutput, SpecItem, ValueAlias
 
 XLSM = 'application/vnd.ms-excel.sheet.macroEnabled.12'
 
@@ -481,6 +481,20 @@ class SpecApiTest(ReviewBase):
         r = self.json('post', url, {'name': '', 'value': 'x'})
         self.assertEqual(r.status_code, 400)
 
+    def test_value_alias(self):
+        url = '/api/reviews/master/aliases/'
+        r = self.json('post', url, {'items': [{'list_name': 'MEMORY', 'alias': 'DDR5_32GB', 'value': 'DDR5_32'}]})
+        self.assertEqual(r.status_code, 200)
+        r = self.json('post', url, {'items': [{'list_name': 'MEMORY', 'alias': 'DDR5_32GB', 'value': 'DDR5_64'}]})
+        a = ValueAlias.objects.get(list_name='MEMORY', alias='DDR5_32GB')
+        self.assertEqual(a.value, 'DDR5_64')
+        self.assertEqual(a.history.count(), 2)   # 변경 이력
+        self.assertEqual(self.c.get(url).json()['items'][0]['value'], 'DDR5_64')
+        r = self.json('post', url, {'items': [{'list_name': 'MEMORY', 'alias': 'x', 'value': 'x'}]})
+        self.assertEqual(r.status_code, 400)   # 같은 글자는 별칭이 아님
+        from .ppt_read import master_lists
+        self.assertEqual(master_lists().match('DDR5 32GB', 'MEMORY')[0], 'DDR5_64')
+
     def test_add_many_list_values(self):
         url = '/api/reviews/master/lists/add-many/'
         # PPT에서 읽은 NW 줄: 제조사·모델·Spec을 한 번에 (목록이 없으면 새로 만든다)
@@ -924,6 +938,29 @@ class PptReadTest(TestCase):
         self.assertIn('제조사 "CISCO"', text)
         self.assertIn('GPU "L40"', text)
         self.assertNotIn('Xeon', text)
+
+    def test_same_item_with_different_text(self):
+        """글자만 다른 같은 품목: 단위 무시 → 별칭 → PPT CIS 코드 순으로 기준정보 값에 맞춘다"""
+        from .ppt_read import Lists, _license, read_ppt
+        lists = Lists({'MEMORY': ['DDR5_32', 'DDR5_64'], 'Spec_스위치_CISCO': ['FC(8/16/32)*48 (24Active)'],
+                       'SW_RedHat': ['RedHatLinux 구독'], '제조사_OS': ['RedHat'], 'RedHatLinux_구독_ver': ['9.5'],
+                       'RedHatLinux_구독_Edition': ['Enterprise'], 'HBA': ['QLE2772']},
+                      aliases={'Spec_스위치_CISCO': {'32G 48Port (24Active)': 'FC(8/16/32)*48 (24Active)'}},
+                      codes={'Q430-138665': ['RedHatLinux 구독 9.5 Enterprise'], 'Q430-9': ['QLE2772']})
+        self.assertEqual(lists.match('DDR5_32GB', 'MEMORY'), ('DDR5_32', True))          # 단위 무시
+        self.assertEqual(lists.match('32G 48Port (24Active)', 'Spec_스위치_CISCO'), ('FC(8/16/32)*48 (24Active)', True))  # 별칭
+        self.assertEqual(lists.match('QLogic 2P 32Gb FC HBA', 'HBA', cis='Q430-9'), ('QLE2772', True))   # CIS 코드
+        self.assertEqual(lists.match('DDR4_16GB', 'MEMORY'), ('DDR4_16GB', False))
+        lic = _license('OS', 'RedHat', 'RedHatLinux_구독 (5년)', '9.5 Standard', 5, lists, lambda *a: None, 'Q430-138665')
+        self.assertEqual((lic['model'], lic['data']['version'], lic['data']['edition']), ('RedHatLinux 구독', '9.5', 'Enterprise'))
+        self.assertEqual(lists.remapped[('RedHatLinux_구독 (5년) 9.5 Standard', 'RedHatLinux 구독 9.5 Enterprise')], 'CIS Q430-138665')
+        # PPT 전체: 메모리 DDR5_32GB가 기준정보 'DDR5 32GB'가 아닌 'DDR5_32'만 있어도 맞추고, 맞춘 내용을 알려 줌
+        base = self.lists()
+        base.lists['MEMORY'] = ['DDR5_32']
+        out = read_ppt(make_irb_ppt(), base)
+        sv = next(it for it in out['items'] if it['name'] == 'DMS-DB-A')
+        self.assertEqual(sv['data']['mem'], 'DDR5_32')
+        self.assertTrue(any('"DDR5_32GB" → "DDR5_32"' in w for w in out['warnings']), out['warnings'])
 
     def test_warns_when_summary_disagrees(self):
         from .ppt_read import read_ppt

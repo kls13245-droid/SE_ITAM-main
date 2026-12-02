@@ -21,6 +21,24 @@ class PartCode(models.Model):
         return f"{self.name} ({self.cis_code or '코드 없음'})"
 
 
+class ValueAlias(models.Model):
+    """같은 품목의 다른 표기 (예: PPT 'DDR5_32GB' = 기준정보 'DDR5_32').
+    구매 사양 화면에서 '기존 항목과 같음'을 고르면 생기고, 다음 PPT 가져오기부터 자동으로 바꿔 넣는다."""
+    list_name = models.CharField(max_length=150, verbose_name="선택 목록 (예: MEMORY)")
+    alias = models.CharField(max_length=150, verbose_name="다른 표기 (PPT 글자)")
+    value = models.CharField(max_length=150, verbose_name="기준정보 값")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="수정 시각")
+    history = HistoricalRecords()
+
+    class Meta:
+        ordering = ['list_name', 'alias']
+        unique_together = [('list_name', 'alias')]
+        verbose_name = verbose_name_plural = "기준정보 별칭"
+
+    def __str__(self):
+        return f"{self.list_name}: {self.alias} → {self.value}"
+
+
 class MasterList(models.Model):
     """선택 목록 (이름 관리자의 범위 이름. 예: 제조사_서버, 서버모델_DELL, OS, List_R760)"""
     name = models.CharField(max_length=150, unique=True, verbose_name="이름")

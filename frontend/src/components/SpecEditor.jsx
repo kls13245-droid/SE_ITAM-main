@@ -45,6 +45,26 @@ const nwMakerLists = (kind) => (/25G/i.test(kind) ? ['제조사_25G스위치'] :
   : ['제조사_10G스위치', '제조사_25G스위치', '제조사_1G스위치']);
 const ADD = '__add__';
 const ADD_THIS = '__add_this__'; // 목록에 없는 지금 값을 그대로 목록에 추가
+const SAME = '__same__:'; // 목록에 없는 값을 기존 항목과 같은 것으로 연결 (별칭 저장)
+// 느슨한 비교 키: 대소문자·공백·기호 무시, 숫자 뒤 단위(GB·TB·G·EA) 무시 (DDR5_32GB = DDR5_32. 서버 ppt_read.loose와 같은 규칙)
+const looseKey = (s) => String(s || '').toUpperCase().replace(/(\d)\s*(GB|TB|G|T|EA)(?![A-Z])/g, '$1')
+  .replace(/\+/g, 'PLUS').replace(/[^0-9A-Z가-힣]/g, '');
+const bigrams = (s) => { const out = []; for (let i = 0; i < s.length - 1; i += 1) out.push(s.slice(i, i + 2)); return out; };
+// 목록에 없는 값과 비슷한 기준정보 값 (점수 높은 순, 최대 n개)
+const similar = (value, options, n = 3) => {
+  const a = looseKey(value);
+  if (!a) return [];
+  const ga = bigrams(a);
+  return options.map(o => {
+    const b = looseKey(o);
+    if (!b) return [o, 0];
+    if (a === b) return [o, 1];
+    if (a.includes(b) || b.includes(a)) return [o, 0.8 * Math.min(a.length, b.length) / Math.max(a.length, b.length) + 0.15];
+    const gb = bigrams(b);
+    const hit = ga.filter(g => { const i = gb.indexOf(g); if (i < 0) return false; gb.splice(i, 1); return true; }).length;
+    return [o, (2 * hit) / (ga.length + bigrams(b).length || 1)];
+  }).filter(([, sc]) => sc >= 0.35 || options.length === 1).sort((x, y) => y[1] - x[1]).slice(0, n);
+};
 // 선택 목록 이름들 → 실제 목록 키, 고를 수 있는 값, 지금 값이 목록에 없는지
 const selInfo = (v, names, lists) => {
   const keys = names.map(n => findList(lists, n)).filter(Boolean);
@@ -89,7 +109,7 @@ function Inp({ v, on, w = 'w-24', ph }) {
   return <input className={`${cellCls} ${w}`} value={v ?? ''} placeholder={ph} onChange={e => on(e.target.value)} />;
 }
 // 기준정보 목록에서만 고르는 칸. 목록에 없는 값은 '목록에 추가'로 기준정보에 넣은 뒤 고른다
-function Sel({ v, on, names, lists, onAdd, w = 'w-28', needs, addTo }) {
+function Sel({ v, on, names, lists, onAdd, onSame, w = 'w-28', needs, addTo }) {
   if (!names) {
     return <select disabled className={`${cellCls} ${w} text-slate-400`}><option>{needs || '-'}</option></select>;
   }
@@ -99,10 +119,14 @@ function Sel({ v, on, names, lists, onAdd, w = 'w-28', needs, addTo }) {
     <select className={`${cellCls} ${w} ${missing ? 'border-amber-400 bg-amber-50 text-amber-800' : ''} ${value ? '' : 'text-slate-400'}`}
       value={value} title={missing ? `기준정보 목록에 없는 값입니다. 목록에서 다시 고르거나 '＋ ${value} 목록에 추가'를 눌러 주세요.` : value}
       onChange={e => (e.target.value === ADD ? onAdd(target, on, missing ? value : '')
-        : e.target.value === ADD_THIS ? onAdd(target, on, value) : on(e.target.value))}>
+        : e.target.value === ADD_THIS ? onAdd(target, on, value)
+        : e.target.value.startsWith(SAME) ? onSame(target, value, e.target.value.slice(SAME.length), on) : on(e.target.value))}>
       <option value="">{keys.length ? '선택' : '목록 없음'}</option>
       {missing && <option value={value}>⚠ {value} (목록에 없음)</option>}
       {missing && <option value={ADD_THIS} className="text-blue-600 font-bold">＋ '{value}' 목록에 추가</option>}
+      {missing && similar(value, options).map(([o]) => (
+        <option key={`same-${o}`} value={SAME + o} className="text-emerald-700">＝ '{o}'와 같은 항목 (다음부터 자동)</option>
+      ))}
       {options.map(o => <option key={o} value={o} className="text-slate-800">{o}</option>)}
       <option value={ADD} className="text-blue-600">＋ 목록에 추가…</option>
     </select>
@@ -144,46 +168,66 @@ function AddModal({ req, onClose, onDone }) {
     </div>
   );
 }
-// PPT·엑셀에서 불러온 값 중 기준정보 목록에 없는 것을 한 번에 추가 (전부 되거나 전부 안 되거나)
+// PPT·엑셀에서 불러온 값 중 기준정보 목록에 없는 것 정리: 줄마다 '새로 추가' / '기존 항목과 같음(별칭)' / '건너뜀'
 function AddAllModal({ missing, onClose, onDone }) {
-  const [rows, setRows] = useState(() => missing.map(m => ({ ...m, on: true, clock: '', cores: '' })));
+  const [rows, setRows] = useState(() => missing.map(m => {
+    const best = m.cands[0];
+    return { ...m, act: best && best[1] >= 0.8 ? SAME + best[0] : 'add', clock: '', cores: '' };
+  }));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const set = (i, f, v) => setRows(prev => prev.map((r, j) => (j === i ? { ...r, [f]: v } : r)));
-  const picked = rows.filter(r => r.on);
+  const adds = rows.filter(r => r.act === 'add');
+  const sames = rows.filter(r => r.act.startsWith(SAME));
   const submit = (e) => {
     e.preventDefault();
     setBusy(true); setErr('');
-    apiJson('/api/reviews/master/lists/add-many/', jsonBody('POST', {
-      items: picked.map(r => ({ name: r.name, value: r.value, clock: r.clock, cores: r.cores })),
-    })).then(d => onDone(d.lists, picked.length)).catch(er => { setErr(er.message); setBusy(false); });
+    // 차례로 보낸다 (SQLite는 쓰기 두 개가 겹치면 잠김)
+    let added = [];
+    (adds.length ? apiJson('/api/reviews/master/lists/add-many/', jsonBody('POST', {
+      items: adds.map(r => ({ name: r.name, value: r.value, clock: r.clock, cores: r.cores })) })).then(d => { added = d.lists; }) : Promise.resolve())
+      .then(() => (sames.length ? apiJson('/api/reviews/master/aliases/', jsonBody('POST', {
+        items: sames.map(r => ({ list_name: r.name, alias: r.value, value: r.act.slice(SAME.length) })) })) : null))
+      .then(() => onDone(added, adds.length, sames.map(r => ({ name: r.name, from: r.value, to: r.act.slice(SAME.length) }))))
+      .catch(er => { setErr(er.message); setBusy(false); });
   };
   return (
     <div className="fixed inset-0 z-50 bg-black/30 flex items-center justify-center p-4" onClick={onClose}>
-      <form onSubmit={submit} onClick={e => e.stopPropagation()} className="bg-white rounded-2xl shadow-xl p-5 w-full max-w-2xl space-y-3">
-        <div className="text-base font-bold text-slate-800">목록에 없는 값 기준정보에 추가</div>
-        <div className="text-xs text-slate-500">체크한 값을 각 기준정보 목록에 더합니다. 변경 이력이 남고, 다른 심의건에서도 고를 수 있습니다.
-          철자가 틀린 값은 체크를 풀고 표에서 목록 값으로 다시 골라 주세요.</div>
-        <div className="max-h-[50vh] overflow-y-auto border border-slate-200 rounded-lg">
+      <form onSubmit={submit} onClick={e => e.stopPropagation()} className="bg-white rounded-2xl shadow-xl p-5 w-full max-w-3xl space-y-3">
+        <div className="text-base font-bold text-slate-800">목록에 없는 값 정리</div>
+        <div className="text-xs text-slate-500">글자만 다르고 같은 품목이면 <b className="text-emerald-700">＝ 기존 항목</b>을 고르세요. 표의 값이 기존 항목으로 바뀌고,
+          별칭으로 저장돼 다음 PPT부터는 자동으로 맞춰 들어갑니다. 정말 새 품목이면 <b className="text-blue-700">새로 추가</b>.
+          모두 변경 이력이 남습니다.</div>
+        <div className="max-h-[55vh] overflow-y-auto border border-slate-200 rounded-lg">
           <table className="w-full text-xs">
             <thead className="bg-slate-50 sticky top-0"><tr>
-              <th className={th}><input type="checkbox" checked={picked.length === rows.length}
-                onChange={e => setRows(prev => prev.map(r => ({ ...r, on: e.target.checked })))} /></th>
-              <th className={th}>추가할 값</th><th className={th}>넣을 기준정보 목록</th>
+              <th className={th}>PPT 값</th><th className={th}>기준정보 목록</th><th className={th}>처리</th>
             </tr></thead>
             <tbody>
               {rows.map((r, i) => (
-                <tr key={`${r.name}|${r.value}`} className="border-t border-slate-100">
-                  <td className={td}><input type="checkbox" checked={r.on} onChange={e => set(i, 'on', e.target.checked)} /></td>
-                  <td className={`${td} font-medium text-slate-800`}>{r.value}
-                    {r.name.startsWith('List_') && r.on && (
-                      <div className="flex gap-1 mt-1 font-normal">
+                <tr key={`${r.name}|${r.value}`} className="border-t border-slate-100 align-top">
+                  <td className={`${td} font-medium text-slate-800`}>{r.value}</td>
+                  <td className={`${td} text-slate-600`} title={r.name}>{r.label || r.name}</td>
+                  <td className={td}>
+                    <select className={`${cellCls} w-72 ${r.act.startsWith(SAME) ? 'text-emerald-700' : r.act === 'add' ? 'text-blue-700' : 'text-slate-400'}`}
+                      value={r.act} onChange={e => set(i, 'act', e.target.value)}>
+                      {r.cands.map(([o]) => <option key={o} value={SAME + o}>＝ '{o}'와 같은 항목</option>)}
+                      {r.others.length > 0 && (
+                        <optgroup label="다른 목록 값과 같음">
+                          {r.others.map(o => <option key={o} value={SAME + o}>＝ {o}</option>)}
+                        </optgroup>
+                      )}
+                      <option value="add">＋ 새로 추가</option>
+                      <option value="skip">건너뜀 (그대로 둠)</option>
+                    </select>
+                    {r.name.startsWith('List_') && r.act === 'add' && (
+                      <div className="flex gap-1 mt-1">
                         <input className={`${cellCls} w-20`} value={r.clock} onChange={e => set(i, 'clock', e.target.value)} placeholder="클럭 GHz" />
                         <input className={`${cellCls} w-16`} value={r.cores} onChange={e => set(i, 'cores', e.target.value)} placeholder="코어 수" />
                         <span className="text-[10px] text-slate-400 self-center">새 CPU면 입력</span>
                       </div>
-                    )}</td>
-                  <td className={`${td} text-slate-600`} title={r.name}>{r.label || r.name}</td>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -193,52 +237,75 @@ function AddAllModal({ missing, onClose, onDone }) {
         {err && <div className="text-xs text-red-600">{err}</div>}
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} className={btnGhost}>취소</button>
-          <button disabled={busy || !picked.length} className={btnPrimary}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />} {picked.length}개 추가</button>
+          <button disabled={busy || !(adds.length + sames.length)} className={btnPrimary}>
+            {busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
+            {[sames.length && `${sames.length}개 연결`, adds.length && `${adds.length}개 추가`].filter(Boolean).join(' · ') || '적용'}</button>
         </div>
       </form>
     </div>
   );
 }
-// 줄마다 기준정보 목록에서 고르는 칸들 [값, 목록 이름들, 추가할 목록] (아래 표의 sel(...) 호출과 같은 규칙)
+// 줄마다 기준정보 목록에서 고르는 칸들 {v 값, names 목록 이름들, path 칸 위치} (아래 표의 sel(...) 호출과 같은 규칙)
 function listFields(it) {
   const d = it.data || {};
-  const parts = (arr, f, names) => (Array.isArray(arr) ? arr : []).map(p => [p[f], names]);
+  const f = (v, names, ...path) => ({ v, names, path });
+  const parts = (key, field, names) => (Array.isArray(d[key]) ? d[key] : []).map((p, i) => f(p[field], names, 'data', key, i, field));
   if (it.block === 'server') {
     return [
-      [it.maker, ['제조사_서버']], [it.model, it.maker ? [`서버모델_${it.maker}`] : null], [d.os, ['OS']],
-      [d.cpu, it.model ? [`List_${us(it.model)}`] : null], [d.mem, ['MEMORY']],
-      ...parts(d.disks, 'type', ['DiskType']), ...parts(d.hbas, 'model', ['HBA']), ...parts(d.nics, 'model', ['NIC']),
-      ...parts(d.gpus, 'model', it.model ? [`GPU_${us(it.model)}`] : null),
+      f(it.maker, ['제조사_서버'], 'maker'), f(it.model, it.maker ? [`서버모델_${it.maker}`] : null, 'model'), f(d.os, ['OS'], 'data', 'os'),
+      f(d.cpu, it.model ? [`List_${us(it.model)}`] : null, 'data', 'cpu'), f(d.mem, ['MEMORY'], 'data', 'mem'),
+      ...parts('disks', 'type', ['DiskType']), ...parts('hbas', 'model', ['HBA']), ...parts('nics', 'model', ['NIC']),
+      ...parts('gpus', 'model', it.model ? [`GPU_${us(it.model)}`] : null),
     ];
   }
   if (it.block === 'storage') {
-    return [[it.maker, ['제조사_스토리지']], [it.model, it.maker ? [`스토리지모델_${it.maker}`] : null],
-      ...parts(d.disks, 'type', ['DiskType'])];
+    return [f(it.maker, ['제조사_스토리지'], 'maker'), f(it.model, it.maker ? [`스토리지모델_${it.maker}`] : null, 'model'),
+      ...parts('disks', 'type', ['DiskType'])];
   }
   if (it.block === 'etc' || it.block === 'nw') {
     const group = it.block === 'etc' ? etcGroup(it.kind) : '스위치';
     const makerLists = it.block === 'etc' ? (it.kind ? [`제조사_${it.kind}`] : null) : nwMakerLists(it.kind);
-    return [[it.maker, makerLists], [it.model, it.maker ? [`모델_${group}_${it.maker}`] : null],
-      [d.spec, it.maker ? [`Spec_${group}_${it.maker}`] : null]];
+    return [f(it.maker, makerLists, 'maker'), f(it.model, it.maker ? [`모델_${group}_${it.maker}`] : null, 'model'),
+      f(d.spec, it.maker ? [`Spec_${group}_${it.maker}`] : null, 'data', 'spec')];
   }
   if (it.block === 'license') {
-    return [[it.maker, it.kind ? [`제조사_${it.kind}`] : null], [it.model, it.maker ? [`SW_${it.maker}`] : null],
-      [d.version, it.model ? [`${us(it.model)}_ver`] : null], [d.edition, it.model ? [`${us(it.model)}_Edition`] : null]];
+    return [f(it.maker, it.kind ? [`제조사_${it.kind}`] : null, 'maker'), f(it.model, it.maker ? [`SW_${it.maker}`] : null, 'model'),
+      f(d.version, it.model ? [`${us(it.model)}_ver`] : null, 'data', 'version'),
+      f(d.edition, it.model ? [`${us(it.model)}_Edition`] : null, 'data', 'edition')];
   }
   return [];
 }
+// 목록에 없는 칸이 들어갈 목록 이름 (Sel의 target과 같은 규칙. addTo를 쓰는 칸은 없음)
+const targetOf = (names, lists) => { const k = names.map(n => findList(lists, n)).find(Boolean); return k || names[0]; };
 function collectMissing(items, lists, labels) {
   if (!Object.keys(lists).length) return [];
   const out = new Map();
-  items.forEach(it => listFields(it).forEach(([v, names, addTo]) => {
+  items.forEach(it => listFields(it).forEach(({ v, names }) => {
     if (!names) return;
     const info = selInfo(v, names, lists);
     if (!info.missing) return;
-    const name = addTo || info.keys[0] || names[0];
+    const name = targetOf(names, lists);
     const key = `${name}\u0000${info.value}`;
-    if (!out.has(key)) out.set(key, { name, label: labels[name], value: info.value });
+    if (!out.has(key)) {
+      const cands = similar(info.value, info.options);
+      out.set(key, { name, label: labels[name], value: info.value, cands,
+        others: info.options.filter(o => !cands.some(([c]) => c === o)) });
+    }
   }));
   return [...out.values()];
+}
+const setPath = (obj, [k, ...rest], value) => {
+  if (!rest.length) return Array.isArray(obj) ? obj.map((x, i) => (i === k ? value : x)) : { ...obj, [k]: value };
+  const cur = obj?.[k] ?? (typeof rest[0] === 'number' ? [] : {});
+  return Array.isArray(obj) ? obj.map((x, i) => (i === k ? setPath(cur, rest, value) : x)) : { ...obj, [k]: setPath(cur, rest, value) };
+};
+// 같은 목록에서 from 값을 쓰는 칸을 모두 to로 바꾼다 ('기존 항목과 같음')
+function replaceValues(items, lists, changes) {
+  return items.map(it => listFields(it).reduce((acc, { v, names, path }) => {
+    if (!names) return acc;
+    const ch = changes.find(c => c.from === String(v ?? '') && c.name === targetOf(names, lists));
+    return ch ? setPath(acc, path, ch.to) : acc;
+  }, it));
 }
 // 서버 한 줄 안의 부품 목록 (줄마다 삭제, 아래 '＋'로 추가)
 function PartList({ parts, onChange, blank, label, children }) {
@@ -464,8 +531,16 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
   // 기준정보 목록에서 고르는 칸. names가 없으면(앞 칸을 아직 안 고름) needs 문구로 막아 둔다
   const sel = (v, on, names, w, needs, addTo) => (
     <Sel v={v} on={on} names={names} lists={lists} w={w} needs={needs} addTo={addTo}
-      onAdd={(name, pick, value) => setAddReq({ name, label: labels[name], on: pick, value })} />
+      onAdd={(name, pick, value) => setAddReq({ name, label: labels[name], on: pick, value })} onSame={sameAs} />
   );
+  // '기존 항목과 같음': 이 심의건에서 같은 값을 쓰는 칸을 모두 바꾸고, 별칭을 저장해 다음 PPT부터 자동으로 맞춘다
+  const applySame = (changes) => update(prev => replaceValues(prev, lists, changes));
+  const sameAs = (name, from, to) => {
+    applySame([{ name, from, to }]);
+    apiJson('/api/reviews/master/aliases/', jsonBody('POST', { items: [{ list_name: name, alias: from, value: to }] }))
+      .then(() => showToast(`'${from}'을(를) '${to}'(으)로 바꿨습니다. 다음 PPT부터 자동으로 맞춥니다.`))
+      .catch(err => showToast(`값은 바꿨지만 별칭 저장 실패: ${err.message}`, 'error'));
+  };
   // 기준정보 목록에 없는 값 모음 ('목록에 없는 값 한 번에 추가'용)
   const missingAll = useMemo(() => collectMissing(items || [], lists, labels), [items, lists, labels]);
 
@@ -482,11 +557,12 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
 
   return (
     <div className="space-y-4">
-      {addAll && <AddAllModal missing={missingAll} onClose={() => setAddAll(false)} onDone={(ls, n) => {
+      {addAll && <AddAllModal missing={missingAll} onClose={() => setAddAll(false)} onDone={(ls, n, sames) => {
         setLists(prev => ({ ...prev, ...Object.fromEntries(ls.map(l => [l.name, l.values])) }));
         setLabels(prev => ({ ...prev, ...Object.fromEntries(ls.map(l => [l.name, l.label])) }));
+        if (sames.length) applySame(sames);
         setAddAll(false);
-        showToast(`기준정보에 ${n}개 값을 추가했습니다.`);
+        showToast([sames.length && `${sames.length}개를 기존 항목으로 연결`, n && `${n}개를 기준정보에 추가`].filter(Boolean).join(', ') + '했습니다.');
       }} />}
       {addReq && <AddModal req={addReq} onClose={() => setAddReq(null)} onDone={(l, value) => {
         setLists(prev => ({ ...prev, [l.name]: l.values })); setLabels(prev => ({ ...prev, [l.name]: l.label }));
@@ -530,7 +606,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
           <span className="text-amber-700 truncate max-w-[50vw]" title={missingAll.map(m => m.value).join(', ')}>
             {missingAll.slice(0, 6).map(m => m.value).join(', ')}{missingAll.length > 6 ? ' 외' : ''}</span>
           <button onClick={() => setAddAll(true)} className="ml-auto bg-white border border-amber-300 rounded-lg px-2 py-1 hover:bg-amber-100 font-medium">
-            ＋ 목록에 없는 값 한 번에 추가…</button>
+            목록에 없는 값 한 번에 정리…</button>
         </div>
       )}
       {warnings.length > 0 && (

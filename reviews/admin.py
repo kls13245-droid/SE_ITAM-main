@@ -1,7 +1,7 @@
 from django.contrib import admin
 from simple_history.admin import SimpleHistoryAdmin
 
-from .models import CpuSpec, MasterList, PartCode, PptTemplate, ReviewCase, ReviewOutput, ServerSlotSpec, SpecItem
+from .models import CpuSpec, MasterList, PartCode, PptTemplate, ReviewCase, ReviewOutput, ServerSlotSpec, SpecItem, ValueAlias
 
 
 @admin.register(PartCode)
@@ -15,6 +15,12 @@ class MasterListAdmin(SimpleHistoryAdmin):
     list_display = ('name', 'group', 'source', 'updated_at')
     list_filter = ('group',)
     search_fields = ('name',)
+
+
+@admin.register(ValueAlias)
+class ValueAliasAdmin(SimpleHistoryAdmin):
+    list_display = ('list_name', 'alias', 'value', 'updated_at')
+    search_fields = ('list_name', 'alias', 'value')
 
 
 @admin.register(CpuSpec)

@@ -19,6 +19,7 @@ urlpatterns = [
     path('api/reviews/master/', views.master, name='review_master'),
     path('api/reviews/master/lists/add/', views.master_list_add, name='review_master_list_add'),
     path('api/reviews/master/lists/add-many/', views.master_list_add_many, name='review_master_list_add_many'),
+    path('api/reviews/master/aliases/', views.master_aliases, name='review_master_aliases'),
     path('api/reviews/master/check/', views.master_check_view, name='review_master_check'),
     path('api/reviews/master/check/fix/', views.master_check_fix, name='review_master_check_fix'),
     path('api/reviews/master/import/', views.master_import, name='review_master_import'),
