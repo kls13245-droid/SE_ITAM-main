@@ -38,6 +38,14 @@ def squash(s):
     return re.sub(r'[^0-9A-Z가-힣]', '', s)
 
 
+_UNIT = re.compile(r'(?<=\d)\s*(?:GB|TB|G|T|EA)(?![A-Z])')
+
+
+def loose(s):
+    """느슨한 비교용: squash + 숫자 뒤 단위(GB·TB·G·EA) 무시 (DDR5_32GB = DDR5_32)"""
+    return squash(_UNIT.sub('', str(s or '').upper()))
+
+
 def to_num(s):
     """'1', '2ea', '₩5,292,000' → 숫자. 없으면 None"""
     s = clean(s).replace(',', '')
@@ -49,10 +57,16 @@ def to_num(s):
 # 기준정보와 맞추기 (없으면 그대로 두고 경고)
 # ---------------------------------------------------------------------------
 class Lists:
-    def __init__(self, lists=None, cpus=None):
+    """aliases: {목록 이름: {다른 표기: 기준정보 값}} ('기존 항목과 같음'으로 저장한 별칭)
+    codes: {CIS 코드: [품목 이름...]} (CIS 코드 관리. PPT 비용 표의 CIS CODE로 품목을 찾을 때)"""
+
+    def __init__(self, lists=None, cpus=None, aliases=None, codes=None):
         self.lists = {k.upper(): v for k, v in (lists or {}).items()}   # 이름 관리자 이름은 대소문자 무시
         self.cpus = list(cpus or [])
         self.empty = not self.lists
+        self.aliases = {k.upper(): {squash(a): v for a, v in m.items()} for k, m in (aliases or {}).items()}
+        self.codes = {str(c).strip().upper(): list(n) for c, n in (codes or {}).items() if str(c).strip()}
+        self.remapped = {}   # 자동으로 맞춘 값 {(PPT 글자, 기준정보 값): 맞춘 방법}
 
     def values(self, *names):
         out = []
@@ -60,15 +74,32 @@ class Lists:
             out += [v for v in self.lists.get(n.upper(), []) if v not in out]
         return out
 
-    def match(self, value, *names, extra=()):
-        """목록 값 중 글자 모양이 같은 값 (공백·_·- 차이 무시). (값, 찾음 여부)"""
+    def match(self, value, *names, extra=(), cis=''):
+        """목록 값 중 같은 품목인 값. (값, 찾음 여부)
+        순서: 글자 모양(공백·_·- 차이 무시) → 별칭 → PPT CIS 코드 → 단위 무시(DDR5_32GB = DDR5_32, 하나만 맞을 때)"""
         value = clean(value)
         if not value:
             return '', True
         key = squash(value)
-        for v in list(self.values(*names)) + list(extra):
+        cands = list(self.values(*names)) + [x for x in extra if x not in self.values(*names)]
+        for v in cands:
             if squash(v) == key:
                 return v, True
+        for n in names:
+            hit = self.aliases.get(n.upper(), {}).get(key)
+            if hit:
+                self.remapped[(value, hit)] = '별칭'
+                return hit, True
+        for pname in self.codes.get(str(cis or '').strip().upper(), []):
+            hit = [v for v in cands if loose(v) == loose(pname)]
+            if hit:
+                if squash(hit[0]) != key:
+                    self.remapped[(value, hit[0])] = f'CIS {cis}'
+                return hit[0], True
+        hit = [v for v in cands if loose(v) == loose(value)]
+        if len(hit) == 1:
+            self.remapped[(value, hit[0])] = '단위·표기 차이'
+            return hit[0], True
         return value, False
 
 
@@ -414,8 +445,8 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
         if not found and value and not lists.empty:
             unknown.setdefault((field, value), []).append(where)
 
-    def matched(value, where, field, *names, extra=()):
-        v, ok = lists.match(value, *names, extra=extra)
+    def matched(value, where, field, *names, extra=(), cis=''):
+        v, ok = lists.match(value, *names, extra=extra, cis=cis)
         check(ok, where, field, v)
         return v
 
@@ -428,19 +459,19 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
             board = g['rows'][prods.index('MAINBOARD')]
             model_raw = board['spec'] or re.sub(r'\s*-\s*Mainboard\s*$', '', board['prod'], flags=re.I)
             maker = matched(maker, where, '제조사', '제조사_서버')
-            model = matched(model_raw, where, '모델', f'서버모델_{maker}')
+            model = matched(model_raw, where, '모델', f'서버모델_{maker}', cis=board['cis'])
             d = {'os': '', 'cpu': '', 'cpu_qty': '', 'mem': '', 'mem_qty': '', 'vm_win': '', 'vm_linux': '', 'core': '',
                  'sw': {}, 'disks': [], 'hbas': [], 'nics': [], 'gpus': []}
             for r, p in zip(g['rows'], prods):
                 if p == 'CPU':
                     m = _CPU_SPEC.match(r['spec'])
                     name = (m.group('name') if m else r['spec']).strip()
-                    d['cpu'], ok = lists.match(name, f'List_{_us(model)}', extra=lists.cpus)
+                    d['cpu'], ok = lists.match(name, f'List_{_us(model)}', extra=lists.cpus, cis=r['cis'])
                     hint = f" (PPT: {m.group('core')}Core {m.group('clock')}GHz)" if m else ''
                     check(ok, where, 'CPU', d['cpu'] + hint)
                     d['cpu_qty'] = r['qty'] if r['qty'] is not None else ''
                 elif p in ('MEMORY', 'RAM', 'MEM'):
-                    d['mem'] = matched(r['spec'], where, '메모리', 'MEMORY')
+                    d['mem'] = matched(r['spec'], where, '메모리', 'MEMORY', cis=r['cis'])
                     d['mem_qty'] = r['qty'] if r['qty'] is not None else ''
                 elif p in ('DISK', 'SSD', 'HDD'):
                     dk = _disk(r['spec'])
@@ -451,17 +482,17 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
                         warnings.append(f"{where}: 디스크 '{r['spec']}'을(를) 읽지 못했어요.")
                 elif p == 'GPU':
                     gm = re.sub(r'^\s*NVIDIA\s+', '', r['spec'], flags=re.I)
-                    d['gpus'].append({'model': matched(gm, where, 'GPU', f'GPU_{_us(model)}'), 'qty': r['qty'] or ''})
+                    d['gpus'].append({'model': matched(gm, where, 'GPU', f'GPU_{_us(model)}', cis=r['cis']), 'qty': r['qty'] or ''})
                 elif p in ('NIC', 'HBA'):
                     key = 'nics' if p == 'NIC' else 'hbas'
-                    d[key].append({'model': matched(r['spec'], where, p, p), 'qty': r['qty'] or ''})
+                    d[key].append({'model': matched(r['spec'], where, p, p, cis=r['cis']), 'qty': r['qty'] or ''})
             hwr = hw_by_host.get(squash(eq))
             items.append({'block': 'server', 'kind': '서버', 'name': eq, 'usage': '', 'maker': maker, 'model': model,
                           'qty': 1, 'note': hwr['use'] if hwr else '', 'data': d})
         elif g['cat'] in ('HW', 'H/W') and 'CONTROLLER' in prods:
             ctrl = g['rows'][prods.index('CONTROLLER')]
             maker = matched(maker, where, '제조사', '제조사_스토리지')
-            model = matched(ctrl['spec'], where, '모델', f'스토리지모델_{maker}')
+            model = matched(ctrl['spec'], where, '모델', f'스토리지모델_{maker}', cis=ctrl['cis'])
             disks = []
             for r, p in zip(g['rows'], prods):
                 if p == 'DISK':
@@ -487,17 +518,18 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
             group = {'SAN': '스위치', 'Rack': 'Rack', 'KVM': 'KVM'}.get(kind, '스위치' if block == 'nw' else '기타')
             maker_lists = [f'제조사_{kind}'] if block == 'etc' else ['제조사_10G스위치', '제조사_25G스위치', '제조사_1G스위치']
             maker = matched(maker, where, '제조사', *maker_lists)
-            model = matched(r['prod'], where, '모델', f'모델_{group}_{maker}')
+            model = matched(r['prod'], where, '모델', f'모델_{group}_{maker}', cis=r['cis'])
+            spec_v = matched(r['spec'], where, 'Spec', f'Spec_{group}_{maker}') if r['spec'] else ''
             items.append({'block': block, 'kind': kind, 'name': eq, 'usage': hwr['use'] if hwr else '',
                           'maker': maker, 'model': model, 'qty': r['qty'] if r['qty'] is not None else 1,
-                          'note': '', 'data': {'spec': r['spec']}})
+                          'note': '', 'data': {'spec': spec_v}})
             extra = [x['prod'] for x in g['rows'][1:] if _part(x['prod']) not in ('WARRANTY', 'SERVICE')
                      and 'WARRANTY' not in x['spec'].upper()]
             if extra:
                 warnings.append(f"{where}: 같은 묶음의 {', '.join(extra)} 줄은 구매 사양에 칸이 없어 넣지 않았어요.")
         elif g['cat'] in ('SW', 'S/W'):
             for r in g['rows']:
-                items.append(_license(g['eq'], r['maker'] or maker, r['prod'], r['spec'], r['qty'], lists, check))
+                items.append(_license(g['eq'], r['maker'] or maker, r['prod'], r['spec'], r['qty'], lists, check, r['cis']))
 
     # 비용 표에 SW가 없으면 SW 자원 현황 표에서
     if not any(it['block'] == 'license' for it in items):
@@ -573,8 +605,12 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
                 warnings.append(f"1쪽 추진 내용 표에는 {k} {'없음' if not said else f'{spec.clean_num(said)}대'}인데, "
                                 f"비용 내역에는 {spec.clean_num(n)}대가 있어요. PPT 내용이 맞는지 확인해 주세요.")
 
+    if lists.remapped:
+        warnings.append(f'PPT 글자와 달라도 같은 품목으로 맞춘 값 {len(lists.remapped)}개 (확인해 주세요):')
+        for (src, dst), how in lists.remapped.items():
+            warnings.append(f'  · "{src}" → "{dst}" ({how})')
     if unknown:
-        warnings.append(f'기준정보 목록에 없는 값 {len(unknown)}개 (추가하지 않았어요. 구매 사양 화면에서 고르거나 목록에 추가해 주세요):')
+        warnings.append(f'기준정보 목록에 없는 값 {len(unknown)}개 (구매 사양 화면에서 \'기존 항목과 같음\'으로 연결하거나 목록에 추가해 주세요):')
         for (field, value), wheres in unknown.items():
             wheres = list(dict.fromkeys(wheres))
             warnings.append(f'  · {field} "{value}" — {wheres[0]}' + (f' 외 {len(wheres) - 1}곳' if len(wheres) > 1 else ''))
@@ -583,12 +619,34 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
     return {'info': info, 'items': items, 'warnings': warnings}
 
 
-def _license(eq, maker, prod, spec_text, qty, lists, check):
+def _by_cis_sw(cis, maker, lists):
+    """PPT CIS 코드 → CIS 코드 관리 품목(예: 'RedHatLinux 구독 9.5 Enterprise') → (제품, 버전, 에디션). 못 찾으면 None"""
+    for pname in lists.codes.get(str(cis or '').strip().upper(), []):
+        flat = clean(pname.replace('_', ' '))
+        for model in sorted(lists.values(f'SW_{maker}'), key=len, reverse=True):
+            m = clean(model.replace('_', ' '))
+            if flat.upper().startswith(m.upper()) and (len(flat) == len(m) or flat[len(m)] == ' '):
+                return (model, *_split_version(flat[len(m):]))
+    return None
+
+
+def _license(eq, maker, prod, spec_text, qty, lists, check, cis=''):
     kind = _sw_kind(eq, maker, prod)
     version, edition = _split_version(spec_text)
     where = prod
     m_maker, ok = lists.match(maker, f'제조사_{kind}', '제조사_SW', '제조사_License')
     check(ok or kind == 'SW', where, '제조사', m_maker)
+    hit = _by_cis_sw(cis, m_maker, lists) if cis else None
+    if hit:
+        model, v2, e2 = hit
+        want = ' '.join(x for x in (model, v2, e2) if x)
+        if squash(f'{prod} {spec_text}') != squash(want) and squash(f"{re.sub(r'[(][^)]*[)]', '', prod)} {spec_text}") != squash(want):
+            lists.remapped[(f'{prod} {spec_text}'.strip(), want)] = f'CIS {cis}'
+        version = lists.match(v2, f'{_us(model)}_ver')[0] if v2 else ''
+        edition = lists.match(e2, f'{_us(model)}_Edition')[0] if e2 else ''
+        return {'block': 'license', 'kind': kind, 'name': '', 'usage': '', 'maker': m_maker, 'model': model,
+                'qty': qty if qty is not None else 0, 'note': '',
+                'data': {'version': version, 'edition': edition, 'basis': ''}}
     # 'RedHatLinux_구독 (5년)' → 'RedHatLinux 구독'
     base = re.sub(r'\s*\([^)]*\)\s*$', '', prod)
     model, ok = lists.match(base, f'SW_{m_maker}')
@@ -607,6 +665,11 @@ def _license(eq, maker, prod, spec_text, qty, lists, check):
 
 def master_lists():
     """DB 기준정보 → Lists"""
-    from .models import CpuSpec, MasterList
+    from .models import CpuSpec, MasterList, PartCode, ValueAlias
+    aliases, codes = {}, {}
+    for a in ValueAlias.objects.all():
+        aliases.setdefault(a.list_name, {})[a.alias] = a.value
+    for p in PartCode.objects.exclude(cis_code=''):
+        codes.setdefault(p.cis_code.strip(), []).append(p.name)
     return Lists({m.name: list(m.values or []) for m in MasterList.objects.all()},
-                 [c.name for c in CpuSpec.objects.all()])
+                 [c.name for c in CpuSpec.objects.all()], aliases, codes)

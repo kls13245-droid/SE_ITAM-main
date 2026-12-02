@@ -286,6 +286,35 @@ def add_list_values(items):
     return list(out.values())
 
 
+def save_aliases(items):
+    """'기존 항목과 같음': [{list_name, alias(다른 표기), value(기준정보 값)}] 저장 (같은 표기는 덮어씀, 변경 이력이 남음)"""
+    from .models import ValueAlias
+    if not isinstance(items, list) or not items:
+        raise ValidationError('연결할 값을 골라 주세요.')
+    out = []
+    with transaction.atomic():
+        for it in items:
+            it = it if isinstance(it, dict) else {}
+            name, alias, value = (str(it.get(k) or '').strip() for k in ('list_name', 'alias', 'value'))
+            if not name or not alias or not value:
+                raise ValidationError('목록 이름·다른 표기·기준정보 값을 모두 넣어 주세요.')
+            if max(len(name), len(alias), len(value)) > 150:
+                raise ValidationError('이름이나 값이 너무 깁니다.')
+            if alias == value:
+                raise ValidationError(f"'{alias}'은(는) 기준정보 값과 글자가 같아 별칭으로 둘 필요가 없어요.")
+            a, created = ValueAlias.objects.get_or_create(list_name=name, alias=alias, defaults={'value': value})
+            if not created and a.value != value:
+                a.value = value
+                a.save()
+            out.append(alias_dict(a))
+    return out
+
+
+def alias_dict(a):
+    return {'id': a.id, 'list_name': a.list_name, 'label': list_label(a.list_name), 'alias': a.alias, 'value': a.value,
+            'updated_at': a.updated_at.isoformat() if a.updated_at else None}
+
+
 def list_dict(m):
     from .master_edit import part_category
     return {'id': m.id, 'name': m.name, 'label': list_label(m.name), 'group': m.group, 'values': m.values,

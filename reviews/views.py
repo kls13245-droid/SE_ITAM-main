@@ -11,7 +11,7 @@ from assets.services import ValidationError
 from assets.views import api, body, error, require_admin_confirm
 from .models import CpuSpec, MasterList, PartCode, PptTemplate, ReviewCase, ReviewOutput, ServerSlotSpec
 from . import master_check, master_edit, slots, spec
-from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, add_list_values, attach_ppt, attach_source, build_spec_excel, calc_items,
+from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, add_list_values, alias_dict, save_aliases, attach_ppt, attach_source, build_spec_excel, calc_items,
                        case_items, check_upload, clean_items, generate, import_items, import_master, import_ppt_items, is_ppt,
                        list_dict, missing_codes, read_ppt, safe_stem, save_items)
 
@@ -412,6 +412,15 @@ def master_list_add(request):
 def master_list_add_many(request):
     """구매 사양 화면의 '목록에 없는 값 모두 추가': 여러 값을 한 번에 (전부 되거나 전부 안 되거나)"""
     return JsonResponse({'lists': add_list_values(body(request).get('items'))})
+
+
+@api('GET', 'POST')
+def master_aliases(request):
+    """기준정보 별칭 (같은 품목의 다른 표기). GET 목록 / POST [{list_name, alias, value}] 저장"""
+    from .models import ValueAlias
+    if request.method == 'POST':
+        return JsonResponse({'items': save_aliases(body(request).get('items'))})
+    return JsonResponse({'items': [alias_dict(a) for a in ValueAlias.objects.all()]})
 
 
 @api('PUT', 'DELETE')
