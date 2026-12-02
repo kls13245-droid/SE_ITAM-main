@@ -13,7 +13,7 @@ from .models import CpuSpec, MasterList, PartCode, PptTemplate, ReviewCase, Revi
 from . import master_check, master_edit, slots, spec
 from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, attach_source, build_spec_excel, calc_items,
                        case_items, check_upload, clean_items, generate, import_items, import_master, import_ppt_items, is_ppt,
-                       list_dict, read_ppt, safe_stem, save_items)
+                       list_dict, missing_codes, read_ppt, safe_stem, save_items)
 
 CASE_FIELDS = ('title', 'line', 'product', 'year', 'status', 'note', 'input_mode')
 INPUT_MODES = [m for m, _ in ReviewCase.INPUT_CHOICES]
@@ -302,7 +302,11 @@ def template_file(request):
 def master(request):
     lists = list(MasterList.objects.all())
     cpu_lists = [m for m in lists if m.name.startswith('List_')]
+    out = {}
+    if request.GET.get('missing'):  # CIS 코드 관리: 심의건에서 'CIS 확인'으로 나오는데 품목이 없는 것
+        out['missing_codes'] = missing_codes()
     return JsonResponse({
+        **out,
         'codes': [master_edit.code_dict(p) for p in PartCode.objects.all()],
         'lists': [list_dict(m) for m in lists],
         'cpus': [master_edit.cpu_dict(c, cpu_lists) for c in CpuSpec.objects.all()],

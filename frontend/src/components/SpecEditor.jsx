@@ -159,7 +159,7 @@ function Auto({ children, title }) {
 }
 function Code({ v }) {
   return v === '확인필요'
-    ? <span className="text-[10px] text-amber-600 flex items-center gap-0.5 whitespace-nowrap"><AlertTriangle size={10} />CIS 확인</span> : null;
+    ? <span title="CIS 코드 관리에 이 품목이 없습니다. CIS 코드 관리 탭 맨 위 '품목 없음' 줄에서 추가해 주세요." className="text-[10px] text-amber-600 flex items-center gap-0.5 whitespace-nowrap"><AlertTriangle size={10} />CIS 확인</span> : null;
 }
 function RowTools({ onMove, onCopy, onRemove }) {
   return (

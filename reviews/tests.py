@@ -625,6 +625,30 @@ class CisCodeAdminTest(ReviewBase):
     def test_bad_history_kind(self):
         self.assertEqual(self.c.get('/api/reviews/master/history/?kind=x').status_code, 400)
 
+    def test_missing_codes_from_cases(self):
+        """심의건에서 'CIS 확인'이 뜨는 SW·OS 품목은 CIS 코드 관리에 '품목 없음'으로 나오고, 추가하면 사라진다"""
+        PartCode.objects.create(name='R660', key='code_R660', cis_code='Q430-100000')
+        case = ReviewCase.objects.create(title='AEGIS')
+        other = ReviewCase.objects.create(title='DAMS')
+        SpecItem.objects.create(case=case, block='license', kind='SW', maker='미래로', model='APMI ADC-R', qty=1, data={})
+        SpecItem.objects.create(case=case, block='license', kind='OS', maker='RedHat', model='RedHatLinux 구독', qty=1, data={})
+        SpecItem.objects.create(case=other, block='license', kind='SW', maker='미래로', model='APMI ADC-R', qty=1, data={})
+        SpecItem.objects.create(case=other, block='server', name='A', model='R660', data={})
+        self.assertNotIn('missing_codes', self.c.get('/api/reviews/master/').json())   # 다른 화면은 계산 안 함
+        miss = self.c.get('/api/reviews/master/?missing=1').json()['missing_codes']
+        by = {m['name']: m for m in miss}
+        self.assertEqual(by['APMI ADC-R']['key'], 'code_APMI_ADC_R')
+        self.assertEqual([c['title'] for c in by['APMI ADC-R']['cases']], ['AEGIS', 'DAMS'])
+        self.assertIn('RedHatLinux 구독', by)
+        self.assertNotIn('R660', by)
+        # 화면의 '품목 추가'는 받은 이름·이름 관리자 이름 그대로 만든다 → 심의건 CIS 확인도 사라짐
+        r = self.json('post', '/api/reviews/master/codes/', {'name': 'APMI ADC-R', 'key': 'code_APMI_ADC_R', 'cis_code': ''})
+        self.assertEqual(r.status_code, 201)
+        miss = self.c.get('/api/reviews/master/?missing=1').json()['missing_codes']
+        self.assertNotIn('APMI ADC-R', {m['name'] for m in miss})
+        calc = self.c.get(f'/api/reviews/{case.id}/items/').json()['calc']
+        self.assertEqual(calc['rows'][0]['codes']['sw'], '')
+
 
 class PartRegisterTest(ReviewBase):
     def test_lists_by_category_and_edit_values(self):

@@ -9,6 +9,7 @@ import { btnGhost, btnPrimary, fmtDateTime, input } from './masterUi';
  *  - 품목별 CIS 코드 추가·수정·삭제. CIS 코드는 고객사가 주는 값이라 직접 입력한다.
  *  - 이름 관리자 이름(code_*)은 PPT·배포용 엑셀이 CIS 코드를 찾을 때 쓰는 열쇠. 비우면 code_품목 으로 만든다.
  *  - 모든 변경은 이력에 남는다 (품목마다 / 전체).
+ *  - 심의건 구매 사양에서 'CIS 확인'이 뜨는데 품목 자체가 없는 것은 '품목 없음' 줄로 맨 위에 보여 주고 바로 추가한다.
  */
 const CIS_OK = /^Q4\w{2}-\w+$/;
 const EMPTY = { name: '', key: '', cis_code: '' };
@@ -16,16 +17,18 @@ const cell = 'border border-slate-200 rounded px-2 py-1 text-sm outline-none foc
 
 export default function CisCodeAdmin({ showToast, askDelete }) {
   const [codes, setCodes] = useState(null);
+  const [absent, setAbsent] = useState([]); // 심의건에서 쓰는데 품목이 없는 것 [{ name, key, cases }]
   const [q, setQ] = useState('');
   const [onlyMissing, setOnlyMissing] = useState(false);
   const [edit, setEdit] = useState(null); // { id?: 고치는 품목, name, key, cis_code }
   const [busy, setBusy] = useState(false);
   const [history, setHistory] = useState(null); // { id?, title }
 
-  const load = () => apiJson('/api/reviews/master/').then(d => setCodes(d.codes)).catch(err => showToast(err.message, 'error'));
+  const load = () => apiJson('/api/reviews/master/?missing=1').then(d => { setCodes(d.codes); setAbsent(d.missing_codes || []); }).catch(err => showToast(err.message, 'error'));
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const missing = useMemo(() => (codes || []).filter(p => !CIS_OK.test(p.cis_code.trim())).length, [codes]);
+  const missing = useMemo(() => (codes || []).filter(p => !CIS_OK.test(p.cis_code.trim())).length + absent.length, [codes, absent]);
+  const shownAbsent = absent.filter(a => !q || [a.name, a.key, ...a.cases.map(c => c.title)].join(' ').toLowerCase().includes(q.toLowerCase()));
   const shown = (codes || []).filter(p => (!q || [p.name, p.key, p.cis_code].join(' ').toLowerCase().includes(q.toLowerCase()))
     && (!onlyMissing || !CIS_OK.test(p.cis_code.trim())));
 
@@ -37,6 +40,7 @@ export default function CisCodeAdmin({ showToast, askDelete }) {
     req.then(p => {
       setCodes(cs => (id ? cs.map(x => (x.id === p.id ? p : x)) : [...cs, p].sort((a, b) => a.name.localeCompare(b.name))));
       setEdit(null);
+      if (!id) setAbsent(as => as.filter(a => a.key.toUpperCase() !== p.key.toUpperCase()));
       showToast(id ? 'CIS 코드를 저장했습니다.' : `'${p.name}' 품목을 추가했습니다.`);
     }).catch(err => showToast(err.message, 'error')).finally(() => setBusy(false));
   };
@@ -100,7 +104,20 @@ export default function CisCodeAdmin({ showToast, askDelete }) {
             </thead>
             <tbody>
               {edit && !edit.id && editRow}
-              {shown.length === 0 && !edit && <tr><td colSpan={5} className="p-6 text-center text-slate-400">품목이 없습니다.</td></tr>}
+              {shownAbsent.map(a => (
+                <tr key={`absent-${a.key}`} className="border-t border-slate-50 bg-amber-50/50 hover:bg-amber-50">
+                  <td className="px-3 py-2 font-medium text-slate-800">{a.name}</td>
+                  <td className="px-3 py-2"><span className="text-amber-600 flex items-center gap-1" title="이름 관리자에 이 품목이 없어 PPT·배포용 엑셀에 '확인필요'로 나옵니다."><AlertTriangle size={12} /> 품목 없음</span></td>
+                  <td className="px-3 py-2 text-xs text-slate-400 font-mono">{a.key}</td>
+                  <td className="px-3 py-2 text-xs text-slate-500" title={a.cases.map(c => c.title).join('\n')}>
+                    심의건 {a.cases[0]?.title}{a.cases.length > 1 ? ` 외 ${a.cases.length - 1}건` : ''}</td>
+                  <td className="px-3 py-2 text-right whitespace-nowrap">
+                    <button onClick={() => setEdit({ name: a.name, key: a.key, cis_code: '' })} disabled={edit && !edit.id}
+                      className="text-blue-600 hover:underline text-xs font-bold inline-flex items-center gap-1"><Plus size={12} /> 품목 추가</button>
+                  </td>
+                </tr>
+              ))}
+              {shown.length === 0 && shownAbsent.length === 0 && !edit && <tr><td colSpan={5} className="p-6 text-center text-slate-400">품목이 없습니다.</td></tr>}
               {shown.map(p => (edit?.id === p.id ? <Fragment key={p.id}>{editRow}</Fragment> : (
                 <tr key={p.id} className="border-t border-slate-50 hover:bg-slate-50 group">
                   <td className="px-3 py-2 font-medium text-slate-800">{p.name}</td>
