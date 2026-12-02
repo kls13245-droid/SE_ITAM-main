@@ -87,6 +87,9 @@ class ReviewCase(models.Model):
     source_excel = models.FileField(upload_to='reviews/source/', blank=True, verbose_name="구매 사양 엑셀")
     source_name = models.CharField(max_length=255, blank=True, verbose_name="올린 엑셀 파일 이름")
     source_uploaded_at = models.DateTimeField(null=True, blank=True, verbose_name="엑셀 올린 시각")
+    # PPT로 만든 심의건: 올린 원본 PPT. 있으면 PPT 내려받기 때 템플릿 대신 이 파일에 ITAMS가 만드는 표·구성도만 바꿔 끼운다
+    source_ppt = models.FileField(upload_to='reviews/source_ppt/', blank=True, verbose_name="올린 원본 PPT")
+    source_ppt_name = models.CharField(max_length=255, blank=True, verbose_name="올린 PPT 파일 이름")
     created_by = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True,
                                    related_name='review_cases', verbose_name="작성자")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="작성 시각")

@@ -499,6 +499,15 @@ def import_ppt_items(case, data, file_name=''):
     return saved, out['warnings'], out['info']
 
 
+def attach_ppt(case, data, file_name):
+    """올린 원본 PPT를 심의건에 보관한다 (예전 파일은 지움). 저장은 부르는 쪽에서"""
+    from django.core.files.base import ContentFile
+    if case.source_ppt:
+        case.source_ppt.delete(save=False)
+    case.source_ppt.save(Path(file_name).name or 'review.pptx', ContentFile(data), save=False)
+    case.source_ppt_name = Path(file_name).name[:255]
+
+
 def build_spec_excel(case, path):
     """화면에서 입력한 구매 사양으로 엑셀을 만든다 (PPT 엔진이 읽는 칸 배치)"""
     items = case_items(case)
@@ -541,8 +550,11 @@ def generate(case, user=None):
             with case.source_excel.open('rb') as f, open(src, 'wb') as out:
                 shutil.copyfileobj(f, out)
         ppt_path = tmp / f'{stem}_투자심의_{stamp}.pptx'
+        base_ppt = bool(case.source_ppt)
         try:
-            _, log = make_ppt.run(src, tpl_path, ppt_path)
+            _, log = make_ppt.run(src, tpl_path, tmp / 'generated.pptx' if base_ppt else ppt_path)
+            if base_ppt:
+                log += merge_into_source(case, tmp, tmp / 'generated.pptx', ppt_path, log)
         except SystemExit as e:  # 시트 없음 등 엔진이 알려 주는 오류
             raise ValidationError(str(e))
         except Exception:
@@ -552,7 +564,11 @@ def generate(case, user=None):
             raise ValidationError('PPT를 만들다가 오류가 났습니다. 실행 기록을 확인해 주세요.')
         # 서버 임시 경로는 화면에 보여줄 필요가 없으므로 파일 이름만 남김
         log = [re.sub(r'저장: .*[\\/]', '저장: ', line) for line in log]
+        if base_ppt:
+            log = [line.replace('저장: generated.pptx', f'저장: {ppt_path.name}') for line in log]
         log.insert(1, '[입력] 화면에서 입력한 구매 사양' if use_form else f'[입력] 올린 엑셀: {case.source_name}')
+        if base_ppt:
+            log.insert(2, f'[바탕] 올린 원본 PPT: {case.source_ppt_name} (ITAMS가 만드는 표·구성도만 바꾸고 나머지 쪽은 원본 그대로)')
         output.log = '\n'.join(log)
         output.ok = not any(line.startswith('[오류]') for line in log)
         with open(ppt_path, 'rb') as f:
@@ -564,3 +580,16 @@ def generate(case, user=None):
         output.save()
     ReviewCase.objects.filter(pk=case.pk).update(updated_at=timezone.now())
     return output
+
+
+def merge_into_source(case, tmp, generated, out_path, engine_log):
+    """템플릿으로 만든 새 PPT에서 ITAMS 부분만 올린 원본 PPT에 바꿔 끼운다 (ppt_merge)"""
+    from . import ppt_merge
+    orig = tmp / 'source.pptx'
+    with case.source_ppt.open('rb') as f, open(orig, 'wb') as out:
+        shutil.copyfileobj(f, out)
+    try:
+        return ['--- 올린 원본 PPT에 바꿔 끼우기 ---'] + ppt_merge.merge(orig, generated, out_path, engine_log)
+    except Exception as e:   # 원본을 열 수 없는 등: 템플릿으로 만든 PPT를 그대로 내려준다
+        shutil.copyfile(generated, out_path)
+        return [f'[오류] 올린 원본 PPT에 바꿔 끼우지 못해 템플릿으로 만든 PPT를 그대로 저장했습니다: {e!r}']

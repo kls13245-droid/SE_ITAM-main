@@ -11,7 +11,7 @@ from assets.services import ValidationError
 from assets.views import api, body, error, require_admin_confirm
 from .models import CpuSpec, MasterList, PartCode, PptTemplate, ReviewCase, ReviewOutput, ServerSlotSpec
 from . import master_check, master_edit, slots, spec
-from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, attach_source, build_spec_excel, calc_items,
+from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, attach_ppt, attach_source, build_spec_excel, calc_items,
                        case_items, check_upload, clean_items, generate, import_items, import_master, import_ppt_items, is_ppt,
                        list_dict, missing_codes, read_ppt, safe_stem, save_items)
 
@@ -42,6 +42,7 @@ def case_dict(c, outputs=False):
     d = {f: getattr(c, f) for f in CASE_FIELDS}
     d.update({
         'id': c.id, 'source_name': c.source_name, 'has_source': bool(c.source_excel),
+        'source_ppt_name': c.source_ppt_name if c.source_ppt else '',
         'source_uploaded_at': _dt(c.source_uploaded_at), 'created_at': _dt(c.created_at),
         'updated_at': _dt(c.updated_at), 'created_by': c.created_by.username if c.created_by else '',
         'status_label': STATUS_LABELS.get(c.status, c.status),
@@ -145,7 +146,8 @@ def cases(request):
 def _create_from_ppt(request, case, upload):
     """완성된 투자심의 PPT로 심의건 만들기: 업무명·라인명·제품은 비어 있으면 PPT에서, 구매 사양은 PPT 표에서 채운다"""
     check_upload(upload, exts=PPT_EXT, label='PPT')
-    out = read_ppt(upload.read(), upload.name)
+    data = upload.read()
+    out = read_ppt(data, upload.name)
     for k in ('title', 'line', 'product'):
         if not getattr(case, k):
             setattr(case, k, (out['info'].get(k) or '')[:ReviewCase._meta.get_field(k).max_length])
@@ -154,6 +156,7 @@ def _create_from_ppt(request, case, upload):
     case.input_mode = 'FORM'
     for it in out['items']:
         it['id'] = None
+    attach_ppt(case, data, upload.name)   # 내려받을 때 이 원본에 ITAMS 부분만 바꿔 끼움
     with transaction.atomic():
         case.save()
         save_items(case, out['items'])
@@ -180,6 +183,8 @@ def case_detail(request, case_id):
         o.xlsx.delete(save=False)
     if case.source_excel:
         case.source_excel.delete(save=False)
+    if case.source_ppt:
+        case.source_ppt.delete(save=False)
     case.delete()
     return JsonResponse({'success': True})
 
@@ -196,6 +201,19 @@ def case_upload(request, case_id):
 @api('GET')
 def case_source(request, case_id):
     return _file_response(ReviewCase.objects.get(id=case_id).source_excel)
+
+
+@api('GET', 'DELETE')
+def case_source_ppt(request, case_id):
+    """보관한 원본 PPT 내려받기 / 빼기 (빼면 다음 PPT 만들기부터 템플릿으로 만든다)"""
+    case = ReviewCase.objects.get(id=case_id)
+    if request.method == 'GET':
+        return _file_response(case.source_ppt)
+    if case.source_ppt:
+        case.source_ppt.delete(save=False)
+    case.source_ppt_name = ''
+    case.save(update_fields=['source_ppt', 'source_ppt_name', 'updated_at'])
+    return JsonResponse(case_dict(case, outputs=True))
 
 
 @api('POST')
@@ -237,7 +255,10 @@ def case_items_import(request, case_id):
     upload = request.FILES.get('file')
     if is_ppt(upload):
         check_upload(upload, exts=PPT_EXT, label='PPT')
-        items, warnings, _ = import_ppt_items(case, upload.read(), upload.name)
+        data = upload.read()
+        items, warnings, _ = import_ppt_items(case, data, upload.name)
+        attach_ppt(case, data, upload.name)   # 다시 올리면 보관한 원본도 바꿈
+        case.save(update_fields=['source_ppt', 'source_ppt_name', 'updated_at'])
         case.refresh_from_db()
         return items_response(case, items, warnings=warnings)
     data = None

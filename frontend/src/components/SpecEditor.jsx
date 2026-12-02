@@ -340,7 +340,9 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
 
   const importExcel = (file) => {
     const src = file && /\.pptx$/i.test(file.name) ? 'PPT' : '엑셀';
-    if (items.length && !window.confirm(`지금 입력한 구매 사양을 ${src} 내용으로 바꿉니다. 계속할까요?`)) return;
+    const msg = src === 'PPT' ? '지금 입력한 구매 사양을 PPT 내용으로 바꾸고, 이 PPT를 내려받기 바탕(원본)으로 보관합니다. 계속할까요?'
+      : `지금 입력한 구매 사양을 ${src} 내용으로 바꿉니다. 계속할까요?`;
+    if ((items.length || src === 'PPT') && !window.confirm(msg)) return;
     setBusy('import');
     const fd = new FormData();
     if (file) fd.append('file', file);

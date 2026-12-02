@@ -285,7 +285,7 @@ function CreateCase({ onCreated, onCancel, showToast }) {
         </div>
         <p className="text-xs text-violet-700/80 mt-2">
           {isPpt
-            ? "PPT의 비용 내역·HW/SW 자원 현황 표에서 구매 사양(서버·스토리지·ETC·NW·License)을 채웁니다. 업무명·라인명·제품을 비워 두면 PPT에서 읽어 옵니다. 만든 뒤 구매 사양 화면에서 확인하고 '구매 사양 엑셀'로 내려받을 수 있습니다."
+            ? "PPT의 비용 내역·HW/SW 자원 현황 표에서 구매 사양(서버·스토리지·ETC·NW·License)을 채웁니다. 업무명·라인명·제품을 비워 두면 PPT에서 읽어 옵니다. 만든 뒤 구매 사양 화면에서 확인하고 '구매 사양 엑셀'로 내려받을 수 있습니다. 올린 PPT는 보관해 두었다가, PPT를 만들 때 ITAMS가 만드는 표·구성도만 바꿔 끼우고 다른 쪽은 그대로 둡니다."
             : "파일 없이 만들면 심의건 화면에서 구매 사양을 직접 입력합니다. 엑셀을 고르면 업무명을 비워 둬도 엑셀의 '구매 사양' 시트에서 읽어 옵니다. 완성된 심의 PPT를 고르면 PPT 표에서 구매 사양을 채웁니다."}
         </p>
       </div>
@@ -327,6 +327,13 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
   };
   const setMode = (input_mode) => apiJson(`/api/reviews/${c.id}/`, jsonBody('PUT', { input_mode }))
     .then(onChanged).catch(err => showToast(err.message, 'error'));
+  const dropPpt = () => {
+    if (!window.confirm('보관한 원본 PPT를 뺄까요? 다음 PPT 만들기부터는 템플릿으로 새로 만듭니다.')) return;
+    setBusy('dropPpt');
+    apiJson(`/api/reviews/${c.id}/source-ppt/`, { method: 'DELETE' })
+      .then(d => { onChanged(d); showToast('원본 PPT를 뺐습니다. 이제 템플릿으로 만듭니다.'); })
+      .catch(err => showToast(err.message, 'error')).finally(() => setBusy(''));
+  };
   const generate = async () => {
     setBusy('generate');
     // 화면 입력: 저장하지 않은 변경이 있으면 먼저 저장
@@ -402,6 +409,17 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
             <FileButton accept=".xlsm,.xlsx" onPick={uploadExcel} disabled={!!busy} className={btnGhost}>
               {busy === 'upload' ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} {c.has_source ? '다시 올리기' : '올리기'}
             </FileButton>
+          </div>
+        )}
+        {c.source_ppt_name && (
+          <div className="mt-5 p-3 rounded-lg bg-orange-50 border border-orange-100 flex flex-wrap items-center gap-3">
+            <Presentation size={18} className="text-orange-500 shrink-0" />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-medium text-slate-800 truncate">바탕 PPT: {c.source_ppt_name}</div>
+              <div className="text-xs text-slate-500">올린 원본 PPT에 ITAMS가 만드는 표(추진 내용·변경 내용·HW/SW 자원 현황·비용 내역)와 구성도만 바꿔 끼웁니다. 다른 쪽은 원본 그대로입니다. 구매 사양 화면에서 PPT를 다시 불러오면 원본도 바뀝니다.</div>
+            </div>
+            <a download href={`${API_BASE_URL}/api/reviews/${c.id}/source-ppt/`} className={btnGhost}><Download size={14} /> 원본</a>
+            <button onClick={dropPpt} disabled={!!busy} className={btnGhost} title="원본을 빼고 템플릿으로 만들기">템플릿으로 만들기</button>
           </div>
         )}
         <div className="mt-5 pt-5 border-t border-slate-100 flex items-center justify-between gap-3">
