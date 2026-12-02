@@ -268,6 +268,24 @@ def add_list_value(name, value, clock='', cores=''):
     return list_dict(lst)
 
 
+def add_list_values(items):
+    """'목록에 없는 값 모두 추가': 여러 (목록, 값)을 한 번에 더한다. 하나라도 안 되면 아무것도 넣지 않는다"""
+    if not isinstance(items, list) or not items:
+        raise ValidationError('추가할 값을 골라 주세요.')
+    if len(items) > 200:
+        raise ValidationError('한 번에 200개까지 추가할 수 있습니다.')
+    out = {}
+    with transaction.atomic():
+        for it in items:
+            it = it if isinstance(it, dict) else {}
+            try:
+                lst = add_list_value(it.get('name'), it.get('value'), it.get('clock'), it.get('cores'))
+            except ValidationError as e:
+                raise ValidationError(f"{it.get('value') or '(빈 값)'}: {e}") from e
+            out[lst['name']] = lst
+    return list(out.values())
+
+
 def list_dict(m):
     from .master_edit import part_category
     return {'id': m.id, 'name': m.name, 'label': list_label(m.name), 'group': m.group, 'values': m.values,
