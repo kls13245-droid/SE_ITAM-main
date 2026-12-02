@@ -7,6 +7,7 @@ urlpatterns = [
     path('api/reviews/<int:case_id>/', views.case_detail, name='review_case_detail'),
     path('api/reviews/<int:case_id>/upload/', views.case_upload, name='review_case_upload'),
     path('api/reviews/<int:case_id>/source/', views.case_source, name='review_case_source'),
+    path('api/reviews/<int:case_id>/source-ppt/', views.case_source_ppt, name='review_case_source_ppt'),
     path('api/reviews/<int:case_id>/items/', views.case_items_view, name='review_case_items'),
     path('api/reviews/<int:case_id>/items/calc/', views.case_items_calc, name='review_case_items_calc'),
     path('api/reviews/<int:case_id>/items/import/', views.case_items_import, name='review_case_items_import'),

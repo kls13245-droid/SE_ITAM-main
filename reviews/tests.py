@@ -944,7 +944,9 @@ class PptApiTest(ReviewBase):
         self.assertEqual(d['item_count'], 7)
         self.assertTrue(any('추진 내용' in w for w in d['import_warnings']))
         case = ReviewCase.objects.get()
-        self.assertFalse(case.source_excel)   # PPT는 보관하지 않음 (DB 구조 변경 없음)
+        self.assertFalse(case.source_excel)
+        self.assertTrue(case.source_ppt)   # 올린 PPT는 내려받기 바탕으로 보관
+        self.assertEqual(d['source_ppt_name'], '마스크_DMS_IRB.pptx')
         self.assertEqual(MasterList.objects.count(), 0)   # 기준정보는 자동으로 추가하지 않음
         # 기존 '구매 사양 엑셀' 내려받기가 그대로 동작
         r = self.c.get(f'/api/reviews/{case.id}/items/excel/')
@@ -965,3 +967,177 @@ class PptApiTest(ReviewBase):
         r = self.upload('/api/reviews/', b'garbage', name='x.pptx')
         self.assertEqual(r.status_code, 400)
         self.assertEqual(ReviewCase.objects.count(), 0)
+
+
+# ---------------------------------------------------------------------------
+# 올린 원본 PPT에 ITAMS 부분만 바꿔 끼우기
+# ---------------------------------------------------------------------------
+def _ppt_bytes(prs):
+    buf = io.BytesIO()
+    prs.save(buf)
+    return buf.getvalue()
+
+
+def _png():
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new('RGB', (4, 4), (255, 0, 0)).save(buf, 'PNG')
+    buf.seek(0)
+    return buf
+
+
+def _texts(prs):
+    """슬라이드별 글자 전체 (표 칸 포함)"""
+    out = []
+    for slide in prs.slides:
+        parts = []
+        for shp in slide.shapes:
+            if shp.has_text_frame:
+                parts.append(shp.text_frame.text)
+            if shp.has_table:
+                parts += [c.text for r in shp.table.rows for c in r.cells]
+        out.append('\n'.join(parts))
+    return out
+
+
+def make_generated_ppt(cost_pages=1, with_arch=True):
+    """템플릿으로 새로 만든 PPT를 흉내 냄: 추진 내용 표, 비용 표 cost_pages쪽, HW 구성도(그림 포함)"""
+    from pptx.util import Inches
+    prs = Presentation()
+    blank = prs.slide_layouts[6]
+
+    def table(slide, rows):
+        shp = slide.shapes.add_table(len(rows), len(rows[0]), Inches(0.5), Inches(1.5), Inches(8), Inches(0.2 * len(rows)))
+        for i, r in enumerate(rows):
+            for j, v in enumerate(r):
+                shp.table.cell(i, j).text = v
+
+    s = prs.slides.add_slide(blank)
+    s.shapes.add_textbox(Inches(0.3), Inches(0.2), Inches(5), Inches(0.3)).text_frame.text = '템플릿 제목 (원본에는 안 들어가야 함)'
+    table(s, [['항목', '', '내용'], ['H/W', 'Server', 'NEW-SUMMARY']])
+    for i in range(cost_pages):
+        s = prs.slides.add_slide(blank)
+        table(s, [COST_HEAD, ['HW', f'NEW-COST-{i + 1}', 'DELL', 'R660 - Mainboard', 'R660', '1', '', '', '', '', '', '']])
+    if with_arch:
+        s = prs.slides.add_slide(blank)
+        table(s, [['구분', '구성'], ['TO-BE', '']])
+        s.shapes.add_picture(_png(), Inches(2), Inches(3), Inches(0.5), Inches(0.5))
+        s.shapes.add_textbox(Inches(2), Inches(4), Inches(2), Inches(0.3)).text_frame.text = 'NEW-ARCH'
+    return prs
+
+
+def make_original_ppt():
+    """올린 원본: make_irb_ppt (추진 내용, HW 자원 현황, 비용 2쪽, SW 구성도) + 다른 파트 쪽 + HW 구성도"""
+    from pptx.util import Inches
+    prs = Presentation(io.BytesIO(make_irb_ppt()))
+    blank = prs.slide_layouts[6]
+    s = prs.slides.add_slide(blank)
+    s.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(0.3)).text_frame.text = 'OTHER-TEAM 추진 일정 수정본'
+    s = prs.slides.add_slide(blank)
+    shp = s.shapes.add_table(2, 2, Inches(0.5), Inches(1.5), Inches(8), Inches(0.4))
+    for (r, c), v in {(0, 0): '구분', (0, 1): '구성', (1, 0): 'TO-BE'}.items():
+        shp.table.cell(r, c).text = v
+    s.shapes.add_textbox(Inches(2), Inches(4), Inches(2), Inches(0.3)).text_frame.text = 'OLD-ARCH'
+    # 다른 파트가 추진 내용 쪽에 써 둔 글
+    prs.slides[0].shapes.add_textbox(Inches(5), Inches(0.2), Inches(3), Inches(0.3)).text_frame.text = 'OTHER-TEAM 메모'
+    return prs
+
+
+class PptMergeTest(TestCase):
+    def merge(self, orig, gen, engine_log=()):
+        from . import ppt_merge
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        o, g, out = f'{tmp}/o.pptx', f'{tmp}/g.pptx', f'{tmp}/out.pptx'
+        orig.save(o)
+        gen.save(g)
+        log = ppt_merge.merge(o, g, out, list(engine_log))
+        return Presentation(out), log
+
+    def test_only_itams_parts_are_replaced(self):
+        gen = make_generated_ppt(cost_pages=1)
+        arch_no = len(gen.slides)
+        res, log = self.merge(make_original_ppt(), gen, [f'[완료] HW 구성도: TO-BE 서버 1그룹 → 슬라이드 {arch_no}'])
+        texts = _texts(res)
+        joined = '\n'.join(texts)
+        # 다른 파트 쪽·글은 그대로
+        self.assertIn('OTHER-TEAM 추진 일정 수정본', joined)
+        self.assertIn('OTHER-TEAM 메모', texts[0])
+        self.assertIn('▣ DMS (Data Mgmt System) – 수집 기능', texts[0])
+        self.assertIn('P3L (메모리)', texts[0])          # 같은 쪽의 다른 표도 그대로
+        self.assertNotIn('템플릿 제목', joined)          # 템플릿 쪽 글은 들어오지 않음
+        # 추진 내용 표는 새것
+        self.assertIn('NEW-SUMMARY', texts[0])
+        self.assertNotIn('DMS-Collector', texts[0])
+        # 비용 표: 원본 2쪽 → 1쪽
+        self.assertEqual(sum('NEW-COST' in t for t in texts), 1)
+        self.assertFalse(any('Q430-1' in t for t in texts))
+        self.assertIn('비용 내역', '\n'.join(log))
+        self.assertTrue(any('원본 2쪽 → 1쪽' in line for line in log), log)
+        # HW 구성도는 쪽 전체를 새것으로 (그림 포함)
+        self.assertNotIn('OLD-ARCH', joined)
+        arch = next(s for s, t in zip(res.slides, texts) if 'NEW-ARCH' in t)
+        self.assertTrue(any(sh.shape_type == 13 for sh in arch.shapes))
+        # HW 자원 현황은 새 PPT에 없으므로 원본 그대로, 슬라이드 수: 원본 7쪽 - 비용 1쪽
+        self.assertIn('DMS-DB-A', texts[1])
+        self.assertEqual(len(res.slides), 6)
+
+    def test_more_pages_and_missing_parts(self):
+        orig = make_original_ppt()
+        res, log = self.merge(orig, make_generated_ppt(cost_pages=3, with_arch=False))
+        texts = _texts(res)
+        self.assertEqual([i for i, t in enumerate(texts) if 'NEW-COST' in t], [2, 3, 4])   # 2쪽 → 3쪽 (이어서)
+        self.assertIn('OLD-ARCH', '\n'.join(texts))   # 구성도를 다시 그리지 않았으면 원본 그대로
+
+        # 원본에 비용 표가 없으면 넣지 않고 경고
+        prs = Presentation()
+        prs.slides.add_slide(prs.slide_layouts[6]).shapes.add_textbox(0, 0, 100, 100).text_frame.text = 'ONLY'
+        res, log = self.merge(prs, make_generated_ppt(cost_pages=1))
+        self.assertEqual(_texts(res), ['ONLY'])
+        self.assertTrue(any(line.startswith('[원본 유지] 비용 내역') for line in log), log)
+
+    def test_drawn_arch_slides_from_engine_log(self):
+        from .ppt_merge import drawn_arch_slides
+        log = ['[완료] SW 구성도: TO-BE 서버 박스 3개 → 슬라이드 12', '[건너뜀] HW 구성도: 서버 아이콘/라벨 견본을 찾지 못함 (슬라이드 14)',
+               '[완료] HW 구성도: VM 4개 (호스트 2대)']
+        self.assertEqual(drawn_arch_slides(log), {'SW구성도': {12}, 'HW구성도': set()})
+
+
+class SourcePptApiTest(ReviewBase):
+    def test_generate_uses_uploaded_ppt_until_removed(self):
+        orig = make_original_ppt()
+        r = self.upload('/api/reviews/', _ppt_bytes(orig), name='원본.pptx', title='DMS')
+        self.assertEqual(r.status_code, 201, r.content)
+        case_id = r.json()['id']
+        self.assertEqual(r.json()['source_ppt_name'], '원본.pptx')
+        self.c.post('/api/reviews/template/', {'file': SimpleUploadedFile('template.pptx', blank_template())},
+                    HTTP_X_CSRFTOKEN=self.token)
+
+        r = self.c.post(f'/api/reviews/{case_id}/generate/', HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 200, r.content)
+        out = r.json()['output']
+        self.assertIn('[바탕] 올린 원본 PPT: 원본.pptx', out['log'])
+        self.assertNotIn('generated.pptx', out['log'])
+        dl = self.c.get(f"/api/reviews/outputs/{out['id']}/pptx/")
+        prs = Presentation(io.BytesIO(b''.join(dl.streaming_content)))
+        self.assertIn('OTHER-TEAM 추진 일정 수정본', '\n'.join(_texts(prs)))   # 빈 템플릿이어도 원본 쪽은 남음
+
+        # 원본 내려받기
+        r = self.c.get(f'/api/reviews/{case_id}/source-ppt/')
+        self.assertEqual(r.status_code, 200)
+        # 구매 사양 화면에서 PPT를 다시 불러오면 보관한 원본도 바뀜
+        r = self.upload(f'/api/reviews/{case_id}/items/import/', make_irb_ppt(), name='새원본.pptx')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['case']['source_ppt_name'], '새원본.pptx')
+
+        # 빼면 템플릿으로 만든다
+        r = self.c.delete(f'/api/reviews/{case_id}/source-ppt/', HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.json()['source_ppt_name'], '')
+        self.assertFalse(ReviewCase.objects.get(id=case_id).source_ppt)
+        r = self.c.post(f'/api/reviews/{case_id}/generate/', HTTP_X_CSRFTOKEN=self.token)
+        self.assertNotIn('[바탕]', r.json()['output']['log'])
+        self.assertEqual(self.c.get(f'/api/reviews/{case_id}/source-ppt/').status_code, 404)
+
+    def test_excel_case_has_no_source_ppt(self):
+        d = self.upload('/api/reviews/', make_workbook()).json()
+        self.assertEqual(d['source_ppt_name'], '')
