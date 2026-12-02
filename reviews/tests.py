@@ -481,6 +481,30 @@ class SpecApiTest(ReviewBase):
         r = self.json('post', url, {'name': '', 'value': 'x'})
         self.assertEqual(r.status_code, 400)
 
+    def test_add_many_list_values(self):
+        url = '/api/reviews/master/lists/add-many/'
+        # PPT에서 읽은 NW 줄: 제조사·모델·Spec을 한 번에 (목록이 없으면 새로 만든다)
+        r = self.json('post', url, {'items': [
+            {'name': '제조사_10G스위치', 'value': 'CISCO'},
+            {'name': '모델_스위치_CISCO', 'value': 'SFP-10G-SR'},
+            {'name': 'Spec_스위치_CISCO', 'value': 'SFP+ 10Gbps MM/LC'},
+        ]})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual({l['name'] for l in r.json()['lists']}, {'제조사_10G스위치', '모델_스위치_CISCO', 'Spec_스위치_CISCO'})
+        self.assertEqual(MasterList.objects.get(name='Spec_스위치_CISCO').values, ['SFP+ 10Gbps MM/LC'])
+        self.assertTrue(MasterList.objects.get(name='모델_스위치_CISCO').history.exists())  # 변경 이력
+        # 하나라도 안 되면(새 CPU에 클럭·코어 없음) 아무것도 넣지 않는다
+        r = self.json('post', url, {'items': [
+            {'name': 'DiskType', 'value': 'NVMe U.3'},
+            {'name': 'List_R660', 'value': 'Xeon Gold 9999'},
+        ]})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('Xeon Gold 9999', r.json()['error'])
+        disk = MasterList.objects.filter(name='DiskType').first()
+        self.assertNotIn('NVMe U.3', disk.values if disk else [])
+        r = self.json('post', url, {'items': []})
+        self.assertEqual(r.status_code, 400)
+
 
 class MasterCheckTest(ReviewBase):
     def setUp(self):
