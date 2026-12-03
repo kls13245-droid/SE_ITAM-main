@@ -1582,7 +1582,7 @@ class CisSyncTest(ReviewBase):
         # DISK는 벤더마다 코드가 달라 공통 'SSD 480' 대신 벤더별 줄을 추가 (단위 무시로 'SSD 480'에 맞음)
         ssd = by['SSD 480']
         self.assertEqual([(e['board_name'], e['target_vendor'], e['action'], e['checked']) for e in ssd],
-                         [('SSD 480GB', 'HPE', 'add', True), ('SSD 480GB', 'DELL', 'add', True)])
+                         [('SSD 480GB', 'HPE', 'add', True), ('SSD 480GB', 'DELL', 'badcode', False)])   # Q730-… 제외
         self.assertEqual(ssd[0]['base']['id'], self.ssd.id)
         self.assertEqual((by['vSphere Standard 8 구독'][0]['action'], by['vSphere Standard 8 구독'][0]['cis']), ('add', 'Q430-125621'))
         self.assertEqual((by['Oracle 19C Enterprise'][0]['action'], by['Oracle 19C Enterprise'][0]['checked']), ('update', False))
@@ -1825,3 +1825,16 @@ class CisVendorTest(ReviewBase):
         self.assertEqual([unit_name(n, c) for n, c in (('NVMe 1.92', 'disk'), ('NVMe 1920', 'disk'), ('SATA 1.2', 'disk'),
                                                         ('DDR5 64', 'memory'), ('R660', 'server'))],
                          ['NVMe 1.92TB', 'NVMe 1920GB', 'SATA 1.2TB', 'DDR5 64GB', ''])
+
+
+class WindowsLicenseCisTest(TestCase):
+    def test_same_cis_dsp_and_volume_uses_product_name(self):
+        """Windows Server DSP·Volume이 같은 CIS를 써도 PPT 제품명(Volume)대로 가져온다 (DSP·VL은 수량 기준이 다름)"""
+        from .ppt_read import Lists, read_ppt
+        lists = Lists({'제조사_OS': ['MicroSoft'], 'SW_MicroSoft': ['Windows Server DSP', 'Windows Server Volume'],
+                       'Windows_Server_Volume_ver': ['2022'], 'Windows_Server_DSP_ver': ['2022']}, [],
+                      codes={'Q430-113796': ['Windows Server DSP 2022 Standard', 'Windows Server Volume 2022 Standard']})
+        for prod, want in (('Windows_Server_Volume', 'Windows Server Volume'), ('Windows_Server_DSP', 'Windows Server DSP')):
+            out = read_ppt(make_cost_ppt([['SW', 'OS', 'MicroSoft', prod, '2022 Standard', '56', '', '', 'Q430-113796', '', '', '']]), lists)
+            lic = [it for it in out['items'] if it['block'] == 'license']
+            self.assertEqual((lic[0]['model'], lic[0]['qty']), (want, 56))

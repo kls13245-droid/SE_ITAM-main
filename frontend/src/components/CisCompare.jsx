@@ -18,6 +18,7 @@ const ACTION = {
   add: ['ITAMS에 없음 → 추가', 'bg-blue-100 text-blue-700'],
   conflict: ['같은 품목 여러 줄', 'bg-rose-100 text-rose-700'],
   nocode: ['코드 없음', 'bg-slate-100 text-slate-400'],
+  badcode: ['CIS 형식 아님 · 제외', 'bg-slate-100 text-slate-400'],
 };
 
 async function postFile(url, fields) {
@@ -167,7 +168,7 @@ export default function CisCompare({ mode, initialCase = '', showToast, onClose,
                 {shown.length === 0 && <tr><td colSpan={7} className="p-6 text-center text-slate-400">바꿀 줄이 없습니다. 모두 같습니다.</td></tr>}
                 {shown.map(r => (
                   <tr key={r.row} className={`border-t border-slate-50 ${r.checked ? 'bg-blue-50/40' : ''}`}>
-                    <td className="px-2 py-1.5 text-center"><input type="checkbox" checked={!!r.checked} disabled={r.action === 'nocode'} onChange={() => toggle(r)} /></td>
+                    <td className="px-2 py-1.5 text-center"><input type="checkbox" checked={!!r.checked} disabled={r.action === 'nocode' || r.action === 'badcode'} onChange={() => toggle(r)} /></td>
                     <td className="px-2 py-1.5 font-medium text-slate-800">{r.name}{r.vendor && <span className="text-xs text-slate-400 ml-1">{r.vendor}</span>}
                       {r.board_name && <div className="text-[11px] text-slate-400 font-normal">monday: {r.board_name}</div>}
                       {r.missing && <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 font-normal" title={(r.cases || []).join(', ')}>심의건 CIS 확인</span>}
@@ -183,7 +184,7 @@ export default function CisCompare({ mode, initialCase = '', showToast, onClose,
                       {r.match && r.match.category && r.match.category !== r.category && <div className="text-[11px] text-slate-400">지금 {CAT_LABEL[r.match.category]}</div>}
                     </td>
                     <td className="px-2 py-1.5 text-xs text-slate-500">{mode === 'monday' ? <>{r.status}{r.date && ` · ${r.date}`}{r.note && <div className="text-slate-400">{r.note}</div>}</> : r.ppt_text}</td>
-                    <td className="px-2 py-1.5"><span className={`text-[11px] px-1.5 py-0.5 rounded-full whitespace-nowrap ${ACTION[r.action][1]}`}>{r.vendor_add ? `${r.target_vendor} 벤더 줄 추가` : ACTION[r.action][0]}{r.action === 'same' && r.meta ? ' (분류·상태만)' : ''}</span></td>
+                    <td className="px-2 py-1.5"><span className={`text-[11px] px-1.5 py-0.5 rounded-full whitespace-nowrap ${ACTION[r.action][1]}`}>{r.vendor_add && r.action === 'add' ? `${r.target_vendor} 벤더 줄 추가` : ACTION[r.action][0]}{r.action === 'same' && r.meta ? ' (분류·상태만)' : ''}</span></td>
                   </tr>
                 ))}
               </tbody>

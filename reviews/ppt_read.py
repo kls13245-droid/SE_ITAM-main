@@ -669,15 +669,24 @@ def _hw_item(r):
     return it
 
 
-def _by_cis_sw(cis, maker, lists):
-    """PPT CIS 코드 → CIS 코드 관리 품목(예: 'RedHatLinux 구독 9.5 Enterprise') → (제품, 버전, 에디션). 못 찾으면 None"""
+def _by_cis_sw(cis, maker, lists, prod=''):
+    """PPT CIS 코드 → CIS 코드 관리 품목(예: 'RedHatLinux 구독 9.5 Enterprise') → (제품, 버전, 에디션). 못 찾으면 None
+    같은 CIS를 여러 제품이 같이 쓰면(예: Windows Server DSP·Volume 둘 다 Q430-113796) PPT 제품명과 같은 쪽을 고르고,
+    그래도 못 고르면 None (제품명으로 찾게 둔다)"""
+    hits = []
     for pname in lists.codes.get(str(cis or '').strip().upper(), []):
         flat = clean(pname.replace('_', ' '))
         for model in sorted(lists.values(f'SW_{maker}'), key=len, reverse=True):
             m = clean(model.replace('_', ' '))
             if flat.upper().startswith(m.upper()) and (len(flat) == len(m) or flat[len(m)] == ' '):
-                return (model, *_split_version(flat[len(m):]))
-    return None
+                hit = (model, *_split_version(flat[len(m):]))
+                if hit not in hits:
+                    hits.append(hit)
+                break
+    if len({h[0] for h in hits}) > 1:
+        base = squash(re.sub(r'\s*\([^)]*\)\s*$', '', prod or ''))
+        hits = [h for h in hits if squash(h[0]) == base]
+    return hits[0] if len({h[0] for h in hits}) == 1 else None
 
 
 def _license(eq, maker, prod, spec_text, qty, lists, check, cis=''):
@@ -686,7 +695,7 @@ def _license(eq, maker, prod, spec_text, qty, lists, check, cis=''):
     where = prod
     m_maker, ok = lists.match(maker, f'제조사_{kind}', '제조사_SW', '제조사_License')
     check(ok or kind == 'SW', where, '제조사', m_maker)
-    hit = _by_cis_sw(cis, m_maker, lists) if cis else None
+    hit = _by_cis_sw(cis, m_maker, lists, prod) if cis else None
     if hit:
         model, v2, e2 = hit
         want = ' '.join(x for x in (model, v2, e2) if x)
