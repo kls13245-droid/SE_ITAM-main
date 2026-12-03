@@ -156,6 +156,7 @@ def _create_from_ppt(request, case, upload):
     case.input_mode = 'FORM'
     for it in out['items']:
         it['id'] = None
+        it['from_source'] = True   # 원본 PPT에서 가져온 줄
     attach_ppt(case, data, upload.name)   # 내려받을 때 이 원본에 ITAMS 부분만 바꿔 끼움
     with transaction.atomic():
         case.save()

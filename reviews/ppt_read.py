@@ -217,15 +217,21 @@ def hw_rows(rows):
 
 
 def sw_rows(rows):
-    """SW 자원 현황 표 → [{maker, model, version, edition, license, unit, use, qty}]"""
-    out = []
+    """SW 자원 현황 표 → [{maker, model, version, edition, license, unit, use, qty, held, origin}]
+
+    qty: TO-BE 구매 수량, held: AS-IS 보유 수량, origin: 첫 칸 '구분'이 '기존'이면 existing
+    """
+    out, origin = [], 'new'
     for r in rows[1:]:
         if len(r) < 8 or not r[2] or r[1] in ('제조사',):
             continue
         if not r[1] and not r[3] and not r[4]:
             continue
+        if r[0]:
+            origin = origin_text(r[0])
         out.append({'maker': r[1], 'model': r[2], 'version': r[3], 'edition': r[4], 'license': r[5], 'unit': r[6],
-                    'use': r[7], 'qty': to_num(r[-2]) if len(r) >= 12 else None})
+                    'use': r[7], 'qty': to_num(r[-2]) if len(r) >= 12 else None,
+                    'held': to_num(r[-4]) if len(r) >= 12 else None, 'origin': origin})
     return out
 
 
@@ -546,13 +552,18 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
             for r in g['rows']:
                 items.append(_license(g['eq'], r['maker'] or maker, r['prod'], r['spec'], r['qty'], lists, check, r['cis']))
 
-    # 비용 표에 SW가 없으면 SW 자원 현황 표에서
-    if not any(it['block'] == 'license' for it in items):
-        for rows in tables['sw']:
-            for r in sw_rows(rows):
-                it = _license('', r['maker'], r['model'], f"{r['version']} {r['edition']}".strip(' -'), r['qty'], lists, check)
-                it['note'] = r['use']
-                items.append(it)
+    # 비용 표에 SW가 없으면 SW 자원 현황 표에서. 비용 표에 있어도 '기존'(보유, 구매 안 함) SW는 SW 자원 현황 표에서
+    sw_all = [r for rows in tables['sw'] for r in sw_rows(rows)]
+    has_cost_sw = any(it['block'] == 'license' for it in items)
+    for r in sw_all:
+        if has_cost_sw and r['origin'] != 'existing':
+            continue
+        existing = r['origin'] == 'existing'
+        qty = (r['held'] if r['held'] is not None else r['qty']) if existing else r['qty']
+        it = _license('', r['maker'], r['model'], f"{r['version']} {r['edition']}".strip(' -'), qty, lists, check)
+        it['note'] = r['use']
+        it['origin'] = 'existing' if existing else 'auto'
+        items.append(it)
 
     # 기존/신규: HW 자원 현황 표의 '구분' 칸을 호스트명으로 찾아 넣는다 (못 찾으면 신규)
     for it in items:

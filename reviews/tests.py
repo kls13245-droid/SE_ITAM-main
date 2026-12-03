@@ -1025,6 +1025,16 @@ class PptApiTest(ReviewBase):
         self.assertEqual(len(r.json()['items']), 7)
         self.assertEqual(SpecItem.objects.filter(case_id=case_id).count(), 7)
         self.assertEqual(ReviewCase.objects.get(id=case_id).title, 'DMS')   # 업무명은 그대로
+        # 원본에서 가져온 줄은 '원본', 화면에서 추가한 줄은 '추가'. 다시 저장해도 유지
+        items = r.json()['items']
+        self.assertTrue(all(i['from_source'] for i in items))
+        items.append(dict(server('NEW-1')))
+        items.append(dict(server('FAKE'), from_source='yes'))           # True 말고는 원본으로 보지 않음
+        r = self.json('put', f'/api/reviews/{case_id}/items/', {'items': items})
+        flags = {i['name']: i['from_source'] for i in r.json()['items']}
+        self.assertTrue(flags['DMS-DB-A'])
+        self.assertFalse(flags['NEW-1'])
+        self.assertFalse(flags['FAKE'])
 
     def test_bad_ppt_is_400(self):
         r = self.upload('/api/reviews/', b'garbage', name='x.pptx')
@@ -1329,13 +1339,13 @@ class SpecOriginTest(ReviewBase):
         case_id = self.json('post', '/api/reviews/', {'title': 'DMS25'}).json()['id']
         url = f'/api/reviews/{case_id}/items/'
         rows = self.items()
-        rows[5]['origin'] = 'existing'                                  # License 줄은 항상 신규
+        rows[6]['origin'] = 'existing'                                  # License 줄: 기존 = 모두 보유
         r = self.json('put', url, {'items': rows})
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual([i['origin'] for i in r.json()['items']],
-                         ['new', 'existing', 'existing', 'new', 'new', 'new', 'new', 'new'])
+                         ['new', 'existing', 'existing', 'new', 'new', 'auto', 'existing', 'auto'])
         self.assertEqual(r.json()['calc']['rows'][5]['qty_existing'], 16)
-        self.assertEqual(SpecItem.objects.filter(origin='existing').count(), 2)
+        self.assertEqual(SpecItem.objects.filter(origin='existing').count(), 3)
 
     def test_ppt_import_reads_existing_rows(self):
         from .ppt_read import read_ppt
@@ -1346,3 +1356,64 @@ class SpecOriginTest(ReviewBase):
         self.assertEqual((old['block'], old['origin'], old['model'], old['qty']), ('server', 'existing', 'DL360 Gen10', 1))
         self.assertTrue(any('기존 장비 1줄' in w for w in out['warnings']), out['warnings'])
         self.assertFalse(any('추진 내용' in w for w in out['warnings']), out['warnings'])   # 기존 장비는 세지 않음
+
+
+class LicenseOriginTest(TestCase):
+    """License 줄의 기존/신규 선택: 자동(서버 따라) / 신규(모두 구매) / 기존(모두 보유)"""
+
+    def items(self, win=None, mssql=None):
+        out = json.loads(json.dumps(SAMPLE_ITEMS))
+        out[1]['origin'] = 'existing'      # VM-HOST: 기존 서버
+        if win:
+            out[5]['origin'] = win
+        if mssql:
+            out[7]['origin'] = mssql
+        return out
+
+    def test_pick_overrides_server_split(self):
+        m = spec.Master({'Xeon Gold 5515': ('3.2', '8')})
+        rows = spec.compute(self.items(), m)['rows']
+        self.assertEqual((rows[5]['qty'], rows[5]['qty_existing'], rows[5]['pick']), (8, 16, 'auto'))
+        rows = spec.compute(self.items(win='new', mssql='existing'), m)['rows']
+        self.assertEqual((rows[5]['qty'], rows[5]['qty_existing'], rows[5]['origin']), (24, 0, 'new'))     # 모두 구매
+        self.assertEqual((rows[7]['qty'], rows[7]['qty_existing'], rows[7]['origin']), (0, 3, 'existing'))  # 직접 입력 3 → 보유
+        rows = spec.compute(self.items(win='existing'), m)['rows']
+        self.assertEqual((rows[5]['qty'], rows[5]['qty_existing'], rows[5]['origin']), (0, 24, 'existing'))
+        self.assertEqual(spec.origin_of({'block': 'license'}), 'auto')
+        self.assertEqual(spec.origin_of({'block': 'server'}), 'new')
+
+    def test_ppt_and_excel_round_trip(self):
+        wb = spec.build_workbook('DMS25', self.items(mssql='existing'), spec.Master({'Xeon Gold 5515': ('3.2', '8')}))
+        buf = io.BytesIO()
+        wb.save(buf)
+        wb = openpyxl.load_workbook(io.BytesIO(buf.getvalue()), data_only=True)
+        sh, cpu = make_ppt.Sheet(wb['구매 사양']), make_ppt.CpuDB(wb)
+        sw = {r['cells'][2]: r['cells'] for b in make_ppt.build_SW(sh)[0] for r in b}
+        self.assertEqual(sw['MSSQL'][0], '기존')
+        self.assertEqual(sw['MSSQL'][8:], ['3', 'N/A', '-', '3'])
+        cost = [r['cells'] for b in make_ppt.build_비용(sh, cpu)[0] for r in b]
+        self.assertFalse(any(len(c) > 3 and c[3] == 'MSSQL' for c in cost))
+        items, _ = spec.read_items(wb)
+        lic = [it for it in items if it['block'] == 'license']
+        self.assertEqual([(it['model'], it['origin'], it['qty']) for it in lic][2], ('MSSQL', 'existing', 3))
+        self.assertEqual(lic[0]['origin'], 'auto')
+
+    def test_ppt_import_reads_existing_sw(self):
+        from pptx.util import Inches
+        from .ppt_read import read_ppt
+        prs = Presentation(io.BytesIO(make_irb_ppt()))
+        s = prs.slides.add_slide(prs.slide_layouts[6])
+        head = ['구분', '제조사', '제품명', '버전', 'Edition', '라이선스 방식', '라이선스 단위', '용도', 'AS-IS', '', 'TO-BE', '']
+        rows = [head, ['', '', '', '', '', '', '', '', '보유 수량', '사용자수', '구매 수량', '최종 수량'],
+                ['신규', 'RedHat', 'RedHatLinux_구독 (5년)', '9.5', 'Standard', 'subscription', '', '', '-', '-', '1', '1'],
+                ['기존', 'Oracle', 'Oracle', '19C', 'Enterprise', 'Perpetual', '', 'DBMS', '1', '-', '-', '1']]
+        shp = s.shapes.add_table(len(rows), 12, Inches(0.3), Inches(1), Inches(9), Inches(1))
+        for i, r in enumerate(rows):
+            for j, v in enumerate(r):
+                shp.table.cell(i, j).text = v
+        buf = io.BytesIO()
+        prs.save(buf)
+        out = read_ppt(buf.getvalue(), PptReadTest.lists(self))
+        lic = [it for it in out['items'] if it['block'] == 'license']
+        self.assertEqual(len(lic), 4)        # 비용 표 3줄 + SW 표의 기존 1줄
+        self.assertEqual((lic[-1]['model'], lic[-1]['origin'], lic[-1]['qty']), ('Oracle', 'existing', 1))
