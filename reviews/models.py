@@ -7,8 +7,11 @@ from simple_history.models import HistoricalRecords
 # ---------------------------------------------------------------------------
 class PartCode(models.Model):
     """품목별 CIS 코드 (이름 관리자의 code_* 항목, DB 시트 G·H열)"""
-    name = models.CharField(max_length=150, unique=True, verbose_name="품목")
+    name = models.CharField(max_length=150, verbose_name="품목")
     key = models.CharField(max_length=150, blank=True, verbose_name="이름 관리자 이름 (예: code_R660)")
+    # 벤더(제조사): 같은 품목이라도 벤더마다 CIS가 다를 때 (예: SSD 480 DELL / HPE). 비우면 공통.
+    #   PPT·배포용 엑셀은 서버·스토리지 제조사와 같은 벤더 줄을 먼저 찾고, 없으면 공통 줄을 쓴다
+    vendor = models.CharField(max_length=50, blank=True, verbose_name="벤더 (비우면 공통)")
     cis_code = models.CharField(max_length=50, blank=True, verbose_name="CIS 코드")
     # 분류: monday 'SE파트 - CIS코드 관리' 보드의 그룹과 같게 나눈다
     CATEGORY_CHOICES = [
@@ -27,11 +30,12 @@ class PartCode(models.Model):
     history = HistoricalRecords()
 
     class Meta:
-        ordering = ['name']
+        ordering = ['name', 'vendor']
+        unique_together = [('name', 'vendor')]
         verbose_name = verbose_name_plural = "품목 CIS 코드"
 
     def __str__(self):
-        return f"{self.name} ({self.cis_code or '코드 없음'})"
+        return f"{self.name}{' ' + self.vendor if self.vendor else ''} ({self.cis_code or '코드 없음'})"
 
 
 class ValueAlias(models.Model):

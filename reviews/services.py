@@ -163,7 +163,7 @@ def _merge(incoming, dry_run):
         return {_norm_key(n) for n in model.history.values_list('name', flat=True).distinct() if n not in current}
 
     # 품목 CIS 코드
-    existing = {_norm_key(p.name): p for p in PartCode.objects.all()}
+    existing = {_norm_key(p.name): p for p in PartCode.objects.filter(vendor='')}
     gone = gone_names(PartCode)
     for name, v in codes.items():
         p = existing.get(_norm_key(name))
@@ -484,9 +484,13 @@ def missing_codes():
             continue
         master.missing = {}
         spec.compute(items, master)
-        for k, (name, key) in master.missing.items():
-            row = found.setdefault(k, {'name': name, 'key': key, 'cases': []})
+        for k, (name, key, vendor) in master.missing.items():
+            row = found.setdefault(k, {'name': name, 'key': key, 'vendor': vendor, 'cases': []})
             row['cases'].append({'id': case.id, 'title': case.title or f'#{case.id}'})
+    from .cis_sync import VENDOR_CATS, guess_category
+    for r in found.values():   # DISK·메모리만 벤더(서버·스토리지 제조사)를 붙여 추가하게 권함
+        if guess_category(r['name'], r['key']) not in VENDOR_CATS:
+            r['vendor'] = ''
     return sorted(found.values(), key=lambda r: r['name'].upper())
 
 

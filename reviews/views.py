@@ -462,7 +462,14 @@ def part_codes_monday(request):
         upload = request.FILES.get('file')
         check_upload(upload)
         rows = cis_sync.parse_board_excel(upload.read())
-    return JsonResponse(cis_sync.compare_board(rows))
+    res = cis_sync.compare_board(rows)
+    if (request.GET.get('format') or request.POST.get('format')) == 'xlsx':   # 비교 결과를 엑셀로
+        from django.utils import timezone
+        out = HttpResponse(cis_sync.compare_excel(res),
+                           content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        out['Content-Disposition'] = content_disposition_header(True, f"CIS_monday비교_{timezone.localdate():%Y%m%d}.xlsx")
+        return out
+    return JsonResponse(res)
 
 
 @api('POST')

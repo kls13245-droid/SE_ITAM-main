@@ -17,7 +17,7 @@ from django.utils import timezone
 
 from assets.services import ValidationError
 from .models import CpuSpec, MasterList, PartCode
-from .spec import _code_key
+from .spec import _code_key, norm_vendor
 
 CIS_PATTERN = re.compile(r'^Q4\w{2}-\w+$')
 CATEGORY_LABELS = dict(PartCode.CATEGORY_CHOICES)
@@ -254,9 +254,23 @@ def fetch_board_api():
 # ---------------------------------------------------------------------------
 # 비교
 # ---------------------------------------------------------------------------
+# 벤더마다 CIS가 다른 분류 (같은 품목에 벤더별 줄을 따로 둠)
+VENDOR_CATS = ('disk', 'memory')
+
+
 def code_dict(p):
     return {'id': p.id, 'name': p.name, 'key': p.key, 'cis_code': p.cis_code, 'category': p.category,
-            'monday_status': p.monday_status}
+            'vendor': p.vendor, 'monday_status': p.monday_status}
+
+
+def _pick(cands, vendor):
+    """같은 품목 줄들 중: 같은 벤더 줄, 없으면 공통 줄 → (줄, 같은 벤더인지)"""
+    v = norm_vendor(vendor)
+    same = next((p for p in cands if v and norm_vendor(p.vendor) == v), None)
+    if same:
+        return same, True
+    common = next((p for p in cands if not p.vendor), None)
+    return common, False
 
 
 def _finder():
@@ -271,12 +285,25 @@ def _finder():
             if k:
                 loose.setdefault(k, set()).add(p)
 
+    groups = {}
+    for p in codes:
+        groups.setdefault((norm(p.name), p.key.upper()), []).append(p)
+
     def find(name):
         p = exact.get(norm(name))
-        if p:
-            return p
-        hits = loose.get(norm_unit(name)) or set()
-        return next(iter(hits)) if len(hits) == 1 else None
+        if not p:
+            hits = loose.get(norm_unit(name)) or set()
+            hits = {(norm(h.name), h.key.upper()) for h in hits}
+            if len(hits) != 1:
+                return None
+            p = groups[next(iter(hits))][0]
+        return p
+
+    def find_all(name):
+        """같은 품목(이름·이름 관리자 이름)의 벤더별 줄 전부"""
+        p = find(name)
+        return groups.get((norm(p.name), p.key.upper()), [p]) if p else []
+    find.all = find_all
     return codes, find
 
 
@@ -302,17 +329,29 @@ def compare_board(rows):
     by_target = {}
     out = []
     for i, r in enumerate(rows):
-        cur = find(r['name'])
+        cands = find.all(r['name'])
         cat = category_from_label(r.get('group')) or guess_category(r['name'], '', idx)
-        e = {'row': i, 'name': r['name'], 'cis': r['cis'], 'category': cat, 'vendor': r.get('vendor', ''),
+        vendor = r.get('vendor', '')
+        cur, same_vendor = _pick(cands, vendor)
+        e = {'row': i, 'name': r['name'], 'cis': r['cis'], 'category': cat, 'vendor': vendor,
              'date': r.get('date', ''), 'status': r.get('status', ''), 'note': r.get('note', ''),
-             'item_id': r.get('item_id', ''), 'match': code_dict(cur) if cur else None}
-        if cur:
+             'item_id': r.get('item_id', ''), 'target_vendor': '', 'match': None}
+        base = cur or (cands[0] if cands else None)
+        if base and vendor and not same_vendor and (cat in VENDOR_CATS or not cur):
+            # DISK·메모리: 공통 줄이 있어도 벤더별 줄을 따로 추가 (같은 용량이라도 벤더마다 코드가 다름)
+            e.update({'name': base.name, 'key': base.key, 'board_name': r['name'], 'target_vendor': vendor,
+                      'base': code_dict(base), 'action': 'add' if r['cis'] else 'nocode', 'vendor_add': True})
+            e['meta'] = False
+            by_target.setdefault((base.key.upper(), norm_vendor(vendor)), []).append(e)
+        elif cur:
+            e['match'] = code_dict(cur)
             e['action'] = _decide(cur, r['cis'])
+            e['meta'] = cur.category != cat or cur.monday_status != e['status']
             by_target.setdefault(cur.id, []).append(e)
         else:
             e['action'] = 'add' if r['cis'] else 'nocode'
-        e['meta'] = bool(cur) and (cur.category != cat or cur.monday_status != e['status'])
+            e['target_vendor'] = vendor if cat in VENDOR_CATS else ''
+            e['meta'] = False
         out.append(e)
     for es in by_target.values():
         if len({e['cis'] for e in es if e['cis']}) > 1:
@@ -320,9 +359,10 @@ def compare_board(rows):
                 if e['action'] != 'nocode':
                     e['action'] = 'conflict'
     for e in out:
-        e['checked'] = e['action'] == 'fill' or (e['action'] == 'same' and e['meta'])
+        e['checked'] = e['action'] == 'fill' or (e['action'] == 'same' and e['meta']) \
+            or (bool(e.get('vendor_add')) and e['action'] == 'add')
     _missing_targets(out, lambda e: e['name'], idx)
-    matched = {e['match']['id'] for e in out if e['match']}
+    matched = {(e['match'] or e.get('base') or {}).get('id') for e in out}
     only_itam = [code_dict(p) for p in codes if p.id not in matched]
     return {'rows': out, 'only_itam': only_itam, 'board_url': MONDAY_URL, 'summary': _summary(out)}
 
@@ -339,9 +379,10 @@ def _missing_targets(out, text_of, idx):
             hits = [e for e in cands if contains(m['name'], text_of(e))]
             hit = hits[0] if len(hits) == 1 else None
         if hit:
+            cat = hit['category'] or guess_category(m['name'], m['key'], idx)
             hit.update({'board_name': hit['name'], 'name': m['name'], 'key': m['key'], 'missing': True,
-                        'loose': not exact, 'checked': exact,
-                        'category': hit['category'] or guess_category(m['name'], m['key'], idx),
+                        'loose': not exact, 'checked': exact, 'category': cat,
+                        'target_vendor': (hit.get('vendor') or m.get('vendor') or '') if cat in VENDOR_CATS else '',
                         'cases': [c['title'] for c in m['cases']]})
 
 
@@ -418,22 +459,31 @@ def compare_ppt(case=None, data=None, file_name=''):
         items = case_items(case)
         if items:
             spec.compute(items, master)
-    codes = {p.key.upper(): p for p in PartCode.objects.all() if p.key}
+    by_key = {}
+    for p in PartCode.objects.exclude(key=''):
+        by_key.setdefault(p.key.upper(), []).append(p)
     idx = list_index()
     out, used = [], set()
-    for k, (name, key, value) in sorted(master.seen.items()):
+    for (k, _v), (name, key, value, vendor) in sorted(master.seen.items()):
         r = _ppt_match(name, ppt)
         if not r:
             continue
         used.add(id(r))
-        cur = codes.get(k)
+        cur, same_vendor = _pick(by_key.get(k, []), vendor)
+        cat = cur.category if cur and cur.category else guess_category(name, key, idx)
         e = {'row': len(out), 'name': name, 'key': key, 'cis': r['cis'], 'ppt_text': r['text'], 'ppt_eq': r['eq'],
-             'category': (cur.category if cur and cur.category else guess_category(name, key, idx)),
-             'match': code_dict(cur) if cur else None}
-        e['action'] = _decide(cur, r['cis']) if cur else 'add'
+             'category': cat, 'vendor': vendor, 'target_vendor': '', 'match': code_dict(cur) if cur else None}
         e['loose'] = name in r.get('loose_for', ())   # 이름이 똑같지 않고 낱말만 겹침 → 확인하고 고르게
         e['missing'] = cur is None
-        e['checked'] = e['action'] in ('add', 'fill') and not e['loose']
+        if cur and vendor and not same_vendor and cat in VENDOR_CATS and clean_cis(cur.cis_code) != r['cis']:
+            # DISK·메모리: 공통 줄과 코드가 다르면 이 벤더 줄을 따로 추가
+            e.update({'match': None, 'base': code_dict(cur), 'target_vendor': vendor, 'action': 'add', 'vendor_add': True})
+            e['checked'] = not cur.cis_code.strip() and not e['loose']
+        else:
+            e['action'] = _decide(cur, r['cis']) if cur else 'add'
+            if not cur and cat in VENDOR_CATS:
+                e['target_vendor'] = vendor
+            e['checked'] = e['action'] in ('add', 'fill') and not e['loose']
         out.append(e)
     if case is None:   # 심의건 없이 PPT만 올렸을 때: PPT 줄마다 같은 이름의 품목을 찾아 본다
         _, find = _finder()
@@ -504,8 +554,8 @@ def apply(rows, source, source_note=''):
             p._change_reason = reason
             p.save()
         else:
-            p = master_edit.save_code({'name': r.get('name'), 'key': r.get('key') or '', 'cis_code': cis}, source=source,
-                                      reason=reason)
+            p = master_edit.save_code({'name': r.get('name'), 'key': r.get('key') or '', 'cis_code': cis,
+                                       'vendor': r.get('vendor') or ''}, source=source, reason=reason)
             p.category = cat or guess_category(p.name, p.key, list_index())
             p.source_note, p.source_date = note[:255], src_date
             for f, v in extra.items():
@@ -525,17 +575,20 @@ def codes_excel():
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = 'CIS 코드'
-    head = ['분류', '품목', 'CIS 코드', '이름 관리자 이름', 'CIS 출처', '출처 메모', '출처 기준일', 'monday 상태', '최근 수정']
+    from .master_edit import unit_name
+    head = ['분류', '품목', '벤더', 'CIS 코드', '단위 붙인 이름', '이름 관리자 이름', 'CIS 출처', '출처 메모', '출처 기준일',
+            'monday 상태', '최근 수정']
     ws.append(head)
     order = {k: i for i, (k, _) in enumerate(PartCode.CATEGORY_CHOICES)}
-    for p in sorted(PartCode.objects.all(), key=lambda p: (order.get(p.category, 99), p.name.upper())):
-        ws.append([CATEGORY_LABELS.get(p.category, ''), p.name, p.cis_code, p.key, SOURCE_LABELS.get(p.source, ''),
+    for p in sorted(PartCode.objects.all(), key=lambda p: (order.get(p.category, 99), p.name.upper(), p.vendor.upper())):
+        ws.append([CATEGORY_LABELS.get(p.category, ''), p.name, p.vendor, p.cis_code, unit_name(p.name, p.category), p.key,
+                   SOURCE_LABELS.get(p.source, ''),
                    p.source_note, p.source_date.isoformat() if p.source_date else '', p.monday_status,
                    timezone.localtime(p.updated_at).strftime('%Y-%m-%d %H:%M') if p.updated_at else ''])
     fill = PatternFill('solid', fgColor='DDEBF7')
     for c in ws[1]:
         c.font, c.fill, c.alignment = Font(bold=True), fill, Alignment(horizontal='center')
-    for col, w in zip('ABCDEFGHI', (11, 36, 16, 34, 13, 30, 12, 11, 17)):
+    for col, w in zip('ABCDEFGHIJK', (11, 36, 13, 16, 20, 34, 13, 30, 12, 11, 17)):
         ws.column_dimensions[col].width = w
     ws.freeze_panes = 'A2'
     ws.auto_filter.ref = ws.dimensions
@@ -553,9 +606,56 @@ def auto_fill_from_ppt(case, data, file_name=''):
     except ValidationError:
         return []
     rows = [{'match_id': e['match']['id'] if e['match'] else None, 'name': e['name'], 'key': e['key'],
-             'cis': e['cis'], 'category': e['category']}
+             'cis': e['cis'], 'category': e['category'], 'vendor': e.get('target_vendor', '')}
             for e in res['rows'] if e['action'] in ('add', 'fill') and not e.get('loose')]
     if not rows:
         return []
     apply(rows, 'ppt', file_name)
     return [r['name'] for r in rows]
+
+
+RESULT_LABELS = {'same': '같음', 'fill': 'ITAMS 비어 있음 → 채움', 'update': '코드 다름', 'add': 'ITAMS에 없음 → 추가',
+                 'conflict': '같은 품목 여러 줄 (코드 다름)', 'nocode': 'monday에 코드 없음'}
+
+
+def compare_excel(res):
+    """monday 비교 결과 엑셀: 분류·벤더·monday 품목·monday CIS·상태·ITAMS 품목·ITAMS CIS·결과·할 일 + monday에 없는 ITAMS 품목"""
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill
+    from .master_edit import unit_name
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = 'monday 비교'
+    ws.append(['분류', '벤더', 'monday 품목', 'monday CIS', 'monday 상태', 'monday 업데이트', 'ITAMS 품목', 'ITAMS 벤더',
+               'ITAMS CIS', '결과', '할 일', 'monday 비고'])
+    todo = {'same': '', 'fill': 'ITAMS에 채우기', 'update': '어느 쪽이 맞는지 확인 후 반영', 'add': 'ITAMS에 추가할지 확인',
+            'conflict': 'monday 줄 중 맞는 것 고르기', 'nocode': 'monday에 CIS 입력 필요'}
+    colors = {'fill': 'E2EFDA', 'update': 'FFF2CC', 'add': 'DDEBF7', 'conflict': 'F8CBAD', 'nocode': 'EDEDED'}
+    for e in res['rows']:
+        cur = e.get('match') or e.get('base') or {}
+        result = f"{e['target_vendor']} 벤더 줄 추가" if e.get('vendor_add') else RESULT_LABELS.get(e['action'], e['action'])
+        if e['cis'] and not CIS_PATTERN.match(e['cis']):
+            result += ' / CIS 형식 확인 (Q4xx-…)'
+        ws.append([CATEGORY_LABELS.get(e['category'], ''), e.get('vendor', ''), e.get('board_name') or e['name'], e['cis'],
+                   e.get('status', ''), e.get('date', ''), (e['name'] if e.get('missing') or e.get('vendor_add') else cur.get('name', '')),
+                   (e.get('target_vendor') if e.get('vendor_add') else cur.get('vendor', '')) or '',
+                   cur.get('cis_code', '') if not e.get('missing') else '', result,
+                   todo.get(e['action'], '') + (' (심의건 CIS 확인 품목)' if e.get('missing') else ''), e.get('note', '')])
+        if e['action'] in colors:
+            for c in ws[ws.max_row][9:11]:
+                c.fill = PatternFill('solid', fgColor=colors[e['action']])
+    for p in res.get('only_itam', []):
+        ws.append([CATEGORY_LABELS.get(p.get('category'), ''), '', '', '', '', '', p['name'], p.get('vendor', ''),
+                   p['cis_code'], 'monday에 없음', 'monday에 올릴지 확인 (이름이 달라 못 맞춘 것일 수도)', ''])
+        for c in ws[ws.max_row][9:11]:
+            c.fill = PatternFill('solid', fgColor='FCE4D6')
+    for c in ws[1]:
+        c.font = Font(bold=True)
+        c.fill = PatternFill('solid', fgColor='D9D9D9')
+    for col, w in zip('ABCDEFGHIJKL', (10, 13, 30, 15, 9, 12, 30, 11, 15, 28, 36, 28)):
+        ws.column_dimensions[col].width = w
+    ws.freeze_panes = 'A2'
+    ws.auto_filter.ref = ws.dimensions
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

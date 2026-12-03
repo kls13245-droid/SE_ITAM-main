@@ -16,7 +16,7 @@ import { CATEGORIES, btnGhost, btnPrimary, fmtDateTime, input } from './masterUi
  *  - monday 보드·심의 PPT와 비교해서 고른 줄만 반영 (CisCompare), 전체 엑셀 내려받기.
  */
 const CIS_OK = /^Q4\w{2}-\w+$/;
-const EMPTY = { name: '', key: '', cis_code: '', category: '' };
+const EMPTY = { name: '', key: '', cis_code: '', category: '', vendor: '' };
 const CAT_LABEL = Object.fromEntries(CATEGORIES);
 const SOURCE_STYLE = { monday: 'bg-violet-100 text-violet-700', ppt: 'bg-orange-100 text-orange-700', manual: 'bg-sky-100 text-sky-700', macro: 'bg-slate-100 text-slate-600' };
 const MONDAY_STYLE = { 단종: 'bg-slate-200 text-slate-600', 불확실: 'bg-rose-100 text-rose-700' };
@@ -74,6 +74,8 @@ export default function CisCodeAdmin({ showToast, askDelete }) {
         <option value="">-</option>{CATEGORIES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></td>
       <td className="px-3 py-1.5"><input autoFocus className={cell} value={edit?.name || ''} placeholder="품목 (예: R670)" onKeyDown={keys}
         onChange={e => setEdit(s => ({ ...s, name: e.target.value }))} /></td>
+      <td className="px-3 py-1.5"><input className={cell} value={edit?.vendor || ''} placeholder="공통" onKeyDown={keys} title="DISK·메모리처럼 벤더마다 CIS가 다르면 DELL·HPE 등. 비우면 공통"
+        onChange={e => setEdit(s => ({ ...s, vendor: e.target.value }))} /></td>
       <td className="px-3 py-1.5"><input className={`${cell} font-mono`} value={edit?.cis_code || ''} placeholder="Q430-000000" onKeyDown={keys}
         onChange={e => setEdit(s => ({ ...s, cis_code: e.target.value }))} /></td>
       <td className="px-3 py-1.5"><input className={`${cell} font-mono text-xs`} value={edit?.key || ''} onKeyDown={keys}
@@ -134,7 +136,7 @@ export default function CisCodeAdmin({ showToast, askDelete }) {
         <div className="overflow-y-auto flex-1">
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-slate-500 text-xs sticky top-0">
-              <tr><th className="text-left px-3 py-2 w-24">분류</th><th className="text-left px-3 py-2 w-1/5">품목</th><th className="text-left px-3 py-2 w-40">CIS 코드</th>
+              <tr><th className="text-left px-3 py-2 w-24">분류</th><th className="text-left px-3 py-2 w-1/5">품목</th><th className="text-left px-3 py-2 w-24" title="같은 품목이라도 벤더마다 CIS가 다를 때. 비우면 공통">벤더</th><th className="text-left px-3 py-2 w-40">CIS 코드</th>
                 <th className="text-left px-3 py-2">이름 관리자</th><th className="text-left px-3 py-2 w-48">출처·기준일</th><th className="text-left px-3 py-2 w-36">최근 수정</th><th className="w-28" /></tr>
             </thead>
             <tbody>
@@ -143,23 +145,26 @@ export default function CisCodeAdmin({ showToast, askDelete }) {
                 <tr key={`absent-${a.key}`} className="border-t border-slate-50 bg-amber-50/50 hover:bg-amber-50">
                   <td />
                   <td className="px-3 py-2 font-medium text-slate-800">{a.name}</td>
+                  <td className="px-3 py-2 text-xs text-slate-500">{a.vendor}</td>
                   <td className="px-3 py-2"><span className="text-amber-600 flex items-center gap-1" title="이름 관리자에 이 품목이 없어 PPT·배포용 엑셀에 '확인필요'로 나옵니다."><AlertTriangle size={12} /> 품목 없음</span></td>
                   <td className="px-3 py-2 text-xs text-slate-400 font-mono">{a.key}</td>
                   <td />
                   <td className="px-3 py-2 text-xs text-slate-500" title={a.cases.map(c => c.title).join('\n')}>
                     심의건 {a.cases[0]?.title}{a.cases.length > 1 ? ` 외 ${a.cases.length - 1}건` : ''}</td>
                   <td className="px-3 py-2 text-right whitespace-nowrap">
-                    <button onClick={() => setEdit({ name: a.name, key: a.key, cis_code: '', category: '' })} disabled={edit && !edit.id}
+                    <button onClick={() => setEdit({ name: a.name, key: a.key, cis_code: '', category: '', vendor: a.vendor || '' })} disabled={edit && !edit.id}
                       className="text-blue-600 hover:underline text-xs font-bold inline-flex items-center gap-1"><Plus size={12} /> 품목 추가</button>
                   </td>
                 </tr>
               ))}
-              {shown.length === 0 && shownAbsent.length === 0 && !edit && <tr><td colSpan={7} className="p-6 text-center text-slate-400">품목이 없습니다.</td></tr>}
+              {shown.length === 0 && shownAbsent.length === 0 && !edit && <tr><td colSpan={8} className="p-6 text-center text-slate-400">품목이 없습니다.</td></tr>}
               {shown.map(p => (edit?.id === p.id ? <Fragment key={p.id}>{editRow}</Fragment> : (
                 <tr key={p.id} className="border-t border-slate-50 hover:bg-slate-50 group">
                   <td className="px-3 py-2 text-xs text-slate-500">{CAT_LABEL[p.category] || <span className="text-slate-300">-</span>}</td>
                   <td className="px-3 py-2 font-medium text-slate-800">{p.name}
+                    {p.unit_name && <span className="ml-1.5 text-xs text-slate-400 font-normal" title="이름 관리자 규칙상 이름에는 단위가 없습니다. 크기로 추측한 단위입니다.">({p.unit_name})</span>}
                     {MONDAY_STYLE[p.monday_status] && <span className={`ml-1.5 text-[10px] px-1.5 py-0.5 rounded-full ${MONDAY_STYLE[p.monday_status]}`} title="monday 보드 상태">{p.monday_status}</span>}</td>
+                  <td className="px-3 py-2 text-xs text-slate-600">{p.vendor || <span className="text-slate-300" title="공통 (벤더 줄이 없을 때 씀)">공통</span>}</td>
                   <td className="px-3 py-2 font-mono">
                     {CIS_OK.test(p.cis_code.trim()) ? p.cis_code
                       : <span className="text-amber-600 flex items-center gap-1"><AlertTriangle size={12} /> {p.cis_code || '없음'}</span>}
@@ -171,7 +176,7 @@ export default function CisCodeAdmin({ showToast, askDelete }) {
                       : <span className="text-slate-300" title="출처를 기록하기 전에 넣은 코드">-</span>}</td>
                   <td className="px-3 py-2 text-xs text-slate-400">{fmtDateTime(p.updated_at)}</td>
                   <td className="px-3 py-2 text-right whitespace-nowrap space-x-1">
-                    <button title="수정" onClick={() => setEdit({ id: p.id, name: p.name, key: p.key, cis_code: p.cis_code, category: p.category })} className="p-1 text-slate-400 hover:text-blue-600"><Pencil size={14} /></button>
+                    <button title="수정" onClick={() => setEdit({ id: p.id, name: p.name, key: p.key, cis_code: p.cis_code, category: p.category, vendor: p.vendor })} className="p-1 text-slate-400 hover:text-blue-600"><Pencil size={14} /></button>
                     <button title="변경 이력" onClick={() => setHistory({ id: p.id, title: p.name })} className="p-1 text-slate-400 hover:text-blue-600"><Clock size={14} /></button>
                     <button title="삭제" onClick={() => del(p)} className="p-1 text-slate-400 hover:text-red-600"><Trash2 size={14} /></button>
                   </td>
