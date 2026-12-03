@@ -49,7 +49,7 @@ const COLUMNS = [
 ];
 
 const uniq = (items, key) => [...new Set(items.map(i => i[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko'));
-const fmtDateTime = (v) => (v ? new Date(v).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }) : '-');
+const fmtDateTime = (v) => (v ? new Date(v).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' }) : '-');
 
 export default function FieldAssets({ showToast, focusId, onFocusHandled, askDelete, onPlaced, onOpenRack }) {
   const [data, setData] = useState({ items: [], last_imported_at: null });
@@ -177,7 +177,7 @@ export default function FieldAssets({ showToast, focusId, onFocusHandled, askDel
     const blob = new Blob(['﻿' + [header.map(esc).join(','), ...lines].join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
-    link.download = `서버현황_${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `서버현황_${new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' })}.csv`;
     link.click();
     URL.revokeObjectURL(link.href);
   };

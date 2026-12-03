@@ -5,6 +5,7 @@ history_rows()로 '누가 언제 무엇을 바꿨는지'를 화면에 보여 준
 """
 import re
 
+from django.utils import timezone
 from django.db import transaction
 
 from assets.services import ValidationError
@@ -263,7 +264,7 @@ def history_rows(kind, obj_id=None, limit=200):
             continue
         rows.append({
             'history_id': h.history_id, 'object_id': h.id, 'name': getattr(h, 'name', None) or getattr(h, 'model', ''),
-            'date': h.history_date.isoformat(), 'user': h.history_user.username if h.history_user else 'System',
+            'date': timezone.localtime(h.history_date).isoformat(), 'user': h.history_user.username if h.history_user else 'System',
             'type': {'+': 'Created', '~': 'Updated', '-': 'Deleted'}[h.history_type],
             'reason': h.history_change_reason or '', 'changes': changes,
         })

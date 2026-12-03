@@ -4,7 +4,7 @@ import { FIELD_STATUSES, HEALTH_VALUES, IPMI_STATUSES, PARTS, PM_STATUSES } from
 
 const inputCls = 'w-full border border-slate-300 rounded-lg px-2.5 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500';
 const labelCls = 'block text-xs font-bold text-slate-600 mb-1';
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });
 const currentUser = () => { try { return localStorage.getItem('itam_user') || ''; } catch { return ''; } };
 
 const EMPTY = {

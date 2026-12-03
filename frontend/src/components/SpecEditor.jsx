@@ -614,7 +614,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
           {saveState.status === 'saving' ? <span className="text-slate-500">저장 중...</span>
             : saveState.status === 'error' && dirty ? <span className="text-red-600 font-medium">자동 저장 못 함: {saveState.error}</span>
             : dirty ? <span className="text-amber-600 font-medium">입력을 멈추면 자동으로 저장합니다.</span>
-            : saveState.at ? <span className="text-slate-400">저장됨 {saveState.at.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}</span> : null}
+            : saveState.at ? <span className="text-slate-400">저장됨 {saveState.at.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Seoul' })}</span> : null}
         </span>
         <div className="ml-auto flex flex-wrap gap-2">
           <input ref={fileRef} type="file" accept=".xlsm,.xlsx,.pptx" className="hidden"

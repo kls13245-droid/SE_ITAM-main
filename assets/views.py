@@ -1,6 +1,7 @@
 import json
 from functools import wraps
 
+from django.utils import timezone
 from django.contrib.auth import authenticate, login, logout
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
@@ -624,7 +625,7 @@ def get_server_history(request, server_id):
                 pass
 
             history_data.append({
-                'date': h.history_date.strftime('%Y-%m-%d %H:%M:%S'),
+                'date': timezone.localtime(h.history_date).strftime('%Y-%m-%d %H:%M:%S'),
                 'user': user_name,
                 'type': 'Created' if h.history_type == '+' else 'Updated' if h.history_type == '~' else 'Deleted',
                 'changes': changes

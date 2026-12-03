@@ -573,3 +573,17 @@ class SidebarLayoutTest(BaseTest):
             r = self.put('/api/me/sidebar/', {'layout': {'groups': []}})
         self.assertEqual(r.status_code, 503)
         self.assertIn('migrate', r.json()['error'])
+
+
+class HistoryTimeTest(BaseTest):
+    """장비 변경 이력 시각은 UTC가 아니라 한국 시간으로 보여야 한다."""
+
+    def test_history_date_is_kst(self):
+        import datetime
+        from django.utils import timezone
+        s = ServerAsset.objects.create(rack=self.rack, hostname='h1', model_name='R660', start_u=1)
+        h = s.history.first()
+        h.history_date = datetime.datetime(2026, 12, 3, 3, 0, tzinfo=datetime.timezone.utc)  # = 12:00 KST
+        h.save()
+        r = self.c.get(f'/api/server/history/{s.id}/')
+        self.assertEqual(r.json()[0]['date'], '2026-12-03 12:00:00')

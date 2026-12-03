@@ -588,7 +588,7 @@ def generate(case, user=None):
     if tpl_path is None:
         raise ValidationError('PPT 템플릿이 없습니다. 템플릿(.pptx)을 먼저 올려 주세요.')
 
-    stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M')
+    stamp = timezone.localtime().strftime('%Y%m%d_%H%M')
     stem = safe_stem('_'.join(p for p in (case.year, case.line, case.product, case.title) if p))
     output = ReviewOutput(case=case, created_by=user)
     with tempfile.TemporaryDirectory() as tmp:

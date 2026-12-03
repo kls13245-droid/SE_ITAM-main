@@ -35,7 +35,7 @@ const STATUS_STYLE = {
 const EMPTY_FORM = { title: '', line: '', product: '', year: String(new Date().getFullYear()), file: null };
 const CIS_OK = /^Q4\w{2}-\w+$/;
 
-const fmtDateTime = (v) => (v ? new Date(v).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }) : '-');
+const fmtDateTime = (v) => (v ? new Date(v).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' }) : '-');
 const upload = (url, file, extra = {}) => {
   const fd = new FormData();
   if (file) fd.append('file', file);
