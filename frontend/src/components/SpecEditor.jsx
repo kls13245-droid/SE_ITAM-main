@@ -407,11 +407,12 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
   const mountedRef = useRef(true);
   const [saveState, setSaveState] = useState({ status: 'idle', at: null, error: '' });
   useEffect(() => { itemsRef.current = items; }, [items]);
+  const [loadErr, setLoadErr] = useState('');
 
   useEffect(() => {
     apiJson(`/api/reviews/${c.id}/items/`).then(d => {
       setItems(withKeys(d.items)); setCalc(d.calc); setMeta({ sw_products: d.sw_products, license_basis: d.license_basis || {}, kinds: d.kinds });
-    }).catch(err => showToast(err.message, 'error'));
+    }).catch(err => { setLoadErr(err.message); showToast(err.message, 'error'); });
     apiJson('/api/reviews/master/').then(d => { setLists(Object.fromEntries(d.lists.map(l => [l.name, l.values]))); setLabels(Object.fromEntries(d.lists.map(l => [l.name, l.label]))); })
       .catch(() => {});
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -580,7 +581,9 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
     return m;
   }, [items, calc]);
 
-  if (!items) return <div className="p-6 text-center text-sm text-slate-400">불러오는 중...</div>;
+  if (!items) return loadErr
+    ? <div className="p-6 text-center text-sm text-red-600">구매 사양을 불러오지 못했습니다: {loadErr}<div className="text-xs text-slate-500 mt-1">서버 반영 직후라면 마이그레이션(python3 manage.py migrate)과 재시작이 됐는지 확인해 주세요.</div></div>
+    : <div className="p-6 text-center text-sm text-slate-400">불러오는 중...</div>;
   const of = (block) => items.filter(it => it.block === block);
   const servers = of('server');
   const swProducts = meta.sw_products;
