@@ -23,6 +23,7 @@ import sys
 import datetime
 from copy import deepcopy
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import openpyxl
 from pptx import Presentation
@@ -113,6 +114,11 @@ COST_TAIL_ROWS = ["IT기타 (H/W,SW Install)", "비IT기타 (Recipe Setup)", "�
 
 
 # 공백·전각공백·세로탭을 모두 제거한 문자열 반환. 헤더 문구 비교용
+
+def _now_kst():
+    """파일 이름용 현재 시각(한국 시간). 서버 OS 시간대와 상관없이 KST."""
+    return datetime.datetime.now(ZoneInfo("Asia/Seoul"))
+
 def _norm(s):
     return re.sub(r"[\s\u3000\x0b]", "", s or "")
 
@@ -2171,7 +2177,7 @@ def run(excel_path, template_path, out_path=None):
             log.append(f"[오류] {key}: {e!r}")
 
     if out_path is None:
-        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
+        stamp = _now_kst().strftime("%Y%m%d_%H%M")
         out_path = excel_path.with_name(f"{excel_path.stem}_투자심의_{stamp}.pptx")
     try:
         servers, items = arch_servers(sh, cpu_db)
@@ -2184,7 +2190,7 @@ def run(excel_path, template_path, out_path=None):
     prs.save(str(out_path))
     log.append(f"저장: {out_path}")
     if MAKE_DIST_EXCEL:
-        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
+        stamp = _now_kst().strftime("%Y%m%d_%H%M")
         dist = Path(out_path).with_name(f"{excel_path.stem}_배포용_{stamp}.xlsx")
         if dist.resolve() == excel_path.resolve():
             dist = dist.with_name(dist.stem + "_new.xlsx")
