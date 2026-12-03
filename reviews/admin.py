@@ -39,7 +39,7 @@ class ReviewOutputInline(admin.TabularInline):
 class SpecItemInline(admin.TabularInline):
     model = SpecItem
     extra = 0
-    fields = ('order', 'block', 'kind', 'name', 'maker', 'model', 'qty', 'note')
+    fields = ('order', 'block', 'origin', 'kind', 'name', 'maker', 'model', 'qty', 'note')
 
 
 @admin.register(ReviewCase)

@@ -373,7 +373,7 @@ MAX_ITEMS = 300
 
 def item_dict(o):
     return {'id': o.id, 'block': o.block, 'kind': o.kind, 'name': o.name, 'usage': o.usage, 'maker': o.maker,
-            'model': o.model, 'qty': spec.clean_num(o.qty), 'note': o.note,
+            'model': o.model, 'qty': spec.clean_num(o.qty), 'origin': o.origin, 'note': o.note,
             'data': spec.normalize_server(o.data) if o.block == 'server' else (o.data or {})}
 
 
@@ -431,6 +431,7 @@ def clean_items(rows):
             it['kind'] = '서버'
         elif r['block'] == 'storage':
             it['kind'] = '스토리지'
+        it['origin'] = spec.origin_of(r)
         it['id'] = r.get('id') if isinstance(r.get('id'), int) else None
         out.append(it)
     return out
