@@ -162,10 +162,15 @@ CIS_PATTERN = re.compile(r'^Q4\w{2}-\w+$')
 
 def code_dict(p):
     return {'id': p.id, 'name': p.name, 'key': p.key, 'cis_code': p.cis_code,
+            'category': p.category, 'category_label': p.get_category_display() if p.category else '',
+            'source': p.source, 'source_label': p.get_source_display() if p.source else '',
+            'source_note': p.source_note, 'source_date': p.source_date.isoformat() if p.source_date else None,
+            'monday_status': p.monday_status,
             'updated_at': p.updated_at.isoformat() if p.updated_at else None}
 
 
-def save_code(data, p=None):
+def save_code(data, p=None, source='manual', reason=''):
+    """source: CIS 코드가 바뀌면 남길 출처 (화면에서 고치면 '화면 입력')"""
     """품목 CIS 코드를 만들거나 고친다. 이름 관리자 이름(key)을 비우면 엑셀 규칙대로 code_품목 으로 만든다."""
     partial = p is not None
     name = _text(data.get('name', p.name if p else ''), '품목', required=True)
@@ -182,9 +187,17 @@ def save_code(data, p=None):
         raise ValidationError(f"'{name}' 품목이 이미 있습니다.")
     if others.filter(key__iexact=key).exists():
         raise ValidationError(f"이름 관리자 이름 '{key}'을(를) 다른 품목이 쓰고 있습니다.")
+    cats = dict(PartCode.CATEGORY_CHOICES)
+    cat = str(data.get('category', p.category if p else '') or '').strip()
+    if cat and cat not in cats:
+        raise ValidationError('분류가 올바르지 않습니다.')
     p = p or PartCode()
-    if (p.name, p.key, p.cis_code) != (name, key, cis):
-        p.name, p.key, p.cis_code = name, key, cis
+    if (p.name, p.key, p.cis_code, p.category) != (name, key, cis, cat) or not p.pk:
+        if cis != p.cis_code or not p.pk:
+            p.source, p.source_note, p.source_date = (source, '', timezone.localdate()) if cis else ('', '', None)
+        p.name, p.key, p.cis_code, p.category = name, key, cis, cat
+        if reason:
+            p._change_reason = reason
         p.save()
     return p
 

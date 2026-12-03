@@ -10,7 +10,7 @@ from django.utils.http import content_disposition_header
 from assets.services import ValidationError
 from assets.views import api, body, error, require_admin_confirm
 from .models import CpuSpec, MasterList, PartCode, PptTemplate, ReviewCase, ReviewOutput, ServerSlotSpec
-from . import master_check, master_edit, slots, spec
+from . import cis_sync, master_check, master_edit, slots, spec
 from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, add_list_values, alias_dict, save_aliases, attach_ppt, attach_source, build_spec_excel, calc_items,
                        case_items, check_upload, clean_items, generate, import_items, import_master, import_ppt_items, is_ppt,
                        list_dict, missing_codes, read_ppt, safe_stem, save_items)
@@ -433,6 +433,60 @@ def part_code_update(request, code_id):
     require_admin_confirm(request)
     p.delete()
     return JsonResponse({'success': True})
+
+
+@api('GET')
+def part_codes_excel(request):
+    """CIS 코드 관리: 전체 품목 엑셀 내려받기 (분류·출처·기준일 포함)"""
+    from django.utils import timezone
+    res = HttpResponse(cis_sync.codes_excel(),
+                       content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    res['Content-Disposition'] = content_disposition_header(True, f"CIS코드_{timezone.localdate():%Y%m%d}.xlsx")
+    return res
+
+
+@api('GET', 'POST')
+def part_codes_monday(request):
+    """monday 보드와 비교. GET: 서버가 monday API로 바로 읽기(토큰 있을 때) / POST file: 보드를 엑셀로 내보낸 파일"""
+    if request.method == 'GET':
+        if request.GET.get('info'):
+            return JsonResponse({'api': bool(cis_sync.monday_token()), 'board_url': cis_sync.MONDAY_URL})
+        rows = cis_sync.fetch_board_api()
+    else:
+        upload = request.FILES.get('file')
+        check_upload(upload)
+        rows = cis_sync.parse_board_excel(upload.read())
+    return JsonResponse(cis_sync.compare_board(rows))
+
+
+@api('POST')
+def part_codes_ppt(request):
+    """심의 PPT 비용 표 CIS와 비교. case: 심의건 id (올린 원본 PPT 사용) / file: PPT 파일 (case와 같이 오면 그 심의건 품목 기준)"""
+    case_id = request.POST.get('case')
+    case = ReviewCase.objects.get(id=int(case_id)) if case_id else None
+    upload = request.FILES.get('file')
+    if upload:
+        if not is_ppt(upload):
+            raise ValidationError('PPT(.pptx) 파일을 올려 주세요.')
+        return JsonResponse(cis_sync.compare_ppt(case, upload.read(), upload.name))
+    if case is None:
+        raise ValidationError('심의건이나 PPT 파일을 골라 주세요.')
+    return JsonResponse(cis_sync.compare_ppt(case))
+
+
+@api('POST')
+def part_codes_apply(request):
+    """비교표에서 고른 줄 반영 {source: monday|ppt, source_note, rows: [...]}"""
+    d = body(request)
+    done = cis_sync.apply(d.get('rows'), d.get('source'), str(d.get('source_note') or '')[:255])
+    return JsonResponse({**done, 'codes': [master_edit.code_dict(p) for p in PartCode.objects.all()]})
+
+
+@api('POST')
+def part_codes_fill_category(request):
+    """분류가 빈 품목에 이름으로 추측한 분류 채우기"""
+    n = cis_sync.fill_categories()
+    return JsonResponse({'filled': n, 'codes': [master_edit.code_dict(p) for p in PartCode.objects.all()]})
 
 
 # ---------------------------------------------------------------------------

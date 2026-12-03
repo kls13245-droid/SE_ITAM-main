@@ -1,0 +1,179 @@
+import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ExternalLink, FileUp, Loader2, RefreshCw, X } from 'lucide-react';
+import { apiFetch, apiJson, jsonBody } from '../api/client';
+import { CATEGORIES, btnGhost, btnPrimary, input } from './masterUi';
+
+/*
+ * CIS 코드 갱신: 바깥 자료와 ITAMS 품목 CIS 코드를 비교하고, 고른 줄만 반영한다.
+ *  - mode 'monday': monday 'SE파트 - CIS코드 관리' 보드 (엑셀로 내보낸 파일, 또는 서버에 토큰이 있으면 바로 읽기)
+ *  - mode 'ppt'   : 심의 PPT 비용 표의 CIS CODE (심의건에 올린 원본 PPT 또는 새로 고른 PPT)
+ * 반영한 품목에는 출처·기준일이 남고, 바뀐 내용은 변경 이력에 남는다.
+ */
+const CAT_LABEL = Object.fromEntries(CATEGORIES);
+const ACTION = {
+  same: ['같음', 'bg-slate-100 text-slate-500'],
+  fill: ['비어 있음 → 채움', 'bg-emerald-100 text-emerald-700'],
+  update: ['코드 다름', 'bg-amber-100 text-amber-700'],
+  add: ['ITAMS에 없음 → 추가', 'bg-blue-100 text-blue-700'],
+  conflict: ['같은 품목 여러 줄', 'bg-rose-100 text-rose-700'],
+  nocode: ['코드 없음', 'bg-slate-100 text-slate-400'],
+};
+
+async function postFile(url, fields) {
+  const fd = new FormData();
+  Object.entries(fields).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== '') fd.append(k, v); });
+  const res = await apiFetch(url, { method: 'POST', body: fd });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.error || `서버 오류 (${res.status})`);
+  return data;
+}
+
+export default function CisCompare({ mode, showToast, onClose, onApplied }) {
+  const [info, setInfo] = useState(null);       // monday: { api, board_url }
+  const [cases, setCases] = useState([]);       // ppt: 원본 PPT가 있는 심의건
+  const [caseId, setCaseId] = useState('');
+  const [file, setFile] = useState(null);
+  const [result, setResult] = useState(null);
+  const [rows, setRows] = useState([]);         // 비교표 (checked, category 고칠 수 있음)
+  const [busy, setBusy] = useState(false);
+  const [showSame, setShowSame] = useState(false);
+
+  useEffect(() => {
+    if (mode === 'monday') apiJson('/api/reviews/master/codes/monday/?info=1').then(setInfo).catch(() => setInfo({ api: false }));
+    else apiJson('/api/reviews/').then(d => setCases(d.items.filter(c => c.source_ppt_name))).catch(() => {});
+  }, [mode]);
+
+  const take = (d) => { setResult(d); setRows(d.rows.map(r => ({ ...r }))); };
+  const run = (how) => {
+    setBusy(true);
+    let req;
+    if (mode === 'monday') req = how === 'api' ? apiJson('/api/reviews/master/codes/monday/') : postFile('/api/reviews/master/codes/monday/', { file });
+    else req = postFile('/api/reviews/master/codes/ppt/', { case: caseId, file });
+    req.then(take).catch(err => showToast(err.message, 'error')).finally(() => setBusy(false));
+  };
+
+  const set = (i, patch) => setRows(rs => rs.map(r => (r.row === i ? { ...r, ...patch } : r)));
+  const toggle = (r) => {
+    const on = !r.checked;
+    // 같은 ITAMS 품목은 한 줄만 고를 수 있게
+    setRows(rs => rs.map(x => {
+      if (x.row === r.row) return { ...x, checked: on };
+      if (on && r.match && x.match && x.match.id === r.match.id) return { ...x, checked: false };
+      return x;
+    }));
+  };
+  const shown = useMemo(() => rows.filter(r => showSame || !(r.action === 'same' && !r.meta && !r.checked) && r.action !== 'nocode'), [rows, showSame]);
+  const picked = rows.filter(r => r.checked);
+
+  const apply = () => {
+    setBusy(true);
+    const payload = {
+      source: mode,
+      source_note: mode === 'ppt' ? result.file_name : '',
+      rows: picked.map(r => ({ match_id: r.match ? r.match.id : null, name: r.name, key: r.key || '', cis: r.cis,
+        category: r.category, date: r.date || '', status: r.status || '', item_id: r.item_id || '' })),
+    };
+    apiJson('/api/reviews/master/codes/apply/', jsonBody('POST', payload)).then(d => {
+      showToast(`반영했습니다. 추가 ${d.added} · 코드 변경 ${d.updated} · 분류·상태만 ${d.meta}`);
+      onApplied(d.codes);
+    }).catch(err => showToast(err.message, 'error')).finally(() => setBusy(false));
+  };
+
+  const title = mode === 'monday' ? 'monday 보드와 CIS 비교' : '심의 PPT의 CIS 가져오기';
+  // 화면 본문 안에서 열면 왼쪽 메뉴 밑에 깔리므로 body에 바로 띄운다
+  return createPortal(
+    <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-[70] p-4" onMouseDown={onClose}>
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[90vh] flex flex-col" onMouseDown={e => e.stopPropagation()}>
+        <div className="p-5 border-b border-slate-100 flex justify-between items-start gap-4">
+          <div>
+            <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2"><RefreshCw size={18} className="text-violet-500" /> {title}</h3>
+            <p className="text-sm text-slate-500 mt-1">
+              {mode === 'monday'
+                ? <>회사 monday 보드의 CIS 코드와 ITAMS 품목을 이름으로 맞춰 봅니다. 고른 줄만 반영하고, 반영한 품목에는 <b>출처 monday·업데이트 날짜</b>가 남습니다.</>
+                : <>심의 PPT 비용 표의 CIS CODE로 심의건의 <b>'CIS 확인'(품목 없음)</b>·빈 코드를 채웁니다. 반영한 품목에는 <b>출처 심의 PPT·파일 이름</b>이 남습니다.</>}
+            </p>
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600 hover:bg-slate-100 p-2 rounded-full"><X size={20} /></button>
+        </div>
+
+        <div className="p-5 border-b border-slate-100 flex flex-wrap items-center gap-3 text-sm">
+          {mode === 'monday' ? (<>
+            {info?.api && <button onClick={() => run('api')} disabled={busy} className={btnPrimary}><RefreshCw size={14} /> monday에서 바로 읽기</button>}
+            <span className="text-slate-500">보드에서 <b>⋯ → 내보내기 → 엑셀로 내보내기</b> 한 파일:</span>
+            <input type="file" accept=".xlsx,.xls,.xlsm" onChange={e => setFile(e.target.files[0] || null)} className="text-sm" />
+            <button onClick={() => run('file')} disabled={busy || !file} className={info?.api ? btnGhost : btnPrimary}><FileUp size={14} /> 올려서 비교</button>
+            {info?.board_url && <a href={info.board_url} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline inline-flex items-center gap-1 ml-auto">monday 보드 열기 <ExternalLink size={12} /></a>}
+          </>) : (<>
+            <select value={caseId} onChange={e => setCaseId(e.target.value)} className={`${input} py-1.5 w-auto min-w-[260px]`}>
+              <option value="">심의건 고르기 (원본 PPT가 있는 것)</option>
+              {cases.map(c => <option key={c.id} value={c.id}>{c.title} · {c.source_ppt_name}</option>)}
+            </select>
+            <span className="text-slate-400">또는 PPT 파일</span>
+            <input type="file" accept=".pptx" onChange={e => setFile(e.target.files[0] || null)} className="text-sm" />
+            <button onClick={() => run()} disabled={busy || (!caseId && !file)} className={btnPrimary}><RefreshCw size={14} /> 비교</button>
+          </>)}
+          {busy && <Loader2 size={16} className="animate-spin text-slate-400" />}
+        </div>
+
+        <div className="overflow-y-auto flex-1">
+          {!result ? (
+            <div className="p-10 text-center text-sm text-slate-400">
+              {mode === 'monday' ? 'monday 보드 파일을 올리면 비교표가 나옵니다.' : '심의건이나 PPT 파일을 고르고 비교를 눌러 주세요.'}
+            </div>
+          ) : (<>
+            <div className="px-5 py-3 flex flex-wrap items-center gap-2 text-xs">
+              {Object.entries(result.summary).map(([k, n]) => <span key={k} className={`px-2 py-0.5 rounded-full ${ACTION[k][1]}`}>{ACTION[k][0]} {n}</span>)}
+              <label className="ml-auto text-slate-500 flex items-center gap-1"><input type="checkbox" checked={showSame} onChange={e => setShowSame(e.target.checked)} /> 같음·코드 없음도 보기</label>
+            </div>
+            <table className="w-full text-sm">
+              <thead className="bg-slate-50 text-slate-500 text-xs sticky top-0">
+                <tr><th className="w-8" /><th className="text-left px-2 py-2">{mode === 'monday' ? 'monday 품목' : '품목 (심의건)'}</th>
+                  <th className="text-left px-2 py-2">ITAMS 지금</th><th className="text-left px-2 py-2">{mode === 'monday' ? 'monday CIS' : 'PPT CIS'}</th>
+                  <th className="text-left px-2 py-2 w-28">분류</th><th className="text-left px-2 py-2">{mode === 'monday' ? '상태·업데이트' : 'PPT 줄'}</th><th className="text-left px-2 py-2">비교</th></tr>
+              </thead>
+              <tbody>
+                {shown.length === 0 && <tr><td colSpan={7} className="p-6 text-center text-slate-400">바꿀 줄이 없습니다. 모두 같습니다.</td></tr>}
+                {shown.map(r => (
+                  <tr key={r.row} className={`border-t border-slate-50 ${r.checked ? 'bg-blue-50/40' : ''}`}>
+                    <td className="px-2 py-1.5 text-center"><input type="checkbox" checked={!!r.checked} disabled={r.action === 'nocode'} onChange={() => toggle(r)} /></td>
+                    <td className="px-2 py-1.5 font-medium text-slate-800">{r.name}{r.vendor && <span className="text-xs text-slate-400 ml-1">{r.vendor}</span>}</td>
+                    <td className="px-2 py-1.5 font-mono text-xs">{r.match ? <>{r.match.cis_code || <span className="text-amber-600">비어 있음</span>}<div className="text-[11px] text-slate-400 font-sans">{r.match.name}</div></> : <span className="text-slate-400 font-sans">품목 없음</span>}</td>
+                    <td className={`px-2 py-1.5 font-mono text-xs ${r.match && r.match.cis_code && r.cis !== r.match.cis_code ? 'text-amber-700 font-bold' : ''}`}>{r.cis || '-'}</td>
+                    <td className="px-2 py-1.5">
+                      <select value={r.category || ''} onChange={e => set(r.row, { category: e.target.value })} className="border border-slate-200 rounded px-1 py-0.5 text-xs w-full">
+                        <option value="">-</option>{CATEGORIES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                      </select>
+                      {r.match && r.match.category && r.match.category !== r.category && <div className="text-[11px] text-slate-400">지금 {CAT_LABEL[r.match.category]}</div>}
+                    </td>
+                    <td className="px-2 py-1.5 text-xs text-slate-500">{mode === 'monday' ? <>{r.status}{r.date && ` · ${r.date}`}{r.note && <div className="text-slate-400">{r.note}</div>}</> : r.ppt_text}</td>
+                    <td className="px-2 py-1.5"><span className={`text-[11px] px-1.5 py-0.5 rounded-full whitespace-nowrap ${ACTION[r.action][1]}`}>{ACTION[r.action][0]}{r.action === 'same' && r.meta ? ' (분류·상태만)' : ''}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {mode === 'monday' && result.only_itam?.length > 0 && (
+              <details className="px-5 py-3 text-xs text-slate-500 border-t border-slate-100">
+                <summary className="cursor-pointer">monday 보드에 없는 ITAMS 품목 {result.only_itam.length}개 (이름이 달라 못 맞춘 것일 수 있습니다)</summary>
+                <div className="mt-2 flex flex-wrap gap-1">{result.only_itam.map(p => <span key={p.id} className="px-2 py-0.5 bg-slate-100 rounded">{p.name} {p.cis_code}</span>)}</div>
+              </details>
+            )}
+            {mode === 'ppt' && result.ppt_only?.length > 0 && (
+              <details className="px-5 py-3 text-xs text-slate-500 border-t border-slate-100">
+                <summary className="cursor-pointer">PPT에만 있는 CIS 줄 {result.ppt_only.length}개 (심의건 품목과 이름이 맞지 않음)</summary>
+                <div className="mt-2 flex flex-wrap gap-1">{result.ppt_only.map((p, i) => <span key={i} className="px-2 py-0.5 bg-slate-100 rounded">{p.text} {p.cis}</span>)}</div>
+              </details>
+            )}
+          </>)}
+        </div>
+
+        <div className="p-4 border-t border-slate-100 flex items-center gap-3">
+          <span className="text-xs text-slate-500 flex-1">'코드 다름'·'ITAMS에 없음'은 기본으로 고르지 않았습니다. 확인한 뒤 골라 주세요. 같은 품목은 한 줄만 고를 수 있습니다.</span>
+          <button onClick={onClose} className={btnGhost}>닫기</button>
+          <button onClick={apply} disabled={busy || picked.length === 0} className={btnPrimary}>고른 {picked.length}줄 반영</button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}

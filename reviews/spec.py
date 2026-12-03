@@ -149,6 +149,8 @@ class Master:
         self.codes = {k.upper(): v for k, v in (codes or {}).items()}
         # 이름 관리자에 없어 '확인필요'가 된 것: {KEY 대문자: (품목, key)} (CIS 코드 관리 화면에 '품목 없음'으로 보여 줌)
         self.missing = {}
+        # 계산하면서 찾아 본 품목 전부: {KEY 대문자: (품목, key, CIS 코드 또는 None=품목 없음)} (PPT CIS 비교에 씀)
+        self.seen = {}
 
     @classmethod
     def from_db(cls):
@@ -170,6 +172,8 @@ class Master:
     def code(self, key, name=''):
         """CIS 코드. 이름이 없으면 '확인필요', 이름은 있는데 코드가 비어 있으면 빈칸 (엑셀 수식과 같은 결과)
         name: 화면에 보여 줄 품목 이름 (없는 품목을 CIS 코드 관리에서 바로 추가할 때 씀)"""
+        if key.upper() != 'CODE_':
+            self.seen.setdefault(key.upper(), (text(name) or key[5:].replace('_', ' '), key, self.codes.get(key.upper())))
         if key.upper() in self.codes:
             return self.codes[key.upper()]
         if key.upper() != 'CODE_':
