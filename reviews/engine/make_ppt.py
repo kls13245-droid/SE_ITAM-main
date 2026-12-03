@@ -494,7 +494,7 @@ def build_HW(sh, cpu_db):
         else:
             tail = ["-", "-", q, q]
         rows.append(R([o.get("origin") or "신규", o["manuf"], o["model"], o["host"], o["spec"], o["use"], *tail]))
-    return [[x] for x in rows], {}
+    return [[x] for x in rows], {"center": [2, 3]}   # 제품명·Host명 가운데 정렬
 
 
 # [SW 자원 현황 표] 업무(A열)·유형(B열)이 소프트웨어인 행 중 수량이 0보다 큰 행마다 한 줄
@@ -795,6 +795,17 @@ def fill_table(shape, rows, opts, heights=None, font_scale=1.0):
             for k in range(c1 + 1, min(c2, ncol - 1) + 1):
                 _set_tc_text(tbl.cell(hr + i, k)._tc, "", styles[k])
             tbl.cell(hr + i, c1).merge(tbl.cell(hr + i, min(c2, ncol - 1)))
+    # 가운데 정렬할 열 (예: HW 표의 제품명·Host명)
+    for col in opts.get("center", []):
+        for i in range(len(rows)):
+            if col >= ncol:
+                continue
+            for p in tbl.cell(hr + i, col)._tc.iter(qn("a:p")):
+                ppr = p.find(qn("a:pPr"))
+                if ppr is None:
+                    ppr = p.makeelement(qn("a:pPr"), {})
+                    p.insert(0, ppr)
+                ppr.set("algn", "ctr")
     for col, mode in opts.get("vmerge", []):
         start = 0
         for i in range(1, len(rows) + 1):
@@ -1331,6 +1342,27 @@ def _el_text(el):
     return "".join(t.text or "" for t in el.iter(qn("a:t")))
 
 
+def _set_fill(sp, rgb):
+    """도형 바탕색을 rgb(예: FFFFFF)로 바꾼다 (원래 채우기·테마 채우기를 덮어씀)"""
+    sppr = sp.find(qn("p:spPr"))
+    if sppr is None:
+        return
+    for tag in ("a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill"):
+        for el in sppr.findall(qn(tag)):
+            sppr.remove(el)
+    fill = sppr.makeelement(qn("a:solidFill"), {})
+    fill.append(fill.makeelement(qn("a:srgbClr"), {"val": rgb}))
+    geom = sppr.find(qn("a:prstGeom"))
+    if geom is None:
+        geom = sppr.find(qn("a:custGeom"))
+    if geom is None:
+        geom = sppr.find(qn("a:xfrm"))
+    if geom is not None:
+        geom.addnext(fill)
+    else:
+        sppr.insert(0, fill)
+
+
 def _set_sp_text(sp, lines, font_scale=1.0, first_bold=None):
     """도형 텍스트 교체. 각 줄은 원래 같은 순번 문단의 서식을 따름 (없으면 마지막 문단 서식)"""
     body = sp.find(qn("p:txBody"))
@@ -1401,7 +1433,7 @@ def group_servers_by_role(servers):
     groups, order = {}, []
     for sv in servers:
         rk = _role_key(sv["host"])
-        key = (rk[0].upper(), rk[1]) if rk else ("#" + sv["host"], "")
+        key = ((rk[0].upper(), rk[1]) if rk else ("#" + sv["host"], "")) + (sv.get("origin", "신규"),)  # 기존·신규는 따로 묶음
         if key not in groups:
             groups[key] = {"rk": rk, "items": []}
             order.append(key)
@@ -1727,6 +1759,8 @@ def fill_hw_architecture(prs, items, log, servers=None, vms=None):
             if spec:  # 사양은 다음 줄로: (제조사/모델 ↵ 클럭, CPU/코어, 메모리)
                 lines.append(", ".join(spec) + ")")
             _set_sp_text(lab, lines, fs, first_bold=True)
+            if sv.get("origin") == "기존":   # 기존 서버는 흰 바탕 (신규는 템플릿 색 그대로)
+                _set_fill(lab, "FFFFFF")
             tree.append(lab)
             if dash_tmpl is not None:  # 아래쪽 네트워크까지 세로선
                 ln = _reid(deepcopy(dash_tmpl), gen)
@@ -1782,8 +1816,10 @@ def fill_hw_architecture(prs, items, log, servers=None, vms=None):
             elif "SWITCH" in t:
                 lab_sw.append(e)
 
-        def put(e, lines, widen=False):
+        def put(e, lines, widen=False, o=None):
             _set_sp_text(e, lines, first_bold=True)
+            if o is not None and o.get("origin") == "기존":   # 기존 장비는 흰 바탕
+                _set_fill(e, "FFFFFF")
             if widen:
                 rp = e.find(".//" + qn("a:rPr"))
                 pt = int(rp.get("sz")) / 100 if rp is not None and rp.get("sz") else 7
@@ -1798,9 +1834,9 @@ def fill_hw_architecture(prs, items, log, servers=None, vms=None):
 
         for e, o in zip(lab_sto, storages):
             put(e, [f"{o['host']} Storage", f"{o['manuf']} {o['model']}"]
-                + ([f"Usable {o['usable']}"] if o.get("usable") else []))
+                + ([f"Usable {o['usable']}"] if o.get("usable") else []), o=o)
         for e, o in zip(lab_san, sans):
-            put(e, ["SAN Switch", f"{o['manuf']} {o['model']}"])
+            put(e, ["SAN Switch", f"{o['manuf']} {o['model']}"], o=o)
         pairs, rest_l, rest_o = [], [], list(sws)
         for e in lab_sw:
             o = next((o for o in rest_o if speed(o["type"] or o["host"]) and
@@ -1812,7 +1848,7 @@ def fill_hw_architecture(prs, items, log, servers=None, vms=None):
                 rest_l.append(e)
         pairs += list(zip(rest_l, rest_o))
         for e, o in pairs:
-            put(e, [o["type"] or o["host"], f"{o['manuf']} {o['model']}"])
+            put(e, [o["type"] or o["host"], f"{o['manuf']} {o['model']}"], o=o)
         unused = len(lab_sto) - len(storages) + len(lab_san) - len(sans) + len(lab_sw) - len(pairs)
         if unused > 0:
             log.append(f"[확인] HW 구성도: 엑셀에 없는 스토리지/스위치 라벨 {unused}개는 템플릿 내용 그대로 남음")

@@ -341,6 +341,13 @@ def compute(items, master=None):
     sw_total = {k: clean_num(v) for k, v in sw_total.items()}
     sw_existing = {k: clean_num(v) for k, v in sw_existing.items()}
     # License: 수량 산정 기준(basis)이 있으면 SW-수량산정 합계를 수량으로
+    # 신규 구매로 잡힌 제품 (이 제품은 '기존' 줄에 신규 서버분을 더하지 않음)
+    buy_keys = set()
+    for it in items:
+        if it['block'] == 'license' and origin_of(it) != 'existing':
+            d = it.get('data') or {}
+            buy_keys.add(d.get('basis') if d.get('basis') in SW_BY_KEY else basis_for(it.get('model'), d.get('edition')))
+    buy_keys.discard('')
     for it, c in zip(items, rows):
         if it['block'] != 'license':
             continue
@@ -348,7 +355,10 @@ def compute(items, master=None):
         basis = d.get('basis') or ''
         # 수량 기준이 있으면: 구매 수량 = 신규 장비분, 보유 수량 = 기존 장비분 / 직접 입력이면 모두 구매 수량
         #   줄의 선택이 '신규'면 모두 구매, '기존'이면 모두 보유(구매 안 함)
+        #   '기존' + 직접 입력: 입력 수량 = 보유. 같은 제품의 신규 서버분(SW 수량 산정)은 구매(증설)로 더한다
+        #     (같은 제품을 신규 줄로 따로 넣었으면 그 줄이 구매하므로 더하지 않음)
         pick = origin_of(it)
+        add, key = 0, ''
         if basis in SW_BY_KEY:
             total = sw_total.get(basis) or 0
             held = sw_existing.get(basis) or 0
@@ -358,7 +368,13 @@ def compute(items, master=None):
             held = 0
         elif pick == 'existing':
             held = total
-        c['qty'] = clean_num(total - held) if (basis in SW_BY_KEY or num(it.get('qty')) is not None) else None
+            key = basis_for(it.get('model'), d.get('edition')) if basis not in SW_BY_KEY else ''
+            if key and key not in buy_keys:
+                add = (sw_total.get(key) or 0) - (sw_existing.get(key) or 0)
+                total += add
+                buy_keys.add(key)   # 같은 제품의 다른 '기존' 줄에는 또 더하지 않음
+        c['add_from'] = key if add else ''   # 신규 서버분을 더한 SW 수량 산정 제품 키
+        c['qty'] = clean_num(total - held) if (basis in SW_BY_KEY or num(it.get('qty')) is not None or add) else None
         c['qty_existing'] = clean_num(held)
         c['pick'] = pick
         c['origin'] = ('mixed' if c['qty'] else 'existing') if c['qty_existing'] else 'new'
@@ -846,11 +862,15 @@ def read_items(values_wb, formulas_wb=None):
               'qty': num(raw(r, 'G')), 'note': text(v(r, 'AE')), 'data': {}}
         it['origin'] = 'existing' if origin_c and text(ws.cell(r, origin_c).value) == '기존' else 'new'
         if block == 'license' or b.upper() in ('OS', 'HYPERVISOR', 'HA', 'DBMS'):
-            # License: '기존'이면 모두 보유, 그 밖(신규·변경(증설))은 서버 줄 따라 자동. 직접 입력 수량 = 구매 + 보유
-            it['origin'] = 'existing' if it['origin'] == 'existing' else 'auto'
+            # License: '기존'·'변경(증설)'은 기존 줄 (수량 = 보유 수량. 증설분은 SW 수량 산정의 신규 서버분으로 다시 계산)
+            #          그 밖(신규)은 자동 (수량 = 구매 수량)
+            label = text(ws.cell(r, origin_c).value) if origin_c else ''
             held_c = origin_c + 1 if origin_c and text(ws.cell(1, origin_c + 1).value) == HELD_HEADER else None
-            if held_c and num(ws.cell(r, held_c).value):
-                it['qty'] = clean_num((it['qty'] or 0) + num(ws.cell(r, held_c).value))
+            held = num(ws.cell(r, held_c).value) if held_c else None
+            if label in ('기존', '변경(증설)') and held:
+                it['origin'], it['qty'] = 'existing', clean_num(held)
+            else:
+                it['origin'] = 'auto'
         if block == 'server':
             it['kind'] = '서버'
             it['data'] = normalize_server(_server_cols(v, ws, r, off))
