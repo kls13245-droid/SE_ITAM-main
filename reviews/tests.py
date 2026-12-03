@@ -1760,3 +1760,26 @@ class CisMissingFillTest(ReviewBase):
         self.assertEqual(left & {'L4', 'Xeon 6515P'}, set())
         p = PartCode.objects.get(key='code_L4')
         self.assertEqual((p.name, p.cis_code, p.source_note, p.category), ('L4', 'Q430-127310', 'NVIDIA L4', 'gpu'))
+
+
+class PptCisAutoTest(ReviewBase):
+    def test_create_case_from_ppt_fills_cis(self):
+        """PPT로 심의건을 만들면 비용 표 CIS로 없는 품목을 CIS 코드 관리에 추가 (있는 코드는 바꾸지 않음)"""
+        PartCode.objects.create(name='Oracle 19C Enterprise', key='code_Oracle_19C_Enterprise', cis_code='Q430-000001')
+        ppt = make_cost_ppt([
+            ['SW', 'License', '미래로', 'APMI ADC-R', '1.0', '1', '', '', 'Q430-135327', 'N/A', '', ''],
+            ['', 'License', '미래로', 'AEGIS-DM SERVER', '1.0', '1', '', '', 'Q430-136614', 'N/A', '', ''],
+            ['', 'DBMS', 'Oracle', 'Oracle', '19C Enterprise', '1', '', '', 'Q430-097089', 'N/A', '', '']])
+        MasterList.objects.create(name='SW_미래로', values=['APMI ADC-R', 'AEGIS-DM SERVER'])
+        MasterList.objects.create(name='APMI_ADC-R_ver', values=['1.0'])
+        MasterList.objects.create(name='AEGIS-DM_SERVER_ver', values=['1.0'])
+        f = SimpleUploadedFile('AEGIS.pptx', ppt, content_type=PPTX)
+        r = self.c.post('/api/reviews/', {'file': f, 'title': 'AEGIS-ARGUS'}, HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertTrue(any('CIS 코드 관리에 2개' in w for w in r.json()['import_warnings']), r.json()['import_warnings'])
+        p = PartCode.objects.get(key='code_APMI_ADC_R_1_0')
+        self.assertEqual((p.cis_code, p.source, p.source_note, p.category), ('Q430-135327', 'ppt', 'AEGIS.pptx', 'mirero'))
+        self.assertEqual(PartCode.objects.get(key='code_Oracle_19C_Enterprise').cis_code, 'Q430-000001')
+        calc = self.c.get(f"/api/reviews/{r.json()['id']}/items/").json()['calc']
+        self.assertEqual([row['codes']['sw'] for row in calc['rows'] if row.get('codes', {}).get('sw')][:2],
+                         ['Q430-135327', 'Q430-136614'])

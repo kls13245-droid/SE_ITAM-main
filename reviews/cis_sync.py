@@ -89,7 +89,13 @@ def guess_category(name, key='', idx=None):
     up = (n + ' ' + k).upper()
     if k.upper().endswith('_WAR') or re.search(r'\bWAR\b|WARRANTY|PROSUPPORT', up):
         return 'warranty'
-    for ln in (idx or {}).get(norm(n), []):
+    words = n.split()
+    names = []
+    for i in range(len(words), 0, -1):   # 'APMI ADC-R 1.0' → 'APMI ADC-R' (뒤의 버전·에디션을 떼고 다시)
+        names += (idx or {}).get(norm(' '.join(words[:i])), [])
+        if names:
+            break
+    for ln in names:
         if ln == '제조사_서버' or ln.startswith('서버모델_'):
             return 'server'
         if ln.startswith('스토리지모델_'):
@@ -536,3 +542,20 @@ def codes_excel():
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def auto_fill_from_ppt(case, data, file_name=''):
+    """PPT로 심의건을 만들거나 구매 사양을 다시 가져올 때: PPT 비용 표 CIS로
+    CIS 코드 관리에 없는 품목은 추가, 코드가 빈 품목은 채운다. 이름이 똑같은 줄만, 이미 있는 코드는 바꾸지 않는다.
+    채운 품목 이름 목록을 돌려준다 (실패해도 가져오기는 막지 않음)."""
+    try:
+        res = compare_ppt(case, data, file_name)
+    except ValidationError:
+        return []
+    rows = [{'match_id': e['match']['id'] if e['match'] else None, 'name': e['name'], 'key': e['key'],
+             'cis': e['cis'], 'category': e['category']}
+            for e in res['rows'] if e['action'] in ('add', 'fill') and not e.get('loose')]
+    if not rows:
+        return []
+    apply(rows, 'ppt', file_name)
+    return [r['name'] for r in rows]
