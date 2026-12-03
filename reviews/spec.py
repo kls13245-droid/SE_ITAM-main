@@ -73,10 +73,16 @@ ORIGIN_HEADER, HELD_HEADER = '기존/신규', '보유 수량'
 
 
 def origin_of(item):
-    """줄의 기존/신규 구분: 'existing' 또는 'new'. License 줄과 값이 없는 예전 줄은 'new'"""
-    if (item.get('block') in HW_BLOCKS
-            and str(item.get('origin') or '').strip().lower() in ('existing', '기존', '기존 장비')):
+    """줄의 기존/신규 구분
+
+    서버·스토리지·ETC·NW: 'existing' / 'new' (값이 없는 예전 줄은 'new')
+    License: 'auto'(서버 줄의 구분으로 보유·구매 수량을 나눔, 기본) / 'new'(모두 구매) / 'existing'(모두 보유, 구매 안 함)
+    """
+    v = str(item.get('origin') or '').strip().lower()
+    if v in ('existing', '기존', '기존 장비'):
         return 'existing'
+    if item.get('block') == 'license':
+        return 'new' if v in ('new', '신규') else 'auto'
     return 'new'
 
 
@@ -341,13 +347,20 @@ def compute(items, master=None):
         d = it.get('data') or {}
         basis = d.get('basis') or ''
         # 수량 기준이 있으면: 구매 수량 = 신규 장비분, 보유 수량 = 기존 장비분 / 직접 입력이면 모두 구매 수량
+        #   줄의 선택이 '신규'면 모두 구매, '기존'이면 모두 보유(구매 안 함)
+        pick = origin_of(it)
         if basis in SW_BY_KEY:
+            total = sw_total.get(basis) or 0
             held = sw_existing.get(basis) or 0
-            c['qty'] = clean_num((sw_total.get(basis) or 0) - held)
-            c['qty_existing'] = clean_num(held)
         else:
-            c['qty'] = clean_num(num(it.get('qty')))
-            c['qty_existing'] = 0
+            total, held = num(it.get('qty')) or 0, 0
+        if pick == 'new':
+            held = 0
+        elif pick == 'existing':
+            held = total
+        c['qty'] = clean_num(total - held) if (basis in SW_BY_KEY or num(it.get('qty')) is not None) else None
+        c['qty_existing'] = clean_num(held)
+        c['pick'] = pick
         c['origin'] = ('mixed' if c['qty'] else 'existing') if c['qty_existing'] else 'new'
         c['license'] = 'subscription' if '구독' in (it.get('model') or '') else 'Perpetual'
         c['unit'] = SW_BY_KEY[basis]['unit'] if basis in SW_BY_KEY else ''
@@ -832,6 +845,12 @@ def read_items(values_wb, formulas_wb=None):
         it = {'block': block, 'kind': b, 'name': c, 'usage': '', 'maker': text(v(r, 'E')), 'model': text(v(r, 'F')),
               'qty': num(raw(r, 'G')), 'note': text(v(r, 'AE')), 'data': {}}
         it['origin'] = 'existing' if origin_c and text(ws.cell(r, origin_c).value) == '기존' else 'new'
+        if block == 'license' or b.upper() in ('OS', 'HYPERVISOR', 'HA', 'DBMS'):
+            # License: '기존'이면 모두 보유, 그 밖(신규·변경(증설))은 서버 줄 따라 자동. 직접 입력 수량 = 구매 + 보유
+            it['origin'] = 'existing' if it['origin'] == 'existing' else 'auto'
+            held_c = origin_c + 1 if origin_c and text(ws.cell(1, origin_c + 1).value) == HELD_HEADER else None
+            if held_c and num(ws.cell(r, held_c).value):
+                it['qty'] = clean_num((it['qty'] or 0) + num(ws.cell(r, held_c).value))
         if block == 'server':
             it['kind'] = '서버'
             it['data'] = normalize_server(_server_cols(v, ws, r, off))

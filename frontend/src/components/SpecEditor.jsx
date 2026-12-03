@@ -31,7 +31,7 @@ const BLANK = {
     data: { disks: [{ type: '', size: '', unit: 'TB', count: '', ratio: '' }] } }),
   etc: () => ({ block: 'etc', kind: 'SAN', name: '', usage: '', maker: '', model: '', qty: 1, origin: 'new', note: '', data: { spec: '' } }),
   nw: () => ({ block: 'nw', kind: '10G L2 Switch', name: '', usage: '', maker: '', model: '', qty: 1, origin: 'new', note: '', data: { spec: '' } }),
-  license: () => ({ block: 'license', kind: 'OS', name: '', usage: '', maker: '', model: '', qty: '', note: '',
+  license: () => ({ block: 'license', kind: 'OS', name: '', usage: '', maker: '', model: '', qty: '', origin: 'auto', note: '',
     data: { version: '', edition: '', basis: '' } }),
 };
 const SW_SHORT = {
@@ -47,12 +47,29 @@ const nwMakerLists = (kind) => (/25G/i.test(kind) ? ['제조사_25G스위치'] :
 const ORIGIN_LABEL = { new: '신규', existing: '기존', mixed: '변경(증설)' };
 const isOld = (it) => it.origin === 'existing';
 const oldRow = (it) => (isOld(it) ? 'bg-amber-50/60' : '');
+// 원본(PPT·엑셀에서 가져온 줄) / 추가(화면에서 '줄 추가'·복사로 넣은 줄)
+function SrcTag({ it }) {
+  return it.from_source
+    ? <span className="block mt-0.5 text-[10px] text-slate-500" title="원본 PPT·엑셀에서 가져온 줄">원본</span>
+    : <span className="block mt-0.5 text-[10px] text-blue-600" title="화면에서 추가한 줄">추가</span>;
+}
 function OriginSel({ v, on }) {
   return (
     <select value={v === 'existing' ? 'existing' : 'new'} onChange={e => on(e.target.value)}
       title="기존 장비: 이미 보유한 장비 (구매·비용에서 빠지고 PPT HW 자원 현황에는 AS-IS 보유 수량으로 들어감)"
       className={`border rounded-md px-1.5 py-1 text-xs font-medium ${v === 'existing' ? 'border-amber-300 bg-amber-100 text-amber-800' : 'border-slate-200 bg-white text-slate-700'}`}>
       <option value="new">신규</option><option value="existing">기존</option>
+    </select>
+  );
+}
+// License 줄: 자동(서버 줄의 기존/신규로 보유·구매 수량을 나눔) / 신규(모두 구매) / 기존(모두 보유, 구매 안 함)
+function LicenseOriginSel({ v, on }) {
+  const val = v === 'existing' || v === 'new' ? v : 'auto';
+  return (
+    <select value={val} onChange={e => on(e.target.value)}
+      title={'자동: 기존 서버분은 보유, 신규 서버분은 구매\n신규: 모두 구매\n기존: 이미 보유 (구매·비용에서 빠짐)'}
+      className={`border rounded-md px-1.5 py-1 text-xs font-medium ${val === 'existing' ? 'border-amber-300 bg-amber-100 text-amber-800' : 'border-slate-200 bg-white text-slate-700'}`}>
+      <option value="auto">자동</option><option value="new">신규</option><option value="existing">기존</option>
     </select>
   );
 }
@@ -438,7 +455,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
   });
   const duplicate = (k) => update(prev => {
     const i = prev.findIndex(it => it._k === k);
-    const copy = { ...clone(strip([prev[i]])[0]), id: null, _k: newKey() };
+    const copy = { ...clone(strip([prev[i]])[0]), id: null, from_source: false, _k: newKey() };
     return [...prev.slice(0, i + 1), copy, ...prev.slice(i + 1)];
   });
   const remove = (k) => update(prev => prev.filter(it => it._k !== k));
@@ -641,7 +658,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
               const d = it.data, k = it._k, cc = calcOf[k];
               return (
                 <tr key={k} className={`border-b border-slate-50 ${oldRow(it)}`}>
-                  <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /></td>
+                  <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                   <td className={td}><Inp v={it.name} on={v => setField(k, 'name', v)} w="w-28" ph="호스트명" /></td>
                   <td className={td}>{sel(it.maker, v => setField(k, 'maker', v), ['제조사_서버'], 'w-24')}</td>
                   <td className={td}>{sel(it.model, v => setField(k, 'model', v), it.maker ? [`서버모델_${it.maker}`] : null, 'w-32', '제조사 먼저')}
@@ -774,7 +791,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
               return disks.map((dk, i) => (
                 <tr key={`${k}-${i}`} className={`${i === disks.length - 1 ? 'border-b border-slate-100' : ''} ${oldRow(it)}`}>
                   {i === 0 ? <>
-                    <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /></td>
+                    <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                     <td className={td}><Inp v={it.name} on={v => setField(k, 'name', v)} w="w-28" /></td>
                     <td className={td}><Inp v={it.usage} on={v => setField(k, 'usage', v)} w="w-32" /></td>
                     <td className={td}>{sel(it.maker, v => setField(k, 'maker', v), ['제조사_스토리지'], 'w-28')}</td>
@@ -814,7 +831,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                 const makerLists = block === 'etc' ? (it.kind ? [`제조사_${it.kind}`] : null) : nwMakerLists(it.kind);
                 return (
                   <tr key={k} className={`border-b border-slate-50 ${oldRow(it)}`}>
-                    <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /></td>
+                    <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                     <td className={td}>
                       <select className={`${cellCls} w-32`} value={it.kind} onChange={e => setField(k, 'kind', e.target.value)}>
                         {[...new Set([...(meta.kinds[block] || []), it.kind])].filter(Boolean).map(v => <option key={v} value={v}>{v}</option>)}
@@ -859,13 +876,14 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
         )}
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-100"><tr>
-            {['유형', '제조사', '제품', '버전', 'Edition', '수량 기준 (SW 수량 산정)', '구매 수량', '보유 (기존 장비분)', '구분', '라이선스', '단위', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+            {['기존/신규', '유형', '제조사', '제품', '버전', 'Edition', '수량 기준 (SW 수량 산정)', '구매 수량', '보유 (기존 장비분)', '구분', '라이선스', '단위', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
             {of('license').map(it => {
               const d = it.data, k = it._k, cc = calcOf[k];
               return (
-                <tr key={k} className="border-b border-slate-50">
+                <tr key={k} className={`border-b border-slate-50 ${isOld(it) ? 'bg-amber-50/60' : ''}`}>
+                  <td className={td}><LicenseOriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                   <td className={td}>
                     <select className={cellCls} value={it.kind} onChange={e => setField(k, 'kind', e.target.value)}>
                       {[...new Set([...(meta.kinds.license || []), it.kind])].filter(Boolean).map(v => <option key={v} value={v}>{v}</option>)}
@@ -885,7 +903,8 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                   </td>
                   <td className={td}>{d.basis
                     ? <Auto>{fmt(cc.qty)}</Auto>
-                    : <Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-14" />}</td>
+                    : <span className="inline-flex items-center gap-1"><Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-14" />
+                      {isOld(it) && <span className="text-amber-700" title="기존으로 골라 이 수량은 보유 수량으로 들어갑니다.">보유</span>}</span>}</td>
                   <td className={td} title="수량 기준 합계 중 '기존' 서버에서 나온 수량 (이미 보유한 것으로 보고 구매 수량에서 뺌)">
                     <Auto>{cc.qty_existing ? fmt(cc.qty_existing) : '-'}</Auto></td>
                   <td className={td}><span className={cc.origin && cc.origin !== 'new' ? 'text-amber-700 font-medium' : 'text-slate-400'}>

@@ -373,7 +373,7 @@ MAX_ITEMS = 300
 
 def item_dict(o):
     return {'id': o.id, 'block': o.block, 'kind': o.kind, 'name': o.name, 'usage': o.usage, 'maker': o.maker,
-            'model': o.model, 'qty': spec.clean_num(o.qty), 'origin': o.origin, 'note': o.note,
+            'model': o.model, 'qty': spec.clean_num(o.qty), 'origin': o.origin, 'from_source': o.from_source, 'note': o.note,
             'data': spec.normalize_server(o.data) if o.block == 'server' else (o.data or {})}
 
 
@@ -432,6 +432,7 @@ def clean_items(rows):
         elif r['block'] == 'storage':
             it['kind'] = '스토리지'
         it['origin'] = spec.origin_of(r)
+        it['from_source'] = r.get('from_source') is True
         it['id'] = r.get('id') if isinstance(r.get('id'), int) else None
         out.append(it)
     return out
@@ -507,6 +508,7 @@ def import_items(case, data=None):
         raise ValidationError("'구매 사양' 시트에서 장비 줄을 찾지 못했습니다.")
     for it in items:
         it['id'] = None
+        it['from_source'] = True   # 원본에서 가져온 줄 (화면에서 '줄 추가'한 줄과 구분)
     with transaction.atomic():
         case.spec_items.all().delete()
         saved = save_items(case, items)
@@ -539,6 +541,7 @@ def import_ppt_items(case, data, file_name=''):
     out = read_ppt(data, file_name)
     for it in out['items']:
         it['id'] = None
+        it['from_source'] = True
     with transaction.atomic():
         case.spec_items.all().delete()
         saved = save_items(case, out['items'])
