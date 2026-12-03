@@ -1713,3 +1713,50 @@ class ClockFixTest(TestCase):
                      '--only', 'ReviewOutput', '--ids', str(ok.id), stdout=out)
         self.assertIn(f'id={ok.id}', out.getvalue())
         self.assertNotIn(f'id={wrong.id} ', out.getvalue())
+
+
+class CisMissingFillTest(ReviewBase):
+    """CIS 코드 관리 '품목 없음' 줄을 PPT·monday CIS로 한 번에 채우기 (이름이 조금 달라도)"""
+    def setUp(self):
+        super().setUp()
+        self.case = ReviewCase.objects.create(title='AEGIS-ARGUS')
+        SpecItem.objects.create(case=self.case, block='server', name='A', maker='DELL', model='R660',
+                                data={'cpu': 'Xeon 6515P', 'cpu_qty': 2, 'gpus': [{'model': 'L4', 'qty': 1}]})
+
+    def test_ppt_loose_name(self):
+        from django.core.files.base import ContentFile
+        self.case.source_ppt.save('a.pptx', ContentFile(make_cost_ppt([
+            ['HW', 'A', 'DELL', 'R660 - CPU', 'Xeon 6515P (16C 2.3GHz)', '2', '', '', 'Q43A-0001132', '', '', ''],
+            ['', '', '', 'R660 - GPU', 'NVIDIA L4', '1', '', '', 'Q430-127310', '', '', '']])))
+        d = self.c.post('/api/reviews/master/codes/ppt/', {'case': self.case.id}, HTTP_X_CSRFTOKEN=self.token).json()
+        by = {e['name']: e for e in d['rows']}
+        self.assertEqual((by['Xeon 6515P']['cis'], by['Xeon 6515P']['action'], by['Xeon 6515P']['loose'], by['Xeon 6515P']['checked']),
+                         ('Q43A-0001132', 'add', True, False))
+        self.assertEqual((by['L4']['cis'], by['L4']['key']), ('Q430-127310', 'code_L4'))
+        self.assertEqual(d['ppt_only'], [])
+
+    def test_monday_fills_missing(self):
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(['GPU'])
+        ws.append(['Name', '벤더', 'CODE', '업데이트 날짜', '상태'])
+        ws.append(['NVIDIA L4', '엔비디아', 'Q430-127310', '2025-06-17', '사용'])
+        ws.append([])
+        ws.append(['CPU'])
+        ws.append(['Name', '벤더', 'CODE', '업데이트 날짜', '상태'])
+        ws.append(['Xeon 6515P', 'Intel', 'Q43A-0001132', '2026-04-09', '사용'])
+        buf = io.BytesIO()
+        wb.save(buf)
+        d = self.upload('/api/reviews/master/codes/monday/', buf.getvalue(), name='m.xlsx').json()
+        by = {e['name']: e for e in d['rows']}
+        self.assertEqual((by['L4']['key'], by['L4']['board_name'], by['L4']['missing'], by['L4']['checked'], by['L4']['category']),
+                         ('code_L4', 'NVIDIA L4', True, False, 'gpu'))
+        self.assertEqual((by['Xeon 6515P']['key'], by['Xeon 6515P']['checked']), ('code_Xeon_6515P', True))
+        rows = [{'match_id': None, 'name': e['name'], 'key': e['key'], 'cis': e['cis'], 'category': e['category'],
+                 'date': e['date'], 'status': e['status'], 'board_name': e.get('board_name', '')} for e in d['rows']]
+        r = self.json('post', '/api/reviews/master/codes/apply/', {'source': 'monday', 'rows': rows})
+        self.assertEqual(r.json()['added'], 2)
+        left = {m['name'] for m in self.c.get('/api/reviews/master/?missing=1').json()['missing_codes']}
+        self.assertEqual(left & {'L4', 'Xeon 6515P'}, set())
+        p = PartCode.objects.get(key='code_L4')
+        self.assertEqual((p.name, p.cis_code, p.source_note, p.category), ('L4', 'Q430-127310', 'NVIDIA L4', 'gpu'))

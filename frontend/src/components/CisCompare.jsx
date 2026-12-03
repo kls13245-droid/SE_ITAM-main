@@ -29,20 +29,26 @@ async function postFile(url, fields) {
   return data;
 }
 
-export default function CisCompare({ mode, showToast, onClose, onApplied }) {
+export default function CisCompare({ mode, initialCase = '', showToast, onClose, onApplied }) {
   const [info, setInfo] = useState(null);       // monday: { api, board_url }
   const [cases, setCases] = useState([]);       // ppt: 원본 PPT가 있는 심의건
-  const [caseId, setCaseId] = useState('');
+  const [caseId, setCaseId] = useState(initialCase ? String(initialCase) : '');
   const [file, setFile] = useState(null);
   const [result, setResult] = useState(null);
   const [rows, setRows] = useState([]);         // 비교표 (checked, category 고칠 수 있음)
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(mode === 'ppt' && !!initialCase);
   const [showSame, setShowSame] = useState(false);
 
   useEffect(() => {
     if (mode === 'monday') apiJson('/api/reviews/master/codes/monday/?info=1').then(setInfo).catch(() => setInfo({ api: false }));
     else apiJson('/api/reviews/').then(d => setCases(d.items.filter(c => c.source_ppt_name))).catch(() => {});
-  }, [mode]);
+    // '품목 없음' 줄에서 열면 그 심의건 PPT로 바로 비교
+    if (mode === 'ppt' && initialCase) {
+      postFile('/api/reviews/master/codes/ppt/', { case: initialCase })
+        .then(d => { setResult(d); setRows(d.rows.map(r => ({ ...r }))); })
+        .catch(err => showToast(err.message, 'error')).finally(() => setBusy(false));
+    }
+  }, [mode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const take = (d) => { setResult(d); setRows(d.rows.map(r => ({ ...r }))); };
   const run = (how) => {
@@ -72,7 +78,7 @@ export default function CisCompare({ mode, showToast, onClose, onApplied }) {
       source: mode,
       source_note: mode === 'ppt' ? result.file_name : '',
       rows: picked.map(r => ({ match_id: r.match ? r.match.id : null, name: r.name, key: r.key || '', cis: r.cis,
-        category: r.category, date: r.date || '', status: r.status || '', item_id: r.item_id || '' })),
+        category: r.category, date: r.date || '', status: r.status || '', item_id: r.item_id || '', board_name: r.board_name || '' })),
     };
     apiJson('/api/reviews/master/codes/apply/', jsonBody('POST', payload)).then(d => {
       showToast(`반영했습니다. 추가 ${d.added} · 코드 변경 ${d.updated} · 분류·상태만 ${d.meta}`);
@@ -137,7 +143,10 @@ export default function CisCompare({ mode, showToast, onClose, onApplied }) {
                 {shown.map(r => (
                   <tr key={r.row} className={`border-t border-slate-50 ${r.checked ? 'bg-blue-50/40' : ''}`}>
                     <td className="px-2 py-1.5 text-center"><input type="checkbox" checked={!!r.checked} disabled={r.action === 'nocode'} onChange={() => toggle(r)} /></td>
-                    <td className="px-2 py-1.5 font-medium text-slate-800">{r.name}{r.vendor && <span className="text-xs text-slate-400 ml-1">{r.vendor}</span>}</td>
+                    <td className="px-2 py-1.5 font-medium text-slate-800">{r.name}{r.vendor && <span className="text-xs text-slate-400 ml-1">{r.vendor}</span>}
+                      {r.board_name && <div className="text-[11px] text-slate-400 font-normal">monday: {r.board_name}</div>}
+                      {r.missing && <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 font-normal" title={(r.cases || []).join(', ')}>심의건 CIS 확인</span>}
+                      {r.loose && <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded-full bg-rose-50 text-rose-600 font-normal" title="이름이 똑같지 않고 낱말만 겹칩니다. 맞는지 보고 골라 주세요.">이름 비슷 · 확인</span>}</td>
                     <td className="px-2 py-1.5 font-mono text-xs">{r.match ? <>{r.match.cis_code || <span className="text-amber-600">비어 있음</span>}<div className="text-[11px] text-slate-400 font-sans">{r.match.name}</div></> : <span className="text-slate-400 font-sans">품목 없음</span>}</td>
                     <td className={`px-2 py-1.5 font-mono text-xs ${r.match && r.match.cis_code && r.cis !== r.match.cis_code ? 'text-amber-700 font-bold' : ''}`}>{r.cis || '-'}</td>
                     <td className="px-2 py-1.5">
