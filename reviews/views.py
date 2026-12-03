@@ -162,7 +162,12 @@ def _create_from_ppt(request, case, upload):
         case.save()
         save_items(case, out['items'])
     case.refresh_from_db()
-    return JsonResponse({**case_dict(case, outputs=True), 'import_warnings': out['warnings']}, status=201)
+    warnings = out['warnings'] + _cis_note(cis_sync.auto_fill_from_ppt(case, data, upload.name))
+    return JsonResponse({**case_dict(case, outputs=True), 'import_warnings': warnings}, status=201)
+
+
+def _cis_note(names):
+    return [f"PPT 비용 표의 CIS 코드로 CIS 코드 관리에 {len(names)}개 품목을 채웠습니다: {', '.join(names)}"] if names else []
 
 
 @api('GET', 'PUT', 'DELETE')
@@ -261,6 +266,7 @@ def case_items_import(request, case_id):
         attach_ppt(case, data, upload.name)   # 다시 올리면 보관한 원본도 바꿈
         case.save(update_fields=['source_ppt', 'source_ppt_name', 'updated_at'])
         case.refresh_from_db()
+        warnings = list(warnings) + _cis_note(cis_sync.auto_fill_from_ppt(case, data, upload.name))
         return items_response(case, items, warnings=warnings)
     data = None
     if upload:
