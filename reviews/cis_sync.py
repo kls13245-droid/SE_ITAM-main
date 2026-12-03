@@ -358,6 +358,9 @@ def compare_board(rows):
             for e in es:
                 if e['action'] != 'nocode':
                     e['action'] = 'conflict'
+    for e in out:   # CIS 형식이 아닌 코드(예: Q730-…)는 확정될 때까지 반영하지 않음
+        if e['cis'] and not CIS_PATTERN.match(e['cis']):
+            e['action'] = 'badcode'
     for e in out:
         e['checked'] = e['action'] == 'fill' or (e['action'] == 'same' and e['meta']) \
             or (bool(e.get('vendor_add')) and e['action'] == 'add')
@@ -615,7 +618,8 @@ def auto_fill_from_ppt(case, data, file_name=''):
 
 
 RESULT_LABELS = {'same': '같음', 'fill': 'ITAMS 비어 있음 → 채움', 'update': '코드 다름', 'add': 'ITAMS에 없음 → 추가',
-                 'conflict': '같은 품목 여러 줄 (코드 다름)', 'nocode': 'monday에 코드 없음'}
+                 'conflict': '같은 품목 여러 줄 (코드 다름)', 'nocode': 'monday에 코드 없음',
+                 'badcode': 'CIS 형식 아님 → 제외'}
 
 
 def compare_excel(res):
@@ -629,13 +633,13 @@ def compare_excel(res):
     ws.append(['분류', '벤더', 'monday 품목', 'monday CIS', 'monday 상태', 'monday 업데이트', 'ITAMS 품목', 'ITAMS 벤더',
                'ITAMS CIS', '결과', '할 일', 'monday 비고'])
     todo = {'same': '', 'fill': 'ITAMS에 채우기', 'update': '어느 쪽이 맞는지 확인 후 반영', 'add': 'ITAMS에 추가할지 확인',
-            'conflict': 'monday 줄 중 맞는 것 고르기', 'nocode': 'monday에 CIS 입력 필요'}
+            'conflict': 'monday 줄 중 맞는 것 고르기', 'nocode': 'monday에 CIS 입력 필요',
+            'badcode': 'monday에서 코드 확정 후 다시 비교'}
     colors = {'fill': 'E2EFDA', 'update': 'FFF2CC', 'add': 'DDEBF7', 'conflict': 'F8CBAD', 'nocode': 'EDEDED'}
     for e in res['rows']:
         cur = e.get('match') or e.get('base') or {}
-        result = f"{e['target_vendor']} 벤더 줄 추가" if e.get('vendor_add') else RESULT_LABELS.get(e['action'], e['action'])
-        if e['cis'] and not CIS_PATTERN.match(e['cis']):
-            result += ' / CIS 형식 확인 (Q4xx-…)'
+        result = f"{e['target_vendor']} 벤더 줄 추가" if e.get('vendor_add') and e['action'] == 'add' \
+            else RESULT_LABELS.get(e['action'], e['action'])
         ws.append([CATEGORY_LABELS.get(e['category'], ''), e.get('vendor', ''), e.get('board_name') or e['name'], e['cis'],
                    e.get('status', ''), e.get('date', ''), (e['name'] if e.get('missing') or e.get('vendor_add') else cur.get('name', '')),
                    (e.get('target_vendor') if e.get('vendor_add') else cur.get('vendor', '')) or '',
