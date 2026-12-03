@@ -1511,3 +1511,205 @@ class DistExcelTest(TestCase):
         cols = {p['key']: get_column_letter(spec.SW_FIRST_COL + i) for i, p in enumerate(spec.SW_PRODUCTS)}
         self.assertFalse(sw.column_dimensions[cols['rhel']].hidden)
         self.assertTrue(sw.column_dimensions[cols['mssql']].hidden)
+
+
+def make_cost_ppt(rows):
+    """비용 내역 표만 있는 PPT"""
+    from pptx.util import Inches
+    prs = Presentation()
+    s = prs.slides.add_slide(prs.slide_layouts[6])
+    allrows = [COST_HEAD] + rows
+    shp = s.shapes.add_table(len(allrows), len(COST_HEAD), Inches(0.3), Inches(1), Inches(9), Inches(0.2 * len(allrows)))
+    for i, r in enumerate(allrows):
+        for j, v in enumerate(r):
+            shp.table.cell(i, j).text = v
+    buf = io.BytesIO()
+    prs.save(buf)
+    return buf.getvalue()
+
+
+def make_monday_export():
+    """monday 보드 '엑셀로 내보내기' 모양: 보드 이름 → (그룹 이름, 머리글, 품목…) 반복, 하위 아이템 줄은 A열 빈칸"""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    head = ['Name', 'Subitems', '벤더', 'CODE', '업데이트 날짜', '상태', '최종등록', '비고']
+    ws.append(['SE파트 - CIS코드 관리'])
+    ws.append([])
+    ws.append(['서버'])
+    ws.append(head)
+    ws.append(['R660', '', 'DELL', 'Q430-128953', '2025-05-14', '사용', '', ''])        # 같음
+    ws.append(['R760', '', 'DELL', 'Q430-124313', '2025-05-14', '사용', '', ''])        # ITAMS 비어 있음 → 채움
+    ws.append(['', 'Subitems', 'Name', 'Owner', '상태'])
+    ws.append(['', '', '하위 아이템', '', '완료'])
+    ws.append([])
+    ws.append(['DISK'])
+    ws.append(head)
+    ws.append(['SSD 480GB', '', 'HPE', 'Q430-105861', '2025-06-16', '사용', '', ''])
+    ws.append(['SSD 480GB', '', 'DELL', 'Q730-105157', '2025-06-16', '불확실', '', ''])   # 같은 품목 두 줄 → 충돌
+    ws.append([])
+    ws.append(['Software'])
+    ws.append(head)
+    ws.append(['vSphere Standard 8 구독', '', 'Broadcom', 'Q430-125621　', '2025-05-14', '단종', '', ''])  # 전각 공백
+    ws.append(['Oracle 19C Enterprise', '', 'Oracle', 'Q430-097089', '2025-05-14', '사용', '', ''])         # 코드 다름
+    ws.append(['RoseHA Mirror 6 for Linux', '', 'RoseDataSystems', '', '2025-05-19', '불확실', '', ''])   # 코드 없음
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+class CisSyncTest(ReviewBase):
+    def setUp(self):
+        super().setUp()
+        MasterList.objects.create(name='서버모델_DELL', values=['R660', 'R760'])
+        self.r660 = PartCode.objects.create(name='R660', key='code_R660', cis_code='Q430-128953')
+        self.r760 = PartCode.objects.create(name='R760', key='code_R760', cis_code='')
+        self.ssd = PartCode.objects.create(name='SSD 480', key='code_SSD_480', cis_code='')
+        self.ora = PartCode.objects.create(name='Oracle 19C Enterprise', key='code_Oracle_19C_Enterprise', cis_code='Q430-000001')
+        self.etc = PartCode.objects.create(name='Only ITAM', key='code_Only_ITAM', cis_code='Q430-999999')
+
+    def test_monday_excel_compare_and_apply(self):
+        r = self.upload('/api/reviews/master/codes/monday/', make_monday_export(), name='CIS코드.xlsx')
+        self.assertEqual(r.status_code, 200, r.content)
+        d = r.json()
+        by = {}
+        for e in d['rows']:
+            by.setdefault(e['name'], []).append(e)
+        self.assertEqual(len(d['rows']), 7)   # 하위 아이템·그룹 이름 줄은 빠짐
+        self.assertEqual(by['R660'][0]['action'], 'same')
+        self.assertEqual(by['R660'][0]['category'], 'server')     # monday 그룹 '서버'
+        self.assertTrue(by['R660'][0]['checked'])                  # 코드 같아도 분류·상태 맞추기는 골라 둠
+        self.assertEqual((by['R760'][0]['action'], by['R760'][0]['checked']), ('fill', True))
+        self.assertEqual({e['action'] for e in by['SSD 480GB']}, {'conflict'})   # 단위 무시로 'SSD 480'에 맞음
+        self.assertEqual(by['SSD 480GB'][0]['match']['id'], self.ssd.id)
+        self.assertEqual((by['vSphere Standard 8 구독'][0]['action'], by['vSphere Standard 8 구독'][0]['cis']), ('add', 'Q430-125621'))
+        self.assertEqual((by['Oracle 19C Enterprise'][0]['action'], by['Oracle 19C Enterprise'][0]['checked']), ('update', False))
+        self.assertEqual(by['RoseHA Mirror 6 for Linux'][0]['action'], 'nocode')
+        self.assertEqual([p['name'] for p in d['only_itam']], ['Only ITAM'])
+        self.assertEqual(by['Oracle 19C Enterprise'][0]['category'], 'software')
+
+        pick = lambda e: {'match_id': e['match']['id'] if e['match'] else None, 'name': e['name'], 'cis': e['cis'],  # noqa: E731
+                          'category': e['category'], 'date': e['date'], 'status': e['status'], 'item_id': ''}
+        rows = [pick(by['R660'][0]), pick(by['R760'][0]), pick(by['Oracle 19C Enterprise'][0]),
+                pick(by['vSphere Standard 8 구독'][0])]
+        # 충돌 줄 두 개를 같이 고르면 막음
+        bad = self.json('post', '/api/reviews/master/codes/apply/',
+                        {'source': 'monday', 'rows': [pick(e) for e in by['SSD 480GB']]})
+        self.assertEqual(bad.status_code, 400)
+        r = self.json('post', '/api/reviews/master/codes/apply/', {'source': 'monday', 'rows': rows})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual((r.json()['added'], r.json()['updated'], r.json()['meta']), (1, 2, 1))
+        self.r760.refresh_from_db()
+        self.assertEqual((self.r760.cis_code, self.r760.source, str(self.r760.source_date), self.r760.category, self.r760.monday_status),
+                         ('Q430-124313', 'monday', '2025-05-14', 'server', '사용'))
+        self.r660.refresh_from_db()
+        self.assertEqual((self.r660.source, self.r660.category), ('', 'server'))   # 코드가 같으면 출처는 그대로
+        self.ora.refresh_from_db()
+        self.assertEqual((self.ora.cis_code, self.ora.source), ('Q430-097089', 'monday'))
+        v = PartCode.objects.get(name='vSphere Standard 8 구독')
+        self.assertEqual((v.cis_code, v.source, v.category, v.monday_status), ('Q430-125621', 'monday', 'software', '단종'))
+        hist = self.c.get(f'/api/reviews/master/history/?kind=codes&id={self.ora.id}').json()['items']
+        self.assertEqual(hist[0]['reason'], 'monday 보드 반영')
+        self.assertIn({'field': 'CIS 코드', 'old': 'Q430-000001', 'new': 'Q430-097089'}, hist[0]['changes'])
+
+    def test_monday_api_needs_token(self):
+        info = self.c.get('/api/reviews/master/codes/monday/?info=1').json()
+        self.assertFalse(info['api'])
+        self.assertEqual(self.c.get('/api/reviews/master/codes/monday/').status_code, 400)
+
+    def test_ppt_cis_fills_missing_license(self):
+        """심의건 License에 'CIS 확인'으로 뜨는 APMI ADC-R → 원본 PPT 비용 표 CIS로 품목 추가"""
+        from django.core.files.base import ContentFile
+        case = ReviewCase.objects.create(title='AEGIS', source_ppt_name='AEGIS.pptx')
+        case.source_ppt.save('a.pptx', ContentFile(make_cost_ppt([
+            ['SW', 'License', '미래로', 'APMI ADC-R', '1.0', '1', '', '', 'Q430-135327', 'N/A', '', ''],
+            ['', 'License', '미래로', 'AEGIS-DM SERVER', '1.0', '1', '', '', 'Q430-136614', 'N/A', '', ''],
+            ['', 'DBMS', 'Oracle', 'Oracle', '19C Enterprise', '1', '', '', 'Q430-097089', 'N/A', '', ''],
+            ['', 'vSphere', 'VMWare', 'vCenter', '8 Standard', '1', '', '', 'Q430-125443', 'N/A', '', '']])))
+        for m in ('APMI ADC-R', 'AEGIS-DM SERVER'):
+            SpecItem.objects.create(case=case, block='license', kind='SW', maker='미래로', model=m, qty=1,
+                                    data={'version': '1.0'})
+        SpecItem.objects.create(case=case, block='license', kind='DBMS', maker='Oracle', model='Oracle', qty=1,
+                                data={'version': '19C', 'edition': 'Enterprise'})
+        miss = {m['name'] for m in self.c.get('/api/reviews/master/?missing=1').json()['missing_codes']}
+        self.assertEqual(miss, {'APMI ADC-R 1.0', 'AEGIS-DM SERVER 1.0'})
+        r = self.c.post('/api/reviews/master/codes/ppt/', {'case': case.id}, HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 200, r.content)
+        d = r.json()
+        by = {e['name']: e for e in d['rows']}
+        self.assertEqual((by['APMI ADC-R 1.0']['action'], by['APMI ADC-R 1.0']['cis'], by['APMI ADC-R 1.0']['checked']),
+                         ('add', 'Q430-135327', True))
+        self.assertEqual(by['APMI ADC-R 1.0']['key'], 'code_APMI_ADC_R_1_0')
+        self.assertEqual((by['Oracle 19C Enterprise']['action'], by['Oracle 19C Enterprise']['checked']), ('update', False))
+        self.assertEqual([x['text'] for x in d['ppt_only']], ['vCenter 8 Standard'])
+        self.assertEqual(d['file_name'], 'AEGIS.pptx')
+        rows = [{'match_id': None, 'name': e['name'], 'key': e['key'], 'cis': e['cis'], 'category': e['category']}
+                for e in d['rows'] if e['checked']]
+        r = self.json('post', '/api/reviews/master/codes/apply/', {'source': 'ppt', 'source_note': d['file_name'], 'rows': rows})
+        self.assertEqual(r.json()['added'], 2)
+        p = PartCode.objects.get(key='code_APMI_ADC_R_1_0')
+        self.assertEqual((p.cis_code, p.source, p.source_note), ('Q430-135327', 'ppt', 'AEGIS.pptx'))
+        self.assertEqual(self.c.get('/api/reviews/master/?missing=1').json()['missing_codes'], [])
+        calc = self.c.get(f'/api/reviews/{case.id}/items/').json()['calc']
+        self.assertEqual(calc['rows'][0]['codes']['sw'], 'Q430-135327')
+
+    def test_ppt_upload_without_case(self):
+        f = SimpleUploadedFile('x.pptx', make_cost_ppt([
+            ['HW', 'SVR', 'DELL', 'R760 - Mainboard', 'R760', '1', '', '', 'Q430-124313', '', '', '']]), content_type=PPTX)
+        d = self.c.post('/api/reviews/master/codes/ppt/', {'file': f}, HTTP_X_CSRFTOKEN=self.token).json()
+        self.assertEqual([(e['name'], e['action']) for e in d['rows']], [('R760', 'fill')])
+
+    def test_excel_download_and_manual_source(self):
+        r = self.json('put', f'/api/reviews/master/codes/{self.r760.id}/', {'cis_code': 'Q430-124313', 'category': 'server'})
+        self.assertEqual((r.json()['source'], r.json()['source_label'], r.json()['category_label']), ('manual', '화면 입력', '서버'))
+        self.assertEqual(self.json('put', f'/api/reviews/master/codes/{self.r760.id}/', {'category': 'xx'}).status_code, 400)
+        r = self.c.get('/api/reviews/master/codes/excel/')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('.xlsx', r['Content-Disposition'])
+        ws = openpyxl.load_workbook(io.BytesIO(r.content)).active
+        self.assertEqual([c.value for c in ws[1]][:5], ['분류', '품목', 'CIS 코드', '이름 관리자 이름', 'CIS 출처'])
+        rows = {row[1]: row for row in ws.iter_rows(min_row=2, values_only=True)}
+        self.assertEqual(rows['R760'][:5], ('서버', 'R760', 'Q430-124313', 'code_R760', '화면 입력'))
+        # 내려받은 파일을 다시 올려 비교할 수도 있다 (머리글 '품목'·'CIS 코드'·'분류')
+        d = self.upload('/api/reviews/master/codes/monday/', r.content, name='CIS코드.xlsx').json()
+        self.assertTrue(all(e['action'] == 'same' for e in d['rows']))
+
+    def test_fill_category(self):
+        r = self.json('post', '/api/reviews/master/codes/fill-category/', {})
+        by = {p['name']: p['category'] for p in r.json()['codes']}
+        self.assertEqual((by['R660'], by['SSD 480'], by['Oracle 19C Enterprise'], by['Only ITAM']), ('server', 'disk', 'software', ''))
+
+
+class ClockFixTest(TestCase):
+    def test_preview_then_apply(self):
+        from datetime import datetime
+        from io import StringIO
+        from django.core.management import call_command
+        from django.utils import timezone
+        from .models import ClockFix
+        case = ReviewCase.objects.create(title='A')
+        kst = lambda s: timezone.make_aware(datetime.strptime(s, '%Y-%m-%d %H:%M'))  # noqa: E731
+        wrong = ReviewOutput.objects.create(case=case, log='완료')
+        ok = ReviewOutput.objects.create(case=case, log='완료')
+        ReviewOutput.objects.filter(id=wrong.id).update(created_at=kst('2026-12-03 20:50'))
+        ReviewOutput.objects.filter(id=ok.id).update(created_at=kst('2026-12-03 14:54'))
+        args = ['--start', '2026-12-03 18:00', '--end', '2026-12-03 23:59', '--shift=-8:50', '--only', 'ReviewOutput']
+        out = StringIO()
+        call_command('fix_clock_skew', *args, stdout=out)
+        self.assertIn('2026-12-03 20:50:00 → 2026-12-03 12:00:00', out.getvalue())
+        self.assertIn('미리 보기', out.getvalue())
+        self.assertEqual(ClockFix.objects.count(), 0)
+        call_command('fix_clock_skew', *args, '--apply', '--operator', 'mirero', stdout=StringIO())
+        wrong.refresh_from_db()
+        ok.refresh_from_db()
+        self.assertEqual(timezone.localtime(wrong.created_at).strftime('%H:%M'), '12:00')
+        self.assertEqual(timezone.localtime(ok.created_at).strftime('%H:%M'), '14:54')   # 구간 밖은 그대로
+        self.assertIn('[시각 정정 #', wrong.log)
+        fix = ClockFix.objects.get()
+        self.assertEqual((fix.count, fix.shift_seconds, fix.operator), (1, -31800, 'mirero'))
+        self.assertEqual(fix.detail[0]['table'], 'ReviewOutput')
+        # --ids 로 골라서
+        out = StringIO()
+        call_command('fix_clock_skew', '--start', '2026-12-03 00:00', '--end', '2026-12-03 23:59', '--shift=-1:00',
+                     '--only', 'ReviewOutput', '--ids', str(ok.id), stdout=out)
+        self.assertIn(f'id={ok.id}', out.getvalue())
+        self.assertNotIn(f'id={wrong.id} ', out.getvalue())

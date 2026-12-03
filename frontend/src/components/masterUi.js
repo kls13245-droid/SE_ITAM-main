@@ -4,3 +4,8 @@ export const btnGhost = `${btn} bg-white border-slate-200 text-slate-600 hover:b
 export const btnPrimary = `${btn} bg-blue-600 border-blue-600 text-white hover:bg-blue-700`;
 export const input = 'w-full border border-slate-200 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500';
 export const fmtDateTime = (v) => (v ? new Date(v).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' }) : '-');
+// CIS 코드 분류 (monday 'SE파트 - CIS코드 관리' 보드의 그룹과 같게)
+export const CATEGORIES = [
+  ['server', '서버'], ['storage', '스토리지'], ['cpu', 'CPU'], ['memory', '메모리'], ['gpu', 'GPU'],
+  ['disk', 'DISK'], ['software', 'Software'], ['etc', 'ETC'], ['warranty', 'Warranty'], ['mirero', '미래로'],
+];

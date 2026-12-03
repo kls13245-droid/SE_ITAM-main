@@ -10,6 +10,19 @@ class PartCode(models.Model):
     name = models.CharField(max_length=150, unique=True, verbose_name="품목")
     key = models.CharField(max_length=150, blank=True, verbose_name="이름 관리자 이름 (예: code_R660)")
     cis_code = models.CharField(max_length=50, blank=True, verbose_name="CIS 코드")
+    # 분류: monday 'SE파트 - CIS코드 관리' 보드의 그룹과 같게 나눈다
+    CATEGORY_CHOICES = [
+        ('server', '서버'), ('storage', '스토리지'), ('cpu', 'CPU'), ('memory', '메모리'), ('gpu', 'GPU'),
+        ('disk', 'DISK'), ('software', 'Software'), ('etc', 'ETC'), ('warranty', 'Warranty'), ('mirero', '미래로'),
+    ]
+    # 출처: CIS 코드를 어디서 받아 넣었는지 (마지막으로 코드를 넣은 곳)
+    SOURCE_CHOICES = [('macro', '매크로 엑셀'), ('manual', '화면 입력'), ('ppt', '심의 PPT'), ('monday', 'monday 보드')]
+    category = models.CharField(max_length=10, choices=CATEGORY_CHOICES, blank=True, verbose_name="분류")
+    source = models.CharField(max_length=10, choices=SOURCE_CHOICES, blank=True, verbose_name="CIS 출처")
+    source_note = models.CharField(max_length=255, blank=True, verbose_name="출처 메모 (PPT 파일·monday 품목 이름)")
+    source_date = models.DateField(null=True, blank=True, verbose_name="출처 기준일 (monday 업데이트 날짜 등)")
+    monday_item_id = models.CharField(max_length=30, blank=True, verbose_name="monday 품목 번호")
+    monday_status = models.CharField(max_length=20, blank=True, verbose_name="monday 상태 (사용·단종·불확실)")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="수정 시각")
     history = HistoricalRecords()
 
@@ -232,3 +245,22 @@ class ServerSlotSpec(models.Model):
 
     def __str__(self):
         return self.model
+
+
+# ---------------------------------------------------------------------------
+# 시각 정정 기록 (서버 시계가 틀렸던 때 남은 시각을 fix_clock_skew 명령으로 고친 내역)
+#   이력은 원칙적으로 고치지 않는다. 고칠 때는 언제·누가·어느 구간을 얼마나 옮겼는지 여기에 남긴다.
+# ---------------------------------------------------------------------------
+class ClockFix(models.Model):
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="정정한 시각")
+    operator = models.CharField(max_length=150, blank=True, verbose_name="정정한 사람 (서버 계정·메모)")
+    start = models.DateTimeField(verbose_name="잘못 기록된 구간 시작 (기록된 시각 기준)")
+    end = models.DateTimeField(verbose_name="잘못 기록된 구간 끝 (기록된 시각 기준)")
+    shift_seconds = models.IntegerField(verbose_name="옮긴 시간 (초, 음수 = 앞당김)")
+    count = models.PositiveIntegerField(default=0, verbose_name="고친 기록 수")
+    reason = models.CharField(max_length=255, blank=True, verbose_name="사유")
+    detail = models.JSONField(default=list, blank=True, verbose_name="고친 기록 [{표, id, 칸, 원래 시각, 고친 시각}]")
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = verbose_name_plural = "시각 정정 기록"

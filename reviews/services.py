@@ -173,11 +173,13 @@ def _merge(incoming, dry_run):
                 continue
             res['codes']['added'] += 1
             if not dry_run:
-                PartCode.objects.create(name=name, key=v['key'], cis_code=v['cis_code'])
+                PartCode.objects.create(name=name, key=v['key'], cis_code=v['cis_code'],
+                                        source='macro' if v['cis_code'].strip() else '')
         elif not p.cis_code.strip() and v['cis_code'].strip():
             res['codes']['filled'] += 1
             if not dry_run:
                 p.cis_code = v['cis_code']
+                p.source, p.source_note, p.source_date = 'macro', '', None
                 p.save()
 
     # 선택 목록
