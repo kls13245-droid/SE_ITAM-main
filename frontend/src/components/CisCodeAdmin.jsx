@@ -31,7 +31,7 @@ export default function CisCodeAdmin({ showToast, askDelete }) {
   const [busy, setBusy] = useState(false);
   const [history, setHistory] = useState(null); // { id?, title }
   const [cat, setCat] = useState('all');        // 분류 칸 ('all' / '' = 분류 없음 / server …)
-  const [compare, setCompare] = useState(null); // 'monday' | 'ppt'
+  const [compare, setCompare] = useState(null); // { mode: 'monday' | 'ppt', caseId? }
 
   const load = () => apiJson('/api/reviews/master/?missing=1').then(d => { setCodes(d.codes); setAbsent(d.missing_codes || []); }).catch(err => showToast(err.message, 'error'));
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -97,8 +97,8 @@ export default function CisCodeAdmin({ showToast, askDelete }) {
           <span className="ml-2 text-slate-500">전체 {codes.length}개</span>
           {missing > 0 && <span className="ml-2 text-amber-600 font-medium">확인 필요 {missing}개</span>}
         </div>
-        <button onClick={() => setCompare('monday')} className={btnGhost} title="회사 monday 'SE파트 - CIS코드 관리' 보드와 비교해서 갱신"><RefreshCw size={14} /> monday와 비교</button>
-        <button onClick={() => setCompare('ppt')} className={btnGhost} title="심의 PPT 비용 표의 CIS CODE로 'CIS 확인'·빈 코드 채우기"><FileText size={14} /> PPT의 CIS 가져오기</button>
+        <button onClick={() => setCompare({ mode: 'monday' })} className={btnGhost} title="회사 monday 'SE파트 - CIS코드 관리' 보드와 비교해서 갱신"><RefreshCw size={14} /> monday와 비교</button>
+        <button onClick={() => setCompare({ mode: 'ppt' })} className={btnGhost} title="심의 PPT 비용 표의 CIS CODE로 'CIS 확인'·빈 코드 채우기"><FileText size={14} /> PPT의 CIS 가져오기</button>
         <a download href={`${API_BASE_URL}/api/reviews/master/codes/excel/`} className={btnGhost}><Download size={14} /> 엑셀 내려받기</a>
         <button onClick={() => setHistory({ title: '품목 CIS 코드 전체' })} className={btnGhost}><Clock size={14} /> 전체 변경 이력</button>
         <button onClick={() => setEdit({ ...EMPTY })} disabled={edit && !edit.id} className={btnPrimary}><Plus size={14} /> 새 품목</button>
@@ -121,6 +121,16 @@ export default function CisCodeAdmin({ showToast, askDelete }) {
             {catCount[''] > 0 && <button onClick={fillCategory} className="ml-1 text-violet-600 hover:underline inline-flex items-center gap-1" title="선택 목록·이름으로 분류를 추측해 채웁니다 (변경 이력에 남음)"><Wand2 size={12} /> 분류 자동 채우기</button>}
           </div>
         </div>
+        {absent.length > 0 && (
+          <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-100 text-sm text-amber-800 flex flex-wrap items-center gap-2">
+            <AlertTriangle size={14} /> 심의건에서 'CIS 확인'으로 나오는 품목 없음 {absent.length}개.
+            <span className="text-amber-700/80">하나씩 추가하지 않아도 PPT 비용 표나 monday 보드의 CIS로 한 번에 넣을 수 있습니다.</span>
+            {[...new Map(absent.flatMap(a => a.cases).map(c => [c.id, c])).values()].map(c => (
+              <button key={c.id} onClick={() => setCompare({ mode: 'ppt', caseId: c.id })} className="ml-1 px-2 py-0.5 rounded bg-white border border-amber-200 hover:bg-amber-100 text-xs font-bold inline-flex items-center gap-1">
+                <FileText size={12} /> {c.title} PPT에서 채우기</button>))}
+            <button onClick={() => setCompare({ mode: 'monday' })} className="px-2 py-0.5 rounded bg-white border border-amber-200 hover:bg-amber-100 text-xs font-bold inline-flex items-center gap-1"><RefreshCw size={12} /> monday에서 채우기</button>
+          </div>
+        )}
         <div className="overflow-y-auto flex-1">
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-slate-500 text-xs sticky top-0">
@@ -171,7 +181,7 @@ export default function CisCodeAdmin({ showToast, askDelete }) {
           </table>
         </div>
       </div>
-      {compare && <CisCompare mode={compare} showToast={showToast} onClose={() => setCompare(null)}
+      {compare && <CisCompare mode={compare.mode} initialCase={compare.caseId} showToast={showToast} onClose={() => setCompare(null)}
         onApplied={(cs) => { setCodes(cs); setCompare(null); load(); }} />}
       {history && <MasterHistory kind="codes" id={history.id} title={history.title} showToast={showToast} onClose={() => setHistory(null)} />}
     </div>

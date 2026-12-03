@@ -43,6 +43,22 @@ def norm_unit(s):
     return re.sub(r'(?<=\d)(GB|TB|G|T)', '', norm(s))
 
 
+def toks(s):
+    """낱말 단위 (단위 GB·TB는 뗌): 'NVIDIA L4' → ['NVIDIA', 'L4'], 'SSD 3.84TB' → ['SSD', '3.84']"""
+    out = []
+    for t in re.findall(r'[0-9A-Z가-힣.]+', str(s or '').upper().replace('_', ' ')):
+        t = re.sub(r'(?<=\d)(GB|TB)$', '', t).strip('.')
+        if t:
+            out.append(t)
+    return out
+
+
+def contains(name, text):
+    """품목 이름의 낱말이 글 안에 그대로 이어서 있는지 (L4 ⊂ 'NVIDIA L4', Xeon 6515P ⊂ 'Xeon 6515P (16C 2.3GHz)')"""
+    n, t = toks(name), toks(text)
+    return bool(n) and any(t[i:i + len(n)] == n for i in range(len(t) - len(n) + 1))
+
+
 def category_from_label(v):
     s = str(v or '').strip()
     if s in CATEGORY_LABELS:
@@ -299,9 +315,28 @@ def compare_board(rows):
                     e['action'] = 'conflict'
     for e in out:
         e['checked'] = e['action'] == 'fill' or (e['action'] == 'same' and e['meta'])
+    _missing_targets(out, lambda e: e['name'], idx)
     matched = {e['match']['id'] for e in out if e['match']}
     only_itam = [code_dict(p) for p in codes if p.id not in matched]
     return {'rows': out, 'only_itam': only_itam, 'board_url': MONDAY_URL, 'summary': _summary(out)}
+
+
+def _missing_targets(out, text_of, idx):
+    """심의건에서 'CIS 확인'(품목 없음)인 품목을 비교 줄과 이름으로 맞춰, 그 품목 이름·이름 관리자 이름으로 추가하게 바꾼다.
+    (monday 'NVIDIA L4' → 심의건이 찾는 'L4' / code_L4). 이름이 똑같으면 골라 두고, 낱말만 겹치면 확인하게 둔다."""
+    from .services import missing_codes
+    for m in missing_codes():
+        cands = [e for e in out if e['action'] == 'add' and not e.get('key') and e['cis']]
+        hit = next((e for e in cands if norm_unit(text_of(e)) == norm_unit(m['name'])), None)
+        exact = hit is not None
+        if not hit:
+            hits = [e for e in cands if contains(m['name'], text_of(e))]
+            hit = hits[0] if len(hits) == 1 else None
+        if hit:
+            hit.update({'board_name': hit['name'], 'name': m['name'], 'key': m['key'], 'missing': True,
+                        'loose': not exact, 'checked': exact,
+                        'category': hit['category'] or guess_category(m['name'], m['key'], idx),
+                        'cases': [c['title'] for c in m['cases']]})
 
 
 def _summary(rows):
@@ -349,6 +384,12 @@ def _ppt_match(name, rows):
         cands = {norm_unit(r['prod'] + r['spec']), norm_unit(r['prod']), norm_unit(r['spec'])}
         if nu in cands - {''}:
             return r
+    # 낱말이 이어서 들어 있으면 (사양 'Xeon 6515P (16C 2.3GHz)', 'NVIDIA L4') — 한 줄만 맞을 때
+    hits = [r for r in rows if contains(name, r['spec']) or contains(name, r['prod'])]
+    if len(hits) == 1 or (hits and len({r['cis'] for r in hits}) == 1):
+        r = hits[0]
+        r.setdefault('loose_for', set()).add(name)
+        return r
     return None
 
 
@@ -384,7 +425,9 @@ def compare_ppt(case=None, data=None, file_name=''):
              'category': (cur.category if cur and cur.category else guess_category(name, key, idx)),
              'match': code_dict(cur) if cur else None}
         e['action'] = _decide(cur, r['cis']) if cur else 'add'
-        e['checked'] = e['action'] in ('add', 'fill')
+        e['loose'] = name in r.get('loose_for', ())   # 이름이 똑같지 않고 낱말만 겹침 → 확인하고 고르게
+        e['missing'] = cur is None
+        e['checked'] = e['action'] in ('add', 'fill') and not e['loose']
         out.append(e)
     if case is None:   # 심의건 없이 PPT만 올렸을 때: PPT 줄마다 같은 이름의 품목을 찾아 본다
         _, find = _finder()
@@ -432,7 +475,7 @@ def apply(rows, source, source_note=''):
         cat = category_from_label(r.get('category'))
         extra = {'monday_item_id': str(r.get('item_id') or '')[:30], 'monday_status': str(r.get('status') or '')[:20]} \
             if source == 'monday' else {}
-        note = source_note or (r.get('name') if source == 'monday' else '')
+        note = source_note or ((r.get('board_name') or r.get('name')) if source == 'monday' else '')
         src_date = (_date(r.get('date')) or today) if source == 'monday' else today
         if r.get('match_id'):
             p = PartCode.objects.select_for_update().get(id=r['match_id'])
