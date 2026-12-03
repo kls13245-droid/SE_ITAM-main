@@ -108,6 +108,7 @@ def swap_table(dst_shape, src_shape):
             n_off.set('x', o_off.get('x'))
             n_off.set('y', o_off.get('y'))
     old.getparent().replace(old, new)
+    return new
 
 
 def copy_slide_into(dst_prs, src_slide, layout, after_index):
@@ -176,6 +177,7 @@ def merge_tables(orig, gen, kind, log):
         log.append(f'[바꿈] {label}: 슬라이드 {_index(orig, o_pages[0][0]) + 1} 표{note}')
         return
     # 여러 쪽 표: 쪽 수를 새 PPT에 맞춤
+    keep = cost_values(o_pages) if kind == '비용' else None   # 쪽을 늘리거나 지우기 전에 원본 값을 읽어 둠
     n_o, n_g = len(o_pages), len(g_pages)
     while len(o_pages) < n_g:
         last_slide, last_shape = o_pages[-1]
@@ -184,11 +186,184 @@ def merge_tables(orig, gen, kind, log):
     for slide, _ in o_pages[n_g:]:
         make_ppt.delete_slide(orig, slide)
     o_pages = o_pages[:n_g]
+    new_frames = []
     for (_, o_shp), (_, g_shp) in zip(o_pages, g_pages):
-        swap_table(o_shp, g_shp)
+        new_frames.append((swap_table(o_shp, g_shp), make_ppt.header_row_count(g_shp.table)))
     nos = [_index(orig, s) + 1 for s, _ in o_pages]
     note = f' (원본 {n_o}쪽 → {n_g}쪽)' if n_o != n_g else ''
     log.append(f'[바꿈] {label}: 슬라이드 {nos} 표{note}')
+    if keep is not None:
+        log.extend(restore_cost_values(keep, new_frames))
+
+
+# ---------------------------------------------------------------------------
+# 비용 표: ITAMS가 채우지 않는 칸(단가·금액·CIS CODE·장비 표준 여부·예가확인 방식·내역)은 원본 값을 살린다
+#   줄 찾기: (구분, 항목, 제품명)이 같은 줄 → 없으면 같은 항목 안에서 같은 순서의 줄
+#   수량이 바뀐 줄은 금액 = 단가 × 수량으로 다시 계산하고, 원본에 금액이 있던 소계·합계도 다시 더한다
+# ---------------------------------------------------------------------------
+COL_PRICE, COL_AMOUNT = 6, 7
+KEEP_COLS = (6, 7, 8, 9, 10, 11)        # 항목 줄: 새 표에서 비어 있으면 원본 값
+KEEP_COLS_LABEL = (7, 8, 9, 10, 11)     # 소계·합계 줄 (0~6칸은 제목으로 합쳐져 있음)
+
+
+def _key(s):
+    return re.sub(r'[\s_\-]', '', s or '').upper()
+
+
+def _prod_key(s):
+    """제품명 비교용: 괄호 설명은 빼고 (RedHatLinux_구독 (5년) = RedHatLinux 구독)"""
+    return _key(re.sub(r'\([^)]*\)', '', s or ''))
+
+
+EMPTY_MARKS = {'', '확인필요'}   # ITAMS가 값을 모를 때 쓰는 글자는 비어 있는 것으로 봄
+
+
+TAIL_LABELS = {_key(t) for t in make_ppt.COST_TAIL_ROWS}
+
+
+def _tc_text(tc):
+    return '\n'.join(''.join(t.text or '' for t in p.iter(qn('a:t'))) for p in tc.iter(qn('a:p'))).strip()
+
+
+def _rows(frame_el, header_rows):
+    tbl = frame_el.find('.//' + qn('a:tbl'))
+    return [tr.findall(qn('a:tc')) for tr in tbl.findall(qn('a:tr'))[header_rows:]]
+
+
+def _label(cells):
+    """소계·합계 등 제목 줄이면 정규화한 제목, 아니면 None"""
+    first = _key(cells[0]) if cells else ''
+    if first and ('소계' in first or first in TAIL_LABELS or first == '합계'):
+        return first
+    return None
+
+
+def _index_rows(texts):
+    """[칸 글자 목록] → [(정확한 키, 순서 키, 제목 or None, 칸)] (세로 병합으로 빈 구분·항목 칸은 위 값을 이어 씀)"""
+    out, cat, eq, pos, seen = [], '', '', 0, {}
+    for cells in texts:
+        cells = list(cells) + [''] * (12 - len(cells))
+        label = _label(cells)
+        if label:
+            out.append((('ROW', label), None, label, cells))
+            continue
+        if cells[0]:
+            cat = _key(cells[0])
+        if cells[1]:
+            if _key(cells[1]) != eq:
+                pos = 0
+            eq = _key(cells[1])
+        prod = _prod_key(cells[3])
+        k, k2 = (cat, eq, prod), ('P', cat, prod)
+        seen[k] = seen.get(k, 0) + 1
+        seen[k2] = seen.get(k2, 0) + 1
+        out.append((k + (seen[k],), [k2 + (seen[k2],), (cat, eq, pos)], None, cells))
+        pos += 1
+    return out
+
+
+def cost_values(o_pages):
+    texts = []
+    for _, shp in o_pages:
+        for tcs in _rows(shp._element, make_ppt.header_row_count(shp.table)):
+            texts.append([_tc_text(tc) for tc in tcs])
+    return _index_rows(texts)
+
+
+def _money(s):
+    t = re.sub(r'[\s,₩\\원]', '', s or '')
+    try:
+        return float(t) if t else None
+    except ValueError:
+        return None
+
+
+def _fmt_money(v, like):
+    prefix = '₩' if '₩' in like else ('\\' if like.strip().startswith('\\') else '')
+    return f'{prefix}{v:,.0f}'
+
+
+def _set(tc, text):
+    make_ppt._set_tc_text(tc, text, make_ppt._style_of(tc))
+
+
+def restore_cost_values(old_rows, new_frames):
+    exact = {k: cells for k, _, _, cells in old_rows}
+    # 장비명(항목)이 바뀐 줄은 (구분, 제품명), 그래도 없으면 같은 항목 안 순서로 찾음
+    alt = [{alts[i]: cells for _, alts, _, cells in old_rows if alts} for i in range(2)]
+    new_tcs = [tcs for frame, hr in new_frames for tcs in _rows(frame, hr)]
+    new_rows = _index_rows([[_tc_text(tc) for tc in tcs] for tcs in new_tcs])
+    kept = fresh = recalced = 0
+    missing = set()      # 원본에 없는 새 줄이 있는 구분 (소계를 다시 더하지 않음)
+    # 소계는 그 구분의 줄 수나 수량이 바뀌었을 때만 다시 더함 (손으로 맞춰 둔 원본 소계는 건드리지 않음)
+    count = lambda rows: {c: sum(1 for k, _, lb, _ in rows if lb is None and k[0] == c) for c in {k[0] for k, *_ in rows}}
+    old_n, new_n = count(old_rows), count(new_rows)
+    changed = {c for c in set(old_n) | set(new_n) if old_n.get(c) != new_n.get(c)}
+    amounts = {}         # 구분별 금액 합 (소계용)
+    for (k, pos, label, cells), tcs in zip(new_rows, new_tcs):
+        old = exact.get(k)
+        for i in range(2):
+            if old is None and pos:
+                old = alt[i].get(pos[i])
+        if old is None:
+            if label is None:
+                fresh += 1
+                missing.add(k[0])
+            continue
+        cols = KEEP_COLS_LABEL if label else KEEP_COLS
+        for c in cols:
+            if c < len(tcs) and cells[c].replace(' ', '') in EMPTY_MARKS and old[c]:
+                _set(tcs[c], old[c])
+                cells[c] = old[c]
+        if label is None:
+            kept += 1
+            price, qty = _money(cells[COL_PRICE]), _money(cells[5])
+            if price is not None and qty is not None and _money(old[5]) != qty:
+                cells[COL_AMOUNT] = _fmt_money(price * qty, old[COL_AMOUNT] or old[COL_PRICE])
+                _set(tcs[COL_AMOUNT], cells[COL_AMOUNT])
+                recalced += 1
+                changed.add(k[0])
+            amt = _money(cells[COL_AMOUNT])
+            if amt is not None:
+                amounts[k[0]] = amounts.get(k[0], 0) + amt
+            else:
+                missing.add(k[0])
+    # 소계·합계 다시 더하기: 원본에 금액이 적혀 있고, 그 구분의 모든 줄에 금액이 있을 때만
+    log, total, total_ok, skipped, redone = [], 0.0, True, [], []
+    for (k, pos, label, cells), tcs in zip(new_rows, new_tcs):
+        if not label or COL_AMOUNT >= len(tcs):
+            continue
+        cur = _money(cells[COL_AMOUNT])
+        if label.endswith('소계'):
+            cat = label[:-2]
+            if cat in missing:
+                total_ok = False
+                if cur is not None:
+                    skipped.append(f'{cat} 소계')
+                continue
+            v = amounts.get(cat, 0.0) if cat in changed else (cur or 0.0)
+            total += v
+            if cur is not None and cur != v:
+                _set(tcs[COL_AMOUNT], _fmt_money(v, cells[COL_AMOUNT]))
+                redone.append(f'{cat} 소계')
+        elif label != '합계':
+            total += cur or 0.0
+        elif cur is not None:
+            if total_ok:
+                if changed and cur != total:
+                    _set(tcs[COL_AMOUNT], _fmt_money(total, cells[COL_AMOUNT]))
+                    redone.append('합계')
+            else:
+                skipped.append('합계')
+    log.append(f'[원본 값 유지] 비용 내역: {kept}줄의 단가·금액·CIS CODE·표준 여부·예가확인 방식·내역을 원본에서 가져옴'
+               + (f', 수량이 바뀐 {recalced}줄은 금액 다시 계산' if recalced else ''))
+    if redone:
+        log.append(f'[다시 계산] 비용 내역: {", ".join(redone)}')
+    if fresh:
+        log.append(f'[확인 필요] 비용 내역: 원본에서 못 찾은 줄 {fresh}개는 단가·금액이 비어 있음')
+    if skipped:
+        log.append(f'[확인 필요] 비용 내역: 금액이 빈 줄이 있어 {", ".join(skipped)}는 원본 값 그대로 둠')
+    return log
 
 
 def merge_arch(orig, gen, kind, drawn, log):

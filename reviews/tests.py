@@ -1132,7 +1132,8 @@ class PptMergeTest(TestCase):
         self.assertNotIn('DMS-Collector', texts[0])
         # 비용 표: 원본 2쪽 → 1쪽
         self.assertEqual(sum('NEW-COST' in t for t in texts), 1)
-        self.assertFalse(any('Q430-1' in t for t in texts))
+        # 손으로 채우는 칸(CIS CODE 등)은 같은 제품의 원본 줄에서 가져옴
+        self.assertTrue(any('NEW-COST-1' in t and 'Q430-1' in t for t in texts))
         self.assertIn('비용 내역', '\n'.join(log))
         self.assertTrue(any('원본 2쪽 → 1쪽' in line for line in log), log)
         # HW 구성도는 쪽 전체를 새것으로 (그림 포함)
@@ -1202,3 +1203,66 @@ class SourcePptApiTest(ReviewBase):
     def test_excel_case_has_no_source_ppt(self):
         d = self.upload('/api/reviews/', make_workbook()).json()
         self.assertEqual(d['source_ppt_name'], '')
+
+
+def _cost_deck(rows):
+    from pptx.util import Inches
+    prs = Presentation()
+    s = prs.slides.add_slide(prs.slide_layouts[6])
+    rows = [COST_HEAD] + [r + [''] * (12 - len(r)) for r in rows]
+    shp = s.shapes.add_table(len(rows), 12, Inches(0.3), Inches(1), Inches(9), Inches(0.2 * len(rows)))
+    for i, r in enumerate(rows):
+        for j, v in enumerate(r):
+            shp.table.cell(i, j).text = v
+    return prs
+
+
+class CostValueKeepTest(TestCase):
+    merge = PptMergeTest.merge
+
+    def test_keeps_prices_and_recalculates(self):
+        orig = _cost_deck([
+            ['NW', '10G L2 Switch', 'DELL', 'DellEMC_S4148F_ON', '10G 48Port', '1', '₩19,535,250', '₩19,535,250', 'Q430-103149', '비표준', '메일회신'],
+            ['', 'GBIC', 'CISCO', 'SFP-10G-SR', 'SFP+ 10Gbps', '21', '₩314,600', '₩6,606,600', 'Q430-101288', 'N/A', '예가테이블'],
+            ['NW 소계', '', '', '', '', '', '', '₩26,141,850'],
+            ['SW', 'License', 'RedHat', 'RedHatLinux_구독 (5년)', '9.5 Standard', '5', '₩6,667,500', '₩33,337,500', 'Q430-138665', 'N/A', '메일회신', '메모'],
+            ['SW 소계', '', '', '', '', '', '', '₩99'],   # 손으로 맞춘 값 (SW는 바뀐 게 없으니 그대로)
+            ['합 계', '', '', '', '', '', '', '₩1'],
+        ])
+        gen = _cost_deck([
+            ['NW', '10G L2 Switch', 'DELL', 'DellEMC_S4148F_ON', 'SFP(10/25G)*48', '1', '', '', '확인필요'],
+            ['', 'GBIC', 'CISCO', 'SFP-10G-SR', 'SFP+ 10Gbps', '10'],
+            ['NW 소계'],
+            ['SW', 'OS', 'RedHat', 'RedHatLinux 구독', 'OS', '5'],   # 장비명 칸이 달라도 제품명으로 찾음
+            ['SW 소계'],
+            ['IT기타 (H/W,SW Install)'], ['비IT기타 (Recipe Setup)'], ['인건비'], ['합계'],
+        ])
+        res, log = self.merge(orig, gen)
+        tbl = next(sh for sh in res.slides[0].shapes if sh.has_table).table
+        rows = [[c.text for c in r.cells] for r in tbl.rows][1:]
+        # ITAMS 값(사양)은 새것, 단가·금액·CIS·표준 여부·예가확인은 원본
+        self.assertEqual(rows[0][4:11], ['SFP(10/25G)*48', '1', '₩19,535,250', '₩19,535,250', 'Q430-103149', '비표준', '메일회신'])
+        self.assertEqual(rows[1][5:8], ['10', '₩314,600', '₩3,146,000'])   # 수량이 바뀌어 금액 다시 계산
+        self.assertEqual(rows[2][7], '₩22,681,250')                         # NW 소계도 다시 더함
+        self.assertEqual(rows[3][6:12], ['₩6,667,500', '₩33,337,500', 'Q430-138665', 'N/A', '메일회신', '메모'])
+        self.assertEqual(rows[4][7], '₩99')                                  # 바뀐 게 없는 구분의 소계는 원본 그대로
+        self.assertEqual(rows[8][7], '₩22,681,349')                          # 합계 = 소계들 합
+        text = '\n'.join(log)
+        self.assertIn('[원본 값 유지] 비용 내역: 3줄', text)
+
+    def test_new_row_has_no_price_and_total_kept(self):
+        orig = _cost_deck([
+            ['NW', 'GBIC', 'CISCO', 'SFP-10G-SR', 'SFP+', '2', '₩100', '₩200'],
+            ['NW 소계', '', '', '', '', '', '', '₩200'],
+        ])
+        gen = _cost_deck([
+            ['NW', 'GBIC', 'CISCO', 'SFP-10G-SR', 'SFP+', '2'],
+            ['', '25G Switch', 'DELL', 'S5248F', '25G', '1'],
+            ['NW 소계'],
+        ])
+        res, log = self.merge(orig, gen)
+        rows = [[c.text for c in r.cells] for r in next(sh for sh in res.slides[0].shapes if sh.has_table).table.rows][1:]
+        self.assertEqual(rows[0][6:8], ['₩100', '₩200'])
+        self.assertEqual(rows[1][6:8], ['', ''])
+        self.assertEqual(rows[2][7], '₩200')    # 금액이 빈 새 줄이 있어 소계는 다시 더하지 않음
+        self.assertTrue(any('못 찾은 줄 1개' in line for line in log), log)
