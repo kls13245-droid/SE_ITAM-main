@@ -25,12 +25,12 @@ const blankPart = {
   hbas: () => ({ model: '', qty: '' }), nics: () => ({ model: '', qty: '' }), gpus: () => ({ model: '', qty: '' }),
 };
 const BLANK = {
-  server: () => ({ block: 'server', kind: '서버', name: '', usage: '', maker: '', model: '', qty: 1, note: '',
+  server: () => ({ block: 'server', kind: '서버', name: '', usage: '', maker: '', model: '', qty: 1, origin: 'new', note: '',
     data: { cpu_qty: 1, mem_qty: 1, disks: [blankPart.disks()], hbas: [], nics: [blankPart.nics()], gpus: [], sw: {} } }),
-  storage: () => ({ block: 'storage', kind: '스토리지', name: '', usage: '', maker: '', model: '', qty: 1, note: '',
+  storage: () => ({ block: 'storage', kind: '스토리지', name: '', usage: '', maker: '', model: '', qty: 1, origin: 'new', note: '',
     data: { disks: [{ type: '', size: '', unit: 'TB', count: '', ratio: '' }] } }),
-  etc: () => ({ block: 'etc', kind: 'SAN', name: '', usage: '', maker: '', model: '', qty: 1, note: '', data: { spec: '' } }),
-  nw: () => ({ block: 'nw', kind: '10G L2 Switch', name: '', usage: '', maker: '', model: '', qty: 1, note: '', data: { spec: '' } }),
+  etc: () => ({ block: 'etc', kind: 'SAN', name: '', usage: '', maker: '', model: '', qty: 1, origin: 'new', note: '', data: { spec: '' } }),
+  nw: () => ({ block: 'nw', kind: '10G L2 Switch', name: '', usage: '', maker: '', model: '', qty: 1, origin: 'new', note: '', data: { spec: '' } }),
   license: () => ({ block: 'license', kind: 'OS', name: '', usage: '', maker: '', model: '', qty: '', note: '',
     data: { version: '', edition: '', basis: '' } }),
 };
@@ -43,6 +43,19 @@ const etcGroup = (kind) => (/SAN/i.test(kind) ? '스위치' : /Rack/i.test(kind)
 // NW 제조사 목록: 1G·25G는 기준정보에 따로 있고, 10G는 없으면 스위치 제조사 전체에서 고른다 (추가하면 제조사_10G스위치로)
 const nwMakerLists = (kind) => (/25G/i.test(kind) ? ['제조사_25G스위치'] : /(^|[^0-9])1G/i.test(kind) ? ['제조사_1G스위치']
   : ['제조사_10G스위치', '제조사_25G스위치', '제조사_1G스위치']);
+// 기존 장비(이미 보유, 구매 안 함) / 신규 장비. License는 서버 줄의 구분으로 보유·구매 수량을 나눠 계산한다
+const ORIGIN_LABEL = { new: '신규', existing: '기존', mixed: '변경(증설)' };
+const isOld = (it) => it.origin === 'existing';
+const oldRow = (it) => (isOld(it) ? 'bg-amber-50/60' : '');
+function OriginSel({ v, on }) {
+  return (
+    <select value={v === 'existing' ? 'existing' : 'new'} onChange={e => on(e.target.value)}
+      title="기존 장비: 이미 보유한 장비 (구매·비용에서 빠지고 PPT HW 자원 현황에는 AS-IS 보유 수량으로 들어감)"
+      className={`border rounded-md px-1.5 py-1 text-xs font-medium ${v === 'existing' ? 'border-amber-300 bg-amber-100 text-amber-800' : 'border-slate-200 bg-white text-slate-700'}`}>
+      <option value="new">신규</option><option value="existing">기존</option>
+    </select>
+  );
+}
 const ADD = '__add__';
 const ADD_THIS = '__add_this__'; // 목록에 없는 지금 값을 그대로 목록에 추가
 const SAME = '__same__:'; // 목록에 없는 값을 기존 항목과 같은 것으로 연결 (별칭 저장)
@@ -620,14 +633,15 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
       <Section onAdd={() => add('server')} label="서버" count={servers.length}>
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-100"><tr>
-            {['장비명', '제조사', '모델', '수량', 'OS', '장비 구분', 'CPU', '클럭 / 코어', 'CPU 수', '메모리', '수', 'Total',
+            {['기존/신규', '장비명', '제조사', '모델', '수량', 'OS', '장비 구분', 'CPU', '클럭 / 코어', 'CPU 수', '메모리', '수', 'Total',
               'Disk (종류 · 크기 · 단위 · 수)', 'HBA (제품 · 수)', 'NIC (종류 · 수)', 'GPU (제품 · 수)', 'PCIe 슬롯 (1대 기준)', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
             {servers.map(it => {
               const d = it.data, k = it._k, cc = calcOf[k];
               return (
-                <tr key={k} className="border-b border-slate-50">
+                <tr key={k} className={`border-b border-slate-50 ${oldRow(it)}`}>
+                  <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /></td>
                   <td className={td}><Inp v={it.name} on={v => setField(k, 'name', v)} w="w-28" ph="호스트명" /></td>
                   <td className={td}>{sel(it.maker, v => setField(k, 'maker', v), ['제조사_서버'], 'w-24')}</td>
                   <td className={td}>{sel(it.model, v => setField(k, 'model', v), it.maker ? [`서버모델_${it.maker}`] : null, 'w-32', '제조사 먼저')}
@@ -694,7 +708,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
         <div className="overflow-x-auto">
           <table className="text-xs">
             <thead className="bg-white border-b border-slate-100"><tr>
-              <th className={th}>장비명</th><th className={th}>VM 설치</th><th className={th}>CPU 수</th>
+              <th className={th}>장비명</th><th className={th} title="기존 장비 서버에서 나온 수량은 이미 보유한 라이선스로 보고 구매 수량에서 뺍니다.">기존/신규</th><th className={th}>VM 설치</th><th className={th}>CPU 수</th>
               <th className={th} title="베어메탈이면 Windows 서버 1대 = 1, VM 호스트면 Windows VM 수">Windows</th>
               <th className={th} title="베어메탈이면 Linux 서버 1대 = 1, VM 호스트면 Linux VM 수">Linux</th>
               <th className={th}>Core 수</th>
@@ -704,12 +718,13 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
               ))}
             </tr></thead>
             <tbody>
-              {servers.length === 0 && <tr><td colSpan={6 + swProducts.length} className="p-4 text-center text-slate-400">서버 줄을 먼저 추가해 주세요.</td></tr>}
+              {servers.length === 0 && <tr><td colSpan={7 + swProducts.length} className="p-4 text-center text-slate-400">서버 줄을 먼저 추가해 주세요.</td></tr>}
               {servers.map(it => {
                 const d = it.data, k = it._k, cc = calcOf[k];
                 return (
-                  <tr key={k} className="border-b border-slate-50">
+                  <tr key={k} className={`border-b border-slate-50 ${oldRow(it)}`}>
                     <td className={`${td} font-medium text-slate-700 whitespace-nowrap`}>{it.name || '(장비명 없음)'}</td>
+                    <td className={td}>{isOld(it) ? <span className="text-amber-700 font-medium">기존</span> : <Auto>신규</Auto>}</td>
                     <td className={td}><Auto>{cc.vm ? 'O' : '-'}</Auto></td>
                     <td className={td}><Auto>{fmt(d.cpu_qty)}</Auto></td>
                     <td className={td}><Inp v={d.vm_win} on={v => setData(k, 'vm_win', v)} w="w-14" /></td>
@@ -727,10 +742,21 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
               })}
               {servers.length > 0 && (
                 <tr className="bg-amber-50 font-bold">
-                  <td className={`${td} text-slate-700`} colSpan={6}>소계</td>
+                  <td className={`${td} text-slate-700`} colSpan={7}>소계</td>
                   {swProducts.map(p => <td key={p.key} className={`${td} text-center`}>{fmt(calc.sw_total?.[p.key])}</td>)}
                 </tr>
               )}
+              {servers.some(isOld) && <>
+                <tr className="text-slate-600">
+                  <td className={td} colSpan={7}>└ 기존 장비분 (보유, 구매 안 함)</td>
+                  {swProducts.map(p => <td key={p.key} className={`${td} text-center`}>{fmt(calc.sw_existing?.[p.key])}</td>)}
+                </tr>
+                <tr className="text-slate-600">
+                  <td className={td} colSpan={7}>└ 신규 장비분 (구매)</td>
+                  {swProducts.map(p => <td key={p.key} className={`${td} text-center`}>
+                    {fmt(Math.round(((Number(calc.sw_total?.[p.key]) || 0) - (Number(calc.sw_existing?.[p.key]) || 0)) * 1e6) / 1e6)}</td>)}
+                </tr>
+              </>}
             </tbody>
           </table>
         </div>
@@ -740,20 +766,21 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
       <Section onAdd={() => add('storage')} label="스토리지" count={of('storage').length}>
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-100"><tr>
-            {['장비명', '용도', '제조사', '모델', '수량', '디스크: 종류', '크기', '단위', '개수', '가용율', 'Total / Usable', '', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+            {['기존/신규', '장비명', '용도', '제조사', '모델', '수량', '디스크: 종류', '크기', '단위', '개수', '가용율', 'Total / Usable', '', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
             {of('storage').map(it => {
               const k = it._k, cc = calcOf[k], disks = it.data.disks || [];
               return disks.map((dk, i) => (
-                <tr key={`${k}-${i}`} className={i === disks.length - 1 ? 'border-b border-slate-100' : ''}>
+                <tr key={`${k}-${i}`} className={`${i === disks.length - 1 ? 'border-b border-slate-100' : ''} ${oldRow(it)}`}>
                   {i === 0 ? <>
+                    <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /></td>
                     <td className={td}><Inp v={it.name} on={v => setField(k, 'name', v)} w="w-28" /></td>
                     <td className={td}><Inp v={it.usage} on={v => setField(k, 'usage', v)} w="w-32" /></td>
                     <td className={td}>{sel(it.maker, v => setField(k, 'maker', v), ['제조사_스토리지'], 'w-28')}</td>
                     <td className={td}>{sel(it.model, v => setField(k, 'model', v), it.maker ? [`스토리지모델_${it.maker}`] : null, 'w-28', '제조사 먼저')}<Code v={cc.codes?.sto} /></td>
                     <td className={td}><Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-12" /></td>
-                  </> : <td colSpan={5} />}
+                  </> : <td colSpan={6} />}
                   <td className={td}>{sel(dk.type, v => setDisk(k, i, 'type', v), ['DiskType'], 'w-24')}</td>
                   <td className={td}><Inp v={dk.size} on={v => setDisk(k, i, 'size', v)} w="w-16" /></td>
                   <td className={td}><select className={cellCls} value={dk.unit || ''} onChange={e => setDisk(k, i, 'unit', e.target.value)}>
@@ -778,7 +805,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
         <Section key={block} onAdd={() => add(block)} label={BLOCKS.find(b => b[0] === block)[1]} count={of(block).length}>
           <table className="text-xs">
             <thead className="bg-white border-b border-slate-100"><tr>
-              {['유형', '장비명', '용도', '제조사', '모델', 'Spec', '수량', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+              {['기존/신규', '유형', '장비명', '용도', '제조사', '모델', 'Spec', '수량', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
             </tr></thead>
             <tbody>
               {of(block).map(it => {
@@ -786,7 +813,8 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                 const group = block === 'etc' ? etcGroup(it.kind) : '스위치';
                 const makerLists = block === 'etc' ? (it.kind ? [`제조사_${it.kind}`] : null) : nwMakerLists(it.kind);
                 return (
-                  <tr key={k} className="border-b border-slate-50">
+                  <tr key={k} className={`border-b border-slate-50 ${oldRow(it)}`}>
+                    <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /></td>
                     <td className={td}>
                       <select className={`${cellCls} w-32`} value={it.kind} onChange={e => setField(k, 'kind', e.target.value)}>
                         {[...new Set([...(meta.kinds[block] || []), it.kind])].filter(Boolean).map(v => <option key={v} value={v}>{v}</option>)}
@@ -831,7 +859,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
         )}
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-100"><tr>
-            {['유형', '제조사', '제품', '버전', 'Edition', '수량 기준 (SW 수량 산정)', '수량', '라이선스', '단위', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+            {['유형', '제조사', '제품', '버전', 'Edition', '수량 기준 (SW 수량 산정)', '구매 수량', '보유 (기존 장비분)', '구분', '라이선스', '단위', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
             {of('license').map(it => {
@@ -858,6 +886,10 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                   <td className={td}>{d.basis
                     ? <Auto>{fmt(cc.qty)}</Auto>
                     : <Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-14" />}</td>
+                  <td className={td} title="수량 기준 합계 중 '기존' 서버에서 나온 수량 (이미 보유한 것으로 보고 구매 수량에서 뺌)">
+                    <Auto>{cc.qty_existing ? fmt(cc.qty_existing) : '-'}</Auto></td>
+                  <td className={td}><span className={cc.origin && cc.origin !== 'new' ? 'text-amber-700 font-medium' : 'text-slate-400'}>
+                    {ORIGIN_LABEL[cc.origin] || '신규'}</span></td>
                   <td className={td}><Auto>{cc.license || '-'}</Auto></td>
                   <td className={td}><Auto>{cc.unit || '-'}</Auto></td>
                   <td className={td}><Inp v={it.note} on={v => setField(k, 'note', v)} w="w-32" /></td>

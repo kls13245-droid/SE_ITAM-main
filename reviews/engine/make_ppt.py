@@ -294,6 +294,21 @@ def header_maps(sh):
 # ===========================================================================
 # 표 데이터 만들기 (기존 VBA 로직 이식)
 # ===========================================================================
+# 기존 장비 / 신규 장비: 1행 헤더가 '기존/신규'인 칸 (ITAMS가 만든 엑셀에만 있음. 없으면 모두 신규)
+#   기존 장비는 이미 보유한 장비라 구매하지 않는다 → 추진내용·비용 표에서 빼고, HW 표에는 AS-IS 보유 수량으로 넣는다
+#   License 줄: '보유 수량' 칸 = 기존 장비분 수량, 수량(G열) = 구매 수량 (신규 장비분)
+def origin_cols(sh):
+    """('기존/신규' 열, '보유 수량' 열). 없으면 None"""
+    def find(name):
+        return next((c for c in range(1, sh.max_col + 1) if sh.txt(1, c).replace(" ", "") == name), None)
+    return find("기존/신규"), find("보유수량")
+
+
+def origin_at(sh, r, col):
+    """r행의 구분 ('신규' / '기존' / '변경(증설)'). 칸이 없거나 비었으면 '신규'"""
+    return (sh.txt(r, col) if col else "") or "신규"
+
+
 # 표 한 행을 나타내는 dict 생성
 #   cells: 칸별 문자열, group: 세로 병합 기준값, bold: 굵게 여부, hspan: (시작 열, 끝 열) 가로 병합 범위
 def R(cells, group=None, bold=False, hspan=None):
@@ -307,6 +322,7 @@ def build_추진내용(sh):
     # H/W 집계 순서와 항목 이름 (값 = 수량 합계)
     hw = {"Server": 0.0, "Storage": 0.0, "SAN Switch": 0.0, "Switch": 0.0}
     sw, task_name = {}, ""
+    oc, _ = origin_cols(sh)
     for r in range(3, sh.last_row(3) + 1):
         if sh.hidden(r):
             continue
@@ -319,9 +335,11 @@ def build_추진내용(sh):
         qty = sh.num(r, 7)
         if qty <= 0:
             continue
-        # A열에 처음 나오는 업무명을 S/W 첫 줄 제목으로 사용
+        # A열에 처음 나오는 업무명을 S/W 첫 줄 제목으로 사용 (기존 장비 줄이어도 업무명은 읽음)
         if a and a not in ("업무", "ETC") and a.upper() != "LICENSE" and not task_name:
             task_name = a
+        if origin_at(sh, r, oc) == "기존":   # 기존 장비는 구매하지 않으므로 수량에서 뺌
+            continue
         # 유형(B열)·장비명(C열) 문구로 서버/스토리지/스위치/소프트웨어를 구분해 수량을 더함
         is_switch = any(k in t_type or k in t_name for k in ("스위치", "SWITCH")) or t_type == "SAN"
         if t_type in ("서버", "SERVER"):
@@ -383,6 +401,7 @@ def hw_items(sh, cpu_db, group=None):
     h1, h2 = header_maps(sh)
     # 2행 헤더가 있는 마지막 열 (없으면 40열)
     last_col = max([c for c in h2 if h2[c]] or [40])
+    oc, _ = origin_cols(sh)
     out, r, last = [], 3, sh.last_row(3)
     while r <= last:
         jump = 0
@@ -446,14 +465,15 @@ def hw_items(sh, cpu_db, group=None):
             spec_str = next((sh.s(r, c) for c in range(8, 27) if len(sh.s(r, c)) > 1), "") or sh.s(r, 9)
 
         out.append(dict(extra, manuf=sh.s(r, 5), model=sh.s(r, 6), host=sh.s(r, 3),
-                        type=str(sh.val(r, 2) or "").strip(), spec=spec_str, use="", qty=qty))
+                        type=str(sh.val(r, 2) or "").strip(), spec=spec_str, use="", qty=qty,
+                        origin=origin_at(sh, r, oc)))
         r = (jump if jump else r) + 1
 
     # 같은 사양 묶기: (제조사, 모델, 사양, 용도, OS)가 같으면 호스트명을 '/'로 잇고 수량을 더함
     if HW_GROUP_SAME_SPEC if group is None else group:
         merged = {}
         for o in out:
-            k = (o["manuf"], o["model"], o["spec"], o["use"], o.get("os", ""))
+            k = (o["manuf"], o["model"], o["spec"], o["use"], o.get("os", ""), o.get("origin", "신규"))
             if k in merged:
                 merged[k]["host"] += "/" + o["host"]
                 merged[k]["qty"] += o["qty"]
@@ -466,14 +486,21 @@ def hw_items(sh, cpu_db, group=None):
 # [HW 자원 현황 표] 장비 한 대(또는 묶음)당 한 줄
 def build_HW(sh, cpu_db):
     out = hw_items(sh, cpu_db)
-    rows = [R(["신규", o["manuf"], o["model"], o["host"], o["spec"], o["use"],
-               "-", "-", qty_str(o["qty"]), qty_str(o["qty"])]) for o in out]
+    rows = []
+    for o in out:
+        q = qty_str(o["qty"])
+        if o.get("origin") == "기존":   # 기존 장비: AS-IS 보유 수량, 구매 없음
+            tail = [q, "-", "-", q]
+        else:
+            tail = ["-", "-", q, q]
+        rows.append(R([o.get("origin") or "신규", o["manuf"], o["model"], o["host"], o["spec"], o["use"], *tail]))
     return [[x] for x in rows], {}
 
 
 # [SW 자원 현황 표] 업무(A열)·유형(B열)이 소프트웨어인 행 중 수량이 0보다 큰 행마다 한 줄
 def build_SW(sh):
     rows = []
+    oc, hc = origin_cols(sh)
     for r in range(3, sh.last_row(3) + 1):
         if sh.hidden(r):
             continue
@@ -486,9 +513,12 @@ def build_SW(sh):
         is_sw = (t_task in ("LICENSE", "S/W", "SW")
                  or t_type in ("OS", "HYPERVISOR", "HA", "DBMS", "SW", "LICENSE")
                  or "VSPHERE" in t_type or "ORACLE" in t_type)
-        if is_sw and qty > 0:
-            rows.append(R(["신규", sh.s(r, 5), sh.s(r, 6), sh.s(r, 9), sh.s(r, 10), sh.s(r, 11),
-                           sh.s(r, 12), sh.s(r, 4), "-", "N/A", qty_str(qty), qty_str(qty)]))
+        # 보유 수량(기존 장비분)이 있으면 AS-IS 보유 수량 칸에, 구매 수량(G열)은 TO-BE 구매 수량 칸에
+        held = sh.num(r, hc) if hc else 0.0
+        if is_sw and (qty > 0 or held > 0):
+            rows.append(R([origin_at(sh, r, oc), sh.s(r, 5), sh.s(r, 6), sh.s(r, 9), sh.s(r, 10), sh.s(r, 11),
+                           sh.s(r, 12), sh.s(r, 4), qty_str(held) if held > 0 else "-", "N/A",
+                           qty_str(qty) if qty > 0 else "-", qty_str(qty + held)]))
     return [[x] for x in rows], {}
 
 
@@ -536,6 +566,7 @@ def build_비용(sh, cpu_db):
 
     # gid: 장비 하나에서 나온 여러 줄을 같은 그룹으로 묶는 번호 (세로 병합·페이지 분할 단위)
     blocks, prev_cat, cur_task, gid = [], "", "", 0
+    oc, _ = origin_cols(sh)
     r, last = 3, sh.last_row(3)
     while r <= last:
         jump = 0
@@ -550,6 +581,10 @@ def build_비용(sh, cpu_db):
             cur_task = va.upper()
         if vb.upper() in ("OS", "소프트웨어"):
             cur_task = "SW"
+        # 기존 장비는 구매하지 않으므로 비용 표에서 뺌 (아래 행에 이어 적힌 부품·디스크 행은 유형 칸이 비어 저절로 건너뜀)
+        if origin_at(sh, r, oc) == "기존":
+            r += 1
+            continue
         t_task, t_type = cur_task, vb.upper().replace(" ", "")
         eq = vb if vc in ("", "-") else vc
         manuf, model = sh.s(r, 5), sh.s(r, 6)
