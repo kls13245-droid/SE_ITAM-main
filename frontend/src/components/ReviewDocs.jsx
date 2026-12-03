@@ -412,14 +412,13 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
           </div>
         )}
         {c.source_ppt_name && (
-          <div className="mt-5 p-3 rounded-lg bg-orange-50 border border-orange-100 flex flex-wrap items-center gap-3">
-            <Presentation size={18} className="text-orange-500 shrink-0" />
+          <div className="mt-5 p-3 rounded-lg bg-orange-50 border border-orange-100 flex items-start gap-3">
+            <Presentation size={18} className="text-orange-500 shrink-0 mt-0.5" />
             <div className="min-w-0 flex-1">
               <div className="text-sm font-medium text-slate-800 truncate">바탕 PPT: {c.source_ppt_name}</div>
-              <div className="text-xs text-slate-500">올린 원본 PPT에 ITAMS가 만드는 표(추진 내용·변경 내용·HW/SW 자원 현황·비용 내역)와 구성도만 바꿔 끼웁니다. 다른 쪽은 원본 그대로이고, 비용 표의 단가·금액·CIS CODE·예가확인 방식 등 손으로 넣은 값도 원본에서 가져옵니다. 구매 사양 화면에서 PPT를 다시 불러오면 원본도 바뀝니다.</div>
+              <div className="text-xs text-slate-500">올린 PPT에 ITAMS가 만드는 표와 구성도만 바꿔 끼우고, 다른 쪽과 단가·금액 등 손으로 넣은 값은 그대로 둡니다. 원본을 바꾸려면 구매 사양 화면에서 PPT를 다시 올려 주세요.</div>
             </div>
-            <a download href={`${API_BASE_URL}/api/reviews/${c.id}/source-ppt/`} className={btnGhost}><Download size={14} /> 올린 원본 받기</a>
-            <button onClick={dropPpt} disabled={!!busy} className={btnGhost} title="원본을 빼고 템플릿으로 만들기">템플릿으로 만들기</button>
+            <button onClick={dropPpt} disabled={!!busy} className="text-xs text-slate-400 hover:text-slate-600 underline shrink-0">바탕 PPT 빼기</button>
           </div>
         )}
         <div className="mt-5 pt-5 border-t border-slate-100 flex items-center justify-between gap-3">
