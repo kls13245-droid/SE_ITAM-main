@@ -876,7 +876,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
         )}
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-100"><tr>
-            {['기존/신규', '유형', '제조사', '제품', '버전', 'Edition', '수량 기준 (SW 수량 산정)', '구매 수량', '보유 (기존 장비분)', '구분', '라이선스', '단위', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+            {['기존/신규', '유형', '제조사', '제품', '버전', 'Edition', '수량 기준 (SW 수량 산정)', '전체 수량', '구매', '보유', '구분', '라이선스', '단위', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
             {of('license').map(it => {
@@ -902,11 +902,12 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                     </select>
                   </td>
                   <td className={td}>{d.basis
-                    ? <Auto>{fmt(cc.qty)}</Auto>
-                    : <span className="inline-flex items-center gap-1"><Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-14" />
-                      {isOld(it) && <span className="text-amber-700" title="기존으로 골라 이 수량은 보유 수량으로 들어갑니다.">보유</span>}</span>}</td>
-                  <td className={td} title="수량 기준 합계 중 '기존' 서버에서 나온 수량 (이미 보유한 것으로 보고 구매 수량에서 뺌)">
-                    <Auto>{cc.qty_existing ? fmt(cc.qty_existing) : '-'}</Auto></td>
+                    ? <Auto>{cc.qty == null && !cc.qty_existing ? '-' : fmt(Math.round(((Number(cc.qty) || 0) + (Number(cc.qty_existing) || 0)) * 1e6) / 1e6)}</Auto>
+                    : <Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-14" />}</td>
+                  <td className={td} title="전체 수량 중 이번에 구매하는 수량 (PPT 비용 내역·SW 자원 현황 TO-BE 구매 수량)">
+                    <Auto>{cc.qty ? fmt(cc.qty) : '-'}</Auto></td>
+                  <td className={td} title="전체 수량 중 이미 보유한 수량 ('기존'을 골랐거나, 자동일 때 기존 서버에서 나온 수량)">
+                    <span className={cc.qty_existing ? 'text-amber-700 font-medium' : 'text-slate-400'}>{cc.qty_existing ? fmt(cc.qty_existing) : '-'}</span></td>
                   <td className={td}><span className={cc.origin && cc.origin !== 'new' ? 'text-amber-700 font-medium' : 'text-slate-400'}>
                     {ORIGIN_LABEL[cc.origin] || '신규'}</span></td>
                   <td className={td}><Auto>{cc.license || '-'}</Auto></td>
