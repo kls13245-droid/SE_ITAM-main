@@ -188,20 +188,31 @@ def cost_groups(rows_list):
     return groups
 
 
+def origin_text(s):
+    """표의 '구분' 칸 → 'existing'(기존) / 'new'(신규·변경 등 구매하는 것)"""
+    return 'existing' if squash(s).startswith('기존') else 'new'
+
+
 def hw_rows(rows):
-    """HW 자원 현황 표 → [{maker, model, host, spec, use, qty}] (구매 수량 칸)"""
+    """HW 자원 현황 표 → [{maker, model, host, spec, use, qty, origin}] (구매 수량 칸)
+
+    origin: 첫 칸 '구분'이 '기존'이면 existing (세로 병합으로 비어 있으면 위 값을 이어받음)
+    """
     head = rows[0]
     col = {squash(h): i for i, h in enumerate(head)}
     i_host = next((i for k, i in col.items() if 'HOST' in k), 3)
     i_use = next((i for k, i in col.items() if '용도' in k), 5)
-    out = []
+    out, origin = [], 'new'
     for r in rows[1:]:
         if len(r) < 6 or not (r[1] or r[2]) or r[1] == '제조사':
             continue
+        if r[0]:
+            origin = origin_text(r[0])
         qty = to_num(r[-2]) if len(r) >= 12 else None   # TO-BE 구매 수량
-        if qty is None and len(r) >= 12:
-            qty = to_num(r[-1])                           # 최종 수량
-        out.append({'maker': r[1], 'model': r[2], 'host': r[i_host], 'spec': r[4], 'use': r[i_use], 'qty': qty})
+        if qty is None and len(r) >= 10:
+            qty = to_num(r[-1])                           # 최종 수량 (기존 장비는 구매 수량이 '-')
+        out.append({'maker': r[1], 'model': r[2], 'host': r[i_host], 'spec': r[4], 'use': r[i_use], 'qty': qty,
+                    'origin': origin})
     return out
 
 
@@ -437,6 +448,10 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
     info = _info(prs, file_name)
     hw = [r for rows in tables['hw'] for r in hw_rows(rows)]
     hw_by_host = {squash(r['host']): r for r in hw if r['host']}
+    # 같은 사양 묶음('A/B')으로 적힌 호스트도 한 대씩 찾을 수 있게
+    for r in hw:
+        for h in str(r['host'] or '').split('/'):
+            hw_by_host.setdefault(squash(h), r)
     groups = cost_groups(tables['cost'])
     items = []
     unknown = {}   # 기준정보에 없는 값 {(칸, 값): [장비...]}
@@ -539,29 +554,25 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
                 it['note'] = r['use']
                 items.append(it)
 
+    # 기존/신규: HW 자원 현황 표의 '구분' 칸을 호스트명으로 찾아 넣는다 (못 찾으면 신규)
+    for it in items:
+        if it['block'] != 'license':
+            hwr = hw_by_host.get(squash(it['name'])) if it['name'] else None
+            it['origin'] = hwr['origin'] if hwr else 'new'
+
     # 비용 표가 없으면 HW 자원 현황 표에서 장비만 (세부 사양은 비움)
     if not groups and hw:
         warnings.append('비용 내역 표가 없어 HW 자원 현황 표에서 장비만 읽었어요. CPU·메모리·디스크는 직접 입력해 주세요.')
-        for r in hw:
-            if re.search(r'usable|\d+\s*TB\s*\*', r['spec'], re.I):
-                block = 'storage'
-            elif re.search(r'switch|스위치', f"{r['host']} {r['model']}", re.I) and not re.search(r'SAN', r['host'], re.I):
-                block = 'nw'
-            elif re.search(r'\dP/\d+C|Ghz', r['spec'], re.I):
-                block = 'server'
-            else:
-                block = 'etc'
-            it = {'block': block, 'kind': {'server': '서버', 'storage': '스토리지'}.get(block, ''), 'name': r['host'],
-                  'usage': '' if block == 'server' else r['use'], 'maker': r['maker'], 'model': r['model'],
-                  'qty': r['qty'] or 1, 'note': (r['use'] + ' / ' if block == 'server' and r['use'] else '') + r['spec'],
-                  'data': {}}
-            if block == 'etc':
-                it['kind'] = _etc_kind(r['host'], r['model'])
-                it['data'] = {'spec': r['spec']}
-            elif block == 'nw':
-                it['kind'] = _nw_kind(r['host'], r['spec'])
-                it['data'] = {'spec': r['spec']}
-            items.append(it)
+        items += [_hw_item(r) for r in hw]
+    elif hw:
+        # 기존 장비는 구매하지 않아 비용 내역 표에 없으므로 HW 자원 현황 표에서 장비만 읽는다
+        named = {squash(it['name']) for it in items if it['block'] != 'license' and it['name']}
+        old = [r for r in hw if r['origin'] == 'existing'
+               and not any(squash(h) in named for h in str(r['host'] or '').split('/'))]
+        if old:
+            items[:0] = [_hw_item(r) for r in old]
+            warnings.append(f"기존 장비 {len(old)}줄은 비용 내역 표에 없어 HW 자원 현황 표에서 장비만 읽었어요. "
+                            f"CPU·메모리·디스크는 직접 입력해 주세요.")
 
     # 서버 OS: SW 구성도에서 (추정)
     servers = [it for it in items if it['block'] == 'server']
@@ -597,8 +608,9 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
     # 1쪽 추진 내용 표와 장비 수 비교
     for rows in tables['summary'][:1]:
         hw_sum, _ = summary_counts(rows)
-        counted = {'Server': sum((it['qty'] or 0) for it in items if it['block'] == 'server'),
-                   'Storage': sum((it['qty'] or 0) for it in items if it['block'] == 'storage')}
+        # 추진 내용 표는 구매하는 장비 수라 기존 장비는 빼고 센다
+        counted = {'Server': sum((it['qty'] or 0) for it in items if it['block'] == 'server' and it.get('origin') != 'existing'),
+                   'Storage': sum((it['qty'] or 0) for it in items if it['block'] == 'storage' and it.get('origin') != 'existing')}
         for k, n in counted.items():
             said = next((v for kk, v in hw_sum.items() if kk.upper() == k.upper()), None)
             if said is not None and spec.clean_num(said) != spec.clean_num(n):
@@ -617,6 +629,33 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
     if lists.empty:
         warnings.append('기준정보 목록이 비어 있어 모델·CPU 이름을 PPT 글자 그대로 넣었어요.')
     return {'info': info, 'items': items, 'warnings': warnings}
+
+
+def _hw_item(r):
+    """HW 자원 현황 표 한 줄 → 구매 사양 줄 (장비 정보만. 구역은 사양 글자로 추정)"""
+    if re.search(r'usable|\d+\s*TB\s*\*', r['spec'], re.I):
+        block = 'storage'
+    elif re.search(r'switch|스위치', f"{r['host']} {r['model']}", re.I) and not re.search(r'SAN', r['host'], re.I):
+        block = 'nw'
+    elif re.search(r'\dP/\d+C|Ghz', r['spec'], re.I):
+        block = 'server'
+    else:
+        block = 'etc'
+    it = {'block': block, 'kind': {'server': '서버', 'storage': '스토리지'}.get(block, ''), 'name': r['host'],
+          'usage': '' if block == 'server' else r['use'], 'maker': r['maker'], 'model': r['model'],
+          'qty': r['qty'] or 1, 'note': (r['use'] + ' / ' if block == 'server' and r['use'] else '') + r['spec'],
+          'origin': r.get('origin', 'new'), 'data': {}}
+    if block == 'etc':
+        it['kind'] = _etc_kind(r['host'], r['model'])
+        it['data'] = {'spec': r['spec']}
+    elif block == 'nw':
+        it['kind'] = _nw_kind(r['host'], r['spec'])
+        it['data'] = {'spec': r['spec']}
+    elif block == 'storage':
+        it['data'] = {'disks': []}
+    else:
+        it['data'] = spec.normalize_server({})
+    return it
 
 
 def _by_cis_sw(cis, maker, lists):

@@ -136,8 +136,12 @@ class SpecItem(models.Model):
       스토리지: disks [{type, size, count, ratio}]
       ETC·NW  : spec
       License : version, edition, basis (SW-수량산정 제품 키. 비우면 수량 직접 입력)
+
+    origin: 기존 장비(이미 보유, 구매 안 함) / 신규 장비. 서버·스토리지·ETC·NW 줄에서 고르고,
+            License 줄은 항상 신규 (기존·신규 수량은 서버 줄의 구분으로 나눠 계산한다)
     """
     BLOCK_CHOICES = [('server', '서버'), ('storage', '스토리지'), ('etc', 'ETC'), ('nw', 'NW'), ('license', 'License')]
+    ORIGIN_CHOICES = [('new', '신규'), ('existing', '기존')]
 
     case = models.ForeignKey(ReviewCase, on_delete=models.CASCADE, related_name='spec_items', verbose_name="심의건")
     block = models.CharField(max_length=10, choices=BLOCK_CHOICES, verbose_name="구역")
@@ -148,6 +152,7 @@ class SpecItem(models.Model):
     maker = models.CharField(max_length=50, blank=True, verbose_name="제조사")
     model = models.CharField(max_length=100, blank=True, verbose_name="모델")
     qty = models.FloatField(null=True, blank=True, verbose_name="수량")
+    origin = models.CharField(max_length=10, choices=ORIGIN_CHOICES, default='new', verbose_name="기존/신규 장비")
     note = models.CharField(max_length=255, blank=True, verbose_name="비고")
     data = models.JSONField(default=dict, blank=True, verbose_name="구역별 사양")
     history = HistoricalRecords()

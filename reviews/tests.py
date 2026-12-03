@@ -838,7 +838,7 @@ class SlotCheckTest(ReviewBase):
 COST_HEAD = ['', '항목', '제조사명', '제품명', '사양', '수량', '단가(원)', '금액(원)', 'CIS CODE', '장비 표준 여부', '예가확인 방식', '내역']
 
 
-def make_irb_ppt(server_count_text='1ea'):
+def make_irb_ppt(server_count_text='1ea', existing=False):
     """투자심의 PPT를 흉내 낸 작은 PPT: 추진 내용·HW 자원 현황·비용 내역(2장으로 나뉨)·SW 구성도"""
     from pptx.util import Inches
     prs = Presentation()
@@ -863,7 +863,9 @@ def make_irb_ppt(server_count_text='1ea'):
     table(s2, [hw_head,
                ['', '', '', '', '', '사용 범위', '', '', '보유 수량', '사용률', '구매 수량', '최종 수량'],
                ['신규', 'DELL', 'R660', 'DMS-DB-A', '2.0Ghz 2P/16C, 64GB', 'DMS DB 서버', '', '', '-', '-', '1', '1'],
-               ['신규', 'DELL', 'Unity380H', 'DMS-UNITY', '7.68TB * 8ea (Usable 32.3TB)', 'DMS 스토리지', '', '', '-', '-', '1', '1']])
+               ['신규', 'DELL', 'Unity380H', 'DMS-UNITY', '7.68TB * 8ea (Usable 32.3TB)', 'DMS 스토리지', '', '', '-', '-', '1', '1']]
+          + ([['기존', 'HPE', 'DL360 Gen10', 'DMS-AP-OLD', '2.4Ghz 2P/12C, 64GB', 'DMS AP 서버 (재사용)', '', '', '1', '-', '-', '1']]
+             if existing else []))
     s3 = prs.slides.add_slide(blank)
     table(s3, [COST_HEAD,
                ['HW', 'DMS-DB-A', 'DELL', 'R660 - Mainboard', 'R660', '1', '', '', 'Q430-1', '표준', '', ''],
@@ -1202,3 +1204,81 @@ class SourcePptApiTest(ReviewBase):
     def test_excel_case_has_no_source_ppt(self):
         d = self.upload('/api/reviews/', make_workbook()).json()
         self.assertEqual(d['source_ppt_name'], '')
+
+
+class SpecOriginTest(ReviewBase):
+    """기존 장비 / 신규 장비 구분: 화면 저장, SW 수량 나누기, 엑셀·PPT 표, PPT 가져오기"""
+
+    def items(self):
+        out = json.loads(json.dumps(SAMPLE_ITEMS))
+        out[1]['origin'] = 'existing'      # VM-HOST: 기존 서버
+        out[2]['origin'] = 'existing'      # 스토리지: 기존
+        return out
+
+    def test_sw_quantity_split_by_server_origin(self):
+        calc = spec.compute(self.items(), spec.Master({'Xeon Gold 5515': ('3.2', '8')}))
+        self.assertEqual([r['origin'] for r in calc['rows'][:5]], ['new', 'existing', 'existing', 'new', 'new'])
+        self.assertEqual(calc['sw_existing']['win_vl'], 16)
+        win, vsp, mssql = calc['rows'][5:]
+        self.assertEqual((win['qty'], win['qty_existing'], win['origin']), (8, 16, 'mixed'))
+        self.assertEqual((vsp['qty'], vsp['qty_existing'], vsp['origin']), (0, 2, 'existing'))
+        self.assertEqual((mssql['qty'], mssql['qty_existing'], mssql['origin']), (3, 0, 'new'))   # 직접 입력은 모두 구매
+        # 기본값(구분 없음)은 모두 신규 → 예전과 같은 수량
+        old = spec.compute(SAMPLE_ITEMS, spec.Master())
+        self.assertEqual([r['qty'] for r in old['rows'][5:]], [24, 2, 3])
+        self.assertTrue(all(r['origin'] == 'new' for r in old['rows']))
+
+    def test_ppt_tables_use_origin(self):
+        wb = spec.build_workbook('DMS25', self.items(), spec.Master({'Xeon Gold 5515': ('3.2', '8')}))
+        buf = io.BytesIO()
+        wb.save(buf)
+        wb = openpyxl.load_workbook(io.BytesIO(buf.getvalue()), data_only=True)
+        sh, cpu = make_ppt.Sheet(wb['구매 사양']), make_ppt.CpuDB(wb)
+        hw = {r['cells'][3]: r['cells'] for b in make_ppt.build_HW(sh, cpu)[0] for r in b}
+        self.assertEqual(hw['DB-A'][0], '신규')
+        self.assertEqual(hw['DB-A'][6:], ['-', '-', '1', '1'])
+        self.assertEqual(hw['VM-HOST'][0], '기존')
+        self.assertEqual(hw['VM-HOST'][6:], ['1', '-', '-', '1'])      # AS-IS 보유 수량, 구매 없음
+        self.assertEqual(hw['ADMS-Unity'][0], '기존')
+        sw = {r['cells'][2]: r['cells'] for b in make_ppt.build_SW(sh)[0] for r in b}
+        self.assertEqual(sw['Windows Server Volume'][0], '변경(증설)')
+        self.assertEqual(sw['Windows Server Volume'][8:], ['16', 'N/A', '8', '24'])
+        self.assertEqual(sw['vSphere 구독'][0], '기존')
+        self.assertEqual(sw['vSphere 구독'][8:], ['2', 'N/A', '-', '2'])
+        self.assertEqual(sw['MSSQL'][0], '신규')
+        cost = [r['cells'] for b in make_ppt.build_비용(sh, cpu)[0] for r in b]
+        eqs = {c[1] for c in cost if len(c) > 1}
+        self.assertIn('DB-A', eqs)
+        self.assertNotIn('VM-HOST', eqs)                                # 기존 장비는 비용에서 빠짐
+        self.assertNotIn('ADMS-Unity', eqs)
+        self.assertFalse(any(len(c) > 3 and c[3] == 'vSphere 구독' for c in cost))      # 구매 수량 0
+        summary = [r['cells'] for b in make_ppt.build_추진내용(sh)[0] for r in b]
+        self.assertIn(['H/W', 'Server', '1ea'], summary)
+        self.assertFalse(any(r[1] == 'Storage' for r in summary))
+        self.assertEqual(wb['SW-수량산정']['U6'].value, '기존 장비')
+        # 엑셀 다시 불러오기: 구분 유지
+        items, _ = spec.read_items(wb)
+        self.assertEqual([it['origin'] for it in items[:3]], ['new', 'existing', 'existing'])
+
+    def test_api_saves_origin(self):
+        self.upload('/api/reviews/master/import/', make_workbook())
+        case_id = self.json('post', '/api/reviews/', {'title': 'DMS25'}).json()['id']
+        url = f'/api/reviews/{case_id}/items/'
+        rows = self.items()
+        rows[5]['origin'] = 'existing'                                  # License 줄은 항상 신규
+        r = self.json('put', url, {'items': rows})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual([i['origin'] for i in r.json()['items']],
+                         ['new', 'existing', 'existing', 'new', 'new', 'new', 'new', 'new'])
+        self.assertEqual(r.json()['calc']['rows'][5]['qty_existing'], 16)
+        self.assertEqual(SpecItem.objects.filter(origin='existing').count(), 2)
+
+    def test_ppt_import_reads_existing_rows(self):
+        from .ppt_read import read_ppt
+        out = read_ppt(make_irb_ppt(existing=True), PptReadTest.lists(self))
+        by = {it['name']: it for it in out['items'] if it['block'] != 'license'}
+        self.assertEqual(by['DMS-DB-A']['origin'], 'new')
+        old = by['DMS-AP-OLD']
+        self.assertEqual((old['block'], old['origin'], old['model'], old['qty']), ('server', 'existing', 'DL360 Gen10', 1))
+        self.assertTrue(any('기존 장비 1줄' in w for w in out['warnings']), out['warnings'])
+        self.assertFalse(any('추진 내용' in w for w in out['warnings']), out['warnings'])   # 기존 장비는 세지 않음

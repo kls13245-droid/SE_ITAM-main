@@ -65,6 +65,21 @@ MANUAL_LICENSE = {
     'mssql': _LIC('DBMS', 'MicroSoft', 'MSSQL', '2022', 'Standard', 'mssql'),
 }
 
+# 기존 장비 / 신규 장비 (서버·스토리지·ETC·NW 줄마다 고름. License 줄은 서버 줄의 구분으로 나눠 계산)
+HW_BLOCKS = ('server', 'storage', 'etc', 'nw')
+ORIGIN_LABEL = {'new': '신규', 'existing': '기존', 'mixed': '변경(증설)'}
+ORIGIN_COL, HELD_COL = 'AP', 'AQ'   # 엑셀 '기존/신규'·'보유 수량' 칸 (V3 엑셀엔 없음 → 없으면 모두 신규)
+ORIGIN_HEADER, HELD_HEADER = '기존/신규', '보유 수량'
+
+
+def origin_of(item):
+    """줄의 기존/신규 구분: 'existing' 또는 'new'. License 줄과 값이 없는 예전 줄은 'new'"""
+    if (item.get('block') in HW_BLOCKS
+            and str(item.get('origin') or '').strip().lower() in ('existing', '기존', '기존 장비')):
+        return 'existing'
+    return 'new'
+
+
 ETC_KINDS = ['SAN', 'Rack', 'PDU', 'KVM']
 NW_KINDS = ['1G L2 Switch', '10G L2 Switch', '25G L3 Switch']
 LICENSE_KINDS = ['OS', 'HyperVisor', 'HA', 'DBMS']
@@ -294,14 +309,19 @@ def storage_calc(item, master):
 
 
 def compute(items, master=None):
-    """줄마다 계산값(calc)과 SW 합계를 돌려준다: {'rows': [calc...], 'sw_total': {키: 수량}}"""
+    """줄마다 계산값(calc)과 SW 합계를 돌려준다: {'rows': [calc...], 'sw_total': {키: 수량}, 'sw_existing': {키: 수량}}
+
+    sw_existing: 기존 장비 서버에서 나온 수량 (이미 보유한 것으로 보고 구매 수량에서 뺀다)
+    """
     master = master or Master()
-    rows, sw_total = [], {k: 0 for k in SW_KEYS}
+    rows, sw_total, sw_existing = [], {k: 0 for k in SW_KEYS}, {k: 0 for k in SW_KEYS}
     for it in items:
         if it['block'] == 'server':
             c = server_calc(it, master)
             for k, v in c['sw'].items():
                 sw_total[k] += v or 0
+                if origin_of(it) == 'existing':
+                    sw_existing[k] += v or 0
         elif it['block'] == 'storage':
             c = storage_calc(it, master)
         else:
@@ -310,20 +330,31 @@ def compute(items, master=None):
                 name, use = default_name(it)
                 c['name'], c['usage'] = name, use
                 c['codes'] = {'etc': master.code(_code_key((it.get('model') or '').strip(), ' .-('), (it.get('model') or '').strip())}
+        c['origin'] = origin_of(it)
         rows.append(c)
     sw_total = {k: clean_num(v) for k, v in sw_total.items()}
+    sw_existing = {k: clean_num(v) for k, v in sw_existing.items()}
     # License: 수량 산정 기준(basis)이 있으면 SW-수량산정 합계를 수량으로
     for it, c in zip(items, rows):
         if it['block'] != 'license':
             continue
         d = it.get('data') or {}
         basis = d.get('basis') or ''
-        c['qty'] = sw_total.get(basis) if basis in SW_BY_KEY else clean_num(num(it.get('qty')))
+        # 수량 기준이 있으면: 구매 수량 = 신규 장비분, 보유 수량 = 기존 장비분 / 직접 입력이면 모두 구매 수량
+        if basis in SW_BY_KEY:
+            held = sw_existing.get(basis) or 0
+            c['qty'] = clean_num((sw_total.get(basis) or 0) - held)
+            c['qty_existing'] = clean_num(held)
+        else:
+            c['qty'] = clean_num(num(it.get('qty')))
+            c['qty_existing'] = 0
+        c['origin'] = ('mixed' if c['qty'] else 'existing') if c['qty_existing'] else 'new'
         c['license'] = 'subscription' if '구독' in (it.get('model') or '') else 'Perpetual'
         c['unit'] = SW_BY_KEY[basis]['unit'] if basis in SW_BY_KEY else ''
         sw_name = ' '.join(x for x in (text(it.get('model')), text(d.get('version')), text(d.get('edition'))) if x)
         c['codes'] = {'sw': master.code(_code_key(sw_name, ' .-()'), sw_name) if sw_name else ''}
-    return {'rows': rows, 'sw_total': sw_total, 'license_needs': license_needs(items, sw_total)}
+    return {'rows': rows, 'sw_total': sw_total, 'sw_existing': sw_existing,
+            'license_needs': license_needs(items, sw_total)}
 
 
 def basis_for(model, edition=''):
@@ -407,14 +438,18 @@ SPEC_HEADER = [
     ('AF', 'Server CIS-CODE', ''), ('AG', 'CPU CIS-CODE', ''), ('AH', 'RAM CIS-CODE', ''),
     ('AI', 'DISK1 CIS-CODE', ''), ('AJ', 'DISK2 CIS-CODE', ''), ('AK', 'GPU CIS-CODE', ''),
     ('AL', '워런티 CIS-CODE', ''), ('AM', 'STORAGE CIS-CODE', ''), ('AN', 'ETC CIS-CODE', ''), ('AO', 'SW CIS-CODE', ''),
+    (ORIGIN_COL, ORIGIN_HEADER, ''), (HELD_COL, HELD_HEADER, ''),
 ]
 HEADER_MERGE = ['J1:M1', 'N1:P1', 'Q1:T1', 'U1:X1', 'Y1:Z1', 'AA1:AB1', 'AC1:AD1']
 SUB_HEADERS = {
     'storage': {'A': '업무', 'B': '유형', 'C': '장비명', 'D': '용도', 'E': '제조사', 'F': 'Model', 'G': '수량',
-                'H': 'Type', 'I': 'Total', 'J': '디스크(TB)', 'K': ' 수량', 'L': '가용율', 'N': 'usable', 'AE': '비고'},
-    'etc': {'A': '업무', 'B': '유형', 'C': '장비명', 'D': '용도', 'E': '제조사', 'F': 'Model', 'G': '수량', 'I': 'Spec', 'AE': '비고'},
-    'license': {'A': '업무', 'B': '유형', 'C': '장비명', 'D': '용도', 'E': '제조사', 'F': 'Model', 'G': '수량',
-                'I': '버전', 'J': 'Edition', 'K': '라이선스', 'L': '라이선스 단위', 'AE': '비고'},
+                'H': 'Type', 'I': 'Total', 'J': '디스크(TB)', 'K': ' 수량', 'L': '가용율', 'N': 'usable', 'AE': '비고',
+                ORIGIN_COL: ORIGIN_HEADER},
+    'etc': {'A': '업무', 'B': '유형', 'C': '장비명', 'D': '용도', 'E': '제조사', 'F': 'Model', 'G': '수량', 'I': 'Spec', 'AE': '비고',
+            ORIGIN_COL: ORIGIN_HEADER},
+    'license': {'A': '업무', 'B': '유형', 'C': '장비명', 'D': '용도', 'E': '제조사', 'F': 'Model', 'G': '구매 수량',
+                'I': '버전', 'J': 'Edition', 'K': '라이선스', 'L': '라이선스 단위', 'AE': '비고',
+                ORIGIN_COL: ORIGIN_HEADER, HELD_COL: '보유 수량 (기존 장비분)'},
 }
 SUB_HEADERS['nw'] = SUB_HEADERS['etc']
 
@@ -504,7 +539,7 @@ def build_workbook(case_title, items, master=None, cpus=None):
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = SRC_SHEET
-    last_col = column_index_from_string('AO')
+    last_col = column_index_from_string(HELD_COL)
     for col, h1, h2 in SPEC_HEADER:
         _put(ws, f'{col}1', h1)
         _put(ws, f'{col}2', h2)
@@ -544,7 +579,7 @@ def build_workbook(case_title, items, master=None, cpus=None):
             'J': d.get('cpu'), 'K': c['clock'] if d.get('cpu') else None, 'L': c['cores'] if d.get('cpu') else None,
             'M': clean_num(num(d.get('cpu_qty'))), 'O': d.get('mem'), 'P': clean_num(num(d.get('mem_qty'))),
             'AE': it.get('note'), 'AF': c['codes']['svr'], 'AG': c['codes']['cpu'], 'AH': c['codes']['ram'],
-            'AL': c['codes']['war'],
+            'AL': c['codes']['war'], ORIGIN_COL: ORIGIN_LABEL[c['origin']],
         }
         for col, v in vals.items():
             _put(ws, f'{col}{r}', v)
@@ -596,7 +631,8 @@ def build_workbook(case_title, items, master=None, cpus=None):
                 dc = c['disks'][i] if i < len(c['disks']) else {}
                 if i == 0:
                     for col, v in {'B': '스토리지', 'C': it.get('name'), 'D': it.get('usage'), 'E': it.get('maker'),
-                                   'F': it.get('model'), 'G': clean_num(num(it.get('qty'))), 'AE': it.get('note')}.items():
+                                   'F': it.get('model'), 'G': clean_num(num(it.get('qty'))), 'AE': it.get('note'),
+                                   ORIGIN_COL: ORIGIN_LABEL[c['origin']]}.items():
                         _put(ws, f'{col}{r}', v)
                 for col, v in {'H': dk.get('type'), 'K': clean_num(num(dk.get('count'))),
                                'AI': dc.get('code'), 'AL': c['codes']['war'], 'AM': c['codes']['sto']}.items():
@@ -611,7 +647,7 @@ def build_workbook(case_title, items, master=None, cpus=None):
                 _style_row(ws, r, last_col)
                 r += 1
             if r - 1 > first:
-                for col in 'BCDEFG':
+                for col in list('BCDEFG') + [ORIGIN_COL]:
                     ws.merge_cells(f'{col}{first}:{col}{r - 1}')
         block_label(start, r - 1, '스토리지')
         ws[f'B{r}'] = 'Storage 소계'
@@ -632,7 +668,8 @@ def build_workbook(case_title, items, master=None, cpus=None):
             c = calc_of[id(it)]
             for col, v in {'B': it.get('kind'), 'C': it.get('name') or c['name'], 'D': it.get('usage') or c['usage'],
                            'E': it.get('maker'), 'F': it.get('model'), 'G': clean_num(num(it.get('qty'))),
-                           'I': (it.get('data') or {}).get('spec'), 'AE': it.get('note'), 'AN': c['codes']['etc']}.items():
+                           'I': (it.get('data') or {}).get('spec'), 'AE': it.get('note'), 'AN': c['codes']['etc'],
+                           ORIGIN_COL: ORIGIN_LABEL[c['origin']]}.items():
                 _put(ws, f'{col}{r}', v)
             _style_row(ws, r, last_col)
             r += 1
@@ -648,7 +685,8 @@ def build_workbook(case_title, items, master=None, cpus=None):
             for col, v in {'B': it.get('kind'), 'C': it.get('name') or '-', 'D': it.get('usage') or it.get('kind'),
                            'E': it.get('maker'), 'F': it.get('model'), 'G': c['qty'] if c['qty'] is not None else 0,
                            'I': _num_or_text(d.get('version')), 'J': d.get('edition'), 'K': c['license'], 'L': c['unit'],
-                           'AE': it.get('note'), 'AO': c['codes']['sw']}.items():
+                           'AE': it.get('note'), 'AO': c['codes']['sw'],
+                           ORIGIN_COL: ORIGIN_LABEL[c['origin']], HELD_COL: c['qty_existing'] or None}.items():
                 _put(ws, f'{col}{r}', v)
             ws.merge_cells(f'L{r}:M{r}')
             _style_row(ws, r, last_col)
@@ -687,7 +725,8 @@ def _sw_sheet(ws, case_title, rows, totals):
     for it, c in rows:
         d = it.get('data') or {}
         vals = {'C': '서버', 'D': it.get('name'), 'E': clean_num(num(d.get('cpu_qty'))), 'F': 'O' if c['vm'] else None,
-                'G': clean_num(num(d.get('vm_win'))), 'H': clean_num(num(d.get('vm_linux'))), 'I': clean_num(num(d.get('core')))}
+                'G': clean_num(num(d.get('vm_win'))), 'H': clean_num(num(d.get('vm_linux'))), 'I': clean_num(num(d.get('core'))),
+                'U': '기존 장비' if c.get('origin') == 'existing' else None}
         for i, k in enumerate(SW_KEYS):
             v = c['sw'].get(k)
             vals[get_column_letter(SW_FIRST_COL + i)] = v if v else (0 if SW_BY_KEY[k]['rule'] != 'manual' else None)
@@ -761,6 +800,8 @@ def read_items(values_wb, formulas_wb=None):
 
     items, warnings, block, last_storage, last_server = [], [], 'server', None, None
     sw_total_row = _sw_total_row(values_wb)
+    # '기존/신규' 칸 (ITAMS가 만든 엑셀에만 있음. 없으면 모두 신규)
+    origin_c = next((c for c in range(1, ws.max_column + 1) if text(ws.cell(1, c).value) == ORIGIN_HEADER), None)
     for r in range(3, ws.max_row + 1):
         if ws.row_dimensions[r].hidden:
             continue
@@ -790,6 +831,7 @@ def read_items(values_wb, formulas_wb=None):
                 warnings.append(f'{r}행: 유형 "{b}"을(를) 서버로 읽었습니다.')
         it = {'block': block, 'kind': b, 'name': c, 'usage': '', 'maker': text(v(r, 'E')), 'model': text(v(r, 'F')),
               'qty': num(raw(r, 'G')), 'note': text(v(r, 'AE')), 'data': {}}
+        it['origin'] = 'existing' if origin_c and text(ws.cell(r, origin_c).value) == '기존' else 'new'
         if block == 'server':
             it['kind'] = '서버'
             it['data'] = normalize_server(_server_cols(v, ws, r, off))
