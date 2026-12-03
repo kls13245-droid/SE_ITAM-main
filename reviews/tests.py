@@ -1417,3 +1417,23 @@ class LicenseOriginTest(TestCase):
         lic = [it for it in out['items'] if it['block'] == 'license']
         self.assertEqual(len(lic), 4)        # 비용 표 3줄 + SW 표의 기존 1줄
         self.assertEqual((lic[-1]['model'], lic[-1]['origin'], lic[-1]['qty']), ('Oracle', 'existing', 1))
+
+
+class SwMergeTest(TestCase):
+    def test_same_product_existing_and_new_become_one_row(self):
+        lic = lambda o, q, use='': {'block': 'license', 'kind': 'OS', 'maker': 'RedHat', 'model': 'RedHatLinux 구독', 'qty': q,  # noqa: E731
+                                    'origin': o, 'usage': use, 'data': {'version': '9.5', 'edition': 'Enterprise', 'basis': ''}}
+        items = [lic('existing', 5, '기존 서버'), lic('auto', 2, '신규 서버'),
+                 dict(lic('auto', 1), model='Oracle', maker='Oracle', kind='DBMS')]
+        wb = spec.build_workbook('T', items)
+        buf = io.BytesIO()
+        wb.save(buf)
+        wb = openpyxl.load_workbook(io.BytesIO(buf.getvalue()), data_only=True)
+        sh, cpu = make_ppt.Sheet(wb['구매 사양']), make_ppt.CpuDB(wb)
+        sw = [r['cells'] for b in make_ppt.build_SW(sh)[0] for r in b]
+        self.assertEqual(len(sw), 2)
+        self.assertEqual(sw[0][0], '변경(증설)')
+        self.assertEqual(sw[0][7:], ['기존 서버, 신규 서버', '5', 'N/A', '2', '7'])
+        self.assertEqual((sw[1][0], sw[1][2], sw[1][8:]), ('신규', 'Oracle', ['-', 'N/A', '1', '1']))
+        cost = [r['cells'] for b in make_ppt.build_비용(sh, cpu)[0] for r in b]
+        self.assertEqual([c[5] for c in cost if len(c) > 3 and c[3] == 'RedHatLinux 구독'], ['2'])

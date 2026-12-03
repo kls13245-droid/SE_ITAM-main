@@ -499,8 +499,10 @@ def build_HW(sh, cpu_db):
 
 # [SW 자원 현황 표] 업무(A열)·유형(B열)이 소프트웨어인 행 중 수량이 0보다 큰 행마다 한 줄
 def build_SW(sh):
-    rows = []
-    oc, hc = origin_cols(sh)
+    # 같은 제품(제조사·제품·버전·에디션·라이선스 방식·단위)은 한 줄로 합친다
+    #   보유 수량과 구매 수량이 둘 다 있으면 구분 = 변경(증설) (예: 기존 RHEL 5 + 신규 RHEL 2 → 보유 5, 구매 2, 최종 7)
+    merged = {}
+    _, hc = origin_cols(sh)
     for r in range(3, sh.last_row(3) + 1):
         if sh.hidden(r):
             continue
@@ -515,10 +517,25 @@ def build_SW(sh):
                  or "VSPHERE" in t_type or "ORACLE" in t_type)
         # 보유 수량(기존 장비분)이 있으면 AS-IS 보유 수량 칸에, 구매 수량(G열)은 TO-BE 구매 수량 칸에
         held = sh.num(r, hc) if hc else 0.0
-        if is_sw and (qty > 0 or held > 0):
-            rows.append(R([origin_at(sh, r, oc), sh.s(r, 5), sh.s(r, 6), sh.s(r, 9), sh.s(r, 10), sh.s(r, 11),
-                           sh.s(r, 12), sh.s(r, 4), qty_str(held) if held > 0 else "-", "N/A",
-                           qty_str(qty) if qty > 0 else "-", qty_str(qty + held)]))
+        if not (is_sw and (qty > 0 or held > 0)):
+            continue
+        key = tuple(sh.s(r, c).upper() for c in (5, 6, 9, 10, 11, 12))
+        o = merged.get(key)
+        if o is None:
+            merged[key] = {"cells": [sh.s(r, c) for c in (5, 6, 9, 10, 11, 12)], "use": [sh.s(r, 4)],
+                           "held": held, "qty": qty}
+        else:
+            o["held"] += held
+            o["qty"] += qty
+            if sh.s(r, 4) and sh.s(r, 4) not in o["use"]:
+                o["use"].append(sh.s(r, 4))
+    rows = []
+    for o in merged.values():
+        held, qty = o["held"], o["qty"]
+        label = "변경(증설)" if held > 0 and qty > 0 else "기존" if held > 0 else "신규"
+        rows.append(R([label, *o["cells"], ", ".join(u for u in o["use"] if u),
+                       qty_str(held) if held > 0 else "-", "N/A",
+                       qty_str(qty) if qty > 0 else "-", qty_str(qty + held)]))
     return [[x] for x in rows], {}
 
 
