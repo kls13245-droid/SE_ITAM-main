@@ -1579,8 +1579,11 @@ class CisSyncTest(ReviewBase):
         self.assertEqual(by['R660'][0]['category'], 'server')     # monday 그룹 '서버'
         self.assertTrue(by['R660'][0]['checked'])                  # 코드 같아도 분류·상태 맞추기는 골라 둠
         self.assertEqual((by['R760'][0]['action'], by['R760'][0]['checked']), ('fill', True))
-        self.assertEqual({e['action'] for e in by['SSD 480GB']}, {'conflict'})   # 단위 무시로 'SSD 480'에 맞음
-        self.assertEqual(by['SSD 480GB'][0]['match']['id'], self.ssd.id)
+        # DISK는 벤더마다 코드가 달라 공통 'SSD 480' 대신 벤더별 줄을 추가 (단위 무시로 'SSD 480'에 맞음)
+        ssd = by['SSD 480']
+        self.assertEqual([(e['board_name'], e['target_vendor'], e['action'], e['checked']) for e in ssd],
+                         [('SSD 480GB', 'HPE', 'add', True), ('SSD 480GB', 'DELL', 'add', True)])
+        self.assertEqual(ssd[0]['base']['id'], self.ssd.id)
         self.assertEqual((by['vSphere Standard 8 구독'][0]['action'], by['vSphere Standard 8 구독'][0]['cis']), ('add', 'Q430-125621'))
         self.assertEqual((by['Oracle 19C Enterprise'][0]['action'], by['Oracle 19C Enterprise'][0]['checked']), ('update', False))
         self.assertEqual(by['RoseHA Mirror 6 for Linux'][0]['action'], 'nocode')
@@ -1588,13 +1591,20 @@ class CisSyncTest(ReviewBase):
         self.assertEqual(by['Oracle 19C Enterprise'][0]['category'], 'software')
 
         pick = lambda e: {'match_id': e['match']['id'] if e['match'] else None, 'name': e['name'], 'cis': e['cis'],  # noqa: E731
+                          'key': e.get('key', ''), 'vendor': e.get('target_vendor', ''),
                           'category': e['category'], 'date': e['date'], 'status': e['status'], 'item_id': ''}
         rows = [pick(by['R660'][0]), pick(by['R760'][0]), pick(by['Oracle 19C Enterprise'][0]),
                 pick(by['vSphere Standard 8 구독'][0])]
-        # 충돌 줄 두 개를 같이 고르면 막음
+        # 같은 품목 줄을 두 번 고르면 막음
         bad = self.json('post', '/api/reviews/master/codes/apply/',
-                        {'source': 'monday', 'rows': [pick(e) for e in by['SSD 480GB']]})
+                        {'source': 'monday', 'rows': [pick(by['R760'][0]), pick(by['R760'][0])]})
         self.assertEqual(bad.status_code, 400)
+        # monday 'Q730-…'은 CIS 형식이 아니라 막힘 (보드 오타 확인용)
+        self.assertEqual(self.json('post', '/api/reviews/master/codes/apply/', {'source': 'monday', 'rows': [pick(ssd[1])]}).status_code, 400)
+        r = self.json('post', '/api/reviews/master/codes/apply/', {'source': 'monday', 'rows': [pick(ssd[0])]})
+        self.assertEqual(r.json().get('added'), 1, r.content)
+        self.assertEqual(sorted(PartCode.objects.filter(name='SSD 480').values_list('vendor', 'cis_code')),
+                         [('', ''), ('HPE', 'Q430-105861')])
         r = self.json('post', '/api/reviews/master/codes/apply/', {'source': 'monday', 'rows': rows})
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual((r.json()['added'], r.json()['updated'], r.json()['meta']), (1, 2, 1))
@@ -1610,6 +1620,16 @@ class CisSyncTest(ReviewBase):
         hist = self.c.get(f'/api/reviews/master/history/?kind=codes&id={self.ora.id}').json()['items']
         self.assertEqual(hist[0]['reason'], 'monday 보드 반영')
         self.assertIn({'field': 'CIS 코드', 'old': 'Q430-000001', 'new': 'Q430-097089'}, hist[0]['changes'])
+
+    def test_monday_compare_excel(self):
+        f = SimpleUploadedFile('m.xlsx', make_monday_export())
+        r = self.c.post('/api/reviews/master/codes/monday/', {'file': f, 'format': 'xlsx'}, HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 200)
+        ws = openpyxl.load_workbook(io.BytesIO(r.content)).active
+        res = {row[2]: row[9] for row in ws.iter_rows(min_row=2, values_only=True) if row[2]}
+        self.assertEqual(res['R760'], 'ITAMS 비어 있음 → 채움')
+        self.assertEqual(res['Oracle 19C Enterprise'], '코드 다름')
+        self.assertTrue(any(row[9] == 'monday에 없음' and row[6] == 'Only ITAM' for row in ws.iter_rows(min_row=2, values_only=True)))
 
     def test_monday_api_needs_token(self):
         info = self.c.get('/api/reviews/master/codes/monday/?info=1').json()
@@ -1666,9 +1686,9 @@ class CisSyncTest(ReviewBase):
         self.assertEqual(r.status_code, 200)
         self.assertIn('.xlsx', r['Content-Disposition'])
         ws = openpyxl.load_workbook(io.BytesIO(r.content)).active
-        self.assertEqual([c.value for c in ws[1]][:5], ['분류', '품목', 'CIS 코드', '이름 관리자 이름', 'CIS 출처'])
+        self.assertEqual([c.value for c in ws[1]][:7], ['분류', '품목', '벤더', 'CIS 코드', '단위 붙인 이름', '이름 관리자 이름', 'CIS 출처'])
         rows = {row[1]: row for row in ws.iter_rows(min_row=2, values_only=True)}
-        self.assertEqual(rows['R760'][:5], ('서버', 'R760', 'Q430-124313', 'code_R760', '화면 입력'))
+        self.assertEqual(rows['R760'][:7], ('서버', 'R760', None, 'Q430-124313', None, 'code_R760', '화면 입력'))
         # 내려받은 파일을 다시 올려 비교할 수도 있다 (머리글 '품목'·'CIS 코드'·'분류')
         d = self.upload('/api/reviews/master/codes/monday/', r.content, name='CIS코드.xlsx').json()
         self.assertTrue(all(e['action'] == 'same' for e in d['rows']))
@@ -1783,3 +1803,25 @@ class PptCisAutoTest(ReviewBase):
         calc = self.c.get(f"/api/reviews/{r.json()['id']}/items/").json()['calc']
         self.assertEqual([row['codes']['sw'] for row in calc['rows'] if row.get('codes', {}).get('sw')][:2],
                          ['Q430-135327', 'Q430-136614'])
+
+
+class CisVendorTest(ReviewBase):
+    """같은 품목이라도 벤더(서버·스토리지 제조사)마다 CIS가 다를 때"""
+    def test_vendor_lookup_and_unit_name(self):
+        PartCode.objects.create(name='SSD 960', key='code_SSD_960', cis_code='', category='disk')
+        r = self.json('post', '/api/reviews/master/codes/', {'name': 'SSD 960', 'vendor': 'DELL', 'cis_code': 'Q430-118475', 'category': 'disk'})
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual(r.json()['key'], 'code_SSD_960')
+        self.assertEqual(r.json()['unit_name'], 'SSD 960GB')
+        self.json('post', '/api/reviews/master/codes/', {'name': 'SSD 960', 'vendor': 'HPE', 'cis_code': 'Q430-101242'})
+        self.assertEqual(self.json('post', '/api/reviews/master/codes/', {'name': 'SSD 960', 'vendor': 'hpe'}).status_code, 400)
+        case = ReviewCase.objects.create(title='A')
+        for mk in ('DELL', 'HPE', 'LENOVO'):
+            SpecItem.objects.create(case=case, block='server', name=mk, maker=mk, model='X',
+                                    data={'disks': [{'type': 'SSD', 'size': 960, 'unit': 'GB', 'qty': 2}]})
+        rows = self.c.get(f'/api/reviews/{case.id}/items/').json()['calc']['rows']
+        self.assertEqual([r['disks'][0]['code'] for r in rows], ['Q430-118475', 'Q430-101242', ''])   # 없는 벤더는 공통 줄
+        from .master_edit import unit_name
+        self.assertEqual([unit_name(n, c) for n, c in (('NVMe 1.92', 'disk'), ('NVMe 1920', 'disk'), ('SATA 1.2', 'disk'),
+                                                        ('DDR5 64', 'memory'), ('R660', 'server'))],
+                         ['NVMe 1.92TB', 'NVMe 1920GB', 'SATA 1.2TB', 'DDR5 64GB', ''])

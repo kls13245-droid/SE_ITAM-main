@@ -133,11 +133,22 @@ def _code_key(text_, chars):
     return 'code_' + s
 
 
+VENDOR_ALIASES = {'퓨어스토리지': 'PURESTORAGE', 'PURE': 'PURESTORAGE', '넷앱': 'NETAPP', '삼성': 'SAMSUNG',
+                  '엔비디아': 'NVIDIA', '델': 'DELL', 'HP': 'HPE'}
+
+
+def norm_vendor(v):
+    """벤더 비교용: 'Dell' = 'DELL', '퓨어스토리지' = 'Pure Storage'"""
+    s = re.sub(r'[\s_\-]+', '', str(v or '')).upper()
+    return VENDOR_ALIASES.get(s, s)
+
+
 class Master:
     """기준정보 조회 (CPU 클럭·코어, CIS 코드)"""
 
-    def __init__(self, cpus=None, codes=None):
-        # cpus: {이름: (클럭, 코어)}, codes: {이름 관리자 이름(code_*): CIS 코드}
+    def __init__(self, cpus=None, codes=None, vendor_codes=None):
+        # cpus: {이름: (클럭, 코어)}, codes: {이름 관리자 이름(code_*): CIS 코드} (공통)
+        # vendor_codes: {(이름 관리자 이름, 벤더): CIS 코드} (벤더마다 다른 코드. 서버·스토리지 제조사로 먼저 찾음)
         self.cpus = cpus or {}
         self.by_upper = {k.upper(): v for k, v in self.cpus.items()}
         self.by_model = {}
@@ -147,16 +158,19 @@ class Master:
                 self.by_model.setdefault(m, v)
         # 엑셀 이름 관리자처럼 대소문자를 구분하지 않음 (code_Unity380H = code_UNITY380H)
         self.codes = {k.upper(): v for k, v in (codes or {}).items()}
-        # 이름 관리자에 없어 '확인필요'가 된 것: {KEY 대문자: (품목, key)} (CIS 코드 관리 화면에 '품목 없음'으로 보여 줌)
+        self.vendor_codes = {(k.upper(), norm_vendor(vd)): v for (k, vd), v in (vendor_codes or {}).items()}
+        # 이름 관리자에 없어 '확인필요'가 된 것: {KEY 대문자: (품목, key, 벤더)} (CIS 코드 관리 화면에 '품목 없음'으로 보여 줌)
         self.missing = {}
-        # 계산하면서 찾아 본 품목 전부: {KEY 대문자: (품목, key, CIS 코드 또는 None=품목 없음)} (PPT CIS 비교에 씀)
+        # 계산하면서 찾아 본 품목 전부: {(KEY 대문자, 벤더): (품목, key, CIS 코드 또는 None=품목 없음, 벤더)} (PPT CIS 비교에 씀)
         self.seen = {}
 
     @classmethod
     def from_db(cls):
         from .models import CpuSpec, PartCode
+        codes = list(PartCode.objects.exclude(key=''))
         return cls({c.name: (c.clock, c.cores) for c in CpuSpec.objects.all()},
-                   {p.key: p.cis_code for p in PartCode.objects.all() if p.key})
+                   {p.key: p.cis_code for p in codes if not p.vendor},
+                   {(p.key, p.vendor): p.cis_code for p in codes if p.vendor})
 
     @staticmethod
     def model_no(txt):
@@ -169,15 +183,21 @@ class Master:
             return None
         return self.by_upper.get(name.upper()) or self.by_model.get(self.model_no(name))
 
-    def code(self, key, name=''):
+    def code(self, key, name='', vendor=''):
         """CIS 코드. 이름이 없으면 '확인필요', 이름은 있는데 코드가 비어 있으면 빈칸 (엑셀 수식과 같은 결과)
-        name: 화면에 보여 줄 품목 이름 (없는 품목을 CIS 코드 관리에서 바로 추가할 때 씀)"""
-        if key.upper() != 'CODE_':
-            self.seen.setdefault(key.upper(), (text(name) or key[5:].replace('_', ' '), key, self.codes.get(key.upper())))
-        if key.upper() in self.codes:
-            return self.codes[key.upper()]
-        if key.upper() != 'CODE_':
-            self.missing.setdefault(key.upper(), (text(name) or key[5:].replace('_', ' '), key))
+        name: 화면에 보여 줄 품목 이름 (없는 품목을 CIS 코드 관리에서 바로 추가할 때 씀)
+        vendor: 서버·스토리지 제조사. 같은 벤더 줄이 있으면 그 코드, 없으면 공통 줄"""
+        K, V = key.upper(), norm_vendor(vendor)
+        found = (K, V) in self.vendor_codes if V else False
+        value = self.vendor_codes[(K, V)] if found else self.codes.get(K)
+        if K != 'CODE_':
+            self.seen.setdefault((K, V), (text(name) or key[5:].replace('_', ' '), key, value, text(vendor)))
+        if found:
+            return value
+        if K in self.codes:
+            return self.codes[K]
+        if K != 'CODE_':
+            self.missing.setdefault(K, (text(name) or key[5:].replace('_', ' '), key, text(vendor)))
         return '확인필요'
 
 
@@ -252,6 +272,7 @@ def normalize_server(d):
 
 def server_calc(item, master):
     d = item.get('data') or {}
+    maker = text(item.get('maker'))
     parts = server_parts(d)
     os_name = d.get('os') or ''
     is_vm = 'VSPHERE' in os_name.upper()
@@ -278,16 +299,16 @@ def server_calc(item, master):
         'clock': text(clock) or '-', 'cores': text(cores) or '-',
         'mem_total': clean_num(mem_gb * num(d.get('mem_qty'))) if mem_gb is not None and num(d.get('mem_qty')) is not None else None,
         'disks': [{'total': _mul(p.get('size'), p.get('qty')),
-                   'code': master.code(_disk_key(p.get('type'), p.get('size')), _disk_name(p.get('type'), p.get('size'))) if p.get('type') else ''}
+                   'code': master.code(_disk_key(p.get('type'), p.get('size')), _disk_name(p.get('type'), p.get('size')), maker) if p.get('type') else ''}
                   for p in parts['disks']],
-        'gpus': [{'code': master.code(_code_key(text(p.get('model')), ' .-'), text(p.get('model'))) if text(p.get('model')) else ''}
+        'gpus': [{'code': master.code(_code_key(text(p.get('model')), ' .-'), text(p.get('model')), maker) if text(p.get('model')) else ''}
                  for p in parts['gpus']],
         'guest': guest,
         'sw': {k: clean_num(v) for k, v in sw.items()},
         'codes': {
-            'svr': master.code(_code_key((item.get('model') or '').strip(), ' .-('), (item.get('model') or '').strip()) if item.get('model') else '',
-            'cpu': master.code(_code_key(d.get('cpu') or '', ' .-'), d.get('cpu')) if d.get('cpu') else '',
-            'ram': master.code(_code_key(d.get('mem') or '', ' .-'), d.get('mem')) if d.get('mem') else '',
+            'svr': master.code(_code_key((item.get('model') or '').strip(), ' .-('), (item.get('model') or '').strip(), maker) if item.get('model') else '',
+            'cpu': master.code(_code_key(d.get('cpu') or '', ' .-'), d.get('cpu'), maker) if d.get('cpu') else '',
+            'ram': master.code(_code_key(d.get('mem') or '', ' .-'), d.get('mem'), maker) if d.get('mem') else '',
             'war': master.code(f"code_{item.get('maker')}서버_WAR", f"{item.get('maker')}서버 WAR") if item.get('maker') else '',
         },
     }
@@ -303,13 +324,14 @@ def _disk_name(dtype, size):
 
 
 def storage_calc(item, master):
+    maker = text(item.get('maker'))
     disks = []
     for dk in (item.get('data') or {}).get('disks') or []:
         size, count, ratio = num(dk.get('size')), num(dk.get('count')), num(dk.get('ratio'))
         disks.append({
             'total': clean_num(size * count) if size is not None and count is not None else None,
             'usable': clean_num(size * (count - 2) * ratio) if None not in (size, count, ratio) else None,
-            'code': master.code(_disk_key(dk.get('type'), dk.get('size')), _disk_name(dk.get('type'), dk.get('size'))) if dk.get('type') else '',
+            'code': master.code(_disk_key(dk.get('type'), dk.get('size')), _disk_name(dk.get('type'), dk.get('size')), maker) if dk.get('type') else '',
         })
     model = (item.get('model') or '').strip()
     return {'disks': disks, 'codes': {

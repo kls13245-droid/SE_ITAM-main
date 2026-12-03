@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ExternalLink, FileUp, Loader2, RefreshCw, X } from 'lucide-react';
+import { Download, ExternalLink, FileUp, Loader2, RefreshCw, X } from 'lucide-react';
 import { apiFetch, apiJson, jsonBody } from '../api/client';
 import { CATEGORIES, btnGhost, btnPrimary, input } from './masterUi';
 
@@ -54,9 +54,33 @@ export default function CisCompare({ mode, initialCase = '', showToast, onClose,
   const run = (how) => {
     setBusy(true);
     let req;
+    if (mode === 'monday') setLastHow(how);
     if (mode === 'monday') req = how === 'api' ? apiJson('/api/reviews/master/codes/monday/') : postFile('/api/reviews/master/codes/monday/', { file });
     else req = postFile('/api/reviews/master/codes/ppt/', { case: caseId, file });
     req.then(take).catch(err => showToast(err.message, 'error')).finally(() => setBusy(false));
+  };
+
+  // monday 비교 결과를 엑셀로 (올린 파일 또는 바로 읽기를 다시 보내 서버가 엑셀로 만듦)
+  const [lastHow, setLastHow] = useState('file');
+  const downloadExcel = async () => {
+    setBusy(true);
+    try {
+      let res;
+      if (lastHow === 'api') res = await apiFetch('/api/reviews/master/codes/monday/?format=xlsx');
+      else {
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('format', 'xlsx');
+        res = await apiFetch('/api/reviews/master/codes/monday/', { method: 'POST', body: fd });
+      }
+      if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || `서버 오류 (${res.status})`);
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `CIS_monday비교_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) { showToast(err.message, 'error'); } finally { setBusy(false); }
   };
 
   const set = (i, patch) => setRows(rs => rs.map(r => (r.row === i ? { ...r, ...patch } : r)));
@@ -77,7 +101,7 @@ export default function CisCompare({ mode, initialCase = '', showToast, onClose,
     const payload = {
       source: mode,
       source_note: mode === 'ppt' ? result.file_name : '',
-      rows: picked.map(r => ({ match_id: r.match ? r.match.id : null, name: r.name, key: r.key || '', cis: r.cis,
+      rows: picked.map(r => ({ match_id: r.match ? r.match.id : null, name: r.name, key: r.key || '', cis: r.cis, vendor: r.target_vendor || '',
         category: r.category, date: r.date || '', status: r.status || '', item_id: r.item_id || '', board_name: r.board_name || '' })),
     };
     apiJson('/api/reviews/master/codes/apply/', jsonBody('POST', payload)).then(d => {
@@ -130,6 +154,7 @@ export default function CisCompare({ mode, initialCase = '', showToast, onClose,
           ) : (<>
             <div className="px-5 py-3 flex flex-wrap items-center gap-2 text-xs">
               {Object.entries(result.summary).map(([k, n]) => <span key={k} className={`px-2 py-0.5 rounded-full ${ACTION[k][1]}`}>{ACTION[k][0]} {n}</span>)}
+              {mode === 'monday' && <button onClick={downloadExcel} disabled={busy} className="ml-2 text-blue-600 hover:underline inline-flex items-center gap-1"><Download size={12} /> 비교 결과 엑셀</button>}
               <label className="ml-auto text-slate-500 flex items-center gap-1"><input type="checkbox" checked={showSame} onChange={e => setShowSame(e.target.checked)} /> 같음·코드 없음도 보기</label>
             </div>
             <table className="w-full text-sm">
@@ -147,7 +172,9 @@ export default function CisCompare({ mode, initialCase = '', showToast, onClose,
                       {r.board_name && <div className="text-[11px] text-slate-400 font-normal">monday: {r.board_name}</div>}
                       {r.missing && <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 font-normal" title={(r.cases || []).join(', ')}>심의건 CIS 확인</span>}
                       {r.loose && <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded-full bg-rose-50 text-rose-600 font-normal" title="이름이 똑같지 않고 낱말만 겹칩니다. 맞는지 보고 골라 주세요.">이름 비슷 · 확인</span>}</td>
-                    <td className="px-2 py-1.5 font-mono text-xs">{r.match ? <>{r.match.cis_code || <span className="text-amber-600">비어 있음</span>}<div className="text-[11px] text-slate-400 font-sans">{r.match.name}</div></> : <span className="text-slate-400 font-sans">품목 없음</span>}</td>
+                    <td className="px-2 py-1.5 font-mono text-xs">{r.match ? <>{r.match.cis_code || <span className="text-amber-600">비어 있음</span>}<div className="text-[11px] text-slate-400 font-sans">{r.match.name}{r.match.vendor && ` · ${r.match.vendor}`}</div></>
+                      : r.base ? <span className="font-sans text-[11px] text-slate-500">{r.target_vendor} 줄 없음<div className="text-slate-400">공통 {r.base.cis_code || '비어 있음'}</div></span>
+                        : <span className="text-slate-400 font-sans">품목 없음</span>}</td>
                     <td className={`px-2 py-1.5 font-mono text-xs ${r.match && r.match.cis_code && r.cis !== r.match.cis_code ? 'text-amber-700 font-bold' : ''}`}>{r.cis || '-'}</td>
                     <td className="px-2 py-1.5">
                       <select value={r.category || ''} onChange={e => set(r.row, { category: e.target.value })} className="border border-slate-200 rounded px-1 py-0.5 text-xs w-full">
@@ -156,7 +183,7 @@ export default function CisCompare({ mode, initialCase = '', showToast, onClose,
                       {r.match && r.match.category && r.match.category !== r.category && <div className="text-[11px] text-slate-400">지금 {CAT_LABEL[r.match.category]}</div>}
                     </td>
                     <td className="px-2 py-1.5 text-xs text-slate-500">{mode === 'monday' ? <>{r.status}{r.date && ` · ${r.date}`}{r.note && <div className="text-slate-400">{r.note}</div>}</> : r.ppt_text}</td>
-                    <td className="px-2 py-1.5"><span className={`text-[11px] px-1.5 py-0.5 rounded-full whitespace-nowrap ${ACTION[r.action][1]}`}>{ACTION[r.action][0]}{r.action === 'same' && r.meta ? ' (분류·상태만)' : ''}</span></td>
+                    <td className="px-2 py-1.5"><span className={`text-[11px] px-1.5 py-0.5 rounded-full whitespace-nowrap ${ACTION[r.action][1]}`}>{r.vendor_add ? `${r.target_vendor} 벤더 줄 추가` : ACTION[r.action][0]}{r.action === 'same' && r.meta ? ' (분류·상태만)' : ''}</span></td>
                   </tr>
                 ))}
               </tbody>

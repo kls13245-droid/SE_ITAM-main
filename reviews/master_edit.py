@@ -161,12 +161,26 @@ CIS_PATTERN = re.compile(r'^Q4\w{2}-\w+$')
 
 
 def code_dict(p):
-    return {'id': p.id, 'name': p.name, 'key': p.key, 'cis_code': p.cis_code,
+    return {'id': p.id, 'name': p.name, 'key': p.key, 'cis_code': p.cis_code, 'vendor': p.vendor,
+            'unit_name': unit_name(p.name, p.category),
             'category': p.category, 'category_label': p.get_category_display() if p.category else '',
             'source': p.source, 'source_label': p.get_source_display() if p.source else '',
             'source_note': p.source_note, 'source_date': p.source_date.isoformat() if p.source_date else None,
             'monday_status': p.monday_status,
             'updated_at': p.updated_at.isoformat() if p.updated_at else None}
+
+
+def unit_name(name, category=''):
+    """DISK·메모리 품목 이름에 단위를 붙여 보여 준다 (이름 관리자 규칙상 이름에는 단위가 없음).
+    'NVMe 1.92' → 'NVMe 1.92TB', 'M.2 960' → 'M.2 960GB', 'DDR5 64' → 'DDR5 64GB'. 이미 단위가 있으면 그대로.
+    DISK는 소수점이 있거나 100 미만이면 TB, 아니면 GB로 본다 (화면 표시용 추측)"""
+    m = re.match(r'^(.*?)[ _]?(\d+(?:\.\d+)?)$', name or '')
+    if not m or category not in ('disk', 'memory'):
+        return ''
+    size = m.group(2)
+    if category == 'memory':
+        return f'{name}GB'
+    return f"{name}{'TB' if '.' in size or float(size) < 100 else 'GB'}"
 
 
 def save_code(data, p=None, source='manual', reason=''):
@@ -182,20 +196,24 @@ def save_code(data, p=None, source='manual', reason=''):
     if ' ' in key:
         raise ValidationError("이름 관리자 이름에는 띄어쓰기를 쓸 수 없습니다.")
     cis = _text(data.get('cis_code', p.cis_code if p else ''), 'CIS 코드', max_len=50).replace(' ', '')
+    vendor = _text(data.get('vendor', p.vendor if p else ''), '벤더', max_len=50)
     others = PartCode.objects.exclude(id=p.id) if partial else PartCode.objects.all()
-    if others.filter(name__iexact=name).exists():
-        raise ValidationError(f"'{name}' 품목이 이미 있습니다.")
-    if others.filter(key__iexact=key).exists():
-        raise ValidationError(f"이름 관리자 이름 '{key}'을(를) 다른 품목이 쓰고 있습니다.")
+    # 같은 품목·이름 관리자 이름은 벤더가 다르면 여러 줄 (벤더별 CIS)
+    from .spec import norm_vendor
+    same_vendor = [o for o in others.filter(name__iexact=name) if norm_vendor(o.vendor) == norm_vendor(vendor)]
+    if same_vendor:
+        raise ValidationError(f"'{name}'{' ' + vendor if vendor else ''} 품목이 이미 있습니다.")
+    if any(norm_vendor(o.vendor) == norm_vendor(vendor) for o in others.filter(key__iexact=key)):
+        raise ValidationError(f"이름 관리자 이름 '{key}'{'(' + vendor + ')' if vendor else ''}을(를) 다른 품목이 쓰고 있습니다.")
     cats = dict(PartCode.CATEGORY_CHOICES)
     cat = str(data.get('category', p.category if p else '') or '').strip()
     if cat and cat not in cats:
         raise ValidationError('분류가 올바르지 않습니다.')
     p = p or PartCode()
-    if (p.name, p.key, p.cis_code, p.category) != (name, key, cis, cat) or not p.pk:
+    if (p.name, p.key, p.cis_code, p.category, p.vendor) != (name, key, cis, cat, vendor) or not p.pk:
         if cis != p.cis_code or not p.pk:
             p.source, p.source_note, p.source_date = (source, '', timezone.localdate()) if cis else ('', '', None)
-        p.name, p.key, p.cis_code, p.category = name, key, cis, cat
+        p.name, p.key, p.cis_code, p.category, p.vendor = name, key, cis, cat, vendor
         if reason:
             p._change_reason = reason
         p.save()
