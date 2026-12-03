@@ -7,6 +7,7 @@ import openpyxl
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase, override_settings
+from openpyxl.utils import get_column_letter
 from openpyxl.workbook.defined_name import DefinedName
 from pptx import Presentation
 
@@ -1486,3 +1487,27 @@ class HwPptLookTest(TestCase):
         sp = prs.slides.add_slide(prs.slide_layouts[6]).shapes.add_textbox(Inches(1), Inches(1), Inches(1), Inches(1))
         make_ppt._set_fill(sp._element, 'FFFFFF')
         self.assertIn('FFFFFF', sp._element.xml)
+
+
+class DistExcelTest(TestCase):
+    def test_gray_existing_purchase_only_license_and_hidden_sw_columns(self):
+        items = ExistingSwGrowTest.items(self, [{'block': 'license', 'kind': 'DBMS', 'maker': 'Oracle', 'model': 'Oracle',
+                                                 'qty': 1, 'origin': 'existing',
+                                                 'data': {'version': '19C', 'edition': 'Enterprise', 'basis': ''}}])
+        full = spec.build_workbook('T', items)
+        dist = spec.build_workbook('T', items, dist=True)
+        ws = dist['구매 사양']
+        lic = [r for r in range(1, ws.max_row + 1) if ws[f'F{r}'].value in ('RedHatLinux 구독', 'Oracle')]
+        self.assertEqual([ws[f'F{r}'].value for r in lic], ['RedHatLinux 구독'])   # 보유만 있는 Oracle은 뺌
+        self.assertEqual((ws[f'G{lic[0]}'].value, ws[f'{spec.HELD_COL}{lic[0]}'].value), (2, None))
+        fws = full['구매 사양']
+        self.assertEqual(sum(1 for r in range(1, fws.max_row + 1) if fws[f'F{r}'].value == 'Oracle'), 1)  # 엔진 입력엔 그대로
+        old = next(r for r in range(1, ws.max_row + 1) if ws[f'C{r}'].value == 'OLD-1')
+        new = next(r for r in range(1, ws.max_row + 1) if ws[f'C{r}'].value == 'NEW-1')
+        self.assertEqual(ws[f'C{old}'].fill.fgColor.rgb[-6:], 'EDEDED')
+        self.assertNotEqual((ws[f'C{new}'].fill.fgColor.rgb or '')[-6:], 'EDEDED')
+        sw = dist['SW-수량산정']
+        self.assertEqual(sw['D5'].fill.fgColor.rgb[-6:], 'EDEDED')
+        cols = {p['key']: get_column_letter(spec.SW_FIRST_COL + i) for i, p in enumerate(spec.SW_PRODUCTS)}
+        self.assertFalse(sw.column_dimensions[cols['rhel']].hidden)
+        self.assertTrue(sw.column_dimensions[cols['mssql']].hidden)

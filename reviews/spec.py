@@ -487,6 +487,7 @@ BORDER = Border(left=_thin, right=_thin, top=_thin, bottom=_thin)
 HEAD_FILL = PatternFill('solid', fgColor='DDEBF7')
 SUB_FILL = HEAD_FILL          # 구역 머리글 (스토리지·ETC·NW·License)도 같은 색 (V3 엑셀과 같음)
 TOTAL_FILL = None             # 소계 행은 색 없이 굵게
+OLD_FILL = PatternFill('solid', fgColor='EDEDED')   # 기존 장비 줄 (연한 회색). 신규 구매 줄은 흰색
 FONT = Font(name='맑은 고딕', size=9)
 FONT_BOLD = Font(name='맑은 고딕', size=9, bold=True)
 CENTER = Alignment(horizontal='center', vertical='center')
@@ -559,8 +560,18 @@ def _sorted(items, block):
     return [it for it in items if it['block'] == block]
 
 
-def build_workbook(case_title, items, master=None, cpus=None):
-    """화면 입력값 → 엑셀(openpyxl Workbook). 수식 대신 계산값을 넣는다"""
+def _gray(ws, r1, r2, c1, c2):
+    for rr in range(r1, r2 + 1):
+        for cc in range(c1, c2 + 1):
+            ws.cell(rr, cc).fill = OLD_FILL
+
+
+def build_workbook(case_title, items, master=None, cpus=None, dist=False):
+    """화면 입력값 → 엑셀(openpyxl Workbook). 수식 대신 계산값을 넣는다
+
+    기존 장비 줄은 연한 회색 바탕. dist=True(배포용)이면 License에는 구매하는 줄만, 구매 수량만 적는다
+    (기존 보유분은 SW-수량산정 시트에서 보인다). dist 엑셀은 PPT 엔진 입력으로 쓰지 않는다.
+    """
     master = master or Master()
     calc = compute(items, master)
     calc_of = {id(it): c for it, c in zip(items, calc['rows'])}
@@ -636,6 +647,8 @@ def build_workbook(case_title, items, master=None, cpus=None):
             if j < len(parts['gpus']):
                 _put(ws, f'AK{rr}', c['gpus'][j]['code'])
             _style_row(ws, rr, last_col)
+        if c['origin'] == 'existing':
+            _gray(ws, r, r + n_rows - 1, 2, last_col)
         sw_rows.append((it, c))
         r += n_rows
     if servers:
@@ -675,6 +688,8 @@ def build_workbook(case_title, items, master=None, cpus=None):
                     ws[f'L{r}'].number_format = '0.0%'
                 _style_row(ws, r, last_col)
                 r += 1
+            if c['origin'] == 'existing':
+                _gray(ws, first, r - 1, 2, last_col)
             if r - 1 > first:
                 for col in list('BCDEFG') + [ORIGIN_COL]:
                     ws.merge_cells(f'{col}{first}:{col}{r - 1}')
@@ -701,11 +716,15 @@ def build_workbook(case_title, items, master=None, cpus=None):
                            ORIGIN_COL: ORIGIN_LABEL[c['origin']]}.items():
                 _put(ws, f'{col}{r}', v)
             _style_row(ws, r, last_col)
+            if c['origin'] == 'existing':
+                _gray(ws, r, r, 2, last_col)
             r += 1
         block_label(start, r - 1, label)
 
     # License
     licenses = _sorted(items, 'license')
+    if dist:   # 배포용: 구매하는 줄만
+        licenses = [it for it in licenses if calc_of[id(it)]['qty'] or not calc_of[id(it)]['qty_existing']]
     if licenses:
         sub_header('license')
         start = r
@@ -715,7 +734,8 @@ def build_workbook(case_title, items, master=None, cpus=None):
                            'E': it.get('maker'), 'F': it.get('model'), 'G': c['qty'] if c['qty'] is not None else 0,
                            'I': _num_or_text(d.get('version')), 'J': d.get('edition'), 'K': c['license'], 'L': c['unit'],
                            'AE': it.get('note'), 'AO': c['codes']['sw'],
-                           ORIGIN_COL: ORIGIN_LABEL[c['origin']], HELD_COL: c['qty_existing'] or None}.items():
+                           ORIGIN_COL: ORIGIN_LABEL[c['origin']],
+                           HELD_COL: None if dist else (c['qty_existing'] or None)}.items():
                 _put(ws, f'{col}{r}', v)
             ws.merge_cells(f'L{r}:M{r}')
             _style_row(ws, r, last_col)
@@ -762,6 +782,8 @@ def _sw_sheet(ws, case_title, rows, totals):
         for col, v in vals.items():
             _put(ws, f'{col}{r}', v)
         _style_row(ws, r, 21)
+        if c.get('origin') == 'existing':
+            _gray(ws, r, r, 3, 21)
         r += 1
     if rows:
         ws['B5'] = case_title
@@ -774,6 +796,10 @@ def _sw_sheet(ws, case_title, rows, totals):
     _style_row(ws, r, 21, TOTAL_FILL, True)
     _autofit(ws, {1, 2, 3, 4}, 21)
     ws.row_dimensions[3].height = 48
+    # 수량이 하나도 없는 SW 제품 열은 숨김
+    for i, k in enumerate(SW_KEYS):
+        if not totals.get(k):
+            ws.column_dimensions[get_column_letter(SW_FIRST_COL + i)].hidden = True
 
 
 

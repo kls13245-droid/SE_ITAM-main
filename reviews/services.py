@@ -625,6 +625,9 @@ def generate(case, user=None):
         with open(ppt_path, 'rb') as f:
             output.pptx.save(ppt_path.name, File(f), save=False)
         dist = sorted(tmp.glob(f'{stem}_배포용_*.xlsx'))
+        if use_form and dist:
+            # 화면 입력이면 배포용 엑셀은 배포용 양식으로 다시 만든다 (License는 구매하는 줄만, 기존 장비는 회색)
+            spec.build_workbook(case.title, case_items(case), spec.Master.from_db(), dist=True).save(dist[-1])
         if dist:
             with open(dist[-1], 'rb') as f:
                 output.xlsx.save(dist[-1].name, File(f), save=False)
