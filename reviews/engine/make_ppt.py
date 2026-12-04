@@ -2043,6 +2043,11 @@ def make_dist_excel(src, dst):
         rt = X(rp) if rp in files else None
         rr = {r.get("Id"): r for r in rt} if rt is not None else {}
         ch = ch_r = False  # 바뀐 파일만 다시 저장 (나머지는 원본 그대로)
+        # 눈금선 끄기 (배포용은 눈금선 없이)
+        for sv in root.iter(_XM + "sheetView"):
+            if sv.get("showGridLines") != "0":
+                sv.set("showGridLines", "0")
+                ch = True
         # 양식 컨트롤(매크로 버튼) 제거
         for ac in root.findall("mc:AlternateContent", _X):
             if ac.find(".//m:controls", _X) is not None:
