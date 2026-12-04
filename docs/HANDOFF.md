@@ -1,6 +1,7 @@
 # ADB 심의 문서 + ITAM 합치기 — 인수인계 노트
 
 > 작성일: 2026-12-04 (main 기준 커밋 `885be87`, PR #59까지 반영)
+> 1~9장은 ADB 심의 작업, 10장은 그 전에 만들어진 ITAMS 본체(다른 작업자 작업) 정리입니다.
 > 용도: 새 계정의 Claude에게 이 파일을 그대로 붙여 넣거나, 저장소의 `docs/HANDOFF.md`를 먼저 읽게 하세요.
 > 이전 계정의 프로젝트 기억·스레드·claude.ai 아티팩트는 새 계정에서 **열리지 않습니다.** 이 문서와 저장소 코드가 기준입니다.
 
@@ -279,3 +280,41 @@ systemctl restart itam
   - 2단계 설계안: `https://claude.ai/artifact/XkMwkprBebu4yu81pjuHB8`
   - DB 구조 검토 문서: `https://claude.ai/artifact/T4H2BSt7d8rjXvvUQ8Losg` (요지는 6장 '구조·범위'에 옮겨 둠)
   - 기준정보 1차 검증 결과: `https://claude.ai/artifact/UqU3LfnJ4YQ9Ewk83deC6P` (확인 필요 101건·참고 6건, 수정안 1~9는 `reviews/master_fixes.py`에 반영)
+
+---
+
+## 10. 기존 작업 (ADB 이전 · ITAMS 본체)
+
+**근거로 삼은 자료**
+- 저장소의 모든 브랜치(36개)에서 `.md` 파일을 찾아봤는데, 실제 설명 문서는 **`README.md` 하나**뿐입니다 (브랜치마다 시점만 다른 같은 파일).
+  - `frontend/README.md`는 Vite 기본 템플릿 안내문이라 내용이 없습니다.
+  - `CLAUDE.md`, `docs/` 아래 다른 문서는 어느 브랜치에도 없습니다.
+- 그래서 아래는 `README.md`(main), 커밋 이력(`git log`), PR #1~#8·#19~#32 제목, `assets/`·`incidents/` 코드를 근거로 정리했습니다. 기능별 자세한 사용법은 `README.md`의 해당 장을 보세요.
+
+**작업자와 시기 (main 커밋 기준)**
+| 시기 | 작업자(커밋 이름) | 내용 |
+|---|---|---|
+| 2026-10-28 | `kls13245-droid` (저장소 주인) | 처음 만든 ITAMS: 캠퍼스·건물·랙·서버 실장도(RackDiagram), 세션 로그인 API, 서버 입력 폼·상태 필터, 엑셀 내보내기(색·랙 상세 포함), 토폴로지 수정·삭제, CSV 가져오기, 모델명으로 랙 U 크기 자동 채움, 배포 파일(gunicorn·Nginx·systemd·`start-*.sh`·`build-frontend.sh`·`backup-db.sh`) |
+| 2026-11-02 | Claude (`optimize/backend-queries` 브랜치) | site-data 쿼리 최적화·선택 버그 수정. **main에 병합 안 됨** |
+| 2026-11-09 | Claude, PR #1~#8 (`kls13245-droid` 계정) | 데이터 검증·CSV 가져오기 개편·CSRF 보호, 현장 장비(PM) 화면(monday 'SE파트 - PM 현황' CSV 가져오기), 장비 추가·수정·PM 점검 기록, 전체 검색에 현장 장비 포함, 현장 장비를 랙에 임시 자동 배치, 삭제 시 관리자 아이디·비밀번호 확인 |
+| 2026-11-13~ | `kcrownclown84-ai`(지금 사용자) + Claude | ADB 심의(PR #9~) |
+| 2026-11-17~19 | Claude, PR #19~#32 | ADB 외 기능: 장애·유지보수 보고, 서버 현황 이름 변경·여러 대 한꺼번에 바꾸기, 사이드바 메뉴 편집, 탭 아이콘, 관리자 페이지 수정, 데이터 폴더 옮기기 |
+
+**ITAMS 본체 구성**
+| 앱 | 표 | 기능 (README 장) |
+|---|---|---|
+| `assets` | `Campus` → `Building` → `Rack` → `ServerAsset` (상태 WAIT 입고 대기/SETUP/OPER/MAINT/IDLE), `FieldAsset`·`PMRecord`(현장 장비·PM 점검), `UserSetting`(사이드바 배치) | 랙 실장도·토폴로지, CSV 가져오기('CSV 가져오기'), 서버 현황(PM)('서버 현황 (PM)'), 현장 장비 랙 임시 배치('현장 장비를 랙에 임시 배치'), 사이드바 편집. 마이그레이션 0001~0007 |
+| `incidents` | `Incident`, `IncidentLog`, `ReportBaseline` | 장애·유지보수 보고, 건수 표 직접 수정, 주간보고 글 만들기('장애·유지보수 보고'). `migrate` 때 2026년 기존 건 자동 입력(`seed_2026.py`). 마이그레이션 0001~0003 |
+| `config` | — | 설정, 데이터 폴더 규칙(`ITAM_DATA_DIR` → `/etc/itam/data_dir`), 관리자 static |
+
+관리 명령: `import_field_assets <csv> [--dry-run]`(monday PM 현황 CSV), `place_field_assets [--dry-run]`(현장 장비 랙 배치). 기타 스크립트: `move-data.sh`(데이터 폴더를 별도 볼륨으로), `scripts/seed_incidents_2026.py`.
+
+**기존 작업에서 알아 둘 점**
+- 삭제는 관리자(staff) 아이디·비밀번호 확인이 필요하고, 5번 틀리면 5분 막힘. 랙·건물·캠퍼스를 지우면 안의 장비도 같이 지워짐.
+- 화면을 여는 주소가 `CSRF_TRUSTED_ORIGINS`에 없으면 저장·삭제가 403으로 막힘.
+- ITAM에서 고친 현장 장비는 `ITAM` 표시가 붙고 monday CSV를 다시 가져와도 덮어쓰지 않음. monday 자동 연동은 아직 없음.
+- `ServerAsset`은 랙·시작 U가 사실상 필수라, 랙 없는 '입고 대기' 장비는 화면에 안 보임 → ADB 2단계에서 reviews 앱 '입고 장비' 표로 따로 관리하기로 한 이유 (6장).
+- 백업할 때 `db.sqlite3`와 함께 `media/` 폴더(올린·만든 파일)도 챙길 것. 볼륨이 마운트되지 않으면(`.itam-data` 표시 파일 없음) ITAM이 빈 DB를 만들지 않고 시작을 멈춤.
+- PC용 `InvestPPT.exe`(make_ppt.py)를 고치면 `reviews/engine/make_ppt.py`도 같게 맞춰야 한다고 README에 적혀 있음 (PC용 파일은 저장소에 없어 비교하지 못함. PR #10 이후 서버 엔진에 기능이 많이 더해졌으니 PC용과 다를 가능성이 큼).
+- 병합 안 된 브랜치: `optimize/backend-queries`(2026-11-02 쿼리 최적화), `design/favicon-rack`(PR #28 닫힘, #29로 대체). 나머지 브랜치는 모두 main에 들어가 있음.
+
