@@ -15,6 +15,7 @@ import { apiFetch, apiJson, jsonBody, loadCsrfToken, setCsrfToken } from './api/
 import ImportCsvModal from './components/ImportCsvModal';
 import FieldAssets from './components/FieldAssets';
 import ReviewDocs from './components/ReviewDocs';
+import MasterData from './components/MasterData';
 import IncidentReports from './components/IncidentReports';
 import DeleteConfirmModal from './components/DeleteConfirmModal';
 import { matchesSearch, primaryIp, matchesFieldSearch, fieldIp } from './utils/server';
@@ -53,7 +54,7 @@ export default function App() {
 
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showImport, setShowImport] = useState(false);
-  const [view, setView] = useState('topology'); // 'topology' | 'field' (현장 장비) | 'reviews' (ADB 심의) | 'incidents' (장애·유지보수 보고)
+  const [view, setView] = useState('topology'); // 'topology' | 'field' (현장 장비) | 'reviews' (ADB 심의) | 'master' (기준정보) | 'incidents' (장애·유지보수 보고)
   const [fieldAssets, setFieldAssets] = useState([]); // 전체 검색용 현장 장비 목록
   const [fieldFocusId, setFieldFocusId] = useState(null); // 검색에서 고른 현장 장비
   const [currentUser, setCurrentUser] = useState({ username: '', isAdmin: false });
@@ -893,6 +894,7 @@ export default function App() {
         showToast={showToast}
         onOpenFieldAssets={() => { setView('field'); setSearchTerm(''); }}
         onOpenReviews={() => { setView('reviews'); setSearchTerm(''); }}
+        onOpenMaster={() => { setView('master'); setSearchTerm(''); }}
         onOpenIncidents={() => { setView('incidents'); setSearchTerm(''); }}
         onStartAddCampus={() => setIsAddingCampus(true)}
         onSaveCampus={handleSaveCampus}
@@ -915,6 +917,7 @@ export default function App() {
             <span className="cursor-pointer hover:text-blue-600 transition-colors" onClick={goHome}>사이트 현황</span>
             {view === 'field' && <><ChevronRight size={16} className="mx-2 text-slate-400" /><span className="text-slate-800 font-bold">서버 현황</span></>}
             {view === 'reviews' && <><ChevronRight size={16} className="mx-2 text-slate-400" /><span className="text-slate-800 font-bold">ADB 심의</span></>}
+            {view === 'master' && <><ChevronRight size={16} className="mx-2 text-slate-400" /><span className="text-slate-800 font-bold">기준정보</span></>}
             {view === 'incidents' && <><ChevronRight size={16} className="mx-2 text-slate-400" /><span className="text-slate-800 font-bold">장애·유지보수 보고</span></>}
             {view === 'topology' && selectedBuilding && (
               <><ChevronRight size={16} className="mx-2 text-slate-400" /><span className="cursor-pointer hover:text-blue-600 transition-colors" onClick={() => { setSelectedBuilding(null); setSelectedRack(null); setSelectedServer(null); setIsEditing(false); }}>{selectedBuilding.campusName}</span><ChevronRight size={16} className="mx-2 text-slate-400" /><span className="text-blue-600 cursor-pointer hover:underline" onClick={() => handleBuildingClick(selectedBuilding, {name: selectedBuilding.campusName})}>{selectedBuilding.name}</span></>
@@ -981,6 +984,8 @@ export default function App() {
             <IncidentReports showToast={showToast} askDelete={askDelete} />
           ) : view === 'reviews' ? (
             <ReviewDocs showToast={showToast} askDelete={askDelete} />
+          ) : view === 'master' ? (
+            <MasterData showToast={showToast} askDelete={askDelete} />
           ) : view === 'field' ? (
             <FieldAssets showToast={showToast} focusId={fieldFocusId} onFocusHandled={() => setFieldFocusId(null)} askDelete={askDelete}
               onPlaced={() => fetchSiteData(true)} onOpenRack={openRackFromField} />

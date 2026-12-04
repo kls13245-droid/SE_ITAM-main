@@ -586,7 +586,7 @@ def generate(case, user=None):
         over = slots.blocking_errors(case_items(case))
         if over:
             raise ValidationError('PCIe 슬롯이 모자란 서버가 있어 PPT를 만들지 않았습니다. NIC·HBA·GPU 수를 줄이거나 '
-                                  '모델을 바꿔 주세요. 슬롯 정보가 틀렸다면 PCIe 슬롯 탭에서 고칠 수 있습니다.\n'
+                                  '모델을 바꿔 주세요. 슬롯 정보가 틀렸다면 기준정보 메뉴 > PCIe 슬롯에서 고칠 수 있습니다.\n'
                                   + '\n'.join(over))
     if not use_form and not case.source_excel:
         raise ValidationError('먼저 구매 사양 엑셀을 올려 주세요.')

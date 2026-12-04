@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  MapPin, AlertTriangle, FileText, Settings2, Check, X, Plus, Trash2, ChevronUp, ChevronDown, GripVertical, RotateCcw,
+  MapPin, AlertTriangle, FileText, Library, Settings2, Check, X, Plus, Trash2, ChevronUp, ChevronDown, GripVertical, RotateCcw,
 } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 
@@ -14,7 +14,7 @@ import { apiJson, jsonBody } from '../api/client';
 const DEFAULT_LAYOUT = {
   groups: [
     { name: 'Field', items: ['field', 'incidents'] },
-    { name: 'Docs', items: ['reviews'] },
+    { name: 'Docs', items: ['reviews', 'master'] },
   ],
 };
 
@@ -23,6 +23,7 @@ const MENU = {
   field: { label: '서버 현황', icon: MapPin, active: 'bg-orange-500/20 text-orange-300', iconActive: 'text-orange-400' },
   incidents: { label: '장애·유지보수 보고', icon: AlertTriangle, active: 'bg-red-500/20 text-red-300', iconActive: 'text-red-400' },
   reviews: { label: 'ADB 심의', icon: FileText, active: 'bg-violet-500/20 text-violet-300', iconActive: 'text-violet-400' },
+  master: { label: '기준정보', icon: Library, active: 'bg-teal-500/20 text-teal-300', iconActive: 'text-teal-400' },
 };
 
 // 저장된 배치를 지금 있는 메뉴에 맞춘다 (없어진 메뉴는 빼고, 새 메뉴는 마지막 그룹에 추가)

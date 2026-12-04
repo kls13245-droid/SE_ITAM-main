@@ -263,7 +263,7 @@ function AddAllModal({ missing, onClose, onDone }) {
             </tbody>
           </table>
         </div>
-        <div className="text-[11px] text-slate-400">CIS 코드가 없는 품목('CIS 확인')은 CIS 코드 관리 탭 맨 위 '품목 없음' 줄에서 따로 추가합니다.</div>
+        <div className="text-[11px] text-slate-400">CIS 코드가 없는 품목('CIS 확인')은 기준정보 메뉴 › CIS 코드 관리 맨 위 '품목 없음' 줄에서 따로 추가합니다.</div>
         {err && <div className="text-xs text-red-600">{err}</div>}
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} className={btnGhost}>취소</button>
@@ -360,7 +360,7 @@ function Auto({ children, title }) {
 }
 function Code({ v }) {
   return v === '확인필요'
-    ? <span title="CIS 코드 관리에 이 품목이 없습니다. CIS 코드 관리 탭 맨 위 '품목 없음' 줄에서 추가해 주세요." className="text-[10px] text-amber-600 flex items-center gap-0.5 whitespace-nowrap"><AlertTriangle size={10} />CIS 확인</span> : null;
+    ? <span title="CIS 코드 관리에 이 품목이 없습니다. 기준정보 메뉴 › CIS 코드 관리 맨 위 '품목 없음' 줄에서 추가해 주세요." className="text-[10px] text-amber-600 flex items-center gap-0.5 whitespace-nowrap"><AlertTriangle size={10} />CIS 확인</span> : null;
 }
 function RowTools({ onMove, onCopy, onRemove }) {
   return (
@@ -604,7 +604,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
       }} />}
       {Object.keys(lists).length === 0 && (
         <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-3">
-          기준정보 목록이 비어 있어 고를 값이 없습니다. 위의 '기준정보 (이름 관리자)' 탭에서 매크로 엑셀을 먼저 가져와 주세요.
+          기준정보 목록이 비어 있어 고를 값이 없습니다. 기준정보 메뉴 › '선택 목록·CPU'에서 매크로 엑셀을 먼저 가져와 주세요.
         </div>
       )}
 
@@ -716,7 +716,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
               {it.name || '(장비명 없음)'} · {it.model}: {calcOf[it._k].slots.text}</div>
           ))}
           <div className="text-slate-500">빨간 줄은 PPT 만들기가 막힙니다. NIC는 OCP 같은 전용 NIC 슬롯부터 채우고, GPU는 x16 전체 높이 슬롯에만 넣어 셉니다.
-            노란 줄은 슬롯 정보가 '확인 필요'라 경고만 합니다. 슬롯 정보는 'PCIe 슬롯' 탭에서 고칠 수 있습니다.</div>
+            노란 줄은 슬롯 정보가 '확인 필요'라 경고만 합니다. 슬롯 정보는 기준정보 메뉴 › 'PCIe 슬롯'에서 고칠 수 있습니다.</div>
         </div>
       )}
 
