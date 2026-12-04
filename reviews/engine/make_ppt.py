@@ -74,6 +74,16 @@ TITLE_RULES = [
 TITLE_STOPWORDS = {"DBMS", "HW", "SW", "NW"}
 # 3페이지 체크박스처럼 좁은 칸에서 줄바뀜이 생기는 짧은 문구는 줄바꿈 없이 한 줄로
 NOWRAP_TEXTS = {"신규", "변경(증설)", "변경(교체)"}
+# 배포용 엑셀 '구매 사양' 시트에서 이 열(1부터, 32 = AF)부터 오른쪽 끝까지 숨김. 0이면 숨기지 않음
+DIST_HIDE_FROM_COL = 32
+# HW 자원 현황 표 서버 사양에 NIC 표기 여부 (구성도에는 그대로 씀)
+HW_TABLE_NIC = False
+# 줄바꿈 없이 한 줄로 보여 줄 열 (0부터). 열 너비를 먼저 넓혀 보고, 그래도 넘치면 그 열 글자만 NOWRAP_FONT_MIN까지 줄임
+#   (열 전체를 같은 크기로 줄여 줄마다 글자 크기가 달라지지 않게 함). HW 표 4 = 사양
+NOWRAP_COLS = {"HW": [4]}
+NOWRAP_FONT_MIN = 0.75
+# 한 줄 열이 차지할 수 있는 최대 너비 (표 전체 너비 대비). 다른 칸이 너무 좁아지지 않게
+NOWRAP_MAX_SHARE = 0.5
 # 행 높이 계산용 줄 간격(글자 크기 대비). 작을수록 행이 촘촘해짐
 LINE_SPACING = 1.2
 # 표 아래 한계선: 표 밑에 있는 다른 도형(설명 문구 등) 위까지. 없으면 슬라이드 높이의 이 비율까지
@@ -411,7 +421,8 @@ def mem_gb(spec):
 
 # 반환: 장비 dict 목록. kind = server / storage / etc
 #   group이 None이면 HW_GROUP_SAME_SPEC 설정을, 값이 있으면 그 값을 '같은 사양 묶기' 여부로 사용
-def hw_items(sh, cpu_db, group=None):
+#   nic=False이면 서버 사양에 NIC(랜카드)를 넣지 않음 (HW 자원 현황 표)
+def hw_items(sh, cpu_db, group=None, nic=True):
     """구매 사양의 H/W 장비 목록 (HW 표·구성도 공용)"""
     h1, h2 = header_maps(sh)
     # 2행 헤더가 있는 마지막 열 (없으면 40열)
@@ -448,7 +459,8 @@ def hw_items(sh, cpu_db, group=None):
             #   바로 왼쪽 열 헤더가 TYPE이면 그 값을 앞에 붙이고, 바로 오른쪽 열 헤더가 수량이면 ' * 수량'을 붙임
             #   아래 행(유형 칸 빈칸)에 이어서 적힌 추가 부품(디스크·NIC·GPU 등)도 같은 서버 사양에 붙임
             spec_cols = [c for c in range(15, last_col + 1)
-                         if h1.get(c, "").upper() != "HBA" and h2.get(c) in ("구매 사양", "종류", "제품")]
+                         if h1.get(c, "").upper() != "HBA" and h2.get(c) in ("구매 사양", "종류", "제품")
+                         and (nic or not h1.get(c, "").upper().startswith("NIC"))]
             for rr in [r] + server_extra_rows(sh, r, spec_cols):
                 for c in spec_cols:
                     spec = sh.txt(rr, c)
@@ -502,7 +514,7 @@ def hw_items(sh, cpu_db, group=None):
 
 # [HW 자원 현황 표] 장비 한 대(또는 묶음)당 한 줄
 def build_HW(sh, cpu_db):
-    out = hw_items(sh, cpu_db)
+    out = hw_items(sh, cpu_db, nic=HW_TABLE_NIC)
     rows = []
     for o in out:
         q = qty_str(o["qty"])
@@ -792,6 +804,9 @@ def fill_table(shape, rows, opts, heights=None, font_scale=1.0):
 
     if font_scale < 1.0:
         styles = [(pp, _scaled(rp, font_scale)) for pp, rp in styles]
+    for c, s in (opts.get("col_scale") or {}).items():   # 한 줄 열: 그 열 글자만 더 줄임
+        if c < len(styles) and s < 1.0:
+            styles[c] = (styles[c][0], _scaled(styles[c][1], s))
     for i, row in enumerate(rows):
         tr = deepcopy(tmpl)
         if heights:
@@ -890,6 +905,15 @@ def _text_em(s):
     return sum(1.0 if ord(ch) > 0x2E80 else (0.62 if ch.isupper() else 0.55) for ch in s)
 
 
+_NARROW = set(" ,.:;|!'()[]/-")
+
+
+def _text_em_fine(s):
+    """한 줄 열(사양)용 글자 폭: 공백·쉼표 같은 좁은 글자를 따로 셈 (_text_em보다 실제에 가까움) + 5% 여유"""
+    return 1.05 * sum(1.0 if ord(ch) > 0x2E80 else 0.3 if ch in _NARROW else 0.5 if ch == "*"
+                      else 0.85 if ch in "mwMW" else 0.64 if ch.isupper() else 0.56 for ch in s)
+
+
 
 # PowerPoint는 표의 줄을 a16:rowId 값으로 구분한다. 견본 줄을 복사하면 같은 rowId가 여러 줄에 생겨,
 # 아래 줄에서 글자를 입력해도 같은 rowId의 첫 줄이 고쳐진다. 저장 전에 표마다 rowId를 겹치지 않게 다시 매긴다
@@ -956,6 +980,25 @@ class Geometry:
         if limit - self.top < self.head_h + self.row_h * 3:
             limit = int(slide_h * BOTTOM_RATIO)
         self.avail = limit - self.top - self.head_h
+        self.col_scale = {}   # 열별 글자 배율 (한 줄 열, set_nowrap)
+
+    def fits(self, c, txt, width, pt):
+        """txt가 폭 width 칸에서 글자 pt 크기로 줄마다 한 줄에 들어가는지"""
+        cap = (width - self.mar[c][0]) / (pt * 12700)
+        return all(_text_em_fine(line) <= cap for line in (txt or "").split("\n"))
+
+    def set_nowrap(self, cols, rows):
+        """한 줄 열마다 모든 줄이 한 줄에 들어가는 가장 큰 글자 배율(NOWRAP_FONT_MIN 이상)을 정함"""
+        for c in cols:
+            if c >= len(self.col_w):
+                continue
+            texts = [r["cells"][c] for r in rows if not r["hspan"] and c < len(r["cells"]) and r["cells"][c]]
+            s = 1.0
+            while s > NOWRAP_FONT_MIN + 1e-9 and not all(
+                    self.fits(c, t, self.col_w[c], self.font[c] * s) for t in texts):
+                s = round(s - 0.05, 2)
+            if s < 1.0:
+                self.col_scale[c] = s
 
     # 행 높이 추정: 칸마다 (글자 폭 합 ÷ 칸 너비)로 줄 수를 계산해 가장 많은 줄 수 기준 높이 사용
     #   f: 글자 크기 배율. 결과는 템플릿 행 높이(f<1이면 비례 축소)보다 작아지지 않음
@@ -970,7 +1013,7 @@ class Geometry:
         need = 0
         for j, i in enumerate(idx):
             txt = cells[j] if j < len(cells) else ""
-            pt = self.font[i] * f
+            pt = self.font[i] * f * (1.0 if row["hspan"] else self.col_scale.get(i, 1.0))
             cap = max(1.0, (widths[j] - self.mar[i][0]) / (pt * 12700))
             n = sum(max(1, -(-_text_em(line) // cap)) for line in (txt.split("\n") if txt else [""]))
             need = max(need, int(n * pt * LINE_SPACING * 12700 + self.mar[i][1]))
@@ -1005,6 +1048,7 @@ def autofit_widths(tbl, geo, rows, key=""):
     """엑셀 자동 맞춤처럼 열 너비 계산. 표 전체 너비는 유지"""
     n = len(geo.col_w)
     total = sum(geo.col_w)
+    nowrap = NOWRAP_COLS.get(key, [])
     em = [geo.font[c] * 12700 for c in range(n)]
     nat, mn, empty = [0] * n, [0] * n, [True] * n
     for row in rows:
@@ -1014,7 +1058,8 @@ def autofit_widths(tbl, geo, rows, key=""):
             t = row["cells"][c]
             if t:
                 empty[c] = False
-                nat[c] = max(nat[c], max(_text_em(x) for x in t.split("\n")) * em[c] * 1.05)
+                one = _text_em_fine if c in nowrap else (lambda x: _text_em(x) * 1.05)
+                nat[c] = max(nat[c], max(one(x) for x in t.split("\n")) * em[c])
                 mn[c] = max(mn[c], _words_em(t) * em[c] * 1.05)
     hdr_em = []
     for c in range(n):  # 헤더 글자 크기 (데이터와 다를 수 있음)
@@ -1036,6 +1081,10 @@ def autofit_widths(tbl, geo, rows, key=""):
         mar = geo.mar[c][0] + 20000
         nat[c] = max(nat[c], mn[c]) + mar
         mn[c] = mn[c] + mar
+        if c in nowrap and not empty[c]:
+            # 한 줄 열: 글자를 NOWRAP_FONT_MIN까지 줄이면 한 줄에 들어가는 폭을 최소 폭으로 (표 너비의 NOWRAP_MAX_SHARE까지).
+            #   남는 폭은 아래에서 다른 열의 줄바꿈을 먼저 없애는 데 쓰고, 그다음 이 열을 한 줄 폭까지 넓힘
+            mn[c] = max(mn[c], min((nat[c] - mar) * NOWRAP_FONT_MIN + mar, total * NOWRAP_MAX_SHARE))
         if empty[c]:
             fixed[c] = max(mn[c], geo.col_w[c] * scale)
     idx = [c for c in range(n) if fixed[c] is None]
@@ -1051,6 +1100,8 @@ def autofit_widths(tbl, geo, rows, key=""):
         w = {c: mn[c] for c in idx}
 
         def lines(c, width):
+            if c in nowrap:   # 한 줄 열은 글자를 줄여 늘 한 줄
+                return [1] * len(data)
             cap = max(1.0, (width - geo.mar[c][0] - 20000) / (em[c] * 1.05))
             out = []
             for r in data:
@@ -1293,6 +1344,7 @@ def place(prs, key, blocks, opts, log):
         for c, w in zip(shp0.table.columns, widths):
             c.width = w
         geo.col_w = widths
+    geo.set_nowrap(NOWRAP_COLS.get(key, []), [r for b in blocks for r in b])
     pages, heights, fscale, overflow = layout(blocks, geo, FONT_MIN.get(key, 1.0), key in ONE_PAGE_ONLY)
     targets = [(slide0, name)]
     while len(targets) < len(pages):
@@ -1300,7 +1352,7 @@ def place(prs, key, blocks, opts, log):
         targets.append((duplicate_slide(prs, slide0, idx), name))
     for (slide, nm), page, hs in zip(targets, pages, heights):
         shp = next(x for x in slide.shapes if x.name == nm and x.has_table)
-        fill_table(shp, page, dict(opts, body_plain=key in BODY_PLAIN), hs, fscale)
+        fill_table(shp, page, dict(opts, body_plain=key in BODY_PLAIN, col_scale=geo.col_scale), hs, fscale)
     for sl in extra_slides:
         delete_slide(prs, sl)
     nos = [list(prs.slides).index(sl) + 1 for sl, _ in targets]
@@ -1957,6 +2009,27 @@ def _strip_unit_formats(sheet_root, files, styles_part):
     return n
 
 
+def _hide_cols_from(root, first):
+    """시트 XML의 <cols>에서 first열(1부터)부터 끝(16384)까지 숨김. 걸쳐 있는 열 정의는 나눔. 반환: 바뀌었는지"""
+    cols = root.find("m:cols", _X)
+    if cols is None:
+        cols = root.makeelement(_XM + "cols", {})
+        sd = root.find("m:sheetData", _X)
+        sd.addprevious(cols)
+    for c in list(cols):
+        lo, hi = int(c.get("min")), int(c.get("max"))
+        if hi < first:
+            continue
+        if lo < first:          # 앞부분은 그대로 두고 first 앞에서 자름
+            c.set("max", str(first - 1))
+        else:
+            cols.remove(c)
+    tail = cols.makeelement(_XM + "col", {"min": str(first), "max": "16384", "width": "9", "hidden": "1",
+                                          "customWidth": "1"})
+    cols.append(tail)
+    return True
+
+
 def make_dist_excel(src, dst):
     """매크로 파일(.xlsm)을 매크로 없는 배포용 .xlsx로 변환. 반환: 변경 내용 요약 문자열 목록"""
     import os
@@ -2105,6 +2178,9 @@ def make_dist_excel(src, dst):
                 ch = True
         if name == SRC_SHEET and _strip_unit_formats(root, files, "xl/styles.xml"):
             notes.append("CPU 속도 칸 GHz 서식 제거")
+            ch = True
+        if name == SRC_SHEET and DIST_HIDE_FROM_COL and _hide_cols_from(root, DIST_HIDE_FROM_COL):
+            notes.append(f"{openpyxl.utils.get_column_letter(DIST_HIDE_FROM_COL)}열부터 숨김")
             ch = True
         if name == SRC_SHEET:
             # J열 CPU 드롭다운(List_서버명 이름 참조)을 하나로 합치고, F열 서버명으로 목록 이름을 만드는 INDIRECT 수식으로 변경

@@ -284,7 +284,7 @@ class SpecCalcTest(TestCase):
         self.assertEqual(make_ppt.task_name(sh), 'DMS25')
         hw = [r['cells'] for b in make_ppt.build_HW(sh, cpu)[0] for r in b]
         self.assertEqual(hw[0][3], 'DB-A')
-        self.assertEqual(hw[0][4], '3.2GHz 8core * 2, DDR5 32GB * 4, NVMe 3.2TB * 2, 10G 2Port * 2')
+        self.assertEqual(hw[0][4], '3.2GHz 8core * 2, DDR5 32GB * 4, NVMe 3.2TB * 2')   # HW 표엔 NIC 안 씀
         self.assertEqual(hw[2][4], '800GB * 7, Usable 2000GB\n6TB * 12, Usable 48TB')
         self.assertEqual([r[2] for r in hw], ['R660', 'R660', 'Unity380H', 'MDS9148T', 'S4128F ON'])
         sw = [r['cells'] for b in make_ppt.build_SW(sh)[0] for r in b]
@@ -338,8 +338,10 @@ class SpecCalcTest(TestCase):
         self.assertEqual(ws['G6'].value, 2)                 # 서버 소계
         sh, cpu = make_ppt.Sheet(ws), make_ppt.CpuDB(vwb)
         hw = [r['cells'] for b in make_ppt.build_HW(sh, cpu)[0] for r in b]
-        self.assertEqual(hw[0][4], '3.2GHz 8core * 2, DDR5 32GB * 4, M.2 480GB * 2, NVMe 3.84TB * 4, 10G 2Port * 1, '
-                                   'L40S * 2, SATA 8TB * 6, 25G 2Port * 2, A16 * 1')
+        self.assertEqual(hw[0][4], '3.2GHz 8core * 2, DDR5 32GB * 4, M.2 480GB * 2, NVMe 3.84TB * 4, '
+                                   'L40S * 2, SATA 8TB * 6, A16 * 1')   # NIC(10G·25G)는 HW 표에서 뺌
+        arch = make_ppt.hw_items(sh, cpu)   # 구성도용은 NIC 그대로
+        self.assertIn('25G 2Port * 2', arch[0]['spec'])
         self.assertEqual([r[3] for r in hw], ['GPU-1', 'DB-A'])
         cost = [r['cells'] for b in make_ppt.build_비용(sh, cpu)[0] for r in b]
         gpu1 = [(r[3], r[4], r[5], r[8]) for r in cost if len(r) > 8 and r[3].endswith(('Disk', 'GPU'))][:5]
@@ -1897,3 +1899,72 @@ class DistExcelGridTest(TestCase):
             make_ppt.make_dist_excel(src, dst)
             out = openpyxl.load_workbook(dst)
             self.assertTrue(all(sh.sheet_view.showGridLines is False for sh in out.worksheets))
+
+
+class HwSpecOneLineTest(TestCase):
+    """HW 자원 현황 사양 칸은 한 줄로: 열을 넓히고, 그래도 넘치면 그 열 글자만 같은 크기로 줄임"""
+
+    def _place(self, specs, width_in=10):
+        from pptx.util import Inches, Pt
+        from reviews.engine import make_ppt
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        shp = slide.shapes.add_table(3, 10, Inches(0.3), Inches(1), Inches(width_in), Inches(1.2))
+        tbl = shp.table
+        heads = ['구분', '제조사', '제품명', 'Host명', '사양', '용도 및', 'AS-IS', '', 'TO-BE', '']
+        for c, h in enumerate(heads):
+            tbl.cell(0, c).text = h
+            tbl.cell(1, c).text = ['', '', '', '', '', '사용 범위', '보유 수량', '사용률', '(신규/추가)', '최종 수량'][c]
+            tbl.cell(2, c).text = 'x'
+            for r in range(3):
+                for run in tbl.cell(r, c).text_frame.paragraphs[0].runs:
+                    run.font.size = Pt(10)
+        tbl.cell(0, 6).merge(tbl.cell(0, 7))
+        tbl.cell(0, 8).merge(tbl.cell(0, 9))
+        rows = [[make_ppt.R(['신규', 'HPE', 'DL380 Gen12', f'H{i}', sp, '', '-', '-', '1', '1'])] for i, sp in enumerate(specs)]
+        log = []
+        make_ppt.place(prs, 'HW', rows, {'center': [2, 3]}, log)
+        tbl = next(x for x in prs.slides[0].shapes if x.has_table).table
+        hr = make_ppt.header_row_count(tbl)
+        sizes = [{run.font.size.pt for p in tbl.cell(hr + i, 4).text_frame.paragraphs for run in p.runs}
+                 for i in range(len(specs))]
+        heights = [tbl.rows[hr + i].height for i in range(len(specs))]
+        return sizes, heights, log
+
+    def test_long_spec_stays_one_line_with_same_font_in_column(self):
+        specs = ['2.6GHz 8core * 2, DDR5 32GB * 4, SSD 480GB * 2',
+                 '2.3GHz 16core * 2, DDR5 64GB * 8, SSD 3.84TB * 2, RTX PRO6000 * 2']
+        sizes, heights, _ = self._place(specs, width_in=6)
+        self.assertEqual(len(set(heights)), 1)                 # 줄 높이가 모두 같음 (줄바꿈 없음)
+        self.assertEqual(sizes[0], sizes[1])                   # 사양 열 글자 크기는 줄마다 같음
+        self.assertLess(max(sizes[0]), 10)                     # 좁은 표라 사양 열만 줄어듦
+
+    def test_short_spec_keeps_font(self):
+        sizes, heights, _ = self._place(['2.6GHz 8core * 2, DDR5 32GB * 4'], width_in=10)
+        self.assertEqual(sizes[0], {10.0})
+
+
+class DistExcelHideColumnsTest(TestCase):
+    def test_dist_hides_columns_after_note(self):
+        dist = spec.build_workbook('T', [server('A')], dist=True)['구매 사양']
+        dim = dist.column_dimensions['AF']
+        self.assertTrue(dim.hidden)
+        self.assertEqual((dim.min, dim.max), (32, 16384))      # AF부터 끝(XFD)까지
+        self.assertFalse(dist.column_dimensions['AE'].hidden)
+        full = spec.build_workbook('T', [server('A')])['구매 사양']
+        self.assertFalse(full.column_dimensions['AF'].hidden)  # 엔진 입력용은 그대로
+
+    def test_engine_dist_excel_hides_columns_after_note(self):
+        import tempfile
+        from pathlib import Path
+        from reviews.engine import make_ppt
+        with tempfile.TemporaryDirectory() as d:
+            src, dst = Path(d) / 'a.xlsx', Path(d) / 'b.xlsx'
+            wb = spec.build_workbook('T', [server('A')])   # AF~AQ에 CIS·기존/신규 칸이 있는 엑셀
+            wb.save(src)
+            make_ppt.make_dist_excel(src, dst)
+            ws = openpyxl.load_workbook(dst)['구매 사양']
+            self.assertTrue(ws.column_dimensions['AF'].hidden)
+            self.assertEqual(ws.column_dimensions['AF'].max, 16384)
+            self.assertFalse(ws.column_dimensions['AE'].hidden)
+            self.assertFalse(openpyxl.load_workbook(dst)['SW-수량산정'].column_dimensions['AF'].hidden)
