@@ -2009,3 +2009,20 @@ class HideEmptyPartColsTest(TestCase):
                                  {'type': 'SATA', 'size': 8, 'unit': 'TB', 'qty': 4}])
         ws = spec.build_workbook('T', [server('A'), two], dist=True)['구매 사양']
         self.assertFalse(ws.column_dimensions['U'].hidden)                  # Disk2가 있으면 보임
+
+
+class HwUseFromNoteTest(TestCase):
+    """구매 사양 비고(AE열) → HW 자원 현황 '용도 및 사용 범위' 칸"""
+
+    def test_note_goes_to_use_column(self):
+        items = [dict(server('DB-A'), note='AEGIS_DB 서버 Active'), dict(server('DB-S'), note=''),
+                 {'block': 'storage', 'name': 'ST', 'maker': 'PURE', 'model': 'X20', 'qty': 1, 'note': '공용 스토리지',
+                  'data': {'disks': [{'type': 'SSD', 'size': 4.5, 'unit': 'TB', 'count': 10}]}}]
+        buf = io.BytesIO()
+        spec.build_workbook('T', items).save(buf)
+        wb = openpyxl.load_workbook(io.BytesIO(buf.getvalue()), data_only=True)
+        sh, cpu = make_ppt.Sheet(wb['구매 사양']), make_ppt.CpuDB(wb)
+        hw = {r['cells'][3]: r['cells'] for b in make_ppt.build_HW(sh, cpu)[0] for r in b}
+        self.assertEqual(hw['DB-A'][5], 'AEGIS_DB 서버 Active')
+        self.assertEqual(hw['DB-S'][5], '')
+        self.assertEqual(hw['ST'][5], '공용 스토리지')
