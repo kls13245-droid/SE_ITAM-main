@@ -496,6 +496,7 @@ SPEC_HEADER = [
     ('AL', '워런티 CIS-CODE', ''), ('AM', 'STORAGE CIS-CODE', ''), ('AN', 'ETC CIS-CODE', ''), ('AO', 'SW CIS-CODE', ''),
     (ORIGIN_COL, ORIGIN_HEADER, ''), (HELD_COL, HELD_HEADER, ''),
 ]
+DIST_HIDE_FROM = 'AF'   # 배포용 엑셀에서 이 열부터 오른쪽 끝까지 숨김
 HEADER_MERGE = ['J1:M1', 'N1:P1', 'Q1:T1', 'U1:X1', 'Y1:Z1', 'AA1:AB1', 'AC1:AD1']
 SUB_HEADERS = {
     'storage': {'A': '업무', 'B': '유형', 'C': '장비명', 'D': '용도', 'E': '제조사', 'F': 'Model', 'G': '수량',
@@ -788,6 +789,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
 
     _autofit(ws, header_rows, last_col)
     ws.freeze_panes = 'C3'
+    if dist:   # 배포용: 비고(AE) 오른쪽 칸(CIS 코드·기존/신규·보유 수량)부터 끝까지 숨김
+        ws.column_dimensions.group(DIST_HIDE_FROM, 'XFD', hidden=True)
 
     _sw_sheet(wb.create_sheet(SW_SHEET), case_title, sw_rows, calc['sw_total'])
     # 'CPU 호환 모델' 시트는 넣지 않는다 (K·L열에 클럭·코어 값을 넣으므로 PPT 엔진도 필요 없음)
