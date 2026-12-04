@@ -404,5 +404,6 @@ def merge(original_path, generated_path, out_path, engine_log):
         except Exception as e:
             log.append(f'[오류] {LABELS[kind]} 바꿔 끼우기: {e!r} (원본 그대로)')
     orig.part.rename_slide_parts([sid.rId for sid in orig.slides._sldIdLst])
+    make_ppt.fix_row_ids(orig)
     orig.save(str(out_path))
     return log
