@@ -284,7 +284,7 @@ class SpecCalcTest(TestCase):
         self.assertEqual(make_ppt.task_name(sh), 'DMS25')
         hw = [r['cells'] for b in make_ppt.build_HW(sh, cpu)[0] for r in b]
         self.assertEqual(hw[0][3], 'DB-A')
-        self.assertEqual(hw[0][4], '3.2GHz 8core * 2, DDR5 32 * 4, NVMe 3.2TB * 2, 10G 2Port * 2')
+        self.assertEqual(hw[0][4], '3.2GHz 8core * 2, DDR5 32GB * 4, NVMe 3.2TB * 2, 10G 2Port * 2')
         self.assertEqual(hw[2][4], '800GB * 7, Usable 2000GB\n6TB * 12, Usable 48TB')
         self.assertEqual([r[2] for r in hw], ['R660', 'R660', 'Unity380H', 'MDS9148T', 'S4128F ON'])
         sw = [r['cells'] for b in make_ppt.build_SW(sh)[0] for r in b]
@@ -338,7 +338,7 @@ class SpecCalcTest(TestCase):
         self.assertEqual(ws['G6'].value, 2)                 # 서버 소계
         sh, cpu = make_ppt.Sheet(ws), make_ppt.CpuDB(vwb)
         hw = [r['cells'] for b in make_ppt.build_HW(sh, cpu)[0] for r in b]
-        self.assertEqual(hw[0][4], '3.2GHz 8core * 2, DDR5 32 * 4, M.2 480GB * 2, NVMe 3.84TB * 4, 10G 2Port * 1, '
+        self.assertEqual(hw[0][4], '3.2GHz 8core * 2, DDR5 32GB * 4, M.2 480GB * 2, NVMe 3.84TB * 4, 10G 2Port * 1, '
                                    'L40S * 2, SATA 8TB * 6, 25G 2Port * 2, A16 * 1')
         self.assertEqual([r[3] for r in hw], ['GPU-1', 'DB-A'])
         cost = [r['cells'] for b in make_ppt.build_비용(sh, cpu)[0] for r in b]
