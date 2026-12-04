@@ -208,7 +208,7 @@ systemctl restart itam
 **구매 사양**
 - C안 확정(화면 입력 → DB → 엑셀·PPT). 신규 CPU·서버 자동 검색은 **나중에**.
 - 칸은 기준정보 드롭다운에서만 선택, '＋ 목록에 추가' 가능. 자동 저장(1.5초).
-- Windows 라이선스: **해외 = DSP(16Core당), 국내 = Core/Volume(2Core당)**. 사용자가 License 줄 '수량 기준'에서 직접 고름, 자동 결정 금지. Volume과 DSP는 별도 제품이며, CIS가 같으면 PPT 제품명대로 고름(PR #52).
+- Windows 라이선스: **해외 = DSP(16Core당), 국내 = Core/Volume(2Core당)**. 사용자가 License 줄 '수량 기준'에서 직접 고름, 자동 결정 금지. Volume과 DSP는 별도 제품이며, CIS가 같으면 PPT 제품명대로 고름(PR #52). SW-수량산정은 License 줄에서 고른 쪽(Volume 또는 DSP)만 세고, 안 고른 열은 0·숨김, 머리글은 License 버전으로(예: 'Microsoft Windows Server 2022 VL'). License에 Windows 줄이 없으면 둘 다 계산(PR #64).
 - 기존/신규 장비: 기존 = 이미 보유·구매 안 함 → 비용·추진 내용 제외, HW 표 AS-IS 보유 수량. License는 자동(서버 따라)/신규(모두 구매)/기존(모두 보유). '기존' License + 수량 기준이면 신규 서버분은 TO-BE 구매(변경(증설)).
 - '원본/추가' 표시(`from_source`)는 기존/신규와 별개.
 
@@ -264,6 +264,7 @@ systemctl restart itam
 | #59 | 12-04 | PPT 메모리 사양 GB |
 | #60~#62 | 12-04 | 인수인계 노트 |
 | #63 | 12-04 | HW 자원 현황 사양 한 줄·NIC 제외, 배포용 엑셀 AF열부터 숨김 |
+| #64 | 12-04 | SW-수량산정 Windows는 고른 License(VL/DSP)만, 머리글 버전 |
 
 전체 목록: `gh api "repos/kls13245-droid/se_itam-main/pulls?state=all&per_page=100"`
 
@@ -290,7 +291,7 @@ systemctl restart itam
 12. 신규 CPU·서버 모델 자동 검색 (나중에 하기로 함).
 
 **운영**
-13. 운영 서버 반영 여부(PR #33 이후, 마이그레이션 0004~0012)와 `fix_clock_skew` 실행 여부 미확인.
+13. 운영 서버: 12-04 확인 — 마이그레이션 0012까지 [X], 코드 PR #63(`201fd3a`)까지 반영. `fix_clock_skew` 실행 여부는 아직 미확인.
 
 ---
 

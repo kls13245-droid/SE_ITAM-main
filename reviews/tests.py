@@ -252,10 +252,12 @@ class SpecCalcTest(TestCase):
         self.assertEqual(vm['guest'], 5)
         # 베어메탈 Windows 1대, 코어 16 → 2Core당 1 = 8, 16Core당 1 = 1
         self.assertEqual(db['sw']['win_vl'], 8)
-        self.assertEqual(db['sw']['win_dsp'], 1)
+        self.assertEqual(db['sw']['win_dsp'], 0)   # License에서 Volume을 골랐으므로 DSP는 세지 않음
+        self.assertEqual(spec.server_calc(SAMPLE_ITEMS[0], self.master)['sw']['win_dsp'], 1)   # 계산식 자체는 16Core당 1
         # VM 호스트: Windows VM 3 → 2개 단위로 올림(2) × 16/2 = 16, 16Core당 = 2, Linux VM 2 → 1, 소켓 2
         self.assertEqual(vm['sw']['win_vl'], 16)
-        self.assertEqual(vm['sw']['win_dsp'], 2)
+        self.assertEqual(vm['sw']['win_dsp'], 0)
+        self.assertEqual(spec.server_calc(SAMPLE_ITEMS[1], self.master)['sw']['win_dsp'], 2)
         self.assertEqual(vm['sw']['rhel'], 1)
         self.assertEqual(vm['sw']['vsphere'], 2)
         self.assertEqual(calc['sw_total']['win_vl'], 24)
@@ -1968,3 +1970,31 @@ class DistExcelHideColumnsTest(TestCase):
             self.assertEqual(ws.column_dimensions['AF'].max, 16384)
             self.assertFalse(ws.column_dimensions['AE'].hidden)
             self.assertFalse(openpyxl.load_workbook(dst)['SW-수량산정'].column_dimensions['AF'].hidden)
+
+
+class WindowsChoiceSwSheetTest(TestCase):
+    """License 줄에서 Volume을 골랐으면 SW-수량산정에 DSP는 세지 않고, 머리글은 License 버전으로"""
+
+    def lic(self, model, basis, version='2022'):
+        return {'block': 'license', 'kind': 'OS', 'maker': 'MicroSoft', 'model': model, 'qty': '', 'origin': 'existing',
+                'data': {'version': version, 'edition': 'Standard', 'basis': basis}}
+
+    def test_only_chosen_windows_counted(self):
+        items = [server('W1', vm_win=1, core=16), self.lic('Windows Server Volume', 'win_vl')]
+        calc = spec.compute(items)
+        self.assertEqual((calc['sw_total']['win_vl'], calc['sw_total']['win_dsp']), (8, 0))
+        ws = spec.build_workbook('T', items)['SW-수량산정']
+        heads = {ws.cell(3, c).value: ws.column_dimensions[get_column_letter(c)].hidden for c in range(1, 22)}
+        self.assertIn('Microsoft Windows Server 2022 VL', heads)
+        self.assertFalse(heads['Microsoft Windows Server 2022 VL'])
+        self.assertTrue(heads['Microsoft Windows Server 2022 DSP'])     # 안 고른 DSP는 0 → 숨김
+
+    def test_dsp_line_by_model_without_basis(self):
+        items = [server('W1', vm_win=1, core=16), self.lic('Windows Server DSP', '', '2025')]
+        calc = spec.compute(items)
+        self.assertEqual((calc['sw_total']['win_vl'], calc['sw_total']['win_dsp']), (0, 1))
+        self.assertEqual(spec.sw_names(items)['win_dsp'], 'Microsoft Windows Server 2025 DSP')
+
+    def test_no_windows_license_keeps_both(self):
+        calc = spec.compute([server('W1', vm_win=1, core=16)])
+        self.assertEqual((calc['sw_total']['win_vl'], calc['sw_total']['win_dsp']), (8, 1))
