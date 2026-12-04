@@ -340,6 +340,34 @@ def storage_calc(item, master):
     }}
 
 
+WIN_KEYS = ('win_vl', 'win_dsp')
+WIN_SUFFIX = {'win_vl': 'VL', 'win_dsp': 'DSP'}
+
+
+def win_choice(items):
+    """License 줄에서 고른 Windows 수량 기준 {키: 버전}. 고른 줄이 없으면 빈 dict (Volume·DSP 둘 다 계산)"""
+    out = {}
+    for it in items:
+        if it['block'] != 'license':
+            continue
+        d = it.get('data') or {}
+        k = d.get('basis') if d.get('basis') in WIN_KEYS else basis_for(it.get('model'), d.get('edition'))
+        if k in WIN_KEYS:
+            v = text(d.get('version'))
+            if v or k not in out:
+                out[k] = out.get(k) or v
+    return out
+
+
+def sw_names(items):
+    """SW-수량산정 머리글 제품명. Windows는 License 줄 버전으로 (예: Microsoft Windows Server 2022 VL)"""
+    names = {p['key']: p['name'] for p in SW_PRODUCTS}
+    for k, v in win_choice(items).items():
+        if v:
+            names[k] = f'Microsoft Windows Server {v} {WIN_SUFFIX[k]}'
+    return names
+
+
 def compute(items, master=None):
     """줄마다 계산값(calc)과 SW 합계를 돌려준다: {'rows': [calc...], 'sw_total': {키: 수량}, 'sw_existing': {키: 수량}}
 
@@ -347,9 +375,15 @@ def compute(items, master=None):
     """
     master = master or Master()
     rows, sw_total, sw_existing = [], {k: 0 for k in SW_KEYS}, {k: 0 for k in SW_KEYS}
+    # Windows는 License 줄에서 고른 것(Volume 또는 DSP)만 센다. 아직 안 골랐으면 둘 다 (화면에서 고르게)
+    win = win_choice(items)
     for it in items:
         if it['block'] == 'server':
             c = server_calc(it, master)
+            if win:
+                for k in WIN_KEYS:
+                    if k not in win:
+                        c['sw'][k] = 0
             for k, v in c['sw'].items():
                 sw_total[k] += v or 0
                 if origin_of(it) == 'existing':
@@ -792,7 +826,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
     if dist:   # 배포용: 비고(AE) 오른쪽 칸(CIS 코드·기존/신규·보유 수량)부터 끝까지 숨김
         ws.column_dimensions.group(DIST_HIDE_FROM, 'XFD', hidden=True)
 
-    _sw_sheet(wb.create_sheet(SW_SHEET), case_title, sw_rows, calc['sw_total'])
+    _sw_sheet(wb.create_sheet(SW_SHEET), case_title, sw_rows, calc['sw_total'], sw_names(items))
     # 'CPU 호환 모델' 시트는 넣지 않는다 (K·L열에 클럭·코어 값을 넣으므로 PPT 엔진도 필요 없음)
     for sheet in wb.worksheets:   # 눈금선 끄기
         sheet.sheet_view.showGridLines = False
@@ -804,7 +838,7 @@ def _num_or_text(v):
     return clean_num(n) if n is not None and re.fullmatch(r'\s*-?\d+(\.\d+)?\s*', str(v)) else (v or None)
 
 
-def _sw_sheet(ws, case_title, rows, totals):
+def _sw_sheet(ws, case_title, rows, totals, names=None):
     heads = {'B1': '업무', 'C1': '유형', 'D1': '장비명', 'E1': 'CPU\n수량', 'F1': 'VM\n설치여부', 'G1': 'VM OS Type',
              'G3': 'Windows', 'H3': 'Linux', 'I1': 'Core \n수량', 'J1': 'OS', 'M1': 'Vmware', 'O1': 'HA', 'R1': 'DBMS',
              'U1': '비고', 'J2': 'Spec.', 'M2': 'Spec.', 'O2': 'Spec.', 'R2': 'Spec.'}
@@ -812,7 +846,7 @@ def _sw_sheet(ws, case_title, rows, totals):
         ws[ref] = v
     for i, p in enumerate(SW_PRODUCTS):
         col = get_column_letter(SW_FIRST_COL + i)
-        ws[f'{col}3'] = p['name']
+        ws[f'{col}3'] = (names or {}).get(p['key'], p['name'])
         ws[f'{col}4'] = p['unit']
     for m in ('B1:B4', 'C1:C4', 'D1:D4', 'E1:E4', 'F1:F4', 'I1:I4', 'U1:U4', 'G1:H2', 'G3:G4', 'H3:H4',
               'J1:L1', 'J2:L2', 'M1:N1', 'M2:N2', 'O1:Q1', 'O2:Q2', 'R1:T1', 'R2:T2'):
