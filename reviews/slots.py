@@ -136,7 +136,7 @@ def check_item(item, index):
     nics, hbas, gpus = _count(parts['nics']), _count(parts['hbas']), _count(parts['gpus'])
     s = index.get(item.get('model'))
     if s is None:
-        return {'level': 'unknown', 'text': f"'{item.get('model')}' 슬롯 정보가 없어 검사하지 못함 (ADB 심의 > PCIe 슬롯에서 추가)",
+        return {'level': 'unknown', 'text': f"'{item.get('model')}' 슬롯 정보가 없어 검사하지 못함 (기준정보 > PCIe 슬롯에서 추가)",
                 'pcie_need': nics + hbas + gpus}
     return check(s, _num(d.get('cpu_qty')), nics, hbas, gpus)
 

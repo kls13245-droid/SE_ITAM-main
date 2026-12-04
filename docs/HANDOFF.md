@@ -90,7 +90,8 @@
 | `reviews/master_fixes.py` | 2026-11-17 기준정보 1차 정리 수정안 |
 | `reviews/slots.py`, `reviews/slot_data.py` | 서버 모델별 PCIe 슬롯 검사 / 초안 데이터 |
 | `reviews/tests.py` | 테스트 |
-| `frontend/src/components/ReviewDocs.jsx` | 'ADB 심의' 메뉴 본체 (탭: 심의건 / CIS 코드 관리 / Part 등록 / PCIe 슬롯 / 기준정보(이름 관리자)) |
+| `frontend/src/components/ReviewDocs.jsx` | 'ADB 심의' 메뉴 본체 (심의건) |
+| `frontend/src/components/MasterData.jsx` | '기준정보' 메뉴 (탭: CIS 코드 관리 / Part 등록 / PCIe 슬롯 / 선택 목록·CPU) |
 | `frontend/src/components/SpecEditor.jsx` | 구매 사양 입력 화면 |
 | `CisCodeAdmin.jsx`, `CisCompare.jsx`, `PartRegister.jsx`, `SlotSpecs.jsx`, `MasterHistory.jsx` | 각 탭 |
 
@@ -197,7 +198,8 @@ systemctl restart itam
 - 기존 `assets` 표는 건드리지 않고 `reviews` 앱으로 분리. reviews 표는 assets와 FK 없음.
 - 입고 대기는 reviews 앱의 '입고 장비' 표(ReceivingUnit, 1대 = 1줄)에서 관리하고, 랙 배치 때 ServerAsset 생성 (B안, 2026-11-13). 이유: ServerAsset은 랙·시작 U가 사실상 필수라 랙 없는 입고 대기 장비가 화면에 안 보이고 수정 오류.
 - 상태 6단계 영문 코드: DRAFT/REVIEW/APPROVED/PURCHASE/RECEIVED/REJECTED.
-- 메뉴명 'ADB 심의'.
+- 메뉴명 'ADB 심의'(심의건만). 기준정보(CIS 코드·Part 등록·PCIe 슬롯·선택 목록·CPU·검증)는 별도 '기준정보' 메뉴(PR #66, 화면만 분리, API·DB는 reviews 그대로).
+- 기준정보 코드·표를 reviews에서 새 앱(예: catalog)으로 옮기는 2단계는 DB 재설계 때 같이 함 (입고·셋업도 같이 씀).
 
 **기준정보**
 - 기준정보 원본은 **ITAMS DB**. 원본 매크로 엑셀은 고치지 않음. 엑셀 재가져오기로 DB를 덮어쓰지 않음(없는 값만 추가).
@@ -266,6 +268,7 @@ systemctl restart itam
 | #63 | 12-04 | HW 자원 현황 사양 한 줄·NIC 제외, 배포용 엑셀 AF열부터 숨김 |
 | #64 | 12-04 | SW-수량산정 Windows는 고른 License(VL/DSP)만, 머리글 버전 |
 | #65 | 12-04 | 구매 사양 시트 빈 부품 칸(Disk2·HBA·NIC·GPU) 숨김 |
+| #66 | 12-04 | '기준정보' 메뉴 분리 (화면만) |
 
 전체 목록: `gh api "repos/kls13245-droid/se_itam-main/pulls?state=all&per_page=100"`
 
