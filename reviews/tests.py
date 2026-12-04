@@ -1838,3 +1838,10 @@ class WindowsLicenseCisTest(TestCase):
             out = read_ppt(make_cost_ppt([['SW', 'OS', 'MicroSoft', prod, '2022 Standard', '56', '', '', 'Q430-113796', '', '', '']]), lists)
             lic = [it for it in out['items'] if it['block'] == 'license']
             self.assertEqual((lic[0]['model'], lic[0]['qty']), (want, 56))
+
+
+class ChangeTableOriginTest(TestCase):
+    def test_existing_server_goes_to_base_host_column(self):
+        wb = spec.build_workbook('T', [dict(server('OLD-1'), origin='existing'), server('NEW-1')])
+        rows = [r['cells'] for b in make_ppt.build_변경내용(make_ppt.Sheet(wb['구매 사양']))[0] for r in b]
+        self.assertEqual(rows, [['T', 'OLD-1', '', ''], ['T', '', 'NEW-1', '']])
