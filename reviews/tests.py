@@ -1521,6 +1521,8 @@ class DistExcelTest(TestCase):
         cols = {p['key']: get_column_letter(spec.SW_FIRST_COL + i) for i, p in enumerate(spec.SW_PRODUCTS)}
         self.assertFalse(sw.column_dimensions[cols['rhel']].hidden)
         self.assertTrue(sw.column_dimensions[cols['mssql']].hidden)
+        for book in (full, dist):   # 눈금선 끔
+            self.assertTrue(all(sh.sheet_view.showGridLines is False for sh in book.worksheets))
 
 
 def make_cost_ppt(rows):
@@ -1879,3 +1881,19 @@ class PptRowIdTest(TestCase):
         self.assertEqual(len(ids), 5)
         self.assertEqual(len(set(ids)), 5)
         self.assertEqual(ids[:2], ['4000000000', '4000000001'])   # 처음 것은 그대로
+
+
+class DistExcelGridTest(TestCase):
+    def test_engine_dist_excel_hides_gridlines(self):
+        import tempfile
+        from pathlib import Path
+        from reviews.engine import make_ppt
+        with tempfile.TemporaryDirectory() as d:
+            src, dst = Path(d) / 'a.xlsx', Path(d) / 'b.xlsx'
+            wb = openpyxl.Workbook()
+            wb.active['A1'] = 1
+            wb.create_sheet('두번째')
+            wb.save(src)
+            make_ppt.make_dist_excel(src, dst)
+            out = openpyxl.load_workbook(dst)
+            self.assertTrue(all(sh.sheet_view.showGridLines is False for sh in out.worksheets))

@@ -791,6 +791,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
 
     _sw_sheet(wb.create_sheet(SW_SHEET), case_title, sw_rows, calc['sw_total'])
     # 'CPU 호환 모델' 시트는 넣지 않는다 (K·L열에 클럭·코어 값을 넣으므로 PPT 엔진도 필요 없음)
+    for sheet in wb.worksheets:   # 눈금선 끄기
+        sheet.sheet_view.showGridLines = False
     return wb
 
 

@@ -596,6 +596,8 @@ def codes_excel():
     ws.freeze_panes = 'A2'
     ws.auto_filter.ref = ws.dimensions
     buf = io.BytesIO()
+    for sheet in wb.worksheets:   # 눈금선 끄기
+        sheet.sheet_view.showGridLines = False
     wb.save(buf)
     return buf.getvalue()
 
@@ -661,5 +663,7 @@ def compare_excel(res):
     ws.freeze_panes = 'A2'
     ws.auto_filter.ref = ws.dimensions
     buf = io.BytesIO()
+    for sheet in wb.worksheets:   # 눈금선 끄기
+        sheet.sheet_view.showGridLines = False
     wb.save(buf)
     return buf.getvalue()
