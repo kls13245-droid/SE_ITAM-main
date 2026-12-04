@@ -265,6 +265,7 @@ systemctl restart itam
 | #60~#62 | 12-04 | 인수인계 노트 |
 | #63 | 12-04 | HW 자원 현황 사양 한 줄·NIC 제외, 배포용 엑셀 AF열부터 숨김 |
 | #64 | 12-04 | SW-수량산정 Windows는 고른 License(VL/DSP)만, 머리글 버전 |
+| #65 | 12-04 | 구매 사양 시트 빈 부품 칸(Disk2·HBA·NIC·GPU) 숨김 |
 
 전체 목록: `gh api "repos/kls13245-droid/se_itam-main/pulls?state=all&per_page=100"`
 

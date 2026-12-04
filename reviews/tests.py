@@ -1998,3 +1998,14 @@ class WindowsChoiceSwSheetTest(TestCase):
     def test_no_windows_license_keeps_both(self):
         calc = spec.compute([server('W1', vm_win=1, core=16)])
         self.assertEqual((calc['sw_total']['win_vl'], calc['sw_total']['win_dsp']), (8, 1))
+
+
+class HideEmptyPartColsTest(TestCase):
+    def test_empty_disk2_hba_gpu_hidden_used_nic_shown(self):
+        ws = spec.build_workbook('T', [server('A')])['구매 사양']   # Disk1·NIC만 있음
+        hidden = {c for c in ('Q', 'U', 'X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD') if ws.column_dimensions[c].hidden}
+        self.assertEqual(hidden, {'U', 'X', 'Y', 'Z', 'AC', 'AD'})
+        two = server('B', disks=[{'type': 'SSD', 'size': 480, 'unit': 'GB', 'qty': 2},
+                                 {'type': 'SATA', 'size': 8, 'unit': 'TB', 'qty': 4}])
+        ws = spec.build_workbook('T', [server('A'), two], dist=True)['구매 사양']
+        self.assertFalse(ws.column_dimensions['U'].hidden)                  # Disk2가 있으면 보임
