@@ -883,6 +883,33 @@ def _text_em(s):
     return sum(1.0 if ord(ch) > 0x2E80 else (0.62 if ch.isupper() else 0.55) for ch in s)
 
 
+
+# PowerPoint는 표의 줄을 a16:rowId 값으로 구분한다. 견본 줄을 복사하면 같은 rowId가 여러 줄에 생겨,
+# 아래 줄에서 글자를 입력해도 같은 rowId의 첫 줄이 고쳐진다. 저장 전에 표마다 rowId를 겹치지 않게 다시 매긴다
+A16_ROWID = "{http://schemas.microsoft.com/office/drawing/2014/main}rowId"
+
+
+def fix_row_ids(prs):
+    for slide in prs.slides:
+        for tbl in slide._element.iter(qn("a:tbl")):
+            ids = tbl.iter(A16_ROWID)
+            seen, todo = set(), []
+            for el in ids:
+                v = el.get("val")
+                if v in seen or not (v or "").isdigit():
+                    todo.append(el)
+                else:
+                    seen.add(v)
+            nxt = max([int(v) for v in seen] or [10000]) + 1
+            if nxt + len(todo) >= 2 ** 32:   # unsignedInt 범위
+                nxt = 10000
+            for el in todo:
+                while str(nxt) in seen:
+                    nxt += 1
+                el.set("val", str(nxt))
+                seen.add(str(nxt))
+                nxt += 1
+
 # 표가 들어갈 수 있는 세로 공간과 칸별 글꼴·여백을 계산해, 행 높이와 페이지 분할에 사용
 class Geometry:
     """템플릿 표의 크기 정보 + 행 높이 추정"""
@@ -2191,6 +2218,7 @@ def run(excel_path, template_path, out_path=None):
         log.append(f"[오류] 구성도: {e!r}")
     # 슬라이드 복제·삭제 후 내부 파일 이름(slideN.xml)을 현재 순서대로 다시 매김
     prs.part.rename_slide_parts([sid.rId for sid in prs.slides._sldIdLst])
+    fix_row_ids(prs)
     prs.save(str(out_path))
     log.append(f"저장: {out_path}")
     if MAKE_DIST_EXCEL:

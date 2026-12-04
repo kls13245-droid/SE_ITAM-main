@@ -1855,3 +1855,27 @@ class ChangeTableOriginTest(TestCase):
         wb = spec.build_workbook('T', [dict(server('OLD-1'), origin='existing'), server('NEW-1')])
         rows = [r['cells'] for b in make_ppt.build_변경내용(make_ppt.Sheet(wb['구매 사양']))[0] for r in b]
         self.assertEqual(rows, [['T', 'OLD-1', '', ''], ['T', '', 'NEW-1', '']])
+
+
+class PptRowIdTest(TestCase):
+    def test_copied_rows_get_unique_row_ids(self):
+        """견본 줄 복사로 a16:rowId가 겹치면 PowerPoint에서 아래 줄 편집이 첫 줄로 간다 → 저장 전에 다시 매김"""
+        from copy import deepcopy
+        from lxml import etree
+        from pptx.util import Inches
+        from reviews.engine import make_ppt
+        prs = Presentation()
+        s = prs.slides.add_slide(prs.slide_layouts[6])
+        tbl = s.shapes.add_table(2, 2, Inches(1), Inches(1), Inches(4), Inches(1)).table._tbl
+        A = '{http://schemas.openxmlformats.org/drawingml/2006/main}'
+        for i, tr in enumerate(tbl.findall(A + 'tr')):
+            ext = etree.SubElement(etree.SubElement(tr, A + 'extLst'), A + 'ext', uri='{0D108BD9-81ED-4DB2-BD59-A6C34878D82A}')
+            etree.SubElement(ext, make_ppt.A16_ROWID, val=str(4000000000 + i))
+        body = tbl.findall(A + 'tr')[1]
+        for _ in range(3):
+            tbl.append(deepcopy(body))
+        make_ppt.fix_row_ids(prs)
+        ids = [e.get('val') for e in tbl.iter(make_ppt.A16_ROWID)]
+        self.assertEqual(len(ids), 5)
+        self.assertEqual(len(set(ids)), 5)
+        self.assertEqual(ids[:2], ['4000000000', '4000000001'])   # 처음 것은 그대로
