@@ -654,7 +654,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-100"><tr>
             {['기존/신규', '장비명', '제조사', '모델', '수량', 'OS', '장비 구분', 'CPU', '클럭 / 코어', 'CPU 수', '메모리', '수', 'Total',
-              'Disk (종류 · 크기 · 단위 · 수)', 'HBA (제품 · 수)', 'NIC (종류 · 수)', 'GPU (제품 · 수)', 'PCIe 슬롯 (1대 기준)', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+              'Disk (종류 · 크기 · 단위 · 수)', 'HBA (제품 · 수)', 'NIC (종류 · 수)', 'GPU (제품 · 수)', 'PCIe 슬롯 (1대 기준)', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
             {servers.map(it => {
@@ -699,6 +699,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                       {(p, set) => <>{sel(p.model, v => set('model', v), it.model ? [`GPU_${us(it.model)}`] : null, 'w-28', '모델 먼저')}<Inp v={p.qty} on={v => set('qty', v)} w="w-12" ph="수" /></>}
                     </PartList></td>
                   <td className={tdTop}><SlotBadge r={cc.slots} /></td>
+                  <td className={td}><Inp v={(it.data || {}).ppt_use} on={v => setData(k, 'ppt_use', v)} w="w-40" ph="HW 자원 현황 용도" /></td>
                   <td className={td}><Inp v={it.note} on={v => setField(k, 'note', v)} w="w-32" /></td>
                   <RowTools onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} />
                 </tr>
@@ -786,7 +787,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
       <Section onAdd={() => add('storage')} label="스토리지" count={of('storage').length}>
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-100"><tr>
-            {['기존/신규', '장비명', '용도', '제조사', '모델', '수량', '디스크: 종류', '크기', '단위', '개수', '가용율', 'Total / Usable', '', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+            {['기존/신규', '장비명', '용도', '제조사', '모델', '수량', '디스크: 종류', '크기', '단위', '개수', '가용율', 'Total / Usable', '', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
             {of('storage').map(it => {
@@ -812,7 +813,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                     {i === disks.length - 1 && <button title="디스크 줄 추가" onClick={() => addDisk(k)} className="p-1 text-slate-400 hover:text-blue-600"><Plus size={13} /></button>}
                     {disks.length > 1 && <button title="디스크 줄 삭제" onClick={() => removeDisk(k, i)} className="p-1 text-slate-400 hover:text-red-600"><Trash2 size={12} /></button>}
                   </td>
-                  {i === 0 ? <><td className={td}><Inp v={it.note} on={v => setField(k, 'note', v)} w="w-28" /></td><RowTools onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} /></> : <td colSpan={2} />}
+                  {i === 0 ? <><td className={td}><Inp v={(it.data || {}).ppt_use} on={v => setData(k, 'ppt_use', v)} w="w-40" ph="HW 자원 현황 용도" /></td><td className={td}><Inp v={it.note} on={v => setField(k, 'note', v)} w="w-28" /></td><RowTools onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} /></> : <td colSpan={3} />}
                 </tr>
               ));
             })}
@@ -825,7 +826,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
         <Section key={block} onAdd={() => add(block)} label={BLOCKS.find(b => b[0] === block)[1]} count={of(block).length}>
           <table className="text-xs">
             <thead className="bg-white border-b border-slate-100"><tr>
-              {['기존/신규', '유형', '장비명', '용도', '제조사', '모델', 'Spec', '수량', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+              {['기존/신규', '유형', '장비명', '용도', '제조사', '모델', 'Spec', '수량', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
             </tr></thead>
             <tbody>
               {of(block).map(it => {
@@ -846,6 +847,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                     <td className={td}>{sel(it.model, v => setField(k, 'model', v), it.maker ? [`모델_${group}_${it.maker}`] : null, 'w-40', '제조사 먼저')}<Code v={cc.codes?.etc} /></td>
                     <td className={td}>{sel(it.data.spec, v => setData(k, 'spec', v), it.maker ? [`Spec_${group}_${it.maker}`] : null, 'w-72', '제조사 먼저')}</td>
                     <td className={td}><Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-12" /></td>
+                    <td className={td}><Inp v={(it.data || {}).ppt_use} on={v => setData(k, 'ppt_use', v)} w="w-40" ph="HW 자원 현황 용도" /></td>
                     <td className={td}><Inp v={it.note} on={v => setField(k, 'note', v)} w="w-32" /></td>
                     <RowTools onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} />
                   </tr>
