@@ -404,6 +404,11 @@ def server_extra_rows(sh, r, cols):
     return rows
 
 
+def mem_gb(spec):
+    """메모리 사양 끝 숫자에 GB 붙이기 (기준정보 이름은 'DDR5 64'처럼 단위 없음). 'DDR5 64' → 'DDR5 64GB'"""
+    return re.sub(r"(\d+(?:\.\d+)?)\s*$", r"\1GB", spec) if spec else spec
+
+
 # 반환: 장비 dict 목록. kind = server / storage / etc
 #   group이 None이면 HW_GROUP_SAME_SPEC 설정을, 값이 있으면 그 값을 '같은 사양 묶기' 여부로 사용
 def hw_items(sh, cpu_db, group=None):
@@ -453,6 +458,8 @@ def hw_items(sh, cpu_db, group=None):
                         t = sh.txt(rr, c - 1)
                         if t and t != "-":
                             spec = f"{t} {spec}"
+                    if "MEMORY" in h1.get(c, "").upper():
+                        spec = mem_gb(spec)
                     q = sh.txt(rr, c + 1) if h2.get(c + 1) == "수량" else ""
                     parts.append(f"{spec} * {q}" if q not in ("", "0", "-") else spec)
             spec_str = ", ".join(parts)
@@ -651,7 +658,7 @@ def build_비용(sh, cpu_db):
                             spec = f"{t} {spec}"
                     q = sh.txt(rr, c + 1) or "1"
                     if "MEMORY" in g:
-                        buf.append(item("HW", eq, manuf, f"{model} - Memory", spec, q, code(rr, "ram")))
+                        buf.append(item("HW", eq, manuf, f"{model} - Memory", mem_gb(spec), q, code(rr, "ram")))
                     elif "DISK" in g:
                         buf.append(item("HW", eq, manuf, f"{model} - Disk", spec, q,
                                         code(rr, "disk2" if disk_idx == 2 else "disk1")))
