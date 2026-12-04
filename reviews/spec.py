@@ -380,7 +380,7 @@ def compute(items, master=None):
         d = it.get('data') or {}
         basis = d.get('basis') or ''
         # 수량 기준이 있으면: 구매 수량 = 신규 장비분, 보유 수량 = 기존 장비분 / 직접 입력이면 모두 구매 수량
-        #   줄의 선택이 '신규'면 모두 구매, '기존'이면 모두 보유(구매 안 함)
+        #   줄의 선택이 '신규'면 모두 구매. '기존' + 수량 기준: 자동과 같음 (기존 서버분 보유, 신규 서버분 구매 = 증설)
         #   '기존' + 직접 입력: 입력 수량 = 보유. 같은 제품의 신규 서버분(SW 수량 산정)은 구매(증설)로 더한다
         #     (같은 제품을 신규 줄로 따로 넣었으면 그 줄이 구매하므로 더하지 않음)
         pick = origin_of(it)
@@ -392,9 +392,9 @@ def compute(items, master=None):
             total, held = num(it.get('qty')) or 0, 0
         if pick == 'new':
             held = 0
-        elif pick == 'existing':
+        elif pick == 'existing' and basis not in SW_BY_KEY:
             held = total
-            key = basis_for(it.get('model'), d.get('edition')) if basis not in SW_BY_KEY else ''
+            key = basis_for(it.get('model'), d.get('edition'))
             if key and key not in buy_keys:
                 add = (sw_total.get(key) or 0) - (sw_existing.get(key) or 0)
                 total += add
@@ -403,7 +403,8 @@ def compute(items, master=None):
         c['qty'] = clean_num(total - held) if (basis in SW_BY_KEY or num(it.get('qty')) is not None or add) else None
         c['qty_existing'] = clean_num(held)
         c['pick'] = pick
-        c['origin'] = ('mixed' if c['qty'] else 'existing') if c['qty_existing'] else 'new'
+        c['origin'] = ('mixed' if c['qty'] else 'existing') if c['qty_existing'] else \
+            ('existing' if pick == 'existing' and not c['qty'] else 'new')
         c['license'] = 'subscription' if '구독' in (it.get('model') or '') else 'Perpetual'
         c['unit'] = SW_BY_KEY[basis]['unit'] if basis in SW_BY_KEY else ''
         sw_name = ' '.join(x for x in (text(it.get('model')), text(d.get('version')), text(d.get('edition'))) if x)

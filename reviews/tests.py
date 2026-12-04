@@ -1378,8 +1378,8 @@ class LicenseOriginTest(TestCase):
         rows = spec.compute(self.items(win='new', mssql='existing'), m)['rows']
         self.assertEqual((rows[5]['qty'], rows[5]['qty_existing'], rows[5]['origin']), (24, 0, 'new'))     # 모두 구매
         self.assertEqual((rows[7]['qty'], rows[7]['qty_existing'], rows[7]['origin']), (0, 3, 'existing'))  # 직접 입력 3 → 보유
-        rows = spec.compute(self.items(win='existing'), m)['rows']
-        self.assertEqual((rows[5]['qty'], rows[5]['qty_existing'], rows[5]['origin']), (0, 24, 'existing'))
+        rows = spec.compute(self.items(win='existing'), m)['rows']   # 기존 + 수량 기준 = 자동과 같음 (신규 서버분 증설)
+        self.assertEqual((rows[5]['qty'], rows[5]['qty_existing'], rows[5]['origin']), (8, 16, 'mixed'))
         self.assertEqual(spec.origin_of({'block': 'license'}), 'auto')
         self.assertEqual(spec.origin_of({'block': 'server'}), 'new')
 
