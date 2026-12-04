@@ -76,6 +76,8 @@ TITLE_STOPWORDS = {"DBMS", "HW", "SW", "NW"}
 NOWRAP_TEXTS = {"신규", "변경(증설)", "변경(교체)"}
 # 배포용 엑셀 '구매 사양' 시트에서 이 열(1부터, 32 = AF)부터 오른쪽 끝까지 숨김. 0이면 숨기지 않음
 DIST_HIDE_FROM_COL = 32
+# HW 자원 현황 표 '용도 및 사용 범위' 칸에 구매 사양 비고(AE열)를 씀
+HW_USE_FROM_NOTE = True
 # HW 자원 현황 표 서버 사양에 NIC 표기 여부 (구성도에는 그대로 씀)
 HW_TABLE_NIC = False
 # 줄바꿈 없이 한 줄로 보여 줄 열 (0부터). 열 너비를 먼저 넓혀 보고, 그래도 넘치면 그 열 글자만 NOWRAP_FONT_MIN까지 줄임
@@ -428,6 +430,9 @@ def hw_items(sh, cpu_db, group=None, nic=True):
     # 2행 헤더가 있는 마지막 열 (없으면 40열)
     last_col = max([c for c in h2 if h2[c]] or [40])
     oc, _ = origin_cols(sh)
+    # 비고 열: HW 자원 현황 '용도 및 사용 범위' 칸에 씀 (1·2행 머리글이 '비고'인 첫 열, 없으면 AE=31)
+    note_col = next((c for c in sorted(h1) if h1[c].replace(" ", "") == "비고"), None) \
+        or next((c for c in sorted(h2) if h2[c].replace(" ", "") == "비고"), 31)
     out, r, last = [], 3, sh.last_row(3)
     while r <= last:
         jump = 0
@@ -494,7 +499,8 @@ def hw_items(sh, cpu_db, group=None, nic=True):
             spec_str = next((sh.s(r, c) for c in range(8, 27) if len(sh.s(r, c)) > 1), "") or sh.s(r, 9)
 
         out.append(dict(extra, manuf=sh.s(r, 5), model=sh.s(r, 6), host=sh.s(r, 3),
-                        type=str(sh.val(r, 2) or "").strip(), spec=spec_str, use="", qty=qty,
+                        type=str(sh.val(r, 2) or "").strip(), spec=spec_str,
+                        use=sh.txt(r, note_col) if HW_USE_FROM_NOTE else "", qty=qty,
                         origin=origin_at(sh, r, oc)))
         r = (jump if jump else r) + 1
 
