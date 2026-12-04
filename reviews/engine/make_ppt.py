@@ -377,14 +377,18 @@ def build_추진내용(sh):
 
 # [변경내용 표] 유형(B열)이 '서버'인 행마다 (업무, 빈칸, 호스트명, 빈칸) 한 줄
 #   A열이 비어 있으면 위쪽 업무명을 이어받음
+#   기존 장비('기존/신규' 칸이 기존)는 '기준서버 HOST' 칸(2번째), 신규는 '신규/증설 HOST' 칸(3번째)
 def build_변경내용(sh):
     rows, task = [], ""
+    oc, _ = origin_cols(sh)
     for r in range(3, sh.last_row(3) + 1):
         a = str(sh.val(r, 1) or "").strip()
         if a:
             task = a
         if str(sh.val(r, 2) or "").strip() == "서버":
-            rows.append(R([task, "", sh.s(r, 3), ""], group=task))
+            host = sh.s(r, 3)
+            old = origin_at(sh, r, oc) == "기존"
+            rows.append(R([task, host if old else "", "" if old else host, ""], group=task))
     return [[x] for x in rows], {"vmerge": [(0, "group")]}
 
 
