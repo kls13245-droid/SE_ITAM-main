@@ -1497,9 +1497,19 @@ class DistExcelTest(TestCase):
         full = spec.build_workbook('T', items)
         dist = spec.build_workbook('T', items, dist=True)
         ws = dist['구매 사양']
-        lic = [r for r in range(1, ws.max_row + 1) if ws[f'F{r}'].value in ('RedHatLinux 구독', 'Oracle')]
-        self.assertEqual([ws[f'F{r}'].value for r in lic], ['RedHatLinux 구독'])   # 보유만 있는 Oracle은 뺌
-        self.assertEqual((ws[f'G{lic[0]}'].value, ws[f'{spec.HELD_COL}{lic[0]}'].value), (2, None))
+        lic = {ws[f'F{r}'].value: r for r in range(1, ws.max_row + 1) if ws[f'F{r}'].value in ('RedHatLinux 구독', 'Oracle')}
+        self.assertEqual(sorted(lic), ['Oracle', 'RedHatLinux 구독'])   # 보유만 있는 줄도 적되 회색
+        ora = lic['Oracle']
+        self.assertEqual(ws[f'G{ora}'].value, 1)
+        self.assertEqual(ws[f'G{ora}'].fill.fgColor.rgb[-6:], 'EDEDED')
+        rh = lic['RedHatLinux 구독']
+        self.assertIsNone(ws[f'{spec.HELD_COL}{rh}'].value)
+        self.assertEqual((ws[f'G{rh}'].value, ws[f'AE{rh}'].value), (7, '기존 5개 + 신규 2개'))   # 합계 + 비고
+        self.assertEqual(ws[f'G{rh}'].font.color.rgb[-6:], 'FF0000')
+        self.assertEqual(ws[f'G{rh}'].fill.fgColor.rgb[-6:], 'FFFFFF')
+        self.assertNotEqual((ws[f'C{rh}'].fill.fgColor.rgb or '')[-6:], 'EDEDED')
+        fw = full["구매 사양"]
+        self.assertEqual(fw[f"G{next(r for r in range(1, fw.max_row + 1) if fw[f'F{r}'].value == 'RedHatLinux 구독')}"].value, 2)   # 엔진 입력은 구매 수량
         fws = full['구매 사양']
         self.assertEqual(sum(1 for r in range(1, fws.max_row + 1) if fws[f'F{r}'].value == 'Oracle'), 1)  # 엔진 입력엔 그대로
         old = next(r for r in range(1, ws.max_row + 1) if ws[f'C{r}'].value == 'OLD-1')

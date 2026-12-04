@@ -517,6 +517,8 @@ TOTAL_FILL = None             # 소계 행은 색 없이 굵게
 OLD_FILL = PatternFill('solid', fgColor='EDEDED')   # 기존 장비 줄 (연한 회색). 신규 구매 줄은 흰색
 FONT = Font(name='맑은 고딕', size=9)
 FONT_BOLD = Font(name='맑은 고딕', size=9, bold=True)
+FONT_RED = Font(name='맑은 고딕', size=9, color='FF0000')
+WHITE_FILL = PatternFill('solid', fgColor='FFFFFF')
 CENTER = Alignment(horizontal='center', vertical='center')
 CENTER_WRAP = Alignment(horizontal='center', vertical='center', wrap_text=True)
 LEFT = Alignment(horizontal='left', vertical='center')
@@ -587,6 +589,10 @@ def _sorted(items, block):
     return [it for it in items if it['block'] == block]
 
 
+def _fmt_n(v):
+    return int(v) if isinstance(v, float) and v.is_integer() else v
+
+
 def _gray(ws, r1, r2, c1, c2):
     for rr in range(r1, r2 + 1):
         for cc in range(c1, c2 + 1):
@@ -596,8 +602,9 @@ def _gray(ws, r1, r2, c1, c2):
 def build_workbook(case_title, items, master=None, cpus=None, dist=False):
     """화면 입력값 → 엑셀(openpyxl Workbook). 수식 대신 계산값을 넣는다
 
-    기존 장비 줄은 연한 회색 바탕. dist=True(배포용)이면 License에는 구매하는 줄만, 구매 수량만 적는다
-    (기존 보유분은 SW-수량산정 시트에서 보인다). dist 엑셀은 PPT 엔진 입력으로 쓰지 않는다.
+    기존 장비 줄은 연한 회색 바탕(License도 모두 보유면 회색). dist=True(배포용)이면 License 수량 칸에
+    합계(보유+구매)를 적고, 기존+신규 섞인 줄은 비고에 '기존 n개 + 신규 n개'와 수량 칸 빨간 글씨.
+    dist 엑셀은 PPT 엔진 입력으로 쓰지 않는다.
     """
     master = master or Master()
     calc = compute(items, master)
@@ -750,22 +757,32 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
 
     # License
     licenses = _sorted(items, 'license')
-    if dist:   # 배포용: 구매하는 줄만
-        licenses = [it for it in licenses if calc_of[id(it)]['qty'] or not calc_of[id(it)]['qty_existing']]
     if licenses:
         sub_header('license')
         start = r
         for it in licenses:
             d, c = it.get('data') or {}, calc_of[id(it)]
+            qty, note = c['qty'] if c['qty'] is not None else 0, it.get('note')
+            held = c['qty_existing'] or 0
+            if dist and held:   # 배포용: 기존 보유분도 적는다. 수량 칸은 합계(보유+구매)
+                qty = held + (c['qty'] or 0)
+                if c['qty']:
+                    mix = f"기존 {_fmt_n(held)}개 + 신규 {_fmt_n(c['qty'])}개"
+                    note = f'{mix} / {note}' if note else mix
             for col, v in {'B': it.get('kind'), 'C': it.get('name') or '-', 'D': it.get('usage') or it.get('kind'),
-                           'E': it.get('maker'), 'F': it.get('model'), 'G': c['qty'] if c['qty'] is not None else 0,
+                           'E': it.get('maker'), 'F': it.get('model'), 'G': qty,
                            'I': _num_or_text(d.get('version')), 'J': d.get('edition'), 'K': c['license'], 'L': c['unit'],
-                           'AE': it.get('note'), 'AO': c['codes']['sw'],
+                           'AE': note, 'AO': c['codes']['sw'],
                            ORIGIN_COL: ORIGIN_LABEL[c['origin']],
                            HELD_COL: None if dist else (c['qty_existing'] or None)}.items():
                 _put(ws, f'{col}{r}', v)
             ws.merge_cells(f'L{r}:M{r}')
             _style_row(ws, r, last_col)
+            if c['origin'] == 'existing':          # 모두 기존 보유: 연한 회색
+                _gray(ws, r, r, 2, last_col)
+            elif dist and held:                    # 기존+신규: 합계 칸만 흰 바탕 빨간 글씨
+                ws[f'G{r}'].fill = WHITE_FILL
+                ws[f'G{r}'].font = FONT_RED
             r += 1
         block_label(start, r - 1, 'License')
 
