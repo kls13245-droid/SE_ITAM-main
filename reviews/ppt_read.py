@@ -570,6 +570,8 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
         if it['block'] != 'license':
             hwr = hw_by_host.get(squash(it['name'])) if it['name'] else None
             it['origin'] = hwr['origin'] if hwr else 'new'
+            if hwr and hwr.get('use'):   # HW 표 '용도 및 사용 범위' → PPT 용도 (비고와 따로)
+                it['data']['ppt_use'] = hwr['use']
 
     # 비용 표가 없으면 HW 자원 현황 표에서 장비만 (세부 사양은 비움)
     if not groups and hw:
@@ -666,6 +668,8 @@ def _hw_item(r):
         it['data'] = {'disks': []}
     else:
         it['data'] = spec.normalize_server({})
+    if r['use']:   # HW 표 '용도 및 사용 범위' → PPT 용도
+        it['data']['ppt_use'] = r['use']
     return it
 
 

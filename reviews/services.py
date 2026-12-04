@@ -395,19 +395,21 @@ def _clean_data(block, data):
             return spec.clean_num(v)
         return str(v).strip()[:200]
 
+    # PPT 용도: HW 자원 현황 '용도 및 사용 범위' 칸 글 (비고와 따로). 장비 구역만
+    use = {'ppt_use': val(data.get('ppt_use'))} if val(data.get('ppt_use')) else {}
     if block == 'server':
         out = {k: val(data.get(k)) for k in spec.SERVER_KEYS}
         sw = data.get('sw') if isinstance(data.get('sw'), dict) else {}
         out['sw'] = {k: val(v) for k, v in sw.items() if k in spec.SW_BY_KEY and val(v) not in ('', 0)}
         for key, parts in spec.server_parts(data).items():
             out[key] = [{f: val(p.get(f)) for f in spec.PART_FIELDS[key]} for p in parts]
-        return out
+        return dict(out, **use)
     if block == 'storage':
         disks = data.get('disks') if isinstance(data.get('disks'), list) else []
-        return {'disks': [{k: val(d.get(k)) for k in ('type', 'size', 'unit', 'count', 'ratio')}
-                          for d in disks[:20] if isinstance(d, dict)]}
+        return dict({'disks': [{k: val(d.get(k)) for k in ('type', 'size', 'unit', 'count', 'ratio')}
+                               for d in disks[:20] if isinstance(d, dict)]}, **use)
     if block in ('etc', 'nw'):
-        return {'spec': val(data.get('spec'))}
+        return dict({'spec': val(data.get('spec'))}, **use)
     basis = val(data.get('basis'))
     return {'version': val(data.get('version')), 'edition': val(data.get('edition')),
             'basis': basis if basis in spec.SW_BY_KEY else ''}

@@ -70,6 +70,8 @@ HW_BLOCKS = ('server', 'storage', 'etc', 'nw')
 ORIGIN_LABEL = {'new': '신규', 'existing': '기존', 'mixed': '변경(증설)'}
 ORIGIN_COL, HELD_COL = 'AP', 'AQ'   # 엑셀 '기존/신규'·'보유 수량' 칸 (V3 엑셀엔 없음 → 없으면 모두 신규)
 ORIGIN_HEADER, HELD_HEADER = '기존/신규', '보유 수량'
+# PPT HW 자원 현황 '용도 및 사용 범위' 칸에 넣을 글 (비고와 따로). 구매 사양 줄의 data['ppt_use']
+PPT_USE_COL, PPT_USE_HEADER = 'AR', 'PPT 용도'
 
 
 def origin_of(item):
@@ -267,6 +269,8 @@ def normalize_server(d):
     out = {k: d.get(k, '') for k in SERVER_KEYS}
     out['sw'] = d.get('sw') if isinstance(d.get('sw'), dict) else {}
     out.update(server_parts(d))
+    if d.get('ppt_use'):
+        out['ppt_use'] = d['ppt_use']
     return out
 
 
@@ -528,7 +532,7 @@ SPEC_HEADER = [
     ('AF', 'Server CIS-CODE', ''), ('AG', 'CPU CIS-CODE', ''), ('AH', 'RAM CIS-CODE', ''),
     ('AI', 'DISK1 CIS-CODE', ''), ('AJ', 'DISK2 CIS-CODE', ''), ('AK', 'GPU CIS-CODE', ''),
     ('AL', '워런티 CIS-CODE', ''), ('AM', 'STORAGE CIS-CODE', ''), ('AN', 'ETC CIS-CODE', ''), ('AO', 'SW CIS-CODE', ''),
-    (ORIGIN_COL, ORIGIN_HEADER, ''), (HELD_COL, HELD_HEADER, ''),
+    (ORIGIN_COL, ORIGIN_HEADER, ''), (HELD_COL, HELD_HEADER, ''), (PPT_USE_COL, PPT_USE_HEADER, ''),
 ]
 DIST_HIDE_FROM = 'AF'   # 배포용 엑셀에서 이 열부터 오른쪽 끝까지 숨김
 # 서버 부품 칸 묶음: 모든 줄이 비어 있으면 숨김 (Disk2·HBA·NIC·GPU)
@@ -661,7 +665,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = SRC_SHEET
-    last_col = column_index_from_string(HELD_COL)
+    last_col = column_index_from_string(PPT_USE_COL)
     for col, h1, h2 in SPEC_HEADER:
         _put(ws, f'{col}1', h1)
         _put(ws, f'{col}2', h2)
@@ -701,7 +705,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
             'J': d.get('cpu'), 'K': c['clock'] if d.get('cpu') else None, 'L': c['cores'] if d.get('cpu') else None,
             'M': clean_num(num(d.get('cpu_qty'))), 'O': d.get('mem'), 'P': clean_num(num(d.get('mem_qty'))),
             'AE': it.get('note'), 'AF': c['codes']['svr'], 'AG': c['codes']['cpu'], 'AH': c['codes']['ram'],
-            'AL': c['codes']['war'], ORIGIN_COL: ORIGIN_LABEL[c['origin']],
+            'AL': c['codes']['war'], ORIGIN_COL: ORIGIN_LABEL[c['origin']], PPT_USE_COL: d.get('ppt_use'),
         }
         for col, v in vals.items():
             _put(ws, f'{col}{r}', v)
@@ -756,7 +760,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
                 if i == 0:
                     for col, v in {'B': '스토리지', 'C': it.get('name'), 'D': it.get('usage'), 'E': it.get('maker'),
                                    'F': it.get('model'), 'G': clean_num(num(it.get('qty'))), 'AE': it.get('note'),
-                                   ORIGIN_COL: ORIGIN_LABEL[c['origin']]}.items():
+                                   ORIGIN_COL: ORIGIN_LABEL[c['origin']],
+                                   PPT_USE_COL: (it.get('data') or {}).get('ppt_use')}.items():
                         _put(ws, f'{col}{r}', v)
                 for col, v in {'H': dk.get('type'), 'K': clean_num(num(dk.get('count'))),
                                'AI': dc.get('code'), 'AL': c['codes']['war'], 'AM': c['codes']['sto']}.items():
@@ -773,7 +778,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
             if c['origin'] == 'existing':
                 _gray(ws, first, r - 1, 2, last_col)
             if r - 1 > first:
-                for col in list('BCDEFG') + [ORIGIN_COL]:
+                for col in list('BCDEFG') + [ORIGIN_COL, PPT_USE_COL]:
                     ws.merge_cells(f'{col}{first}:{col}{r - 1}')
         block_label(start, r - 1, '스토리지')
         ws[f'B{r}'] = 'Storage 소계'
@@ -795,7 +800,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
             for col, v in {'B': it.get('kind'), 'C': it.get('name') or c['name'], 'D': it.get('usage') or c['usage'],
                            'E': it.get('maker'), 'F': it.get('model'), 'G': clean_num(num(it.get('qty'))),
                            'I': (it.get('data') or {}).get('spec'), 'AE': it.get('note'), 'AN': c['codes']['etc'],
-                           ORIGIN_COL: ORIGIN_LABEL[c['origin']]}.items():
+                           ORIGIN_COL: ORIGIN_LABEL[c['origin']],
+                           PPT_USE_COL: (it.get('data') or {}).get('ppt_use')}.items():
                 _put(ws, f'{col}{r}', v)
             _style_row(ws, r, last_col)
             if c['origin'] == 'existing':
@@ -954,6 +960,7 @@ def read_items(values_wb, formulas_wb=None):
     sw_total_row = _sw_total_row(values_wb)
     # '기존/신규' 칸 (ITAMS가 만든 엑셀에만 있음. 없으면 모두 신규)
     origin_c = next((c for c in range(1, ws.max_column + 1) if text(ws.cell(1, c).value) == ORIGIN_HEADER), None)
+    ppt_use_c = next((c for c in range(1, ws.max_column + 1) if text(ws.cell(1, c).value) == PPT_USE_HEADER), None)
     for r in range(3, ws.max_row + 1):
         if ws.row_dimensions[r].hidden:
             continue
@@ -1023,6 +1030,8 @@ def read_items(values_wb, formulas_wb=None):
                     if 0 <= idx < len(SW_KEYS):
                         basis = SW_KEYS[idx]
             it['data'] = {'version': text(v(r, 'I')), 'edition': text(v(r, 'J')), 'basis': basis}
+        if ppt_use_c and block != 'license' and text(ws.cell(r, ppt_use_c).value):
+            it['data']['ppt_use'] = text(ws.cell(r, ppt_use_c).value)
         items.append(it)
 
     _read_sw_sheet(values_wb, items, warnings)

@@ -2011,18 +2011,45 @@ class HideEmptyPartColsTest(TestCase):
         self.assertFalse(ws.column_dimensions['U'].hidden)                  # Disk2가 있으면 보임
 
 
-class HwUseFromNoteTest(TestCase):
-    """구매 사양 비고(AE열) → HW 자원 현황 '용도 및 사용 범위' 칸"""
+class HwPptUseTest(TestCase):
+    """PPT 용도(data.ppt_use) → HW 자원 현황 '용도 및 사용 범위' 칸. 비고는 PPT에 넣지 않음"""
 
-    def test_note_goes_to_use_column(self):
-        items = [dict(server('DB-A'), note='AEGIS_DB 서버 Active'), dict(server('DB-S'), note=''),
-                 {'block': 'storage', 'name': 'ST', 'maker': 'PURE', 'model': 'X20', 'qty': 1, 'note': '공용 스토리지',
-                  'data': {'disks': [{'type': 'SSD', 'size': 4.5, 'unit': 'TB', 'count': 10}]}}]
+    def items(self):
+        return [dict(server('DB-A'), note='엑셀 메모', data=dict(server('DB-A')['data'], ppt_use='AEGIS_DB 서버 Active')),
+                dict(server('DB-S'), note='비고만 있음'),
+                {'block': 'storage', 'name': 'ST', 'maker': 'PURE', 'model': 'X20', 'qty': 1, 'note': '메모',
+                 'data': {'ppt_use': '공용 스토리지', 'disks': [{'type': 'SSD', 'size': 4.5, 'unit': 'TB', 'count': 10}]}}]
+
+    def test_ppt_use_goes_to_use_column_and_note_does_not(self):
         buf = io.BytesIO()
-        spec.build_workbook('T', items).save(buf)
+        spec.build_workbook('T', self.items()).save(buf)
         wb = openpyxl.load_workbook(io.BytesIO(buf.getvalue()), data_only=True)
         sh, cpu = make_ppt.Sheet(wb['구매 사양']), make_ppt.CpuDB(wb)
         hw = {r['cells'][3]: r['cells'] for b in make_ppt.build_HW(sh, cpu)[0] for r in b}
         self.assertEqual(hw['DB-A'][5], 'AEGIS_DB 서버 Active')
-        self.assertEqual(hw['DB-S'][5], '')
+        self.assertEqual(hw['DB-S'][5], '')                       # 비고는 PPT에 안 들어감
         self.assertEqual(hw['ST'][5], '공용 스토리지')
+        ws = wb['구매 사양']
+        self.assertEqual(ws['AR1'].value, 'PPT 용도')
+        self.assertEqual(ws['AE3'].value, '엑셀 메모')             # 비고는 비고대로
+
+    def test_excel_round_trip_and_clean(self):
+        buf = io.BytesIO()
+        spec.build_workbook('T', self.items()).save(buf)
+        wb = openpyxl.load_workbook(io.BytesIO(buf.getvalue()), data_only=True)
+        got = spec.read_items(wb)
+        got = got[0] if isinstance(got, tuple) else got
+        by = {it['name']: it for it in got}
+        self.assertEqual(by['DB-A']['data'].get('ppt_use'), 'AEGIS_DB 서버 Active')
+        self.assertEqual(by['DB-A']['note'], '엑셀 메모')
+        self.assertEqual(by['ST']['data'].get('ppt_use'), '공용 스토리지')
+        self.assertNotIn('ppt_use', by['DB-S']['data'])
+        from reviews import services
+        self.assertEqual(services._clean_data('server', {'ppt_use': ' 용도 '})['ppt_use'], '용도')
+        self.assertNotIn('ppt_use', services._clean_data('license', {'ppt_use': 'x'}))
+
+    def test_ppt_import_hw_use_goes_to_ppt_use(self):
+        from reviews import ppt_read
+        it = ppt_read._hw_item({'host': 'P4M-AGS-DB-A', 'maker': 'HPE', 'model': 'DL360 Gen11', 'qty': 1,
+                                'spec': '2.6GHz 8core * 2', 'use': 'AEGIS_DB 서버', 'origin': 'existing'})
+        self.assertEqual(it['data']['ppt_use'], 'AEGIS_DB 서버')
