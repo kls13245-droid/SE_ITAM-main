@@ -531,6 +531,8 @@ SPEC_HEADER = [
     (ORIGIN_COL, ORIGIN_HEADER, ''), (HELD_COL, HELD_HEADER, ''),
 ]
 DIST_HIDE_FROM = 'AF'   # 배포용 엑셀에서 이 열부터 오른쪽 끝까지 숨김
+# 서버 부품 칸 묶음: 모든 줄이 비어 있으면 숨김 (Disk2·HBA·NIC·GPU)
+HIDE_IF_EMPTY = [('U', 'X'), ('Y', 'Z'), ('AA', 'AB'), ('AC', 'AD')]
 HEADER_MERGE = ['J1:M1', 'N1:P1', 'Q1:T1', 'U1:X1', 'Y1:Z1', 'AA1:AB1', 'AC1:AD1']
 SUB_HEADERS = {
     'storage': {'A': '업무', 'B': '유형', 'C': '장비명', 'D': '용도', 'E': '제조사', 'F': 'Model', 'G': '수량',
@@ -632,6 +634,17 @@ def _gray(ws, r1, r2, c1, c2):
     for rr in range(r1, r2 + 1):
         for cc in range(c1, c2 + 1):
             ws.cell(rr, cc).fill = OLD_FILL
+
+
+def _hide_empty_groups(ws, header_rows):
+    """HIDE_IF_EMPTY 칸 묶음 중 머리글 아래 모든 줄이 비어 있는 묶음은 열을 숨김"""
+    for a, b in HIDE_IF_EMPTY:
+        c1, c2 = column_index_from_string(a), column_index_from_string(b)
+        used = any(ws.cell(r, c).value not in (None, '')
+                   for r in range(3, ws.max_row + 1) if r not in header_rows for c in range(c1, c2 + 1))
+        if not used:
+            for c in range(c1, c2 + 1):
+                ws.column_dimensions[get_column_letter(c)].hidden = True
 
 
 def build_workbook(case_title, items, master=None, cpus=None, dist=False):
@@ -823,6 +836,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
 
     _autofit(ws, header_rows, last_col)
     ws.freeze_panes = 'C3'
+    _hide_empty_groups(ws, header_rows)
     if dist:   # 배포용: 비고(AE) 오른쪽 칸(CIS 코드·기존/신규·보유 수량)부터 끝까지 숨김
         ws.column_dimensions.group(DIST_HIDE_FROM, 'XFD', hidden=True)
 
