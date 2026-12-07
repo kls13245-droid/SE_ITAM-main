@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Plus, X, Copy, Trash2, ArrowUp, ArrowDown, Save, Loader2, Upload, Download, AlertTriangle, Calculator } from 'lucide-react';
+import { Plus, X, Copy, Trash2, ArrowUp, ArrowDown, GripVertical, Save, Loader2, Upload, Download, AlertTriangle, Calculator } from 'lucide-react';
 import { apiJson, jsonBody, API_BASE_URL } from '../api/client';
 
 /*
@@ -362,9 +362,13 @@ function Code({ v }) {
   return v === '확인필요'
     ? <span title="CIS 코드 관리에 이 품목이 없습니다. 기준정보 메뉴 › CIS 코드 관리 맨 위 '품목 없음' 줄에서 추가해 주세요." className="text-[10px] text-amber-600 flex items-center gap-0.5 whitespace-nowrap"><AlertTriangle size={10} />CIS 확인</span> : null;
 }
-function RowTools({ onMove, onCopy, onRemove }) {
+function RowTools({ onMove, onCopy, onRemove, drag }) {
   return (
     <td className={`${td} whitespace-nowrap`}>
+      {drag && (
+        <span title="끌어서 순서 바꾸기" draggable onDragStart={drag.onDragStart} onDragEnd={drag.onDragEnd}
+          className="inline-flex p-1 text-slate-400 hover:text-slate-700 cursor-grab active:cursor-grabbing align-middle"><GripVertical size={13} /></span>
+      )}
       <button title="위로" onClick={() => onMove(-1)} className="p-1 text-slate-400 hover:text-slate-700"><ArrowUp size={13} /></button>
       <button title="아래로" onClick={() => onMove(1)} className="p-1 text-slate-400 hover:text-slate-700"><ArrowDown size={13} /></button>
       <button title="복사" onClick={onCopy} className="p-1 text-slate-400 hover:text-blue-600"><Copy size={13} /></button>
@@ -488,6 +492,52 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
     [next[i], next[j]] = [next[j], next[i]];
     return next;
   });
+  // 끌어서 놓기: k 줄을 target 줄 앞(또는 뒤)으로. 같은 표(block) 안에서만
+  const moveTo = (k, target, after) => update(prev => {
+    const from = prev.find(it => it._k === k), to = prev.find(it => it._k === target);
+    if (!from || !to || k === target || from.block !== to.block) return prev;
+    const rest = prev.filter(it => it._k !== k);
+    const at = rest.findIndex(it => it._k === target) + (after ? 1 : 0);
+    return [...rest.slice(0, at), from, ...rest.slice(at)];
+  });
+  const dragRef = useRef(null);            // 끌고 있는 줄 { k, block }
+  const [dropAt, setDropAt] = useState(null); // 놓을 자리 표시 { k, after }
+  const dragOf = (it) => ({
+    onDragStart: (e) => {
+      dragRef.current = { k: it._k, block: it.block };
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', String(it._k));
+      const tr = e.currentTarget.closest('tr');
+      if (tr) e.dataTransfer.setDragImage(tr, 20, 20);
+    },
+    onDragEnd: () => { dragRef.current = null; setDropAt(null); },
+  });
+  // 줄(tr)에 붙이는 놓기 처리. 스토리지처럼 한 장비가 여러 줄이면 first/last로 위·아래 판단
+  const dropOf = (it, first = true, last = true) => ({
+    onDragOver: (e) => {
+      const src = dragRef.current;
+      if (!src || src.block !== it.block) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      const r = e.currentTarget.getBoundingClientRect();
+      const after = !first || (last && e.clientY > r.top + r.height / 2);
+      if (dropAt?.k !== it._k || dropAt?.after !== after) setDropAt({ k: it._k, after, src: src.k });
+    },
+    onDrop: (e) => {
+      const src = dragRef.current;
+      if (!src || src.block !== it.block) return;
+      e.preventDefault();
+      if (dropAt) moveTo(src.k, it._k, dropAt.after);
+      dragRef.current = null; setDropAt(null);
+    },
+  });
+  // 놓을 자리 파란 선 (스토리지 여러 줄이면 첫 줄 위 / 마지막 줄 아래에만)
+  const dropLine = (it, first = true, last = true) => {
+    if (!dropAt || dropAt.k !== it._k || dropAt.src === it._k) return '';
+    if (!dropAt.after && first) return 'shadow-[inset_0_2px_0_0_#3b82f6]';
+    if (dropAt.after && last) return 'shadow-[inset_0_-2px_0_0_#3b82f6]';
+    return '';
+  };
 
   // 지금 화면 내용을 저장한다. 저장 중이면 끝난 뒤 이어서 저장 (같은 줄이 두 번 만들어지지 않게)
   const persist = () => {
@@ -663,7 +713,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
             {servers.map(it => {
               const d = it.data, k = it._k, cc = calcOf[k];
               return (
-                <tr key={k} className={`border-b border-slate-50 ${oldRow(it)}`}>
+                <tr key={k} {...dropOf(it)} className={`border-b border-slate-50 ${oldRow(it)} ${dropLine(it)}`}>
                   <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                   <td className={td}><Inp v={it.name} on={v => setField(k, 'name', v)} w="w-28" ph="호스트명" /></td>
                   <td className={td}>{sel(it.maker, v => setField(k, 'maker', v), ['제조사_서버'], 'w-24')}</td>
@@ -704,7 +754,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                   <td className={tdTop}><SlotBadge r={cc.slots} /></td>
                   <td className={td}><Inp v={(it.data || {}).ppt_use} on={v => setData(k, 'ppt_use', v)} w="w-40" ph="HW 자원 현황 용도" /></td>
                   <td className={td}><Inp v={it.note} on={v => setField(k, 'note', v)} w="w-32" /></td>
-                  <RowTools onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} />
+                  <RowTools drag={dragOf(it)} onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} />
                 </tr>
               );
             })}
@@ -797,7 +847,8 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
             {of('storage').map(it => {
               const k = it._k, cc = calcOf[k], disks = it.data.disks || [];
               return disks.map((dk, i) => (
-                <tr key={`${k}-${i}`} className={`${i === disks.length - 1 ? 'border-b border-slate-100' : ''} ${oldRow(it)}`}>
+                <tr key={`${k}-${i}`} {...dropOf(it, i === 0, i === disks.length - 1)}
+                  className={`${i === disks.length - 1 ? 'border-b border-slate-100' : ''} ${oldRow(it)} ${dropLine(it, i === 0, i === disks.length - 1)}`}>
                   {i === 0 ? <>
                     <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                     <td className={td}><Inp v={it.name} on={v => setField(k, 'name', v)} w="w-28" /></td>
@@ -817,7 +868,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                     {i === disks.length - 1 && <button title="디스크 줄 추가" onClick={() => addDisk(k)} className="p-1 text-slate-400 hover:text-blue-600"><Plus size={13} /></button>}
                     {disks.length > 1 && <button title="디스크 줄 삭제" onClick={() => removeDisk(k, i)} className="p-1 text-slate-400 hover:text-red-600"><Trash2 size={12} /></button>}
                   </td>
-                  {i === 0 ? <><td className={td}><Inp v={(it.data || {}).ppt_use} on={v => setData(k, 'ppt_use', v)} w="w-40" ph="HW 자원 현황 용도" /></td><td className={td}><Inp v={it.note} on={v => setField(k, 'note', v)} w="w-28" /></td><RowTools onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} /></> : <td colSpan={3} />}
+                  {i === 0 ? <><td className={td}><Inp v={(it.data || {}).ppt_use} on={v => setData(k, 'ppt_use', v)} w="w-40" ph="HW 자원 현황 용도" /></td><td className={td}><Inp v={it.note} on={v => setField(k, 'note', v)} w="w-28" /></td><RowTools drag={dragOf(it)} onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} /></> : <td colSpan={3} />}
                 </tr>
               ));
             })}
@@ -838,7 +889,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                 const group = block === 'etc' ? etcGroup(it.kind) : '스위치';
                 const makerLists = block === 'etc' ? (it.kind ? [`제조사_${it.kind}`] : null) : nwMakerLists(it.kind);
                 return (
-                  <tr key={k} className={`border-b border-slate-50 ${oldRow(it)}`}>
+                  <tr key={k} {...dropOf(it)} className={`border-b border-slate-50 ${oldRow(it)} ${dropLine(it)}`}>
                     <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                     <td className={td}>
                       <select className={`${cellCls} w-32`} value={it.kind} onChange={e => setField(k, 'kind', e.target.value)}>
@@ -853,7 +904,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                     <td className={td}><Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-12" /></td>
                     <td className={td}><Inp v={(it.data || {}).ppt_use} on={v => setData(k, 'ppt_use', v)} w="w-40" ph="HW 자원 현황 용도" /></td>
                     <td className={td}><Inp v={it.note} on={v => setField(k, 'note', v)} w="w-32" /></td>
-                    <RowTools onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} />
+                    <RowTools drag={dragOf(it)} onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} />
                   </tr>
                 );
               })}
@@ -891,7 +942,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
             {of('license').map(it => {
               const d = it.data, k = it._k, cc = calcOf[k];
               return (
-                <tr key={k} className={`border-b border-slate-50 ${isOld(it) ? 'bg-amber-50/60' : ''}`}>
+                <tr key={k} {...dropOf(it)} className={`border-b border-slate-50 ${isOld(it) ? 'bg-amber-50/60' : ''} ${dropLine(it)}`}>
                   <td className={td}><LicenseOriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                   <td className={td}>
                     <select className={cellCls} value={it.kind} onChange={e => setField(k, 'kind', e.target.value)}>
@@ -926,7 +977,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                   <td className={td}><Auto>{cc.license || '-'}</Auto></td>
                   <td className={td}><Auto>{cc.unit || '-'}</Auto></td>
                   <td className={td}><Inp v={it.note} on={v => setField(k, 'note', v)} w="w-32" /></td>
-                  <RowTools onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} />
+                  <RowTools drag={dragOf(it)} onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} />
                 </tr>
               );
             })}
