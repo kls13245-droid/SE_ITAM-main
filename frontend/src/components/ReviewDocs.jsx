@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   FileText, Plus, Upload, Download, Presentation, FileSpreadsheet, Trash2, Save, Search,
-  AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Loader2, X, Pencil,
+  AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Loader2, X, Pencil, CheckCircle2, RotateCcw,
 } from 'lucide-react';
 import { apiJson, jsonBody, API_BASE_URL } from '../api/client';
 import { btn, btnGhost, btnPrimary, input, upload } from './reviewUi';
@@ -18,8 +18,10 @@ import SpecEditor from './SpecEditor';
 // 서버에는 영문 코드로 저장되고, 화면에는 한글로 보여 준다
 const STATUSES = [
   ['DRAFT', '작성중'], ['REVIEW', '심의중'], ['APPROVED', '승인'],
-  ['PURCHASE', '구매중'], ['RECEIVED', '입고완료'], ['REJECTED', '반려'],
+  ['PURCHASE', '구매중'], ['RECEIVED', '입고완료'], ['REJECTED', '반려'], ['DONE', '완료'],
 ];
+// 완료로 보는 상태 (그 밖은 모두 작성 중으로 보고 '완료' 버튼을 보여 준다)
+const DONE_STATUSES = ['DONE', 'RECEIVED'];
 const STATUS_LABEL = Object.fromEntries(STATUSES);
 const STATUS_STYLE = {
   DRAFT: 'bg-slate-100 text-slate-600 border-slate-200',
@@ -28,6 +30,7 @@ const STATUS_STYLE = {
   PURCHASE: 'bg-amber-50 text-amber-700 border-amber-200',
   RECEIVED: 'bg-violet-50 text-violet-700 border-violet-200',
   REJECTED: 'bg-red-50 text-red-600 border-red-200',
+  DONE: 'bg-emerald-50 text-emerald-700 border-emerald-200',
 };
 const EMPTY_FORM = { title: '', line: '', product: '', year: String(new Date().getFullYear()), file: null };
 
@@ -186,7 +189,9 @@ function StatusBoard({ board, pick, onPick }) {
       </table>
       <div className="flex items-center gap-2 mt-2 text-xs text-slate-500">
         <span className="mr-auto">
-          {board.stages.map(st => `${st.label} = ${st.statuses.map(s => board.status_labels[s]).join('·')}`).join(' / ')}
+          {/* 예전 상태(심의중·승인 등)는 그 건이 있을 때만 적는다 */}
+          {board.stages.map(st => `${st.label} = ${st.statuses.filter(s => ['DRAFT', 'DONE'].includes(s) || board.all.by_status[s])
+            .map(s => board.status_labels[s]).join('·')}`).join(' / ')}
           <span className="ml-2 text-slate-400">숫자를 누르면 아래 목록이 그 심의건만 보이고, 마우스를 올리면 상태별 건수가 보입니다.</span>
         </span>
         {pick && (
@@ -282,8 +287,18 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
       .then(d => { setEdit(null); onChanged(d); showToast('저장했습니다.'); })
       .catch(err => showToast(err.message, 'error')).finally(() => setBusy(''));
   };
-  const setStatus = (status) => apiJson(`/api/reviews/${c.id}/`, jsonBody('PUT', { status }))
-    .then(onChanged).catch(err => showToast(err.message, 'error'));
+  const setStatus = (status, msg) => apiJson(`/api/reviews/${c.id}/`, jsonBody('PUT', { status }))
+    .then(d => { onChanged(d); if (msg) showToast(msg); }).catch(err => showToast(err.message, 'error'));
+  // 완료 신호는 사용자가 직접 준다 (PPT를 만들어도 상태는 바뀌지 않음)
+  const isDone = DONE_STATUSES.includes(c.status);
+  const finish = () => {
+    if (!window.confirm(`'${c.title}' 심의건을 완료로 바꿀까요? 현황판에서 완료로 셉니다.`)) return;
+    setStatus('DONE', '완료로 바꿨습니다.');
+  };
+  const reopen = () => {
+    if (!window.confirm(`'${c.title}' 심의건을 다시 작성중으로 돌릴까요?`)) return;
+    setStatus('DRAFT', '작성중으로 돌렸습니다.');
+  };
   const uploadExcel = (f) => {
     setBusy('upload');
     upload(`/api/reviews/${c.id}/upload/`, f).then(d => { onChanged(d); showToast('구매 사양 엑셀을 올렸습니다.'); })
@@ -340,9 +355,10 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
           )}
           {!edit && (
             <div className="flex items-center gap-2 shrink-0">
-              <select value={c.status} onChange={e => setStatus(e.target.value)} className={`text-sm border rounded-lg px-2 py-1.5 font-bold ${STATUS_STYLE[c.status]}`}>
-                {STATUSES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
-              </select>
+              <span className={`text-sm border rounded-lg px-2 py-1.5 font-bold ${STATUS_STYLE[c.status]}`}>{STATUS_LABEL[c.status] || c.status}</span>
+              {isDone
+                ? <button onClick={reopen} className={btnGhost} title="다시 작성중으로 돌립니다"><RotateCcw size={14} /> 다시 작성</button>
+                : <button onClick={finish} className={`${btn} bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700`}><CheckCircle2 size={14} /> 완료</button>}
               <button onClick={() => setEdit({ title: c.title, line: c.line, product: c.product, year: c.year, note: c.note })} className={btnGhost}><Pencil size={14} /> 수정</button>
               <button onClick={onDelete} className={`${btn} bg-white border-red-200 text-red-600 hover:bg-red-50`}><Trash2 size={14} /></button>
             </div>

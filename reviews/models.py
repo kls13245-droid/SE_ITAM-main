@@ -101,13 +101,16 @@ class ReviewCase(models.Model):
         ('PURCHASE', '구매중'),   # 발주 진행
         ('RECEIVED', '입고완료'), # 장비가 ITAMS에 등록됨
         ('REJECTED', '반려'),     # 심의에서 떨어짐. 다시 작성중으로 돌릴 수 있음
+        ('DONE', '완료'),         # 사용자가 '완료' 버튼으로 끝냄 (2026-12-07)
     ]
-    # 현황판의 3구분 (대기 / 진행 / 완료). 반려는 다시 작성해서 올려야 하므로 '대기'로 센다
+    # 지금 화면에서 쓰는 상태: 새 심의건 = 작성중, 사용자가 '완료'를 누르면 완료. 나머지는 예전 값 호환용
+    # 현황판의 3구분 (대기 / 진행 / 완료)
+    #   대기: 다른 쪽에서 만드는 견적서가 올라오면 그 건을 대기로 보여 줄 예정. 지금은 어떤 상태도 대기로 세지 않는다
     STAGE_CHOICES = [('WAIT', '대기'), ('PROGRESS', '진행'), ('DONE', '완료')]
     STATUS_STAGE = {
-        'DRAFT': 'WAIT', 'REJECTED': 'WAIT',
+        'DRAFT': 'PROGRESS', 'REJECTED': 'PROGRESS',
         'REVIEW': 'PROGRESS', 'APPROVED': 'PROGRESS', 'PURCHASE': 'PROGRESS',
-        'RECEIVED': 'DONE',
+        'RECEIVED': 'DONE', 'DONE': 'DONE',
     }
 
     title = models.CharField(max_length=200, verbose_name="업무명")
@@ -140,7 +143,7 @@ class ReviewCase(models.Model):
 
     @property
     def stage(self):
-        return self.STATUS_STAGE.get(self.status, 'WAIT')
+        return self.STATUS_STAGE.get(self.status, 'PROGRESS')
 
 
 class SpecItem(models.Model):
