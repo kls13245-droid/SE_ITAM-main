@@ -2,6 +2,7 @@ import io
 import json
 import shutil
 import tempfile
+from pathlib import Path
 
 import openpyxl
 from django.contrib.auth.models import User
@@ -47,6 +48,15 @@ def blank_template():
     buf = io.BytesIO()
     Presentation().save(buf)
     return buf.getvalue()
+
+
+def spec_excel_bytes(t):
+    """PPT를 만들 때 쓰는 것과 같은 구매 사양 엑셀 (화면 입력값 → 엑셀)"""
+    from .services import build_spec_excel
+    case = ReviewCase.objects.get(id=t.case_id)
+    with tempfile.TemporaryDirectory() as d:
+        path = build_spec_excel(case, Path(d) / 'spec.xlsx')
+        return Path(path).read_bytes()
 
 
 class ReviewBase(TestCase):
@@ -462,6 +472,21 @@ class SpecApiTest(ReviewBase):
         wb = openpyxl.load_workbook(io.BytesIO(dl.content))
         self.assertEqual(wb.sheetnames, ['구매 사양', 'SW-수량산정'])   # CPU 호환 목록은 내보내지 않음
         self.assertEqual(wb['구매 사양']['C3'].value, 'DB-A')
+
+    def test_in_house_sw_goes_to_ppt_sw_table(self):
+        """자사 프로그램(미래로 SW) 라이선스 줄은 수량 기준을 골라 두었어도 PPT SW 자원 현황 표에 남는다"""
+        items = json.loads(json.dumps(SAMPLE_ITEMS)) + [
+            {'block': 'license', 'kind': 'SW', 'maker': '미래로', 'model': 'APMI ADC-R', 'qty': 1, 'origin': 'existing',
+             'data': {'version': '1.0', 'edition': '', 'basis': 'vcenter'}},   # 예전에 잘못 골라 둔 기준 (합계 0)
+            {'block': 'license', 'kind': 'SW', 'maker': '미래로', 'model': 'AEGIS-DM SERVER', 'qty': 2, 'origin': 'new',
+             'data': {'version': '1.0', 'edition': '', 'basis': ''}}]
+        self.assertEqual(self.json('put', self.url, {'items': items}).status_code, 200)
+        wb = openpyxl.load_workbook(io.BytesIO(spec_excel_bytes(self)), data_only=True)
+        sw = {r['cells'][2]: r['cells'] for b in make_ppt.build_SW(make_ppt.Sheet(wb['구매 사양']))[0] for r in b}
+        self.assertEqual(sw['APMI ADC-R'][0], '기존')
+        self.assertEqual(sw['APMI ADC-R'][8:], ['1', 'N/A', '-', '1'])
+        self.assertEqual(sw['AEGIS-DM SERVER'][0], '신규')
+        self.assertEqual(sw['AEGIS-DM SERVER'][8:], ['-', 'N/A', '2', '2'])
 
     def test_add_list_value_from_form(self):
         url = '/api/reviews/master/lists/add/'
@@ -1406,13 +1431,15 @@ class LicenseOriginTest(TestCase):
     def test_basis_with_empty_sw_sheet_keeps_typed_qty(self):
         """수량 기준을 골랐는데 SW 수량 산정 합계가 0이면 입력 수량을 쓴다 (0이 되어 PPT·엑셀에서 빠지던 문제)"""
         srv = {'block': 'server', 'name': 'S1', 'origin': 'existing', 'model': 'R760', 'qty': 1,
-               'data': {'os': 'Windows 2022', 'cpu_qty': 2}}      # Windows·Linux 칸이 비어 SW 수량 산정이 모두 0
+               'data': {'os': 'Windows 2022', 'cpu_qty': 2}}      # Windows·Linux 칸 비어 있음 (Windows는 OS로 자동)
         def lic(model, basis, origin):
             return {'block': 'license', 'kind': 'SW', 'maker': '미래로', 'model': model, 'qty': 1, 'origin': origin,
                     'data': {'version': '1.0', 'edition': '', 'basis': basis}}
         items = [srv, lic('APMI ADC-R', 'win_vl', 'existing'), lic('vCenter', 'vcenter', 'auto')]
         rows = spec.compute(items)['rows']
-        self.assertEqual((rows[1]['qty'], rows[1]['qty_existing'], rows[1]['origin'], rows[1]['basis_empty']), (0, 1, 'existing', True))
+        # APMI ADC-R(자사 프로그램)에 잘못 골라 둔 Win VL은 무시하고 입력 수량을 쓴다 (Windows 서버가 있어도)
+        self.assertEqual((rows[1]['qty'], rows[1]['qty_existing'], rows[1]['origin'], rows[1]['basis_ignored']), (0, 1, 'existing', True))
+        self.assertEqual(spec.compute(items)['sw_total']['win_vl'], 8)   # 빈 Windows 칸은 서버 OS로 채움 (1대 × 16Core / 2)
         self.assertEqual((rows[2]['qty'], rows[2]['qty_existing'], rows[2]['basis_empty']), (1, 0, True))
         # SW 수량 산정에 값이 생기면 다시 자동 계산
         items[0]['data']['sw'] = {'vcenter': 2}
@@ -1442,6 +1469,33 @@ class LicenseOriginTest(TestCase):
         lic = [it for it in out['items'] if it['block'] == 'license']
         self.assertEqual(len(lic), 4)        # 비용 표 3줄 + SW 표의 기존 1줄
         self.assertEqual((lic[-1]['model'], lic[-1]['origin'], lic[-1]['qty']), ('Oracle', 'existing', 1))
+
+
+class SwAutoFillTest(TestCase):
+    """SW 수량 산정: 비어 있는 Windows·Linux·Core 칸은 서버 OS·CPU로 채운다"""
+
+    def srv(self, os_name, qty=1, **data):
+        return {'block': 'server', 'name': os_name, 'qty': qty, 'origin': 'new', 'model': 'R760',
+                'data': {'os': os_name, 'cpu': 'Xeon Gold 5515', 'cpu_qty': 2, **data}}
+
+    def test_fill_from_os_and_cpu(self):
+        m = spec.Master({'Xeon Gold 5515': ('3.2', '8')})
+        items = [self.srv('Windows 2022', qty=2), self.srv('RHEL 9.5'), self.srv('vSphere 8.0'),
+                 self.srv('Ubuntu 22.04'), self.srv('Windows 2022', vm_win='0', core='32')]
+        calc = spec.compute(items, m)
+        used = [r['sw_used'] for r in calc['rows']]
+        self.assertEqual(used[0], {'vm_win': 2, 'vm_linux': None, 'core': 16})   # 베어메탈 Windows 2대, 8코어 × 2
+        self.assertEqual(used[1], {'vm_win': None, 'vm_linux': 1, 'core': 16})   # 베어메탈 RHEL
+        self.assertEqual(used[2], {'vm_win': None, 'vm_linux': None, 'core': 16})  # VM 호스트는 VM 수를 모름
+        self.assertEqual(used[3], {'vm_win': None, 'vm_linux': None, 'core': 16})  # Ubuntu는 RHEL 라이선스 아님
+        self.assertEqual(used[4], {'vm_win': 0, 'vm_linux': None, 'core': 32})    # 입력값(0 포함)이 우선
+        self.assertEqual(calc['rows'][0]['sw']['win_vl'], 16)   # 2대 × 16Core / 2
+        self.assertEqual(calc['rows'][1]['sw']['rhel'], 1)
+        self.assertEqual(calc['rows'][4]['sw']['win_vl'], 0)
+        # 엑셀 SW-수량산정 시트에도 쓴 값이 들어간다
+        ws = spec.build_workbook('T', items, m)[spec.SW_SHEET]
+        self.assertEqual([ws[f'G{r}'].value for r in range(5, 10)], [2, None, None, None, 0])
+        self.assertEqual(ws['H6'].value, 1)
 
 
 class SwMergeTest(TestCase):

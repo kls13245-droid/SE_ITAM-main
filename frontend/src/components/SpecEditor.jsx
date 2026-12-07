@@ -384,6 +384,9 @@ function Section({ label, count, onAdd, children }) {
   );
 }
 
+// SW 수량 산정 빈 칸의 자동 값 (입력칸 회색 글자)
+const autoPh = (v) => (v == null || v === '' ? '' : String(v));
+
 const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged, initialWarnings }, ref) {
   const [items, setItems] = useState(null);
   const [calc, setCalc] = useState({ rows: [], sw_total: {} });
@@ -724,7 +727,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
       {/* SW-수량산정 */}
       <div className="border border-violet-200 rounded-xl overflow-hidden">
         <div className="px-3 py-2 bg-violet-50 border-b border-violet-200">
-          <div className="text-sm font-bold text-violet-800">SW 수량 산정 <span className="font-normal text-violet-600/80">서버마다 OS·VM 수와 코어 수를 넣으면 라이선스 수량이 계산됩니다.</span></div>
+          <div className="text-sm font-bold text-violet-800">SW 수량 산정 <span className="font-normal text-violet-600/80">서버마다 OS·VM 수와 코어 수를 넣으면 라이선스 수량이 계산됩니다. 빈 칸은 서버 OS·CPU로 채운 회색 값(베어메탈 Windows·RHEL = 대수)을 씁니다.</span></div>
         </div>
         <div className="overflow-x-auto">
           <table className="text-xs">
@@ -748,9 +751,10 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                     <td className={td}>{isOld(it) ? <span className="text-amber-700 font-medium">기존</span> : <Auto>신규</Auto>}</td>
                     <td className={td}><Auto>{cc.vm ? 'O' : '-'}</Auto></td>
                     <td className={td}><Auto>{fmt(d.cpu_qty)}</Auto></td>
-                    <td className={td}><Inp v={d.vm_win} on={v => setData(k, 'vm_win', v)} w="w-14" /></td>
-                    <td className={td}><Inp v={d.vm_linux} on={v => setData(k, 'vm_linux', v)} w="w-14" /></td>
-                    <td className={td}><Inp v={d.core} on={v => setData(k, 'core', v)} w="w-14" ph={cc.cores && cc.cores !== '-' ? String(Number(cc.cores) * (Number(d.cpu_qty) || 1)) : ''} /></td>
+                    {/* 비워 두면 서버 OS·CPU로 채운 회색 값(자동)을 씁니다. 입력하면 입력값이 우선 */}
+                    <td className={td}><Inp v={d.vm_win} on={v => setData(k, 'vm_win', v)} w="w-14" ph={autoPh(cc.sw_auto?.vm_win)} /></td>
+                    <td className={td}><Inp v={d.vm_linux} on={v => setData(k, 'vm_linux', v)} w="w-14" ph={autoPh(cc.sw_auto?.vm_linux)} /></td>
+                    <td className={td}><Inp v={d.core} on={v => setData(k, 'core', v)} w="w-14" ph={autoPh(cc.sw_auto?.core)} /></td>
                     {swProducts.map(p => (
                       <td key={p.key} className={`${td} ${p.rule === 'manual' ? '' : 'bg-slate-50 text-center'}`}>
                         {p.rule === 'manual'
@@ -907,10 +911,12 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                         .map(p => <option key={p.key} value={p.key}>{SW_SHORT[p.key] || p.key} 합계 ({p.unit})</option>)}
                     </select>
                   </td>
-                  <td className={td}>{d.basis && !cc.basis_empty
+                  <td className={td}>{cc.basis_used
                     ? <Auto>{cc.qty == null && !cc.qty_existing ? '-' : fmt(Math.round(((Number(cc.qty) || 0) + (Number(cc.qty_existing) || 0)) * 1e6) / 1e6)}</Auto>
                     : <span className="inline-flex items-center gap-1"><Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-14" />
-                      {d.basis && <span className="text-[10px] text-amber-700 whitespace-nowrap" title="고른 수량 기준의 SW 수량 산정 합계가 0이라 입력한 수량을 씁니다. SW 수량 산정 표에 값을 넣으면 자동 계산으로 바뀝니다.">산정값 없음</span>}</span>}</td>
+                      {d.basis && (cc.basis_ignored
+                        ? <span className="text-[10px] text-amber-700 whitespace-nowrap" title="이 제품에 맞지 않는 수량 기준이라 입력한 수량을 씁니다. 수량 기준을 '직접 입력'으로 바꿔 주세요.">기준 안 맞음</span>
+                        : <span className="text-[10px] text-amber-700 whitespace-nowrap" title="고른 수량 기준의 SW 수량 산정 합계가 0이라 입력한 수량을 씁니다. SW 수량 산정 표에 값을 넣으면 자동 계산으로 바뀝니다.">산정값 없음</span>)}</span>}</td>
                   <td className={td} title="전체 수량 중 이번에 구매하는 수량 (PPT 비용 내역·SW 자원 현황 TO-BE 구매 수량)">
                     <Auto>{cc.qty ? fmt(cc.qty) : '-'}</Auto></td>
                   <td className={td} title="전체 수량 중 이미 보유한 수량 ('기존'을 골랐거나, 자동일 때 기존 서버에서 나온 수량)">
