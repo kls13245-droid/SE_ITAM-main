@@ -902,13 +902,15 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                     <select className={`${cellCls} w-48`} value={d.basis || ''} onChange={e => setData(k, 'basis', e.target.value)}
                       title={swProducts.find(p => p.key === d.basis)?.name || '수량을 직접 입력'}>
                       <option value="">직접 입력</option>
-                      {swProducts.filter(p => !meta.license_basis?.[it.model] || meta.license_basis[it.model].includes(p.key) || p.key === d.basis)
+                      {/* 제품에 맞는 수량 기준만 보여 준다. 기준이 없는 제품(자사 프로그램 등)은 직접 입력만 (예전에 고른 값은 보이게 남김) */}
+                      {swProducts.filter(p => (meta.license_basis?.[it.model] || []).includes(p.key) || p.key === d.basis)
                         .map(p => <option key={p.key} value={p.key}>{SW_SHORT[p.key] || p.key} 합계 ({p.unit})</option>)}
                     </select>
                   </td>
-                  <td className={td}>{d.basis
+                  <td className={td}>{d.basis && !cc.basis_empty
                     ? <Auto>{cc.qty == null && !cc.qty_existing ? '-' : fmt(Math.round(((Number(cc.qty) || 0) + (Number(cc.qty_existing) || 0)) * 1e6) / 1e6)}</Auto>
-                    : <Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-14" />}</td>
+                    : <span className="inline-flex items-center gap-1"><Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-14" />
+                      {d.basis && <span className="text-[10px] text-amber-700 whitespace-nowrap" title="고른 수량 기준의 SW 수량 산정 합계가 0이라 입력한 수량을 씁니다. SW 수량 산정 표에 값을 넣으면 자동 계산으로 바뀝니다.">산정값 없음</span>}</span>}</td>
                   <td className={td} title="전체 수량 중 이번에 구매하는 수량 (PPT 비용 내역·SW 자원 현황 TO-BE 구매 수량)">
                     <Auto>{cc.qty ? fmt(cc.qty) : '-'}</Auto></td>
                   <td className={td} title="전체 수량 중 이미 보유한 수량 ('기존'을 골랐거나, 자동일 때 기존 서버에서 나온 수량)">

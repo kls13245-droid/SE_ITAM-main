@@ -1403,6 +1403,26 @@ class LicenseOriginTest(TestCase):
         self.assertEqual([(it['model'], it['origin'], it['qty']) for it in lic][2], ('MSSQL', 'existing', 3))
         self.assertEqual((lic[0]['origin'], lic[0]['qty']), ('existing', 16))   # 변경(증설) → 기존 줄, 수량 = 보유
 
+    def test_basis_with_empty_sw_sheet_keeps_typed_qty(self):
+        """수량 기준을 골랐는데 SW 수량 산정 합계가 0이면 입력 수량을 쓴다 (0이 되어 PPT·엑셀에서 빠지던 문제)"""
+        srv = {'block': 'server', 'name': 'S1', 'origin': 'existing', 'model': 'R760', 'qty': 1,
+               'data': {'os': 'Windows 2022', 'cpu_qty': 2}}      # Windows·Linux 칸이 비어 SW 수량 산정이 모두 0
+        def lic(model, basis, origin):
+            return {'block': 'license', 'kind': 'SW', 'maker': '미래로', 'model': model, 'qty': 1, 'origin': origin,
+                    'data': {'version': '1.0', 'edition': '', 'basis': basis}}
+        items = [srv, lic('APMI ADC-R', 'win_vl', 'existing'), lic('vCenter', 'vcenter', 'auto')]
+        rows = spec.compute(items)['rows']
+        self.assertEqual((rows[1]['qty'], rows[1]['qty_existing'], rows[1]['origin'], rows[1]['basis_empty']), (0, 1, 'existing', True))
+        self.assertEqual((rows[2]['qty'], rows[2]['qty_existing'], rows[2]['basis_empty']), (1, 0, True))
+        # SW 수량 산정에 값이 생기면 다시 자동 계산
+        items[0]['data']['sw'] = {'vcenter': 2}
+        rows = spec.compute(items)['rows']
+        self.assertEqual((rows[2]['qty'], rows[2]['qty_existing'], rows[2]['basis_empty']), (0, 2, False))
+        # 엑셀에도 줄이 남는다
+        wb = spec.build_workbook('T', [srv, lic('APMI ADC-R', 'win_vl', 'existing')], spec.Master())
+        ws = wb['구매 사양']
+        self.assertIn('APMI ADC-R', [ws.cell(r, 6).value for r in range(1, ws.max_row + 1)])
+
     def test_ppt_import_reads_existing_sw(self):
         from pptx.util import Inches
         from .ppt_read import read_ppt
