@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { Plus, X, Copy, Trash2, ArrowUp, ArrowDown, GripVertical, Save, Loader2, Upload, Download, AlertTriangle, Calculator } from 'lucide-react';
 import { apiJson, jsonBody, API_BASE_URL } from '../api/client';
+import { projectColor } from './reviewUi';
 
 /*
  * 구매 사양 화면 입력 (엑셀 '구매 사양' + 'SW-수량산정' 시트를 화면으로 옮긴 것)
@@ -383,6 +384,57 @@ function RowTools({ onMove, onCopy, onRemove }) {
     </td>
   );
 }
+// 과제(PJT)가 2개 이상인 심의건: 줄 맨 앞 칸 (고르기 체크 + 과제 선택). 모든 줄은 과제 하나에 속한다
+function ProjectCell({ it, projects, checked, onCheck, onPick }) {
+  const i = projects.findIndex(p => p.id === it.project);
+  return (
+    <td className={`${td} whitespace-nowrap`}>
+      <span className="inline-flex items-center gap-1">
+        <input type="checkbox" checked={checked} onChange={e => onCheck(e.target.checked)} aria-label="이 줄 고르기" />
+        <select value={it.project ?? ''} onChange={e => onPick(Number(e.target.value))} title="이 줄이 속한 과제"
+          className={`border rounded-md px-1 py-1 text-[11px] font-medium max-w-28 ${projectColor(i)}`}>
+          {projects.map((p, j) => <option key={p.id} value={p.id}>{j + 1}. {p.name}</option>)}
+        </select>
+      </span>
+    </td>
+  );
+}
+function ProjectHead({ rows, picked, onPick }) {
+  const all = rows.length > 0 && rows.every(it => picked.has(it._k));
+  return (
+    <th className={th}>
+      <span className="inline-flex items-center gap-1">
+        <input type="checkbox" checked={all} disabled={!rows.length} aria-label="이 표의 보이는 줄 모두 고르기"
+          onChange={e => onPick(rows.map(it => it._k), e.target.checked)} /> 과제
+      </span>
+    </th>
+  );
+}
+// 과제 고르기 막대: 과제별로 보기, 고른 줄을 과제로 옮기기
+function ProjectBar({ projects, items, filter, setFilter, picked, clearPicked, onMove }) {
+  const [chosen, setTarget] = useState(projects[0]?.id);
+  const target = projects.some(p => p.id === chosen) ? chosen : projects[0]?.id;   // 고른 과제가 빠지면 첫 과제
+  const count = (id) => items.filter(it => it.project === id).length;
+  const chip = (active) => `px-2.5 py-1 rounded-md border text-xs font-medium ${active ? 'ring-2 ring-offset-1 ring-slate-400' : ''}`;
+  return (
+    <div className="border border-slate-200 rounded-xl p-3 bg-slate-50/60 flex flex-wrap items-center gap-2">
+      <span className="text-sm font-bold text-slate-700 mr-1">과제별 보기</span>
+      <button onClick={() => setFilter('ALL')} className={`${chip(filter === 'ALL')} bg-white text-slate-600 border-slate-200`}>전체 {items.length}</button>
+      {projects.map((p, i) => (
+        <button key={p.id} onClick={() => setFilter(p.id)} className={`${chip(filter === p.id)} ${projectColor(i)}`}>
+          {i + 1}. {p.name} {count(p.id)}</button>
+      ))}
+      <div className="ml-auto flex items-center gap-2">
+        <span className="text-xs text-slate-500">{picked.size}줄 고름</span>
+        <select value={target ?? ''} onChange={e => setTarget(Number(e.target.value))} className={`${cellCls} text-sm py-1.5`}>
+          {projects.map((p, i) => <option key={p.id} value={p.id}>{i + 1}. {p.name}(으)로</option>)}
+        </select>
+        <button onClick={() => onMove(target)} disabled={!picked.size} className={btnPrimary}>고른 줄 옮기기</button>
+        {picked.size > 0 && <button onClick={clearPicked} className="text-xs text-slate-400 hover:text-slate-600 underline">고르기 해제</button>}
+      </div>
+    </div>
+  );
+}
 function Section({ label, count, onAdd, children }) {
   return (
     <div className="border border-slate-200 rounded-xl overflow-hidden">
@@ -422,6 +474,24 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
   const [saveState, setSaveState] = useState({ status: 'idle', at: null, error: '' });
   useEffect(() => { itemsRef.current = items; }, [items]);
   const [loadErr, setLoadErr] = useState('');
+  // 과제(PJT): 2개 이상이면 줄마다 과제를 고른다. filter = 'ALL' 또는 과제 id, picked = 고른 줄(_k)
+  const projects = useMemo(() => c.projects || [], [c.projects]);
+  const multi = projects.length >= 2;
+  const projectKey = projects.map(p => p.id).join(',');
+  const [filter, setFilter] = useState('ALL');
+  const [picked, setPicked] = useState(() => new Set());
+  // 과제를 더하거나 빼면(심의건 수정) 서버가 줄을 이미 옮겨 두었으므로 화면도 같은 규칙으로 맞춘다 (저장하지 않음)
+  const [seenProjects, setSeenProjects] = useState(projectKey);
+  if (seenProjects !== projectKey) {
+    setSeenProjects(projectKey);
+    const ids = projects.map(p => p.id);
+    setItems(prev => prev && prev.map(it => {
+      const want = ids.length >= 2 ? (ids.includes(it.project) ? it.project : ids[0]) : null;
+      return want === (it.project ?? null) ? it : { ...it, project: want };
+    }));
+    setFilter(f => (ids.includes(f) ? f : 'ALL'));
+    setPicked(new Set());
+  }
 
   useEffect(() => {
     apiJson(`/api/reviews/${c.id}/items/`).then(d => {
@@ -466,7 +536,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
   const add = (block) => update(prev => {
     const last = prev.map(it => it.block).lastIndexOf(block);
     const at = last >= 0 ? last + 1 : prev.filter(it => BLOCKS.findIndex(b => b[0] === it.block) <= BLOCKS.findIndex(b => b[0] === block)).length;
-    return [...prev.slice(0, at), { ...BLANK[block](), _k: newKey() }, ...prev.slice(at)];
+    return [...prev.slice(0, at), { ...BLANK[block](), project: defaultProject(), _k: newKey() }, ...prev.slice(at)];
   });
   const duplicate = (k) => update(prev => {
     const i = prev.findIndex(it => it._k === k);
@@ -474,8 +544,22 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
     return [...prev.slice(0, i + 1), copy, ...prev.slice(i + 1)];
   });
   const remove = (k) => update(prev => prev.filter(it => it._k !== k));
+  // 새 줄의 과제: 과제별 보기 중이면 그 과제, 아니면 첫 과제 (과제가 하나면 없음)
+  const defaultProject = () => (multi ? (filter !== 'ALL' ? filter : projects[0].id) : null);
+  const pickRows = (keys, on) => setPicked(prev => {
+    const next = new Set(prev);
+    keys.forEach(k => (on ? next.add(k) : next.delete(k)));
+    return next;
+  });
+  const moveToProject = (id) => {
+    const keys = picked;
+    update(prev => prev.map(it => (keys.has(it._k) ? { ...it, project: id } : it)));
+    const name = projects.find(p => p.id === id)?.name;
+    showToast(`${keys.size}줄을 '${name}'(으)로 옮겼습니다.`);
+    setPicked(new Set());
+  };
   // 서버 OS·SW 수량 산정으로 필요한 라이선스 줄을 License 표 끝에 더한다
-  const addLicenses = (rows) => update(prev => [...prev, ...rows.map(r => ({ ...clone(r), _k: newKey() }))]);
+  const addLicenses = (rows) => update(prev => [...prev, ...rows.map(r => ({ ...clone(r), project: multi ? (r.project ?? defaultProject()) : null, _k: newKey() }))]);
   // License 줄: 제품·에디션을 고르면 수량 기준을 그 제품 것으로 맞춘다
   const basisOf = (model, edition) => {
     const keys = meta.license_basis?.[model] || [];
@@ -644,9 +728,25 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
   if (!items) return loadErr
     ? <div className="p-6 text-center text-sm text-red-600">구매 사양을 불러오지 못했습니다: {loadErr}<div className="text-xs text-slate-500 mt-1">서버 반영 직후라면 마이그레이션(python3 manage.py migrate)과 재시작이 됐는지 확인해 주세요.</div></div>
     : <div className="p-6 text-center text-sm text-slate-400">불러오는 중...</div>;
-  const of = (block) => items.filter(it => it.block === block);
+  const filtering = multi && filter !== 'ALL';
+  const of = (block) => items.filter(it => it.block === block && (!filtering || it.project === filter));
   const servers = of('server');
   const swProducts = meta.sw_products;
+  const projHead = (block) => (multi ? <ProjectHead rows={of(block)} picked={picked} onPick={pickRows} /> : null);
+  const projCell = (it) => (multi ? <ProjectCell it={it} projects={projects} checked={picked.has(it._k)}
+    onCheck={on => pickRows([it._k], on)} onPick={id => setField(it._k, 'project', id)} /> : null);
+  // SW 수량 산정 소계: 과제별 보기 중이면 보이는 서버만 더한다 (전체는 서버 계산값)
+  const round6 = (v) => Math.round(v * 1e6) / 1e6;
+  const sumSw = (list) => Object.fromEntries(swProducts.map(p => [p.key,
+    round6(list.reduce((a, it) => a + (Number(calcOf[it._k]?.sw?.[p.key]) || 0), 0))]));
+  const swTotal = filtering ? sumSw(servers) : calc.sw_total;
+  const swExisting = filtering ? sumSw(servers.filter(isOld)) : calc.sw_existing;
+  const needs = (calc.license_needs || []).filter(n => !filtering || n.project === filter);
+  const needProject = (n) => {
+    if (!multi || filtering) return null;
+    const i = projects.findIndex(p => p.id === n.project);
+    return i < 0 ? null : <span className={`text-[10px] border rounded px-1 ${projectColor(i)}`}>{i + 1}. {projects[i].name}</span>;
+  };
 
   return (
     <div className="space-y-4">
@@ -709,11 +809,14 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
       )}
       <p className="text-xs text-slate-500 flex items-center gap-1"><Calculator size={12} /> 회색 글자는 자동 계산값입니다. 제조사·모델·CPU 같은 칸은 기준정보 목록에서 고르고, 목록에 없으면 '＋ 목록에 추가'로 넣습니다.</p>
 
+      {multi && <ProjectBar projects={projects} items={items} filter={filter} setFilter={(f) => { setFilter(f); setPicked(new Set()); }}
+        picked={picked} clearPicked={() => setPicked(new Set())} onMove={moveToProject} />}
+
       {/* 서버 */}
       <Section onAdd={() => add('server')} label="서버" count={servers.length}>
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-100"><tr>
-            {['', '기존/신규', '장비명', '제조사', '모델', '수량', 'OS', '장비 구분', 'CPU', '클럭 / 코어', 'CPU 수', '메모리', '수', 'Total',
+            {projHead('server')}{['', '기존/신규', '장비명', '제조사', '모델', '수량', 'OS', '장비 구분', 'CPU', '클럭 / 코어', 'CPU 수', '메모리', '수', 'Total',
               'Disk (종류 · 크기 · 단위 · 수)', 'HBA (제품 · 수)', 'NIC (종류 · 수)', 'GPU (제품 · 수)', 'PCIe 슬롯 (1대 기준)', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
@@ -721,7 +824,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
               const d = it.data, k = it._k, cc = calcOf[k];
               return (
                 <tr key={k} {...dropOf(it)} className={`border-b border-slate-50 ${oldRow(it)} ${dropLine(it)}`}>
-                  <GripCell drag={dragOf(it)} />
+                  {projCell(it)}<GripCell drag={dragOf(it)} />
                   <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                   <td className={td}><Inp v={it.name} on={v => setField(k, 'name', v)} w="w-28" ph="호스트명" /></td>
                   <td className={td}>{sel(it.maker, v => setField(k, 'maker', v), ['제조사_서버'], 'w-24')}</td>
@@ -825,19 +928,19 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
               })}
               {servers.length > 0 && (
                 <tr className="bg-amber-50 font-bold">
-                  <td className={`${td} text-slate-700`} colSpan={7}>소계</td>
-                  {swProducts.map(p => <td key={p.key} className={`${td} text-center`}>{fmt(calc.sw_total?.[p.key])}</td>)}
+                  <td className={`${td} text-slate-700`} colSpan={7}>{filtering ? '소계 (이 과제)' : '소계'}</td>
+                  {swProducts.map(p => <td key={p.key} className={`${td} text-center`}>{fmt(swTotal?.[p.key])}</td>)}
                 </tr>
               )}
               {servers.some(isOld) && <>
                 <tr className="text-slate-600">
                   <td className={td} colSpan={7}>└ 기존 장비분 (보유, 구매 안 함)</td>
-                  {swProducts.map(p => <td key={p.key} className={`${td} text-center`}>{fmt(calc.sw_existing?.[p.key])}</td>)}
+                  {swProducts.map(p => <td key={p.key} className={`${td} text-center`}>{fmt(swExisting?.[p.key])}</td>)}
                 </tr>
                 <tr className="text-slate-600">
                   <td className={td} colSpan={7}>└ 신규 장비분 (구매)</td>
                   {swProducts.map(p => <td key={p.key} className={`${td} text-center`}>
-                    {fmt(Math.round(((Number(calc.sw_total?.[p.key]) || 0) - (Number(calc.sw_existing?.[p.key]) || 0)) * 1e6) / 1e6)}</td>)}
+                    {fmt(Math.round(((Number(swTotal?.[p.key]) || 0) - (Number(swExisting?.[p.key]) || 0)) * 1e6) / 1e6)}</td>)}
                 </tr>
               </>}
             </tbody>
@@ -849,7 +952,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
       <Section onAdd={() => add('storage')} label="스토리지" count={of('storage').length}>
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-100"><tr>
-            {['', '기존/신규', '장비명', '용도', '제조사', '모델', '수량', '디스크: 종류', '크기', '단위', '개수', '가용율', 'Total / Usable', '', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+            {projHead('storage')}{['', '기존/신규', '장비명', '용도', '제조사', '모델', '수량', '디스크: 종류', '크기', '단위', '개수', '가용율', 'Total / Usable', '', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
             {of('storage').map(it => {
@@ -857,7 +960,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
               return disks.map((dk, i) => (
                 <tr key={`${k}-${i}`} {...dropOf(it, i === 0, i === disks.length - 1)}
                   className={`${i === disks.length - 1 ? 'border-b border-slate-100' : ''} ${oldRow(it)} ${dropLine(it, i === 0, i === disks.length - 1)}`}>
-                  {i === 0 ? <GripCell drag={dragOf(it)} /> : <td />}
+                  {i === 0 ? <>{projCell(it)}<GripCell drag={dragOf(it)} /></> : <>{multi && <td />}<td /></>}
                   {i === 0 ? <>
                     <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                     <td className={td}><Inp v={it.name} on={v => setField(k, 'name', v)} w="w-28" /></td>
@@ -890,7 +993,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
         <Section key={block} onAdd={() => add(block)} label={BLOCKS.find(b => b[0] === block)[1]} count={of(block).length}>
           <table className="text-xs">
             <thead className="bg-white border-b border-slate-100"><tr>
-              {['', '기존/신규', '유형', '장비명', '용도', '제조사', '모델', 'Spec', '수량', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+              {projHead(block)}{['', '기존/신규', '유형', '장비명', '용도', '제조사', '모델', 'Spec', '수량', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
             </tr></thead>
             <tbody>
               {of(block).map(it => {
@@ -899,7 +1002,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                 const makerLists = block === 'etc' ? (it.kind ? [`제조사_${it.kind}`] : null) : nwMakerLists(it.kind);
                 return (
                   <tr key={k} {...dropOf(it)} className={`border-b border-slate-50 ${oldRow(it)} ${dropLine(it)}`}>
-                    <GripCell drag={dragOf(it)} />
+                    {projCell(it)}<GripCell drag={dragOf(it)} />
                     <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                     <td className={td}>
                       <select className={`${cellCls} w-32`} value={it.kind} onChange={e => setField(k, 'kind', e.target.value)}>
@@ -925,35 +1028,35 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
 
       {/* License */}
       <Section onAdd={() => add('license')} label="License" count={of('license').length}>
-        {calc.license_needs?.length > 0 && (
+        {needs.length > 0 && (
           <div className="px-3 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-800 flex flex-wrap items-center gap-2">
             <span className="font-bold">서버 OS·SW 수량 산정 기준으로 빠진 라이선스</span>
-            {calc.license_needs.map(n => n.choice ? (
+            {needs.map(n => n.choice ? (
               <span key={n.key} className="inline-flex items-center gap-1 bg-white border border-amber-200 rounded-lg pl-2 pr-1 py-0.5" title={n.reason}>
-                {n.label}
+                {needProject(n)}{n.label}
                 {n.choice.map(c => <button key={c.label} onClick={() => addLicenses([c.row])}
                   className="px-1.5 py-0.5 rounded bg-amber-100 hover:bg-amber-200 font-medium">＋ {c.label}</button>)}
               </span>
             ) : (
               <button key={n.key} onClick={() => addLicenses([n.row])} title={n.reason}
-                className="bg-white border border-amber-200 rounded-lg px-2 py-0.5 hover:bg-amber-100 font-medium">＋ {n.label}</button>
+                className="bg-white border border-amber-200 rounded-lg px-2 py-0.5 hover:bg-amber-100 font-medium inline-flex items-center gap-1">＋ {needProject(n)}{n.label}</button>
             ))}
-            {calc.license_needs.filter(n => !n.choice).length > 1 && (
-              <button onClick={() => addLicenses(calc.license_needs.filter(n => !n.choice).map(n => n.row))}
-                className="ml-auto text-amber-900 underline">{calc.license_needs.some(n => n.choice) ? 'Windows 말고 모두 추가' : '모두 추가'}</button>
+            {needs.filter(n => !n.choice).length > 1 && (
+              <button onClick={() => addLicenses(needs.filter(n => !n.choice).map(n => n.row))}
+                className="ml-auto text-amber-900 underline">{needs.some(n => n.choice) ? 'Windows 말고 모두 추가' : '모두 추가'}</button>
             )}
           </div>
         )}
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-100"><tr>
-            {['', '기존/신규', '유형', '제조사', '제품', '버전', 'Edition', '수량 기준 (SW 수량 산정)', '전체 수량', '구매', '보유', '구분', '라이선스', '단위', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+            {projHead('license')}{['', '기존/신규', '유형', '제조사', '제품', '버전', 'Edition', '수량 기준 (SW 수량 산정)', '전체 수량', '구매', '보유', '구분', '라이선스', '단위', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
             {of('license').map(it => {
               const d = it.data, k = it._k, cc = calcOf[k];
               return (
                 <tr key={k} {...dropOf(it)} className={`border-b border-slate-50 ${isOld(it) ? 'bg-amber-50/60' : ''} ${dropLine(it)}`}>
-                  <GripCell drag={dragOf(it)} />
+                  {projCell(it)}<GripCell drag={dragOf(it)} />
                   <td className={td}><LicenseOriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                   <td className={td}>
                     <select className={cellCls} value={it.kind} onChange={e => setField(k, 'kind', e.target.value)}>

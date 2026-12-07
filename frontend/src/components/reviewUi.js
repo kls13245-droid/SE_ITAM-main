@@ -15,3 +15,13 @@ export const upload = (url, file, extra = {}) => {
   Object.entries(extra).forEach(([k, v]) => fd.append(k, v ?? ''));
   return apiJson(url, { method: 'POST', body: fd });
 };
+
+// 과제(PJT) 그룹 색: 과제 순서대로 (심의건 수정·구매 사양 화면이 같이 씀)
+export const PROJECT_COLORS = [
+  'bg-violet-50 text-violet-700 border-violet-200',
+  'bg-teal-50 text-teal-700 border-teal-200',
+  'bg-orange-50 text-orange-700 border-orange-200',
+  'bg-sky-50 text-sky-700 border-sky-200',
+  'bg-pink-50 text-pink-700 border-pink-200',
+];
+export const projectColor = (i) => PROJECT_COLORS[(i < 0 ? 0 : i) % PROJECT_COLORS.length];

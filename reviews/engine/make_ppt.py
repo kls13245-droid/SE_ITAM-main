@@ -42,7 +42,7 @@ from pptx.oxml.ns import qn
 # ===========================================================================
 # 설정 (필요하면 여기만 수정)
 # ===========================================================================
-SCRIPT_VERSION = "2026-12-07 (표 글자 크기·가운데)"  # 완료 창 첫 줄에 표시. 어떤 버전이 실행됐는지 확인용
+SCRIPT_VERSION = "2026-12-07 (과제별 추진 내용)"  # 완료 창 첫 줄에 표시. 어떤 버전이 실행됐는지 확인용
 SRC_SHEET = "구매 사양"
 CPU_SHEET = "CPU 호환 모델"
 
@@ -334,6 +334,39 @@ def origin_at(sh, r, col):
     return (sh.txt(r, col) if col else "") or "신규"
 
 
+# 과제(PJT) 여러 개를 문서 하나로 묶은 심의 (ITAMS가 만든 엑셀에만 있음, 2026-12-07)
+#   '과제' 시트: 1행 업무명(B1), 3행부터 순서·과제명·제품.  '구매 사양' 시트: 1행 머리글이 '과제'인 칸에 줄마다 과제명
+#   과제가 2개 이상이면 추진 내용 표를 과제마다 한 쪽씩 만들고, HW·SW 표는 과제가 다른 줄을 합치지 않는다
+#   없으면(예전 엑셀·PC용 매크로 엑셀) 지금처럼 과제 하나로 만든다
+PROJECT_SHEET = "과제"
+PROJECT_HEADER = "과제"
+
+
+def read_projects(wb):
+    """(업무명, [과제명...]). '과제' 시트가 없거나 과제가 2개 미만이면 None"""
+    if PROJECT_SHEET not in wb.sheetnames:
+        return None
+    ws = wb[PROJECT_SHEET]
+    names = []
+    for r in range(3, ws.max_row + 1):
+        v = str(ws.cell(r, 2).value or "").strip()
+        if v and v not in names:
+            names.append(v)
+    if len(names) < 2:
+        return None
+    return str(ws.cell(1, 2).value or "").strip(), names
+
+
+def project_col(sh):
+    """'구매 사양' 시트에서 1행 머리글이 '과제'인 칸. 없으면 None"""
+    return next((c for c in range(1, sh.max_col + 1) if sh.txt(1, c).replace(" ", "") == PROJECT_HEADER), None)
+
+
+def project_at(sh, r, col):
+    """r행의 과제명. 칸이 없으면 ''"""
+    return sh.txt(r, col) if col else ""
+
+
 # 표 한 행을 나타내는 dict 생성
 #   cells: 칸별 문자열, group: 세로 병합 기준값, bold: 굵게 여부, hspan: (시작 열, 끝 열) 가로 병합 범위
 def R(cells, group=None, bold=False, hspan=None):
@@ -343,13 +376,17 @@ def R(cells, group=None, bold=False, hspan=None):
 
 # [추진내용 표] H/W 종류별 수량 합계와 S/W 제품별 수량 합계를 만듦
 #   반환: (블록 목록, 옵션). 블록은 한 페이지에 함께 있어야 하는 행 묶음이며, 여기서는 행 하나가 블록 하나
-def build_추진내용(sh):
+#   project: 과제명을 주면 그 과제 줄만 센다 (S/W 첫 줄 제목도 과제명). 과제 여러 개를 묶은 심의에서 과제마다 한 쪽
+def build_추진내용(sh, project=None):
     # H/W 집계 순서와 항목 이름 (값 = 수량 합계)
     hw = {"Server": 0.0, "Storage": 0.0, "SAN Switch": 0.0, "Switch": 0.0}
-    sw, task_name = {}, ""
+    sw, task_name = {}, project or ""
     oc, _ = origin_cols(sh)
+    pc = project_col(sh) if project else None
     for r in range(3, sh.last_row(3) + 1):
         if sh.hidden(r):
+            continue
+        if project and project_at(sh, r, pc) != project:
             continue
         a, b, c = (str(sh.val(r, x) or "").strip() for x in (1, 2, 3))
         # 소계·헤더·구분 행은 제외
@@ -437,6 +474,7 @@ def hw_items(sh, cpu_db, group=None, nic=True):
     # 2행 헤더가 있는 마지막 열 (없으면 40열)
     last_col = max([c for c in h2 if h2[c]] or [40])
     oc, _ = origin_cols(sh)
+    pc = project_col(sh)
     # 'PPT 용도' 열: HW 자원 현황 '용도 및 사용 범위' 칸에 씀 (ITAMS가 만든 엑셀에만 있음. 없으면 빈칸)
     #   h1은 병합 머리글을 오른쪽으로 채우므로 1행 값이 실제로 그 열에 있는지 확인
     use_col = next((c for c in sorted(h1) if str(sh.val(1, c) or "").replace(" ", "") == HW_USE_HEADER), None)
@@ -508,14 +546,14 @@ def hw_items(sh, cpu_db, group=None, nic=True):
         out.append(dict(extra, manuf=sh.s(r, 5), model=sh.s(r, 6), host=sh.s(r, 3),
                         type=str(sh.val(r, 2) or "").strip(), spec=spec_str,
                         use=sh.txt(r, use_col) if use_col else "", qty=qty,
-                        origin=origin_at(sh, r, oc)))
+                        origin=origin_at(sh, r, oc), project=project_at(sh, r, pc)))
         r = (jump if jump else r) + 1
 
     # 같은 사양 묶기: (제조사, 모델, 사양, 용도, OS)가 같으면 호스트명을 '/'로 잇고 수량을 더함
     if HW_GROUP_SAME_SPEC if group is None else group:
         merged = {}
         for o in out:
-            k = (o["manuf"], o["model"], o["spec"], o["use"], o.get("os", ""), o.get("origin", "신규"))
+            k = (o["manuf"], o["model"], o["spec"], o["use"], o.get("os", ""), o.get("origin", "신규"), o.get("project", ""))
             if k in merged:
                 merged[k]["host"] += "/" + o["host"]
                 merged[k]["qty"] += o["qty"]
@@ -543,8 +581,10 @@ def build_HW(sh, cpu_db):
 def build_SW(sh):
     # 같은 제품(제조사·제품·버전·에디션·라이선스 방식·단위)은 한 줄로 합친다
     #   보유 수량과 구매 수량이 둘 다 있으면 구분 = 변경(증설) (예: 기존 RHEL 5 + 신규 RHEL 2 → 보유 5, 구매 2, 최종 7)
+    #   과제 여러 개를 묶은 심의: 과제가 다르면 같은 제품이어도 따로 둔다 (줄은 과제 하나에만 속함)
     merged = {}
     _, hc = origin_cols(sh)
+    pc = project_col(sh)
     for r in range(3, sh.last_row(3) + 1):
         if sh.hidden(r):
             continue
@@ -561,7 +601,7 @@ def build_SW(sh):
         held = sh.num(r, hc) if hc else 0.0
         if not (is_sw and (qty > 0 or held > 0)):
             continue
-        key = tuple(sh.s(r, c).upper() for c in (5, 6, 9, 10, 11, 12))
+        key = tuple(sh.s(r, c).upper() for c in (5, 6, 9, 10, 11, 12)) + (project_at(sh, r, pc),)
         o = merged.get(key)
         if o is None:
             merged[key] = {"cells": [sh.s(r, c) for c in (5, 6, 9, 10, 11, 12)], "use": [sh.s(r, 4)],
@@ -1217,12 +1257,13 @@ def _insert_at(para, pos, new):
 
 # 모든 슬라이드 문단에 TITLE_RULES를 차례로 적용해, 일치하는 첫 규칙으로 업무명을 교체 또는 삽입
 #   n 그룹: 그 자리를 업무명으로 교체 / ins 그룹: 그 앞에 '업무명 ' 삽입
-def replace_titles(prs, name, log):
+#   slides: 이 슬라이드들만 (과제별 추진 내용 쪽의 제목을 과제명으로). 없으면 모든 슬라이드
+def replace_titles(prs, name, log, slides=None):
     if not name:
         return
     pats = [re.compile(p) for p in TITLE_RULES]
     cnt = 0
-    for slide in prs.slides:
+    for slide in (prs.slides if slides is None else slides):
         for shp in _iter_text_shapes(slide.shapes):
             for para in shp.text_frame.paragraphs:
                 text = "".join(r.text for r in para.runs)
@@ -1241,7 +1282,8 @@ def replace_titles(prs, name, log):
                         break
                     cnt += 1
                     break
-    log.append(f"[완료] 제목 업무명 → '{name}' ({cnt}곳)")
+    if slides is None or cnt:
+        log.append(f"[완료] 제목 업무명 → '{name}' ({cnt}곳)")
 
 
 # NOWRAP_TEXTS에 해당하는 문구만 있는 도형은 자동 줄바꿈 해제
@@ -1341,8 +1383,10 @@ def find_targets(prs, key):
 # 표 하나(key)를 템플릿에 채우는 전체 순서:
 #   1) 표 찾기 → 2) 헤더 병합·문구 수정 → 3) 열 너비 자동 맞춤(AUTOFIT) → 4) 페이지 분할(layout)
 #   5) 페이지 수만큼 슬라이드 복제 → 6) 각 슬라이드 표 채우기(fill_table) → 7) 남는 템플릿 슬라이드 삭제
-def place(prs, key, blocks, opts, log):
-    targets = find_targets(prs, key)
+#   targets: 채울 (슬라이드, 표 이름) 하나를 정해 줄 때 (과제별 추진 내용). 이때는 다른 쪽을 지우지 않는다
+#   label: 실행 기록에 표 이름 대신 쓸 글
+def place(prs, key, blocks, opts, log, targets=None, label=None):
+    targets = targets or find_targets(prs, key)
     if not targets:
         log.append(f"[건너뜀] {key}: 템플릿에서 해당 표를 찾지 못함")
         return
@@ -1387,7 +1431,32 @@ def place(prs, key, blocks, opts, log):
     note = f" (글자 {int(round(fscale*100))}%)" if fscale < 1 else ""
     if overflow:
         note += " ※ 표가 슬라이드 아래로 넘칠 수 있음, 확인 필요"
-    log.append(f"[완료] {key}: {sum(len(p) for p in pages)}행 → 슬라이드 {nos}{note}")
+    log.append(f"[완료] {label or key}: {sum(len(p) for p in pages)}행 → 슬라이드 {nos}{note}")
+
+
+def place_projects(prs, key, per_project, opts, log):
+    """과제마다 표 한 쪽 (과제 여러 개를 묶은 심의의 추진 내용 표)
+
+    per_project: [(과제명, 블록 목록)]. 템플릿(또는 바탕 PPT)에 같은 표가 여러 쪽이면 앞에서부터 과제 순서대로 쓰고
+    (예: 원본 PPT의 과제 상세 1·2쪽), 모자라면 마지막 쪽을 복사해 바로 뒤에 넣는다. 남는 쪽은 지운다.
+    쪽마다 제목의 업무명을 과제명으로 바꾼다. 과제 쪽 슬라이드 목록을 돌려준다 (다른 쪽 제목은 업무명으로 바꿈)
+    """
+    found = find_targets(prs, key)
+    if not found:
+        log.append(f"[건너뜀] {key}: 템플릿에서 해당 표를 찾지 못함")
+        return []
+    # 채우기 전에 빈 쪽을 먼저 복사해 둔다 (채운 쪽을 복사하면 표 머리글 손질이 두 번 됨)
+    targets = list(found[:len(per_project)])
+    while len(targets) < len(per_project):
+        last_slide, name = targets[-1]
+        idx = list(prs.slides).index(last_slide)
+        targets.append((duplicate_slide(prs, found[-1][0], idx), name))
+    for (slide, name), (project, blocks) in zip(targets, per_project):
+        place(prs, key, blocks, opts, log, targets=[(slide, name)], label=f"{key} ({project})")
+        replace_titles(prs, project, log, slides=[slide])
+    for slide, _ in found[len(per_project):]:
+        delete_slide(prs, slide)
+    return [slide for slide, _ in targets]
 
 
 def _set_runs_size(tc, pt):
@@ -2342,11 +2411,24 @@ def run(excel_path, template_path, out_path=None):
     log = [f"[버전] {SCRIPT_VERSION} / {where}"]
     if sh.off:
         log.append(f"[알림] '{SRC_SHEET}' 시트 앞쪽 빈 열 {sh.off}칸을 건너뛰고 읽음")
-    replace_titles(prs, task_name(sh), log)
+    # 과제 여러 개를 묶은 심의: 제목은 업무명('과제' 시트), 추진 내용 표는 과제마다 한 쪽
+    projects = read_projects(wb)
+    if projects:
+        log.append(f"[과제] {len(projects[1])}개: {', '.join(projects[1])}")
+    #   과제 쪽 제목을 먼저 과제명으로 바꾸고(템플릿 제목 모양 그대로일 때 바꿔야 규칙에 맞음), 나머지 쪽은 업무명으로
+    project_slides = []
+    if projects:
+        try:
+            per = [(p, build_추진내용(sh, project=p)) for p in projects[1]]
+            project_slides = place_projects(prs, "추진내용", [(p, b) for p, (b, _) in per], per[0][1][1], log)
+        except Exception as e:
+            log.append(f"[오류] 추진내용: {e!r}")
+    replace_titles(prs, (projects[0] if projects else "") or task_name(sh), log,
+                   slides=[sl for sl in prs.slides if sl.slide_id not in {x.slide_id for x in project_slides}] if projects else None)
     fix_nowrap(prs)
     # (표 이름, 표 데이터를 만드는 함수). 표 이름은 SIGNATURES·설정 값의 키와 같음
-    builders = [
-        ("추진내용", lambda: build_추진내용(sh)),
+    builders = [] if projects else [("추진내용", lambda: build_추진내용(sh))]
+    builders += [
         ("변경내용", lambda: build_변경내용(sh)),
         ("HW", lambda: build_HW(sh, cpu_db)),
         ("SW", lambda: build_SW(sh)),

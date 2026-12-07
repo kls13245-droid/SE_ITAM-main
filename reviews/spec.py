@@ -72,6 +72,9 @@ ORIGIN_COL, HELD_COL = 'AP', 'AQ'   # 엑셀 '기존/신규'·'보유 수량' �
 ORIGIN_HEADER, HELD_HEADER = '기존/신규', '보유 수량'
 # PPT HW 자원 현황 '용도 및 사용 범위' 칸에 넣을 글 (비고와 따로). 구매 사양 줄의 data['ppt_use']
 PPT_USE_COL, PPT_USE_HEADER = 'AR', 'PPT 용도'
+# 과제(PJT)가 2개 이상인 심의건만: 줄마다 속한 과제명 칸과 과제 목록 시트 (PPT 엔진이 과제별 추진 내용 쪽을 만든다)
+PROJECT_COL, PROJECT_HEADER = 'AS', '과제'
+PROJECT_SHEET = '과제'
 
 
 def origin_of(item):
@@ -396,12 +399,49 @@ def sw_names(items):
     return names
 
 
+def project_groups(items):
+    """줄의 과제(project) 값별로 묶은 [(과제, [줄 번호...])]. 과제 값이 2가지 미만이면 None (한 과제)"""
+    groups = {}
+    for i, it in enumerate(items):
+        groups.setdefault(it.get('project'), []).append(i)
+    return list(groups.items()) if len(groups) >= 2 else None
+
+
 def compute(items, master=None):
     """줄마다 계산값(calc)과 SW 합계를 돌려준다: {'rows': [calc...], 'sw_total': {키: 수량}, 'sw_existing': {키: 수량}}
 
     sw_existing: 기존 장비 서버에서 나온 수량 (이미 보유한 것으로 보고 구매 수량에서 뺀다)
+
+    과제가 2개 이상(줄의 project 값이 여러 가지)이면 과제마다 따로 계산한다:
+      License 수량 기준(SW 수량 산정)은 같은 과제의 서버만 더하고, 빠진 라이선스도 과제마다 알려 준다.
+      sw_total·sw_existing은 과제 합계를 다시 더한 값 (화면 소계 줄용)
     """
     master = master or Master()
+    groups = project_groups(items)
+    if not groups:
+        return _compute_one(items, master)
+    rows = [None] * len(items)
+    sw_total, sw_existing, needs = {k: 0 for k in SW_KEYS}, {k: 0 for k in SW_KEYS}, []
+    for project, idx in groups:
+        part = _compute_one([items[i] for i in idx], master)
+        for i, c in zip(idx, part['rows']):
+            rows[i] = c
+        for k in SW_KEYS:
+            sw_total[k] += part['sw_total'].get(k) or 0
+            sw_existing[k] += part['sw_existing'].get(k) or 0
+        for n in part['license_needs']:
+            n = dict(n, project=project, key=f"{project}:{n['key']}")
+            if n.get('row'):
+                n['row'] = dict(n['row'], project=project)
+            if n.get('choice'):
+                n['choice'] = [dict(ch, row=dict(ch['row'], project=project)) for ch in n['choice']]
+            needs.append(n)
+    return {'rows': rows, 'sw_total': {k: clean_num(v) for k, v in sw_total.items()},
+            'sw_existing': {k: clean_num(v) for k, v in sw_existing.items()}, 'license_needs': needs}
+
+
+def _compute_one(items, master):
+    """과제 하나(또는 과제 구분 없는 심의건)의 계산 (compute 설명 참고)"""
     rows, sw_total, sw_existing = [], {k: 0 for k in SW_KEYS}, {k: 0 for k in SW_KEYS}
     # Windows는 License 줄에서 고른 것(Volume 또는 DSP)만 센다. 아직 안 골랐으면 둘 다 (화면에서 고르게)
     win = win_choice(items)
@@ -693,22 +733,51 @@ def _hide_empty_groups(ws, header_rows):
                 ws.column_dimensions[get_column_letter(c)].hidden = True
 
 
-def build_workbook(case_title, items, master=None, cpus=None, dist=False):
+def build_workbook(case_title, items, master=None, cpus=None, dist=False, projects=None):
     """화면 입력값 → 엑셀(openpyxl Workbook). 수식 대신 계산값을 넣는다
 
     기존 장비 줄은 연한 회색 바탕(License도 모두 보유면 회색). dist=True(배포용)이면 License 수량 칸에
     합계(보유+구매)를 적고, 기존+신규 섞인 줄은 비고에 '기존 n개 + 신규 n개'와 수량 칸 빨간 글씨.
     dist 엑셀은 PPT 엔진 입력으로 쓰지 않는다.
+
+    projects: 과제가 2개 이상인 심의건의 과제 목록 [{id, name, product}] (2026-12-07)
+      - 구역마다 줄을 과제 순서로 묶고, 서버 줄의 '업무'(A열)는 과제명 (PPT 변경 내용 표가 과제별로 묶임)
+      - 줄마다 '과제' 칸(PROJECT_COL)에 과제명, '과제' 시트에 업무명과 과제 목록 (PPT 엔진이 과제별 추진 내용 쪽을 만듦)
+      - PPT 용도를 비워 둔 장비 줄은 과제명을 용도로 (HW 자원 현황 '용도 및 사용 범위')
     """
     master = master or Master()
+    projects = projects if projects and len(projects) >= 2 else None
+    p_name = {}
+    if projects:
+        order = {p['id']: i for i, p in enumerate(projects)}
+        p_name = {p['id']: p['name'] for p in projects}
+        first = projects[0]['id']
+        # 과제가 없거나 모르는 과제인 줄은 첫 과제로 (저장할 때도 같은 규칙)
+        items = [it if it.get('project') in order else dict(it, project=first) for it in items]
+        items = sorted(items, key=lambda it: order[it['project']])   # 같은 과제 안에서는 화면 순서 그대로
     calc = compute(items, master)
     calc_of = {id(it): c for it, c in zip(items, calc['rows'])}
+
+    def proj(it):
+        return p_name.get(it.get('project'), '')
+
+    def use_of(it):
+        """PPT 용도: 입력값, 과제가 여럿이면 비었을 때 과제명"""
+        return (it.get('data') or {}).get('ppt_use') or (proj(it) or None)
 
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = SRC_SHEET
-    last_col = column_index_from_string(PPT_USE_COL)
-    for col, h1, h2 in SPEC_HEADER:
+    last_col = column_index_from_string(PROJECT_COL if projects else PPT_USE_COL)
+
+    def mark(it, r1, r2):
+        """과제가 여럿이면 줄(r1~r2행)의 '과제' 칸에 과제명"""
+        if projects:
+            for rr in range(r1, r2 + 1):
+                ws[f'{PROJECT_COL}{rr}'] = proj(it)
+
+    header = SPEC_HEADER + ([(PROJECT_COL, PROJECT_HEADER, '')] if projects else [])
+    for col, h1, h2 in header:
         _put(ws, f'{col}1', h1)
         _put(ws, f'{col}2', h2)
         if not h2 and col not in ('K', 'L', 'M'):
@@ -726,6 +795,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
         nonlocal r
         for col, v in SUB_HEADERS[block].items():
             ws[f'{col}{r}'] = v
+        if projects:
+            ws[f'{PROJECT_COL}{r}'] = PROJECT_HEADER
         _style_row(ws, r, last_col, SUB_FILL, True, wrap=True)
         header_rows.add(r)
         r += 1
@@ -737,7 +808,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
 
     # 서버
     servers = _sorted(items, 'server')
-    start = r
+    runs = []   # (업무 칸 글, 첫 행, 끝 행)
     for it in servers:
         d, c = it.get('data') or {}, calc_of[id(it)]
         parts = server_parts(d)
@@ -747,7 +818,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
             'J': d.get('cpu'), 'K': c['clock'] if d.get('cpu') else None, 'L': c['cores'] if d.get('cpu') else None,
             'M': clean_num(num(d.get('cpu_qty'))), 'O': d.get('mem'), 'P': clean_num(num(d.get('mem_qty'))),
             'AE': it.get('note'), 'AF': c['codes']['svr'], 'AG': c['codes']['cpu'], 'AH': c['codes']['ram'],
-            'AL': c['codes']['war'], ORIGIN_COL: ORIGIN_LABEL[c['origin']], PPT_USE_COL: d.get('ppt_use'),
+            'AL': c['codes']['war'], ORIGIN_COL: ORIGIN_LABEL[c['origin']], PPT_USE_COL: use_of(it),
         }
         for col, v in vals.items():
             _put(ws, f'{col}{r}', v)
@@ -777,10 +848,19 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
             _style_row(ws, rr, last_col)
         if c['origin'] == 'existing':
             _gray(ws, r, r + n_rows - 1, 2, last_col)
+        mark(it, r, r + n_rows - 1)
+        runs.append((proj(it) or case_title, r, r + n_rows - 1))
         sw_rows.append((it, c))
         r += n_rows
-    if servers:
-        block_label(start, r - 1, case_title)
+    # 서버 '업무' 칸: 과제가 하나면 업무명, 여럿이면 같은 과제의 서버끼리 묶어 과제명
+    merged_runs = []
+    for label, r1, r2 in runs:
+        if merged_runs and merged_runs[-1][0] == label:
+            merged_runs[-1][2] = r2
+        else:
+            merged_runs.append([label, r1, r2])
+    for label, r1, r2 in merged_runs:
+        block_label(r1, r2, label)
     ws[f'B{r}'] = '서버 소계'
     ws.merge_cells(f'B{r}:F{r}')
     ws[f'G{r}'] = clean_num(sum(num(it.get('qty')) or 0 for it in servers))
@@ -803,7 +883,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
                     for col, v in {'B': '스토리지', 'C': it.get('name'), 'D': it.get('usage'), 'E': it.get('maker'),
                                    'F': it.get('model'), 'G': clean_num(num(it.get('qty'))), 'AE': it.get('note'),
                                    ORIGIN_COL: ORIGIN_LABEL[c['origin']],
-                                   PPT_USE_COL: (it.get('data') or {}).get('ppt_use')}.items():
+                                   PPT_USE_COL: use_of(it)}.items():
                         _put(ws, f'{col}{r}', v)
                 for col, v in {'H': dk.get('type'), 'K': clean_num(num(dk.get('count'))),
                                'AI': dc.get('code'), 'AL': c['codes']['war'], 'AM': c['codes']['sto']}.items():
@@ -819,8 +899,9 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
                 r += 1
             if c['origin'] == 'existing':
                 _gray(ws, first, r - 1, 2, last_col)
+            mark(it, first, r - 1)
             if r - 1 > first:
-                for col in list('BCDEFG') + [ORIGIN_COL, PPT_USE_COL]:
+                for col in list('BCDEFG') + [ORIGIN_COL, PPT_USE_COL] + ([PROJECT_COL] if projects else []):
                     ws.merge_cells(f'{col}{first}:{col}{r - 1}')
         block_label(start, r - 1, '스토리지')
         ws[f'B{r}'] = 'Storage 소계'
@@ -843,11 +924,12 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
                            'E': it.get('maker'), 'F': it.get('model'), 'G': clean_num(num(it.get('qty'))),
                            'I': (it.get('data') or {}).get('spec'), 'AE': it.get('note'), 'AN': c['codes']['etc'],
                            ORIGIN_COL: ORIGIN_LABEL[c['origin']],
-                           PPT_USE_COL: (it.get('data') or {}).get('ppt_use')}.items():
+                           PPT_USE_COL: use_of(it)}.items():
                 _put(ws, f'{col}{r}', v)
             _style_row(ws, r, last_col)
             if c['origin'] == 'existing':
                 _gray(ws, r, r, 2, last_col)
+            mark(it, r, r)
             r += 1
         block_label(start, r - 1, label)
 
@@ -879,6 +961,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
             elif dist and held:                    # 기존+신규: 합계 칸만 흰 바탕 빨간 글씨
                 ws[f'G{r}'].fill = WHITE_FILL
                 ws[f'G{r}'].font = FONT_RED
+            mark(it, r, r)
             r += 1
         block_label(start, r - 1, 'License')
 
@@ -889,10 +972,27 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False):
         ws.column_dimensions.group(DIST_HIDE_FROM, 'XFD', hidden=True)
 
     _sw_sheet(wb.create_sheet(SW_SHEET), case_title, sw_rows, calc['sw_total'], sw_names(items))
+    if projects:
+        _project_sheet(wb.create_sheet(PROJECT_SHEET), case_title, projects, hidden=dist)
     # 'CPU 호환 모델' 시트는 넣지 않는다 (K·L열에 클럭·코어 값을 넣으므로 PPT 엔진도 필요 없음)
     for sheet in wb.worksheets:   # 눈금선 끄기
         sheet.sheet_view.showGridLines = False
     return wb
+
+
+def _project_sheet(ws, case_title, projects, hidden=False):
+    """'과제' 시트: 1행 업무명, 3행부터 과제 순서·과제명·제품 (PPT 엔진 make_ppt.read_projects가 읽음)"""
+    ws['A1'], ws['B1'] = '업무명', case_title
+    for col, v in zip('ABC', ('순서', '과제명', '제품')):
+        ws[f'{col}2'] = v
+    _style_row(ws, 2, 3, HEAD_FILL, True)
+    for i, p in enumerate(projects, 1):
+        ws[f'A{i + 2}'], ws[f'B{i + 2}'], ws[f'C{i + 2}'] = i, p['name'], p.get('product') or ''
+        _style_row(ws, i + 2, 3)
+    ws.column_dimensions['B'].width = 30
+    ws.column_dimensions['C'].width = 20
+    if hidden:
+        ws.sheet_state = 'hidden'
 
 
 def _num_or_text(v):

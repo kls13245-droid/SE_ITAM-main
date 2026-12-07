@@ -146,6 +146,27 @@ class ReviewCase(models.Model):
         return self.STATUS_STAGE.get(self.status, 'PROGRESS')
 
 
+class ReviewProject(models.Model):
+    """심의 문서 하나에 묶인 과제(PJT) (2026-12-07)
+
+    심의건 1 : 과제 N. 과제가 2개 이상일 때만 행을 만든다 (과제가 하나면 행 없이 심의건의 업무명·제품을 그대로 쓴다).
+    과제가 2개 이상이면 모든 구매 사양 줄은 반드시 과제 하나에 속한다 ('공용' 없음).
+    PPT: 추진 내용 표는 과제마다 한 쪽, 변경 내용·HW/SW 자원 현황·비용 표는 과제 순서로 묶는다.
+    """
+    case = models.ForeignKey(ReviewCase, on_delete=models.CASCADE, related_name='projects', verbose_name="심의건")
+    order = models.PositiveIntegerField(default=0, verbose_name="순서")
+    name = models.CharField(max_length=100, verbose_name="과제명 (예: AMADEUS 가상화)")
+    product = models.CharField(max_length=100, blank=True, verbose_name="제품")
+    history = HistoricalRecords()
+
+    class Meta:
+        ordering = ['case', 'order', 'id']
+        verbose_name = verbose_name_plural = "심의 과제"
+
+    def __str__(self):
+        return self.name
+
+
 class SpecItem(models.Model):
     """화면에서 입력한 구매 사양 한 줄 (엑셀 '구매 사양' 시트의 장비·라이선스 한 행)
 
@@ -164,7 +185,11 @@ class SpecItem(models.Model):
     ORIGIN_CHOICES = [('new', '신규'), ('existing', '기존'), ('auto', '자동 (서버 따라, License만)')]
 
     case = models.ForeignKey(ReviewCase, on_delete=models.CASCADE, related_name='spec_items', verbose_name="심의건")
-    block = models.CharField(max_length=10, choices=BLOCK_CHOICES, verbose_name="구역")
+    # 과제가 2개 이상인 심의건: 이 줄이 속한 과제 (저장할 때 비어 있거나 다른 심의건 과제면 첫 과제로 맞춤)
+    # 과제가 하나(행 없음)면 비어 있음
+    project = models.ForeignKey(ReviewProject, on_delete=models.SET_NULL, null=True, blank=True,
+                                related_name='spec_items', verbose_name="과제")
+    block =models.CharField(max_length=10, choices=BLOCK_CHOICES, verbose_name="구역")
     order = models.PositiveIntegerField(default=0, verbose_name="순서")
     kind = models.CharField(max_length=50, blank=True, verbose_name="유형")
     name = models.CharField(max_length=100, blank=True, verbose_name="장비명")
