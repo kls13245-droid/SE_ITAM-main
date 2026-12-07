@@ -362,13 +362,20 @@ function Code({ v }) {
   return v === '확인필요'
     ? <span title="CIS 코드 관리에 이 품목이 없습니다. 기준정보 메뉴 › CIS 코드 관리 맨 위 '품목 없음' 줄에서 추가해 주세요." className="text-[10px] text-amber-600 flex items-center gap-0.5 whitespace-nowrap"><AlertTriangle size={10} />CIS 확인</span> : null;
 }
-function RowTools({ onMove, onCopy, onRemove, drag }) {
+// 줄 맨 앞 끌기 손잡이 (점 6개). 같은 표 안에서 끌어 놓아 순서를 바꾼다
+function GripCell({ drag }) {
   return (
-    <td className={`${td} whitespace-nowrap`}>
+    <td className={`${td} w-5 pr-0`}>
       {drag && (
         <span title="끌어서 순서 바꾸기" draggable onDragStart={drag.onDragStart} onDragEnd={drag.onDragEnd}
-          className="inline-flex p-1 text-slate-400 hover:text-slate-700 cursor-grab active:cursor-grabbing align-middle"><GripVertical size={13} /></span>
+          className="inline-flex p-1 text-slate-400 hover:text-slate-700 cursor-grab active:cursor-grabbing align-middle"><GripVertical size={14} /></span>
       )}
+    </td>
+  );
+}
+function RowTools({ onMove, onCopy, onRemove }) {
+  return (
+    <td className={`${td} whitespace-nowrap`}>
       <button title="위로" onClick={() => onMove(-1)} className="p-1 text-slate-400 hover:text-slate-700"><ArrowUp size={13} /></button>
       <button title="아래로" onClick={() => onMove(1)} className="p-1 text-slate-400 hover:text-slate-700"><ArrowDown size={13} /></button>
       <button title="복사" onClick={onCopy} className="p-1 text-slate-400 hover:text-blue-600"><Copy size={13} /></button>
@@ -706,7 +713,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
       <Section onAdd={() => add('server')} label="서버" count={servers.length}>
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-100"><tr>
-            {['기존/신규', '장비명', '제조사', '모델', '수량', 'OS', '장비 구분', 'CPU', '클럭 / 코어', 'CPU 수', '메모리', '수', 'Total',
+            {['', '기존/신규', '장비명', '제조사', '모델', '수량', 'OS', '장비 구분', 'CPU', '클럭 / 코어', 'CPU 수', '메모리', '수', 'Total',
               'Disk (종류 · 크기 · 단위 · 수)', 'HBA (제품 · 수)', 'NIC (종류 · 수)', 'GPU (제품 · 수)', 'PCIe 슬롯 (1대 기준)', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
@@ -714,6 +721,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
               const d = it.data, k = it._k, cc = calcOf[k];
               return (
                 <tr key={k} {...dropOf(it)} className={`border-b border-slate-50 ${oldRow(it)} ${dropLine(it)}`}>
+                  <GripCell drag={dragOf(it)} />
                   <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                   <td className={td}><Inp v={it.name} on={v => setField(k, 'name', v)} w="w-28" ph="호스트명" /></td>
                   <td className={td}>{sel(it.maker, v => setField(k, 'maker', v), ['제조사_서버'], 'w-24')}</td>
@@ -754,7 +762,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                   <td className={tdTop}><SlotBadge r={cc.slots} /></td>
                   <td className={td}><Inp v={(it.data || {}).ppt_use} on={v => setData(k, 'ppt_use', v)} w="w-40" ph="HW 자원 현황 용도" /></td>
                   <td className={td}><Inp v={it.note} on={v => setField(k, 'note', v)} w="w-32" /></td>
-                  <RowTools drag={dragOf(it)} onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} />
+                  <RowTools onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} />
                 </tr>
               );
             })}
@@ -841,7 +849,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
       <Section onAdd={() => add('storage')} label="스토리지" count={of('storage').length}>
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-100"><tr>
-            {['기존/신규', '장비명', '용도', '제조사', '모델', '수량', '디스크: 종류', '크기', '단위', '개수', '가용율', 'Total / Usable', '', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+            {['', '기존/신규', '장비명', '용도', '제조사', '모델', '수량', '디스크: 종류', '크기', '단위', '개수', '가용율', 'Total / Usable', '', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
             {of('storage').map(it => {
@@ -849,6 +857,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
               return disks.map((dk, i) => (
                 <tr key={`${k}-${i}`} {...dropOf(it, i === 0, i === disks.length - 1)}
                   className={`${i === disks.length - 1 ? 'border-b border-slate-100' : ''} ${oldRow(it)} ${dropLine(it, i === 0, i === disks.length - 1)}`}>
+                  {i === 0 ? <GripCell drag={dragOf(it)} /> : <td />}
                   {i === 0 ? <>
                     <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                     <td className={td}><Inp v={it.name} on={v => setField(k, 'name', v)} w="w-28" /></td>
@@ -868,7 +877,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                     {i === disks.length - 1 && <button title="디스크 줄 추가" onClick={() => addDisk(k)} className="p-1 text-slate-400 hover:text-blue-600"><Plus size={13} /></button>}
                     {disks.length > 1 && <button title="디스크 줄 삭제" onClick={() => removeDisk(k, i)} className="p-1 text-slate-400 hover:text-red-600"><Trash2 size={12} /></button>}
                   </td>
-                  {i === 0 ? <><td className={td}><Inp v={(it.data || {}).ppt_use} on={v => setData(k, 'ppt_use', v)} w="w-40" ph="HW 자원 현황 용도" /></td><td className={td}><Inp v={it.note} on={v => setField(k, 'note', v)} w="w-28" /></td><RowTools drag={dragOf(it)} onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} /></> : <td colSpan={3} />}
+                  {i === 0 ? <><td className={td}><Inp v={(it.data || {}).ppt_use} on={v => setData(k, 'ppt_use', v)} w="w-40" ph="HW 자원 현황 용도" /></td><td className={td}><Inp v={it.note} on={v => setField(k, 'note', v)} w="w-28" /></td><RowTools onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} /></> : <td colSpan={3} />}
                 </tr>
               ));
             })}
@@ -881,7 +890,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
         <Section key={block} onAdd={() => add(block)} label={BLOCKS.find(b => b[0] === block)[1]} count={of(block).length}>
           <table className="text-xs">
             <thead className="bg-white border-b border-slate-100"><tr>
-              {['기존/신규', '유형', '장비명', '용도', '제조사', '모델', 'Spec', '수량', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+              {['', '기존/신규', '유형', '장비명', '용도', '제조사', '모델', 'Spec', '수량', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
             </tr></thead>
             <tbody>
               {of(block).map(it => {
@@ -890,6 +899,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                 const makerLists = block === 'etc' ? (it.kind ? [`제조사_${it.kind}`] : null) : nwMakerLists(it.kind);
                 return (
                   <tr key={k} {...dropOf(it)} className={`border-b border-slate-50 ${oldRow(it)} ${dropLine(it)}`}>
+                    <GripCell drag={dragOf(it)} />
                     <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                     <td className={td}>
                       <select className={`${cellCls} w-32`} value={it.kind} onChange={e => setField(k, 'kind', e.target.value)}>
@@ -904,7 +914,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                     <td className={td}><Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-12" /></td>
                     <td className={td}><Inp v={(it.data || {}).ppt_use} on={v => setData(k, 'ppt_use', v)} w="w-40" ph="HW 자원 현황 용도" /></td>
                     <td className={td}><Inp v={it.note} on={v => setField(k, 'note', v)} w="w-32" /></td>
-                    <RowTools drag={dragOf(it)} onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} />
+                    <RowTools onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} />
                   </tr>
                 );
               })}
@@ -936,13 +946,14 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
         )}
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-100"><tr>
-            {['기존/신규', '유형', '제조사', '제품', '버전', 'Edition', '수량 기준 (SW 수량 산정)', '전체 수량', '구매', '보유', '구분', '라이선스', '단위', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+            {['', '기존/신규', '유형', '제조사', '제품', '버전', 'Edition', '수량 기준 (SW 수량 산정)', '전체 수량', '구매', '보유', '구분', '라이선스', '단위', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
             {of('license').map(it => {
               const d = it.data, k = it._k, cc = calcOf[k];
               return (
                 <tr key={k} {...dropOf(it)} className={`border-b border-slate-50 ${isOld(it) ? 'bg-amber-50/60' : ''} ${dropLine(it)}`}>
+                  <GripCell drag={dragOf(it)} />
                   <td className={td}><LicenseOriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                   <td className={td}>
                     <select className={cellCls} value={it.kind} onChange={e => setField(k, 'kind', e.target.value)}>
@@ -977,7 +988,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                   <td className={td}><Auto>{cc.license || '-'}</Auto></td>
                   <td className={td}><Auto>{cc.unit || '-'}</Auto></td>
                   <td className={td}><Inp v={it.note} on={v => setField(k, 'note', v)} w="w-32" /></td>
-                  <RowTools drag={dragOf(it)} onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} />
+                  <RowTools onMove={dir => move(it._k, dir)} onCopy={() => duplicate(it._k)} onRemove={() => remove(it._k)} />
                 </tr>
               );
             })}
