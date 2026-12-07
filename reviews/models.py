@@ -280,6 +280,35 @@ class ServerSlotSpec(models.Model):
 
 
 # ---------------------------------------------------------------------------
+# NW·ETC 모델 ↔ Spec 연결 (구매 사양에서 모델을 고르면 Spec을 자동으로 채움)
+#   선택 목록(모델_{구분}_{제조사}, Spec_{구분}_{제조사})은 제조사 단위라 어느 모델이 어느 Spec인지 모른다.
+#   그 짝을 따로 적어 두는 추가 표. 기존 표는 바꾸지 않는다.
+# ---------------------------------------------------------------------------
+class ModelSpecLink(models.Model):
+    """모델 하나의 기준 Spec (제조사 공식 사양 기준 초안 + 사용자 확인)
+    group: 선택 목록 이름의 가운데 부분 (스위치 / Rack / KVM / 기타). NW와 ETC의 SAN은 '스위치'"""
+    STATUS_CHOICES = [('DRAFT', '초안'), ('OK', '확인')]
+
+    group = models.CharField(max_length=20, verbose_name="구분 (스위치·Rack·KVM·기타)")
+    maker = models.CharField(max_length=50, verbose_name="제조사 (선택 목록 이름과 같게)")
+    model = models.CharField(max_length=100, verbose_name="모델 (선택 목록 값과 같게)")
+    spec = models.CharField(max_length=150, verbose_name="Spec (선택 목록 값과 같게)")
+    status = models.CharField(max_length=5, choices=STATUS_CHOICES, default='DRAFT', verbose_name="확인 상태")
+    source = models.CharField(max_length=500, blank=True, verbose_name="출처 (제조사 공식 사양 주소)")
+    checked_on = models.DateField(null=True, blank=True, verbose_name="확인일")
+    note = models.TextField(blank=True, verbose_name="메모")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="수정 시각")
+    history = HistoricalRecords()
+
+    class Meta:
+        ordering = ['group', 'maker', 'model']
+        verbose_name = verbose_name_plural = "모델별 Spec"
+
+    def __str__(self):
+        return f'{self.maker} {self.model}'
+
+
+# ---------------------------------------------------------------------------
 # 시각 정정 기록 (서버 시계가 틀렸던 때 남은 시각을 fix_clock_skew 명령으로 고친 내역)
 #   이력은 원칙적으로 고치지 않는다. 고칠 때는 언제·누가·어느 구간을 얼마나 옮겼는지 여기에 남긴다.
 # ---------------------------------------------------------------------------

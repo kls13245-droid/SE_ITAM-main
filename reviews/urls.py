@@ -40,4 +40,8 @@ urlpatterns = [
     path('api/reviews/slots/', views.slot_specs, name='review_slot_specs'),
     path('api/reviews/slots/load/', views.slot_specs_load, name='review_slot_specs_load'),
     path('api/reviews/slots/<int:spec_id>/', views.slot_spec_detail, name='review_slot_spec_detail'),
+    path('api/reviews/model-specs/', views.model_spec_links, name='review_model_specs'),
+    path('api/reviews/model-specs/load/', views.model_spec_links_load, name='review_model_specs_load'),
+    path('api/reviews/model-specs/merge/', views.model_spec_merge, name='review_model_specs_merge'),
+    path('api/reviews/model-specs/<int:link_id>/', views.model_spec_link_detail, name='review_model_spec_detail'),
 ]

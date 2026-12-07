@@ -89,6 +89,7 @@
 | `reviews/master_edit.py` | CIS 코드 관리·Part 등록 화면 편집 + 변경 이력 |
 | `reviews/master_fixes.py` | 2026-11-17 기준정보 1차 정리 수정안 |
 | `reviews/slots.py`, `reviews/slot_data.py` | 서버 모델별 PCIe 슬롯 검사 / 초안 데이터 |
+| `reviews/model_specs.py`, `reviews/model_spec_data.py` | NW·ETC 모델 ↔ 기준 Spec 연결, 중복 Spec 찾기·합치기 / 공식 사양 초안 데이터 |
 | `reviews/tests.py` | 테스트 |
 | `frontend/src/components/ReviewDocs.jsx` | 'ADB 심의' 메뉴 본체 (심의건) |
 | `frontend/src/components/MasterData.jsx` | '기준정보' 메뉴 (탭: CIS 코드 관리 / Part 등록 / PCIe 슬롯 / 선택 목록·CPU) |
@@ -110,6 +111,7 @@
 | `ReviewOutput` | 만든 PPT·배포용 엑셀·실행 기록 |
 | `PptTemplate` | PPT 템플릿 파일 |
 | `ServerSlotSpec` | 서버 모델별 PCIe 슬롯 (`configs`·`nic_slots` JSON, 상태 DRAFT/CHECK) |
+| `ModelSpecLink` | NW·ETC 모델별 기준 Spec (구분·제조사·모델·Spec·출처·확인일·상태 DRAFT/OK). 구매 사양에서 모델을 고르면 Spec 자동 채움 |
 | `ClockFix` | 시각 정정 기록 (fix_clock_skew) |
 
 ### 마이그레이션
@@ -128,6 +130,9 @@
 | 0010 | SpecItem.from_source (PR #42) |
 | 0011 | PartCode 분류·출처·기준일·monday 칸, ClockFix (PR #48) |
 | 0012 | PartCode.vendor (PR #51) |
+| 0013 | 상태 '완료'(DONE) |
+| 0014 | 심의 과제(ReviewProject) |
+| 0015 | ModelSpecLink + 이력 (모델 Spec) |
 
 ### 주요 API (`reviews/urls.py`)
 
@@ -138,6 +143,7 @@
 - 기준정보: `/api/reviews/master/`(`?missing=1` = CIS 품목 없음), `/master/lists/`, `/master/lists/add/`, `/master/lists/add-many/`, `/master/aliases/`, `/master/cpus/`, `/master/check/`, `/master/check/fix/`, `/master/import/`, `/master/history/`
 - CIS 코드: `/api/reviews/master/codes/`, `/codes/excel/`, `/codes/monday/`, `/codes/ppt/`, `/codes/apply/`, `/codes/fill-category/`, `/codes/<id>/`
 - PCIe 슬롯: `/api/reviews/slots/`, `/slots/load/`, `/slots/<id>/`
+- 모델 Spec: `/api/reviews/model-specs/`(목록·연결 없는 모델·중복 후보), `/model-specs/load/`, `/model-specs/merge/`, `/model-specs/<id>/`. 기준정보 응답(`/api/reviews/master/`)의 `model_specs`로 구매 사양 화면이 자동 채움
 
 ### 관리 명령 (`python3 manage.py ...`)
 
@@ -146,6 +152,7 @@
 | `import_review_master <xlsm> [--dry-run]` | 매크로 엑셀 이름 관리자 → 기준정보. **DB가 기준**: 없는 값만 추가, 빈칸만 채움, 이력상 지우거나 바꾼 값은 다시 안 넣음 |
 | `check_master [--fix] [--csv 경로]` | 기준정보 검증, `--fix`는 공백·빈 값·중복만 정리 |
 | `apply_master_fixes [--dry-run]` | 2026-11-17 수정안 1~9 반영 (여러 번 실행해도 같음) |
+| `load_model_specs [--overwrite]` | NW·ETC 모델 Spec 공식 사양 초안 넣기 (화면 '모델 Spec' 탭 버튼과 같음). 목록에 있는 모델만 목록 값에 맞춤, 고친·지운 모델은 건드리지 않음 |
 | `load_slot_specs [--overwrite]` | PCIe 슬롯 초안 넣기. 화면에서 고친 모델은 건드리지 않음 (화면 'PCIe 슬롯' 탭 버튼과 같음) |
 | `fix_clock_skew --start --end --shift [-]hh:mm [--apps reviews,assets] [--only] [--ids] [--reason] [--operator] [--apply]` | 서버 시계 오류로 틀린 이력 시각 정정. 기본은 미리 보기, `--apply`로 반영, ClockFix에 기록 |
 

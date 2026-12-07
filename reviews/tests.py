@@ -2480,3 +2480,109 @@ class ProjectPptTest(TestCase):
         self.assertIn('NEW-SUMMARY-B', texts[1])
         self.assertIn('OTHER-TEAM 메모', texts[1])                   # 복사한 쪽도 원본 쪽 모양 그대로
         self.assertTrue(any('과제별 슬라이드 [1, 2]' in line for line in log), log)
+
+
+# ---------------------------------------------------------------------------
+# NW·ETC 모델 ↔ Spec 연결
+# ---------------------------------------------------------------------------
+class ModelSpecTest(ReviewBase):
+    def setUp(self):
+        super().setUp()
+        from . import model_specs
+        self.ms = model_specs
+        MasterList.objects.create(name='모델_스위치_DELL', values=['S5248F', 'S5224F-ON', 'S5148F-ON', 'X9999'])
+        MasterList.objects.create(name='Spec_스위치_DELL', values=[
+            'SFP(1/10/25G)*48 & QSFP(100G)*4 & QSFP-DD(200G)*2', 'SFP(1/10/25G)*24 & QSFP(100G)*4',
+            'SFP(10/25G)*48 & QSFP(40/100G)*6', 'SFP(1/10/25Gb) * 24, QSFP(100GbE) * 4'])
+
+    def test_signature(self):
+        sig = self.ms.signature
+        self.assertEqual(sig('SFP(1/10/25G)*24 & QSFP(100G)*4'), sig('SFP(1/10/25Gb) * 24, QSFP(100GbE) * 4'))
+        self.assertEqual(sig('SFP28(25G)*24 & QSFP28(100G)*4'), sig('SFP(1/10/25G)*24 & QSFP(100G)*4'))
+        self.assertNotEqual(sig('SFP(1/10/25G)*24 & QSFP(100G)*4'), sig('SFP(1/10/25G)*48 & QSFP(100G)*4'))
+        self.assertNotEqual(sig('QSFP-DD(200G)*2'), sig('QSFP(200G)*2'))
+        self.assertNotEqual(sig('FC(8/16/32)*48 (24Active)'), sig('FC(8/16/32)*48'))  # 포트 밖 글자도 비교
+        self.assertEqual(self.ms.norm_model('S5248F-ON'), self.ms.norm_model('s5248f'))
+
+    def test_load_defaults_uses_list_values(self):
+        from .models import ModelSpecLink
+        r = self.json('post', '/api/reviews/model-specs/load/', {}).json()
+        self.assertIn('DELL S5248F', r['added'])          # 목록의 모델 이름(-ON 없음)으로
+        links = {(o.maker, o.model): o for o in ModelSpecLink.objects.all()}
+        # 같은 포트 구성이 목록에 있으면 그 값을 씀 (S5148F-ON = 목록의 'SFP(10/25G)*48 & QSFP(40/100G)*6')
+        self.assertEqual(links[('DELL', 'S5148F-ON')].spec, 'SFP(10/25G)*48 & QSFP(40/100G)*6')
+        self.assertEqual(links[('DELL', 'S5224F-ON')].spec, 'SFP(1/10/25G)*24 & QSFP(100G)*4')
+        self.assertEqual(links[('DELL', 'S5248F')].status, 'DRAFT')
+        self.assertEqual(r['spec_added'], [])               # 목록에 있는 모델은 모두 같은 구성이 있었음
+        # 목록에 없는 모델(S4148F-ON)은 연결만 만들고 선택 목록은 그대로
+        self.assertIn(('DELL', 'S4148F-ON'), links)
+        self.assertNotIn('S4148F-ON', MasterList.objects.get(name='모델_스위치_DELL').values)
+        # 다시 눌러도 그대로, 화면에서 고친 모델·지운 모델은 건드리지 않음
+        o = links[('DELL', 'S5224F-ON')]
+        self.json('put', f'/api/reviews/model-specs/{o.id}/', dict(self.ms.link_dict(o), status='OK'))
+        d = links[('DELL', 'S5212F-ON')]
+        self.json('delete', f'/api/reviews/model-specs/{d.id}/', {'admin_username': 'boss', 'admin_password': 'bosspw'})
+        r = self.json('post', '/api/reviews/model-specs/load/', {}).json()
+        self.assertEqual((r['added'], r['updated']), ([], []))
+        self.assertIn('DELL S5224F-ON', r['kept'])
+        self.assertFalse(ModelSpecLink.objects.filter(model='S5212F-ON').exists())
+
+    def test_overview_missing_and_master(self):
+        self.json('post', '/api/reviews/model-specs/load/', {})
+        d = self.c.get('/api/reviews/model-specs/').json()
+        self.assertEqual([m['model'] for m in d['missing']], ['X9999'])
+        listed = {i['model']: i['listed'] for i in d['items']}
+        self.assertTrue(listed['S5248F'])
+        self.assertFalse(listed['S4148F-ON'])
+        # 구매 사양 화면용: 기준정보 응답에 모델 Spec이 열쇠와 함께 들어감
+        m = self.c.get('/api/reviews/master/').json()['model_specs']
+        hit = [x for x in m if x['key'] == self.ms.link_key('스위치', 'dell', 'S5248F-ON')]
+        self.assertEqual(hit[0]['spec'], 'SFP(1/10/25G)*48 & QSFP(100G)*4 & QSFP-DD(200G)*2')
+
+    def test_save_adds_to_lists_and_rejects_duplicate(self):
+        body = {'group': '스위치', 'maker': 'DELL', 'model': 'S5296F-ON', 'spec': 'SFP(1/10/25G)*96 & QSFP(100G)*8',
+                'status': 'OK', 'source': 'https://www.dell.com/', 'checked_on': '2026-12-07'}
+        r = self.json('post', '/api/reviews/model-specs/', body)
+        self.assertEqual((r.status_code, r.json()['status'], r.json()['checked_on']), (201, 'OK', '2026-12-07'))
+        self.assertIn('S5296F-ON', MasterList.objects.get(name='모델_스위치_DELL').values)
+        self.assertIn('SFP(1/10/25G)*96 & QSFP(100G)*8', MasterList.objects.get(name='Spec_스위치_DELL').values)
+        self.assertEqual(self.json('post', '/api/reviews/model-specs/', dict(body, model='s5296f')).status_code, 400)
+        self.assertEqual(self.json('post', '/api/reviews/model-specs/', dict(body, model='S1', group='NW')).status_code, 400)
+        self.assertEqual(self.json('post', '/api/reviews/model-specs/', dict(body, model='S2', checked_on='12/7')).status_code, 400)
+        hist = self.c.get(f"/api/reviews/master/history/?kind=modelspecs&id={r.json()['id']}").json()['items']
+        self.assertEqual(hist[0]['type'], 'Created')
+
+    def test_duplicates_and_merge(self):
+        from .models import ModelSpecLink, ValueAlias
+        old = 'SFP(1/10/25Gb) * 24, QSFP(100GbE) * 4'
+        new = 'SFP(1/10/25G)*24 & QSFP(100G)*4'
+        open_case = ReviewCase.objects.create(title='진행 중')
+        done_case = ReviewCase.objects.create(title='완료', status='DONE')
+        nw = dict(block='nw', kind='25G L3 Switch', maker='DELL', model='S5224F-ON')
+        a = SpecItem.objects.create(case=open_case, data={'spec': old}, **nw)
+        b = SpecItem.objects.create(case=done_case, data={'spec': old}, **nw)
+        c = SpecItem.objects.create(case=open_case, block='etc', kind='Rack', maker='DELL', data={'spec': old})  # 다른 구분
+        ModelSpecLink.objects.create(group='스위치', maker='DELL', model='S5224F-ON', spec=old)
+        dup = self.c.get('/api/reviews/model-specs/').json()['duplicates']
+        self.assertEqual(len(dup), 1)
+        self.assertEqual(sorted(v['value'] for v in dup[0]['values']), sorted([old, new]))
+        self.assertEqual(dup[0]['keep'], old)   # 모델 Spec에 연결된 값을 남기자고 제안
+        r = self.json('post', '/api/reviews/model-specs/merge/', {'list_name': 'Spec_스위치_DELL', 'keep': new, 'drop': [old]})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual((r.json()['items_changed'], r.json()['items_skipped_done'], r.json()['links_changed']), (1, 1, 1))
+        self.assertNotIn(old, MasterList.objects.get(name='Spec_스위치_DELL').values)
+        self.assertEqual(ValueAlias.objects.get(list_name='Spec_스위치_DELL', alias=old).value, new)
+        a.refresh_from_db(); b.refresh_from_db(); c.refresh_from_db()
+        self.assertEqual((a.data['spec'], b.data['spec'], c.data['spec']), (new, old, old))
+        self.assertEqual(ModelSpecLink.objects.get(model='S5224F-ON').spec, new)
+        self.assertEqual(self.c.get('/api/reviews/model-specs/').json()['duplicates'], [])
+        bad = self.json('post', '/api/reviews/model-specs/merge/', {'list_name': 'Spec_스위치_DELL', 'keep': new, 'drop': ['없는 값']})
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(self.json('post', '/api/reviews/model-specs/merge/', {'list_name': '모델_스위치_DELL', 'keep': 'S5248F', 'drop': ['X9999']}).status_code, 400)
+
+    def test_status_change_does_not_touch_lists(self):
+        from .models import ModelSpecLink
+        o = ModelSpecLink.objects.create(group='스위치', maker='DELL', model='S4148F-ON', spec='SFP(1/10G)*48 & QSFP(40G)*2 & QSFP(100G)*4')
+        r = self.json('put', f'/api/reviews/model-specs/{o.id}/', dict(self.ms.link_dict(o), status='OK', checked_on='2026-12-07'))
+        self.assertEqual(r.json()['status'], 'OK')
+        self.assertNotIn('S4148F-ON', MasterList.objects.get(name='모델_스위치_DELL').values)

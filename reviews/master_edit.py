@@ -9,7 +9,7 @@ from django.utils import timezone
 from django.db import transaction
 
 from assets.services import ValidationError
-from .models import CpuSpec, MasterList, PartCode, ServerSlotSpec
+from .models import CpuSpec, MasterList, ModelSpecLink, PartCode, ServerSlotSpec
 from .spec import _code_key
 
 MAX_LEN = 150
@@ -223,7 +223,7 @@ def save_code(data, p=None, source='manual', reason=''):
 # ---------------------------------------------------------------------------
 # 변경 이력 (서버 장비 '상세 이력 조회'와 같은 모양으로 돌려준다)
 # ---------------------------------------------------------------------------
-HISTORY_MODELS = {'codes': PartCode, 'lists': MasterList, 'cpus': CpuSpec, 'slots': ServerSlotSpec}
+HISTORY_MODELS = {'codes': PartCode, 'lists': MasterList, 'cpus': CpuSpec, 'slots': ServerSlotSpec, 'modelspecs': ModelSpecLink}
 _SKIP = {'id', 'updated_at'}
 
 
@@ -284,7 +284,7 @@ def _changes(model, h, prev):
 def history_rows(kind, obj_id=None, limit=200):
     model = HISTORY_MODELS.get(kind)
     if model is None:
-        raise ValidationError('이력 종류는 codes, lists, cpus, slots 중 하나여야 합니다.')
+        raise ValidationError('이력 종류는 codes, lists, cpus, slots, modelspecs 중 하나여야 합니다.')
     qs = model.history.select_related('history_user').order_by('-history_date', '-history_id')
     if obj_id:
         qs = qs.filter(id=obj_id)
