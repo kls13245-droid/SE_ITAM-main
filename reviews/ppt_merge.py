@@ -93,8 +93,11 @@ def _strip_rids(el):
                 del node.attrib[att]
 
 
-def swap_table(dst_shape, src_shape):
-    """원본 표 도형(dst)을 새 표(src)로 바꾼다. 위치·도형 번호·이름은 원본, 크기·내용은 새 표"""
+def swap_table(dst_shape, src_shape, keep_x=True):
+    """원본 표 도형(dst)을 새 표(src)로 바꾼다. 위치·도형 번호·이름은 원본, 크기·내용은 새 표
+
+    keep_x=False: 가로 위치는 새 표 것 (슬라이드 가운데에 놓은 표, make_ppt.TABLE_CENTER)
+    """
     old = dst_shape._element
     new = deepcopy(src_shape._element)
     _strip_rids(new)
@@ -105,7 +108,8 @@ def swap_table(dst_shape, src_shape):
     if old_x is not None and new_x is not None:
         o_off, n_off = old_x.find(qn('a:off')), new_x.find(qn('a:off'))
         if o_off is not None and n_off is not None:
-            n_off.set('x', o_off.get('x'))
+            if keep_x:
+                n_off.set('x', o_off.get('x'))
             n_off.set('y', o_off.get('y'))
     old.getparent().replace(old, new)
     return new
@@ -188,7 +192,8 @@ def merge_tables(orig, gen, kind, log):
     o_pages = o_pages[:n_g]
     new_frames = []
     for (_, o_shp), (_, g_shp) in zip(o_pages, g_pages):
-        new_frames.append((swap_table(o_shp, g_shp), make_ppt.header_row_count(g_shp.table)))
+        new_frames.append((swap_table(o_shp, g_shp, keep_x=kind not in make_ppt.TABLE_CENTER),
+                           make_ppt.header_row_count(g_shp.table)))
     nos = [_index(orig, s) + 1 for s, _ in o_pages]
     note = f' (원본 {n_o}쪽 → {n_g}쪽)' if n_o != n_g else ''
     log.append(f'[바꿈] {label}: 슬라이드 {nos} 표{note}')

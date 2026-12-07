@@ -2011,6 +2011,7 @@ class HwSpecOneLineTest(TestCase):
         rows = [[make_ppt.R(['신규', 'HPE', 'DL380 Gen12', f'H{i}', sp, '', '-', '-', '1', '1'])] for i, sp in enumerate(specs)]
         log = []
         make_ppt.place(prs, 'HW', rows, {'center': [2, 3]}, log)
+        self._prs = prs
         tbl = next(x for x in prs.slides[0].shapes if x.has_table).table
         hr = make_ppt.header_row_count(tbl)
         sizes = [{run.font.size.pt for p in tbl.cell(hr + i, 4).text_frame.paragraphs for run in p.runs}
@@ -2028,7 +2029,29 @@ class HwSpecOneLineTest(TestCase):
 
     def test_short_spec_keeps_font(self):
         sizes, heights, _ = self._place(['2.6GHz 8core * 2, DDR5 32GB * 4'], width_in=10)
-        self.assertEqual(sizes[0], {10.0})
+        self.assertEqual(sizes[0], {8.0})        # 템플릿 10pt 대신 내용 기본 8pt (TABLE_FONT)
+
+    def test_table_font_and_center(self):
+        """헤더 8pt, 내용 7~8pt(열마다 한 줄에 맞게), 표는 슬라이드 가로 가운데"""
+        from reviews.engine import make_ppt
+        specs = ['2.6GHz 8core * 2, DDR5 32GB * 4, SSD 480GB * 2', '42U/600mm x 1075mm/32A PDU * 4ea',
+                 '2.3GHz 16core * 2, DDR5 64GB * 8, SSD 3.84TB * 2, RTX PRO6000 * 2, 25G NIC * 4, FC HBA * 2']
+        self._place(specs, width_in=7)
+        prs = self._prs
+        shp = next(x for x in prs.slides[0].shapes if x.has_table)
+        tbl = shp.table
+        hr = make_ppt.header_row_count(tbl)
+        head = {run.font.size.pt for r in range(hr) for c in range(len(tbl.columns))
+                for p in tbl.cell(r, c).text_frame.paragraphs for run in p.runs}
+        self.assertEqual(head, {8.0})
+        body = {run.font.size.pt for r in range(hr, len(tbl.rows)) for c in range(len(tbl.columns))
+                for p in tbl.cell(r, c).text_frame.paragraphs for run in p.runs}
+        self.assertTrue(body and min(body) >= 7.0 and max(body) <= 8.0, body)
+        self.assertIn(7.0, body)                 # 아주 긴 사양 열은 7pt까지 줄임
+        left = shp.left
+        right = prs.slide_width - (shp.left + shp.width)
+        self.assertLessEqual(abs(left - right), 2)
+        self.assertEqual(shp.width, sum(c.width for c in tbl.columns))
 
 
 class DistExcelHideColumnsTest(TestCase):
