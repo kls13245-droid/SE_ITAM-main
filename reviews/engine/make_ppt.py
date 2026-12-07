@@ -42,7 +42,7 @@ from pptx.oxml.ns import qn
 # ===========================================================================
 # 설정 (필요하면 여기만 수정)
 # ===========================================================================
-SCRIPT_VERSION = "2026-11-12 (열 밀림 보정)"  # 완료 창 첫 줄에 표시. 어떤 버전이 실행됐는지 확인용
+SCRIPT_VERSION = "2026-12-07 (표 글자 크기·가운데)"  # 완료 창 첫 줄에 표시. 어떤 버전이 실행됐는지 확인용
 SRC_SHEET = "구매 사양"
 CPU_SHEET = "CPU 호환 모델"
 
@@ -86,6 +86,13 @@ NOWRAP_COLS = {"HW": [4]}
 NOWRAP_FONT_MIN = 0.75
 # 한 줄 열이 차지할 수 있는 최대 너비 (표 전체 너비 대비). 다른 칸이 너무 좁아지지 않게
 NOWRAP_MAX_SHARE = 0.5
+# 표 글자 크기 고정 (pt): 템플릿 표마다 글자 크기가 제각각이라 한 가지로 맞춤 (2026-12-07)
+#   head: 헤더 칸, body: 내용 기본 크기, body_min: 내용 최소 크기
+#   내용은 열마다 body~body_min 사이에서 그 열의 모든 줄이 한 줄에 들어가는 가장 큰 크기로 (열 안에서는 같은 크기).
+#   body_min까지 줄여도 넘치면 줄바꿈. 이 표들은 슬라이드 나누기로 넘침을 처리하고 글자를 더 줄이지 않음
+TABLE_FONT = {k: {"head": 8, "body": 8, "body_min": 7} for k in ("HW", "SW", "비용")}
+# 표를 슬라이드 가로 가운데로 (좌우 여백 같게)
+TABLE_CENTER = {"HW", "SW", "비용"}
 # 행 높이 계산용 줄 간격(글자 크기 대비). 작을수록 행이 촘촘해짐
 LINE_SPACING = 1.2
 # 표 아래 한계선: 표 밑에 있는 다른 도형(설명 문구 등) 위까지. 없으면 슬라이드 높이의 이 비율까지
@@ -993,16 +1000,18 @@ class Geometry:
         cap = (width - self.mar[c][0]) / (pt * 12700)
         return all(_text_em_fine(line) <= cap for line in (txt or "").split("\n"))
 
-    def set_nowrap(self, cols, rows):
-        """한 줄 열마다 모든 줄이 한 줄에 들어가는 가장 큰 글자 배율(NOWRAP_FONT_MIN 이상)을 정함"""
+    def set_nowrap(self, cols, rows, font_min=None):
+        """한 줄 열마다 모든 줄이 한 줄에 들어가는 가장 큰 글자 배율(font_min, 기본 NOWRAP_FONT_MIN 이상)을 정함"""
+        font_min = NOWRAP_FONT_MIN if font_min is None else font_min
         for c in cols:
             if c >= len(self.col_w):
                 continue
             texts = [r["cells"][c] for r in rows if not r["hspan"] and c < len(r["cells"]) and r["cells"][c]]
             s = 1.0
-            while s > NOWRAP_FONT_MIN + 1e-9 and not all(
+            while s > font_min + 1e-9 and not all(
                     self.fits(c, t, self.col_w[c], self.font[c] * s) for t in texts):
                 s = round(s - 0.05, 2)
+            s = max(s, font_min)
             if s < 1.0:
                 self.col_scale[c] = s
 
@@ -1344,14 +1353,25 @@ def place(prs, key, blocks, opts, log):
     for col in HEADER_MERGE.get(key, []):
         merge_header_col(shp0.table, col)
     fix_header_text(shp0.table, HEADER_TEXT_FIX.get(key, []))
+    tf = TABLE_FONT.get(key)
+    if tf:
+        set_table_font(shp0.table, tf["head"], tf["body"])
     geo = Geometry(slide0, shp0, prs.slide_height)
+    if tf:   # 줄 최소 높이도 내용 글자 한 줄 높이로 (템플릿의 큰 글자 기준 높이를 쓰지 않음)
+        geo.row_h = min(geo.row_h, int(tf["body"] * LINE_SPACING * 12700 + max(m[1] for m in geo.mar)))
     if key in AUTOFIT:
         widths = autofit_widths(shp0.table, geo, [r for b in blocks for r in b], key)
         for c, w in zip(shp0.table.columns, widths):
             c.width = w
         geo.col_w = widths
-    geo.set_nowrap(NOWRAP_COLS.get(key, []), [r for b in blocks for r in b])
-    pages, heights, fscale, overflow = layout(blocks, geo, FONT_MIN.get(key, 1.0), key in ONE_PAGE_ONLY)
+    all_rows = [r for b in blocks for r in b]
+    if tf:   # 모든 열: body~body_min 사이에서 한 줄에 들어가는 크기. 표 전체 글자는 더 줄이지 않음
+        geo.set_nowrap(range(len(geo.col_w)), all_rows, tf["body_min"] / tf["body"])
+        font_min = 1.0
+    else:
+        geo.set_nowrap(NOWRAP_COLS.get(key, []), all_rows)
+        font_min = FONT_MIN.get(key, 1.0)
+    pages, heights, fscale, overflow = layout(blocks, geo, font_min, key in ONE_PAGE_ONLY)
     targets = [(slide0, name)]
     while len(targets) < len(pages):
         idx = list(prs.slides).index(targets[-1][0])
@@ -1359,6 +1379,8 @@ def place(prs, key, blocks, opts, log):
     for (slide, nm), page, hs in zip(targets, pages, heights):
         shp = next(x for x in slide.shapes if x.name == nm and x.has_table)
         fill_table(shp, page, dict(opts, body_plain=key in BODY_PLAIN, col_scale=geo.col_scale), hs, fscale)
+        if key in TABLE_CENTER:
+            center_table(shp, prs.slide_width)
     for sl in extra_slides:
         delete_slide(prs, sl)
     nos = [list(prs.slides).index(sl) + 1 for sl, _ in targets]
@@ -1366,6 +1388,42 @@ def place(prs, key, blocks, opts, log):
     if overflow:
         note += " ※ 표가 슬라이드 아래로 넘칠 수 있음, 확인 필요"
     log.append(f"[완료] {key}: {sum(len(p) for p in pages)}행 → 슬라이드 {nos}{note}")
+
+
+def _set_runs_size(tc, pt):
+    """칸 안 모든 글자(run·문단 끝 서식)의 크기를 pt로"""
+    sz = str(int(round(pt * 100)))
+    body = tc.find(qn("a:txBody"))
+    if body is None:
+        return
+    for p in body.findall(qn("a:p")):
+        for r in p.findall(qn("a:r")):
+            rp = r.find(qn("a:rPr"))
+            if rp is None:
+                rp = r.makeelement(qn("a:rPr"), {"lang": "ko-KR"})
+                r.insert(0, rp)
+            rp.set("sz", sz)
+        end = p.find(qn("a:endParaRPr"))
+        if end is None:
+            end = p.makeelement(qn("a:endParaRPr"), {"lang": "ko-KR"})
+            p.append(end)
+        end.set("sz", sz)
+
+
+def set_table_font(tbl, head_pt, body_pt):
+    """헤더 행 글자는 head_pt, 견본 데이터 행(헤더 바로 아래) 글자는 body_pt로 맞춤 (TABLE_FONT)"""
+    trs = tbl._tbl.findall(qn("a:tr"))
+    hr = header_row_count(tbl)
+    for i, tr in enumerate(trs):
+        for tc in tr.findall(qn("a:tc")):
+            _set_runs_size(tc, head_pt if i < hr else body_pt)
+
+
+def center_table(shape, slide_w):
+    """표를 슬라이드 가로 가운데로 (도형 너비 = 열 너비 합)"""
+    width = sum(c.width for c in shape.table.columns)
+    shape.width = width
+    shape.left = max(0, int((slide_w - width) / 2))
 
 
 # 헤더 칸 문구가 rules의 old와 같으면(공백 무시) new로 교체. 서식은 유지
