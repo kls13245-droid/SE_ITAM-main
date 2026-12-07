@@ -2,6 +2,7 @@
 import datetime
 import io
 import re
+import os
 import shutil
 import tempfile
 import traceback
@@ -577,9 +578,8 @@ def build_spec_excel(case, path):
     return path
 
 
-def generate(case, user=None):
-    """심의건의 구매 사양(화면 입력 또는 올린 엑셀)으로 PPT와 배포용 엑셀을 만들어 ReviewOutput으로 남긴다"""
-    from .engine import make_ppt
+def _check_ready(case):
+    """PPT를 만들 수 있는지 확인하고 (화면 입력 여부, 템플릿 경로)를 돌려준다"""
     use_form = case.input_mode == 'FORM'
     if use_form and not case.spec_items.exists():
         raise ValidationError('구매 사양을 먼저 입력해 주세요.')
@@ -595,39 +595,54 @@ def generate(case, user=None):
     tpl_path, _ = active_template()
     if tpl_path is None:
         raise ValidationError('PPT 템플릿이 없습니다. 템플릿(.pptx)을 먼저 올려 주세요.')
+    return use_form, tpl_path
 
+
+def _build_ppt(case, tmp, stem, stamp, use_form, tpl_path):
+    """tmp 폴더에 PPT를 만든다 (generate·미리 보기 공용). (PPT 경로, 실행 기록)을 돌려준다. 엔진 오류는 그대로 올린다"""
+    from .engine import make_ppt
+    if use_form:
+        src = build_spec_excel(case, tmp / f'{stem}.xlsx')
+    else:
+        ext = Path(case.source_name or case.source_excel.name).suffix.lower() or '.xlsx'
+        src = tmp / f'{stem}{ext}'
+        with case.source_excel.open('rb') as f, open(src, 'wb') as out:
+            shutil.copyfileobj(f, out)
+    ppt_path = tmp / f'{stem}_투자심의_{stamp}.pptx'
+    base_ppt = bool(case.source_ppt)
+    try:
+        _, log = make_ppt.run(src, tpl_path, tmp / 'generated.pptx' if base_ppt else ppt_path)
+        if base_ppt:
+            log += merge_into_source(case, tmp, tmp / 'generated.pptx', ppt_path, log)
+    except SystemExit as e:  # 시트 없음 등 엔진이 알려 주는 오류
+        raise ValidationError(str(e))
+    # 서버 임시 경로는 화면에 보여줄 필요가 없으므로 파일 이름만 남김
+    log = [re.sub(r'저장: .*[\\/]', '저장: ', line) for line in log]
+    if base_ppt:
+        log = [line.replace('저장: generated.pptx', f'저장: {ppt_path.name}') for line in log]
+    log.insert(1, '[입력] 화면에서 입력한 구매 사양' if use_form else f'[입력] 올린 엑셀: {case.source_name}')
+    if base_ppt:
+        log.insert(2, f'[바탕] 올린 원본 PPT: {case.source_ppt_name} (ITAMS가 만드는 표·구성도만 바꾸고 나머지 쪽은 원본 그대로)')
+    return ppt_path, log
+
+
+def generate(case, user=None):
+    """심의건의 구매 사양(화면 입력 또는 올린 엑셀)으로 PPT와 배포용 엑셀을 만들어 ReviewOutput으로 남긴다"""
+    use_form, tpl_path = _check_ready(case)
     stamp = timezone.localtime().strftime('%Y%m%d_%H%M')
     stem = safe_stem('_'.join(p for p in (case.year, case.line, case.product, case.title) if p))
     output = ReviewOutput(case=case, created_by=user)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        if use_form:
-            src = build_spec_excel(case, tmp / f'{stem}.xlsx')
-        else:
-            ext = Path(case.source_name or case.source_excel.name).suffix.lower() or '.xlsx'
-            src = tmp / f'{stem}{ext}'
-            with case.source_excel.open('rb') as f, open(src, 'wb') as out:
-                shutil.copyfileobj(f, out)
-        ppt_path = tmp / f'{stem}_투자심의_{stamp}.pptx'
-        base_ppt = bool(case.source_ppt)
         try:
-            _, log = make_ppt.run(src, tpl_path, tmp / 'generated.pptx' if base_ppt else ppt_path)
-            if base_ppt:
-                log += merge_into_source(case, tmp, tmp / 'generated.pptx', ppt_path, log)
-        except SystemExit as e:  # 시트 없음 등 엔진이 알려 주는 오류
-            raise ValidationError(str(e))
+            ppt_path, log = _build_ppt(case, tmp, stem, stamp, use_form, tpl_path)
+        except ValidationError:
+            raise
         except Exception:
             output.ok = False
             output.log = traceback.format_exc()[-4000:]
             output.save()
             raise ValidationError('PPT를 만들다가 오류가 났습니다. 실행 기록을 확인해 주세요.')
-        # 서버 임시 경로는 화면에 보여줄 필요가 없으므로 파일 이름만 남김
-        log = [re.sub(r'저장: .*[\\/]', '저장: ', line) for line in log]
-        if base_ppt:
-            log = [line.replace('저장: generated.pptx', f'저장: {ppt_path.name}') for line in log]
-        log.insert(1, '[입력] 화면에서 입력한 구매 사양' if use_form else f'[입력] 올린 엑셀: {case.source_name}')
-        if base_ppt:
-            log.insert(2, f'[바탕] 올린 원본 PPT: {case.source_ppt_name} (ITAMS가 만드는 표·구성도만 바꾸고 나머지 쪽은 원본 그대로)')
         output.log = '\n'.join(log)
         output.ok = not any(line.startswith('[오류]') for line in log)
         with open(ppt_path, 'rb') as f:
@@ -642,6 +657,88 @@ def generate(case, user=None):
         output.save()
     ReviewCase.objects.filter(pk=case.pk).update(updated_at=timezone.now())
     return output
+
+
+# ---------------------------------------------------------------------------
+# 미리 보기: '만든 자료'에 남기지 않고 지금 입력값으로 PPT를 만들어 표·슬라이드(PDF)로 보여 준다
+# ---------------------------------------------------------------------------
+def soffice_path():
+    """PPT → PDF 변환에 쓰는 LibreOffice 실행 파일 (없으면 None)"""
+    return shutil.which('soffice') or shutil.which('libreoffice')
+
+
+def _preview_ppt(case, tmp):
+    use_form, tpl_path = _check_ready(case)
+    try:
+        return _build_ppt(case, tmp, 'preview', 'preview', use_form, tpl_path)
+    except ValidationError:
+        raise
+    except Exception:
+        raise ValidationError('미리 보기 PPT를 만들다가 오류가 났습니다. PPT 만들기로 실행 기록을 확인해 주세요.')
+
+
+def _cell_text(cell):
+    return '\n'.join(p.text for p in cell.text_frame.paragraphs).strip()
+
+
+def ppt_tables(path):
+    """PPT의 표를 슬라이드별로 꺼낸다: [{no, title, tables: [[[{t, cs, rs}...] 행...] 표...]}] (표 없는 슬라이드는 뺌)"""
+    from pptx import Presentation
+    out = []
+    for no, slide in enumerate(Presentation(path).slides, 1):
+        title = ''
+        if slide.shapes.title is not None and slide.shapes.title.has_text_frame:
+            title = slide.shapes.title.text_frame.text.strip()
+        texts = [sh.text_frame.text.strip() for sh in slide.shapes if sh.has_text_frame and sh.text_frame.text.strip()]
+        title = title or (texts[0] if texts else '')
+        tables = []
+        for sh in slide.shapes:
+            if not sh.has_table:
+                continue
+            rows = []
+            for row in sh.table.rows:
+                cells = []
+                for cell in row.cells:
+                    if cell.is_spanned:      # 병합된 칸의 나머지 부분
+                        continue
+                    c = {'t': _cell_text(cell)}
+                    if cell.is_merge_origin:
+                        c['cs'], c['rs'] = cell.span_width, cell.span_height
+                    cells.append(c)
+                rows.append(cells)
+            tables.append(rows)
+        if tables:
+            out.append({'no': no, 'title': title.splitlines()[0][:80] if title else f'슬라이드 {no}', 'tables': tables})
+    return out
+
+
+def preview_tables(case):
+    with tempfile.TemporaryDirectory() as tmp:
+        ppt_path, log = _preview_ppt(case, Path(tmp))
+        return {'slides': ppt_tables(ppt_path), 'log': log, 'pdf': bool(soffice_path())}
+
+
+def preview_pdf(case):
+    """미리 보기 PDF 바이트. LibreOffice가 없으면 ValidationError"""
+    import subprocess
+    exe = soffice_path()
+    if not exe:
+        raise ValidationError('서버에 LibreOffice가 없어 슬라이드 미리 보기를 만들 수 없습니다. '
+                              '관리자에게 설치를 요청해 주세요 (Ubuntu: sudo apt install libreoffice-impress).')
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        ppt_path, _ = _preview_ppt(case, tmp)
+        # 사용자 프로필을 임시 폴더에 두어 동시에 여러 개를 바꿔도 서로 막지 않게 한다
+        cmd = [exe, f'-env:UserInstallation=file://{tmp / "lo_profile"}', '--headless', '--norestore',
+               '--convert-to', 'pdf', '--outdir', str(tmp), str(ppt_path)]
+        try:
+            subprocess.run(cmd, cwd=tmp, capture_output=True, timeout=180, check=False, env={**os.environ, 'HOME': str(tmp)})
+        except subprocess.TimeoutExpired:
+            raise ValidationError('슬라이드 미리 보기 변환이 너무 오래 걸려 멈췄습니다. 잠시 뒤 다시 해 주세요.')
+        pdf = ppt_path.with_suffix('.pdf')
+        if not pdf.exists():
+            raise ValidationError('슬라이드 미리 보기(PDF)로 바꾸지 못했습니다.')
+        return pdf.read_bytes()
 
 
 def merge_into_source(case, tmp, generated, out_path, engine_log):

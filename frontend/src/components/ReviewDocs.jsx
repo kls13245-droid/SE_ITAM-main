@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FileText, Plus, Upload, Download, Presentation, FileSpreadsheet, Trash2, Save, Search,
-  AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Loader2, X, Pencil, CheckCircle2, RotateCcw,
+  AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Loader2, X, Pencil, CheckCircle2, RotateCcw, Eye,
 } from 'lucide-react';
 import { apiJson, jsonBody, API_BASE_URL } from '../api/client';
+import ReviewPreview from './ReviewPreview';
 import { btn, btnGhost, btnPrimary, input, upload } from './reviewUi';
 import FileButton from './FileButton';
 import SpecEditor from './SpecEditor';
@@ -313,6 +314,12 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
       .then(d => { onChanged(d); showToast('원본 PPT를 뺐습니다. 이제 템플릿으로 만듭니다.'); })
       .catch(err => showToast(err.message, 'error')).finally(() => setBusy(''));
   };
+  // 미리 보기: 저장하지 않은 입력이 있으면 먼저 저장하고 만든다
+  const [preview, setPreview] = useState(false);
+  const beforePreview = useCallback(async () => {
+    if (formMode && editorRef.current?.isDirty()) await editorRef.current.save();
+  }, [formMode]);
+  const closePreview = useCallback(() => setPreview(false), []);
   const generate = async () => {
     setBusy('generate');
     // 화면 입력: 저장하지 않은 변경이 있으면 먼저 저장
@@ -409,11 +416,19 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
               : (!c.has_source ? '구매 사양 엑셀을 먼저 올려 주세요.' : !hasTemplate ? '위에서 PPT 템플릿을 먼저 올려 주세요.'
                 : 'PC용 InvestPPT와 같은 방식으로 PPT와 배포용 엑셀(매크로 제거)을 만듭니다.')}
           </p>
+          <div className="flex items-center gap-2 shrink-0">
+          <button onClick={() => setPreview(true)} disabled={!!busy || !hasTemplate || (formMode ? !c.item_count : !c.has_source)}
+            title="만든 자료에 남기지 않고 지금 입력값으로 PPT 표·슬라이드를 미리 봅니다"
+            className={`${btn} px-4 py-2.5 bg-white border-violet-300 text-violet-700 hover:bg-violet-50 text-base font-bold`}>
+            <Eye size={18} /> 미리 보기
+          </button>
           <button onClick={generate} disabled={!!busy || !hasTemplate || (formMode ? false : !c.has_source)}
             className={`${btn} px-5 py-2.5 bg-violet-600 border-violet-600 text-white hover:bg-violet-700 text-base font-bold shrink-0`}>
             {busy === 'generate' ? <Loader2 size={18} className="animate-spin" /> : <Presentation size={18} />} PPT·엑셀 만들기
           </button>
+          </div>
         </div>
+        {preview && <ReviewPreview c={c} beforeLoad={beforePreview} onClose={closePreview} />}
       </div>
 
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm">

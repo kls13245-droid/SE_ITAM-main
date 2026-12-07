@@ -488,6 +488,62 @@ class SpecApiTest(ReviewBase):
         self.assertEqual(sw['AEGIS-DM SERVER'][0], '신규')
         self.assertEqual(sw['AEGIS-DM SERVER'][8:], ['-', 'N/A', '2', '2'])
 
+    def test_preview_tables_and_pdf_do_not_save_output(self):
+        """미리 보기: 지금 입력값으로 PPT를 만들어 표를 보여 주되 '만든 자료'에는 남기지 않는다"""
+        from unittest import mock
+        from . import services
+        tpl = SimpleUploadedFile('template.pptx', blank_template())
+        self.c.post('/api/reviews/template/', {'file': tpl}, HTTP_X_CSRFTOKEN=self.token)
+        url = f'/api/reviews/{self.case_id}/preview/'
+        r = self.c.post(url, HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 400)                       # 구매 사양 없음
+        self.json('put', self.url, {'items': SAMPLE_ITEMS})
+        with mock.patch.object(services, 'soffice_path', return_value=None):
+            r = self.c.post(url, HTTP_X_CSRFTOKEN=self.token)
+            self.assertEqual(r.status_code, 200, r.content)
+            self.assertEqual((r.json()['slides'], r.json()['pdf']), ([], False))   # 빈 템플릿이라 표 없음
+            self.assertIn('[입력] 화면에서 입력한 구매 사양', r.json()['log'])
+            r = self.c.post(f'{url}pdf/', HTTP_X_CSRFTOKEN=self.token)
+            self.assertEqual(r.status_code, 400)
+            self.assertIn('LibreOffice', r.json()['error'])
+        # LibreOffice가 있으면 PPT 옆에 생긴 PDF를 돌려준다 (변환은 흉내)
+        def fake_run(cmd, **kw):
+            Path(cmd[-1]).with_suffix('.pdf').write_bytes(b'%PDF-1.4 fake')
+            return mock.Mock(returncode=0)
+        with mock.patch.object(services, 'soffice_path', return_value='/usr/bin/soffice'), \
+                mock.patch('subprocess.run', side_effect=fake_run) as run:
+            r = self.c.post(f'{url}pdf/', HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual((r.status_code, r['Content-Type']), (200, 'application/pdf'))
+        self.assertEqual(r.content, b'%PDF-1.4 fake')
+        self.assertIn('--headless', run.call_args.args[0])
+        self.assertFalse(ReviewOutput.objects.exists())
+
+    def test_ppt_tables_reads_merged_cells(self):
+        from pptx.util import Inches
+        from .services import ppt_tables
+        prs = Presentation()
+        s = prs.slides.add_slide(prs.slide_layouts[5])
+        s.shapes.title.text = '비용 내역'
+        t = s.shapes.add_table(3, 3, Inches(0.5), Inches(1.5), Inches(8), Inches(1.5)).table
+        t.cell(0, 0).merge(t.cell(0, 1))
+        t.cell(0, 0).text, t.cell(0, 2).text = '구분', '금액'
+        t.cell(1, 0).text, t.cell(1, 1).text, t.cell(1, 2).text = 'HW', 'R760', '1,000'
+        prs.slides.add_slide(prs.slide_layouts[6])        # 표 없는 슬라이드는 빠짐
+        buf = io.BytesIO()
+        prs.save(buf)
+        with tempfile.NamedTemporaryFile(suffix='.pptx') as f:
+            f.write(buf.getvalue())
+            f.flush()
+            out = ppt_tables(f.name)
+        self.assertEqual([(x['no'], x['title']) for x in out], [(1, '비용 내역')])
+        rows = out[0]['tables'][0]
+        self.assertEqual(rows[0], [{'t': '구분', 'cs': 2, 'rs': 1}, {'t': '금액'}])
+        self.assertEqual([c['t'] for c in rows[1]], ['HW', 'R760', '1,000'])
+
+    def test_korean_done_label_means_done(self):
+        r = self.json('put', f'/api/reviews/{self.case_id}/', {'status': '완료'})
+        self.assertEqual(r.json()['status'], 'DONE')
+
     def test_add_list_value_from_form(self):
         url = '/api/reviews/master/lists/add/'
         r = self.json('post', url, {'name': '제조사_서버', 'value': 'LENOVO'})
