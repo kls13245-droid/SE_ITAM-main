@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -12,8 +13,8 @@ from assets.views import api, body, error, require_admin_confirm
 from .models import CpuSpec, MasterList, PartCode, PptTemplate, ReviewCase, ReviewOutput, ServerSlotSpec
 from . import cis_sync, master_check, master_edit, slots, spec
 from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, add_list_values, alias_dict, save_aliases, attach_ppt, attach_source, build_spec_excel, calc_items,
-                       case_items, check_upload, clean_items, generate, preview_pdf, preview_tables, import_items, import_master, import_ppt_items, is_ppt,
-                       list_dict, missing_codes, read_ppt, safe_stem, save_items)
+                       case_items, case_projects, check_upload, clean_items, generate, preview_pdf, preview_tables, import_items, import_master, import_ppt_items, is_ppt,
+                       list_dict, missing_codes, read_ppt, safe_stem, save_items, save_projects)
 
 CASE_FIELDS = ('title', 'line', 'product', 'year', 'status', 'note', 'input_mode')
 INPUT_MODES = [m for m, _ in ReviewCase.INPUT_CHOICES]
@@ -46,6 +47,8 @@ def case_dict(c, outputs=False):
         'updated_at': _dt(c.updated_at), 'created_by': c.created_by.username if c.created_by else '',
         'status_label': STATUS_LABELS.get(c.status, c.status),
         'stage': c.stage, 'stage_label': STAGE_LABELS[c.stage],
+        # 과제(PJT): 2개 이상일 때만 목록이 있다. 비어 있으면 업무명·제품 하나로 된 심의건
+        'projects': case_projects(c),
     })
     if hasattr(c, 'item_count'):
         d['item_count'] = c.item_count
@@ -77,6 +80,19 @@ def clean_case(data, partial=False):
     if 'year' in out and out['year'] and not (out['year'].isdigit() and len(out['year']) == 4):
         raise ValidationError('심의 연도는 4자리 숫자로 입력해 주세요. (예: 2026)')
     return out
+
+
+def _projects_of(data):
+    """요청의 과제 목록 (없으면 None = 바꾸지 않음). multipart로 오면 JSON 글자"""
+    if 'projects' not in data:
+        return None
+    rows = data.get('projects')
+    if isinstance(rows, str):
+        try:
+            rows = json.loads(rows or '[]')
+        except ValueError:
+            raise ValidationError('과제 형식이 잘못되었습니다.')
+    return rows
 
 
 def _file_response(field):
@@ -120,7 +136,7 @@ def board(items):
 @api('GET', 'POST')
 def cases(request):
     if request.method == 'GET':
-        qs = ReviewCase.objects.select_related('created_by').annotate(
+        qs = ReviewCase.objects.select_related('created_by').prefetch_related('projects').annotate(
             output_count=Count('outputs', distinct=True), item_count=Count('spec_items', distinct=True))
         tpl_path, tpl_name = active_template()
         items = [case_dict(c) for c in qs]
@@ -139,7 +155,11 @@ def cases(request):
             case.title = info.get('title') or os.path.splitext(upload.name)[0]
     if not case.title:
         raise ValidationError('업무명을 입력하거나 구매 사양 엑셀을 올려 주세요.')
-    case.save()
+    projects = _projects_of(data)
+    with transaction.atomic():
+        case.save()
+        if projects is not None:
+            save_projects(case, projects)
     return JsonResponse(case_dict(case, outputs=True), status=201)
 
 
@@ -176,12 +196,18 @@ def case_detail(request, case_id):
     if request.method == 'GET':
         return JsonResponse(case_dict(case, outputs=True))
     if request.method == 'PUT':
-        fields = clean_case(body(request), partial=True)
+        data = body(request)
+        fields = clean_case(data, partial=True)
         if 'title' in fields and not fields['title']:
             raise ValidationError('업무명은 비워 둘 수 없습니다.')
-        for k, v in fields.items():
-            setattr(case, k, v)
-        case.save()
+        projects = _projects_of(data)
+        with transaction.atomic():
+            for k, v in fields.items():
+                setattr(case, k, v)
+            case.save()
+            if projects is not None:   # 과제가 2개 이상이면 심의건 '제품'은 과제 제품들로 바뀐다
+                save_projects(case, projects)
+        case.refresh_from_db()
         return JsonResponse(case_dict(case, outputs=True))
     require_admin_confirm(request)
     for o in case.outputs.all():

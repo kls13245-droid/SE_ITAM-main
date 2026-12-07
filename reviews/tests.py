@@ -2217,3 +2217,266 @@ class HwPptUseTest(TestCase):
         it = ppt_read._hw_item({'host': 'P4M-AGS-DB-A', 'maker': 'HPE', 'model': 'DL360 Gen11', 'qty': 1,
                                 'spec': '2.6GHz 8core * 2', 'use': 'AEGIS_DB 서버', 'origin': 'existing'})
         self.assertEqual(it['data']['ppt_use'], 'AEGIS_DB 서버')
+
+
+# ---------------------------------------------------------------------------
+# 과제(PJT) 여러 개를 심의 문서 하나로 묶기 (2026-12-07)
+#   과제가 2개 이상이면 모든 줄은 과제 하나에 속한다 ('공용' 없음)
+# ---------------------------------------------------------------------------
+def lic_win(project=None, **kw):
+    it = {'block': 'license', 'kind': 'OS', 'maker': 'MicroSoft', 'model': 'Windows Server Volume', 'qty': None,
+          'data': {'version': '2025', 'edition': 'Standard', 'basis': 'win_vl'}, **kw}
+    if project is not None:
+        it['project'] = project
+    return it
+
+
+def two_project_items(a, b):
+    """과제 a: 서버 DB-A(16core) + Windows 라이선스 / 과제 b: 서버 LLM-A(8core, 기존) + Windows 라이선스 + 스위치"""
+    return [
+        dict(server('DB-A', core=16), project=a),
+        dict(server('LLM-A', core=8), project=b, origin='existing'),
+        {'block': 'nw', 'kind': '10G L2 Switch', 'maker': 'DELL', 'model': 'S4128F ON', 'qty': 1,
+         'data': {'spec': 'SFP*24'}, 'project': b},
+        lic_win(a), lic_win(b),
+    ]
+
+
+class ProjectApiTest(ReviewBase):
+    def setUp(self):
+        super().setUp()
+        self.case_id = self.json('post', '/api/reviews/', {'title': 'AMADEUS 가상화·LLM', 'product': 'AMADEUS'}).json()['id']
+        self.url = f'/api/reviews/{self.case_id}/'
+
+    def put_projects(self, rows):
+        return self.json('put', self.url, {'projects': rows})
+
+    def test_single_project_case_has_no_rows(self):
+        r = self.c.get(self.url).json()
+        self.assertEqual(r['projects'], [])
+        self.json('put', f'{self.url}items/', {'items': SAMPLE_ITEMS})
+        self.assertTrue(all(it['project'] is None for it in self.c.get(f'{self.url}items/').json()['items']))
+
+    def test_adding_projects_puts_every_item_in_first_project(self):
+        self.json('put', f'{self.url}items/', {'items': SAMPLE_ITEMS})
+        r = self.put_projects([{'name': 'AMADEUS 가상화', 'product': 'AMADEUS'},
+                               {'name': 'AMADEUS LLM Query', 'product': 'AMADEUS'}])
+        self.assertEqual(r.status_code, 200, r.content)
+        projects = r.json()['projects']
+        self.assertEqual([p['name'] for p in projects], ['AMADEUS 가상화', 'AMADEUS LLM Query'])
+        self.assertEqual(r.json()['product'], 'AMADEUS')        # 같은 제품은 한 번만
+        items = self.c.get(f'{self.url}items/').json()['items']
+        self.assertEqual({it['project'] for it in items}, {projects[0]['id']})
+
+    def test_item_project_is_kept_and_unknown_goes_to_first(self):
+        a, b = (p['id'] for p in self.put_projects([{'name': 'A', 'product': 'P1'}, {'name': 'B', 'product': 'P2'}]).json()['projects'])
+        other = ReviewCase.objects.create(title='다른 건')
+        from .models import ReviewProject
+        stranger = ReviewProject.objects.create(case=other, name='X').id
+        rows = [dict(server('S1'), project=b), dict(server('S2'), project=None), dict(server('S3'), project=stranger),
+                dict(server('S4'), project=True)]
+        items = self.json('put', f'{self.url}items/', {'items': rows}).json()['items']
+        self.assertEqual([it['project'] for it in items], [b, a, a, a])
+        self.assertEqual(self.c.get(self.url).json()['product'], 'P1·P2')
+
+    def test_removing_project_moves_its_items_to_first(self):
+        ps = self.put_projects([{'name': 'A'}, {'name': 'B'}, {'name': 'C'}]).json()['projects']
+        a, b, c = (p['id'] for p in ps)
+        self.json('put', f'{self.url}items/', {'items': [dict(server('S1'), project=b), dict(server('S2'), project=c)]})
+        r = self.put_projects([{'id': a, 'name': 'A'}, {'id': c, 'name': 'C2'}])   # B를 빼고 C 이름을 바꿈
+        self.assertEqual([(p['id'], p['name']) for p in r.json()['projects']], [(a, 'A'), (c, 'C2')])
+        items = self.c.get(f'{self.url}items/').json()['items']
+        self.assertEqual([it['project'] for it in items], [a, c])
+
+    def test_back_to_one_project(self):
+        ps = self.put_projects([{'name': 'A', 'product': 'P1'}, {'name': 'B', 'product': 'P2'}]).json()['projects']
+        self.json('put', f'{self.url}items/', {'items': [dict(server('S1'), project=ps[1]['id'])]})
+        r = self.put_projects([{'id': ps[1]['id'], 'name': 'B', 'product': 'P2'}])
+        self.assertEqual(r.json()['projects'], [])
+        self.assertEqual(r.json()['product'], 'P2')
+        self.assertIsNone(SpecItem.objects.get().project_id)
+
+    def test_project_validation(self):
+        r = self.put_projects([{'name': 'A'}, {'name': ''}])
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('과제명', r.json()['error'])
+        r = self.put_projects([{'name': 'A'}, {'name': 'A'}])
+        self.assertEqual(r.status_code, 400)
+        r = self.json('put', self.url, {'projects': 'x'})
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self.c.get(self.url).json()['projects'], [])   # 실패하면 아무것도 바뀌지 않음
+
+    def test_create_with_projects(self):
+        r = self.json('post', '/api/reviews/', {'title': '묶음', 'projects': [{'name': 'A', 'product': 'P'}, {'name': 'B', 'product': 'Q'}]})
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual([p['name'] for p in r.json()['projects']], ['A', 'B'])
+        self.assertEqual(r.json()['product'], 'P·Q')
+        # 목록에도 과제가 보인다
+        listed = next(c for c in self.c.get('/api/reviews/').json()['items'] if c['id'] == r.json()['id'])
+        self.assertEqual(len(listed['projects']), 2)
+
+    def test_generate_two_projects(self):
+        """과제 2개: PPT 만들기 실행 기록에 과제가 보이고, 엑셀에 '과제' 시트가 생긴다"""
+        self.c.post('/api/reviews/template/', {'file': SimpleUploadedFile('template.pptx', make_project_template())},
+                    HTTP_X_CSRFTOKEN=self.token)
+        ps = self.put_projects([{'name': 'AMADEUS 가상화', 'product': 'AMADEUS'},
+                                {'name': 'AMADEUS LLM', 'product': 'AMADEUS'}]).json()['projects']
+        self.json('put', f'{self.url}items/', {'items': two_project_items(ps[0]['id'], ps[1]['id'])})
+        r = self.c.post(f'{self.url}generate/', HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 200, r.content)
+        log = r.json()['output']['log']
+        self.assertIn('[과제] 2개: AMADEUS 가상화, AMADEUS LLM', log)
+        self.assertIn('[완료] 추진내용 (AMADEUS LLM)', log)
+        wb = openpyxl.load_workbook(io.BytesIO(self.c.get(f'{self.url}items/excel/').content))
+        self.assertEqual(wb.sheetnames, ['구매 사양', 'SW-수량산정', '과제'])
+        # 배포용 엑셀: 과제 시트는 숨김
+        o = ReviewOutput.objects.get()
+        with o.xlsx.open('rb') as f:
+            dist = openpyxl.load_workbook(io.BytesIO(f.read()))
+        self.assertEqual(dist['과제'].sheet_state, 'hidden')
+
+
+class ProjectCalcTest(TestCase):
+    def test_license_quantity_counts_only_servers_of_same_project(self):
+        items = two_project_items(1, 2)
+        calc = spec.compute(items, spec.Master())
+        lic_a, lic_b = calc['rows'][3], calc['rows'][4]
+        # 과제 1: 신규 서버 → Volume 8개 구매 / 과제 2: 기존 서버 → 8개 보유(서버당 최소 16core), 구매 없음
+        self.assertEqual((lic_a['qty'], lic_a['qty_existing']), (8, 0))
+        self.assertEqual((lic_b['qty'], lic_b['qty_existing']), (0, 8))
+        self.assertEqual(calc['sw_total']['win_vl'], 16)            # 화면 소계는 두 과제 합
+        # 과제 구분 없이 보면 두 라이선스 줄이 모두 서버 전체를 세어 두 번 잡힌다
+        whole = spec.compute([{k: v for k, v in it.items() if k != 'project'} for it in items], spec.Master())
+        self.assertEqual([(r['qty'], r['qty_existing']) for r in whole['rows'][3:5]], [(8, 8), (8, 8)])
+
+    def test_missing_license_is_suggested_per_project(self):
+        items = [dict(server('DB-A'), project=1), dict(server('RH', os_name='RHEL 9'), project=2), lic_win(1)]
+        needs = spec.compute(items, spec.Master())['license_needs']
+        by_project = {(n['project'], n['key'].split(':', 1)[1]) for n in needs}
+        self.assertIn((2, 'rhel'), by_project)
+        self.assertNotIn((1, 'windows'), by_project)                # 과제 1은 Windows 라이선스가 있음
+        rhel = next(n for n in needs if n['project'] == 2)
+        self.assertEqual(rhel['row']['project'], 2)                 # 추가하면 그 과제 줄로
+
+
+PROJECTS = [{'id': 1, 'name': 'AMADEUS 가상화', 'product': 'AMADEUS'}, {'id': 2, 'name': 'AMADEUS LLM', 'product': 'AMADEUS'}]
+
+
+def project_sheet(items=None, projects=PROJECTS, title='AMADEUS 가상화·LLM'):
+    wb = spec.build_workbook(title, items or two_project_items(1, 2), spec.Master(), projects=projects)
+    buf = io.BytesIO()
+    wb.save(buf)
+    wb = openpyxl.load_workbook(io.BytesIO(buf.getvalue()), data_only=True)
+    return wb, make_ppt.Sheet(wb['구매 사양'])
+
+
+class ProjectExcelTest(TestCase):
+    def test_excel_groups_rows_by_project(self):
+        # 화면에서 과제 2 줄을 먼저 적어도 엑셀은 과제 순서로
+        items = two_project_items(1, 2)
+        items = [items[1], items[0]] + items[2:]
+        wb, sh = project_sheet(items)
+        ws = wb['구매 사양']
+        self.assertEqual(ws['AS1'].value, '과제')
+        self.assertEqual((ws['A3'].value, ws['C3'].value, ws['AS3'].value), ('AMADEUS 가상화', 'DB-A', 'AMADEUS 가상화'))
+        self.assertEqual((ws['A4'].value, ws['C4'].value, ws['AS4'].value), ('AMADEUS LLM', 'LLM-A', 'AMADEUS LLM'))
+        # PPT 용도를 비워 두면 과제명
+        self.assertEqual(ws['AR3'].value, 'AMADEUS 가상화')
+        self.assertEqual(make_ppt.read_projects(wb), ('AMADEUS 가상화·LLM', ['AMADEUS 가상화', 'AMADEUS LLM']))
+        # 변경 내용 표: 업무 칸이 과제별
+        rows = [r['cells'] for b in make_ppt.build_변경내용(sh)[0] for r in b]
+        self.assertEqual([(r[0], r[1], r[2]) for r in rows], [('AMADEUS 가상화', '', 'DB-A'), ('AMADEUS LLM', 'LLM-A', '')])
+
+    def test_summary_table_per_project(self):
+        _, sh = project_sheet()
+        a = [r['cells'] for b in make_ppt.build_추진내용(sh, project='AMADEUS 가상화')[0] for r in b]
+        b = [r['cells'] for b in make_ppt.build_추진내용(sh, project='AMADEUS LLM')[0] for r in b]
+        self.assertIn(['H/W', 'Server', '1ea'], a)
+        self.assertNotIn('Switch', [r[1] for r in a])
+        self.assertEqual(a[1][:2], ['S/W', 'AMADEUS 가상화'])        # S/W 첫 줄 제목 = 과제명
+        self.assertIn(['H/W', 'Switch', '1ea'], b)
+        self.assertNotIn('Server', [r[1] for r in b])                 # 과제 2 서버는 기존 → 구매 아님
+        self.assertEqual(b[1][:2], ['S/W', 'AMADEUS LLM'])
+
+    def test_same_product_in_two_projects_stays_two_rows(self):
+        items = [dict(server('A1'), project=1), dict(server('B1'), project=2), lic_win(1), lic_win(2)]
+        _, sh = project_sheet(items)
+        sw = [r['cells'] for b in make_ppt.build_SW(sh)[0] for r in b]
+        self.assertEqual(len([r for r in sw if r[2] == 'Windows Server Volume']), 2)
+        # 사양이 같은 서버도 과제가 다르면 합치지 않음
+        hw = make_ppt.hw_items(sh, make_ppt.CpuDB(openpyxl.Workbook()), group=True)
+        self.assertEqual([o['host'] for o in hw], ['A1', 'B1'])
+
+    def test_single_project_excel_unchanged(self):
+        wb = spec.build_workbook('DMS25', SAMPLE_ITEMS, spec.Master(), projects=PROJECTS[:1])
+        self.assertEqual(wb.sheetnames, ['구매 사양', 'SW-수량산정'])
+        self.assertIsNone(wb['구매 사양']['AS1'].value)
+        self.assertEqual(wb['구매 사양']['A3'].value, 'DMS25')
+
+
+def make_project_template():
+    """추진 내용 표가 있는 템플릿 한 쪽 (제목 '▣ DMS')"""
+    from pptx.util import Inches
+    prs = Presentation()
+    s = prs.slides.add_slide(prs.slide_layouts[6])
+    s.shapes.add_textbox(Inches(0.3), Inches(0.2), Inches(5), Inches(0.3)).text_frame.text = '▣ DMS'
+    shp = s.shapes.add_table(2, 3, Inches(0.5), Inches(1.5), Inches(8), Inches(0.4))
+    for j, v in enumerate(['항목', '', '내용']):
+        shp.table.cell(0, j).text = v
+    s2 = prs.slides.add_slide(prs.slide_layouts[6])
+    s2.shapes.add_textbox(Inches(0.3), Inches(0.2), Inches(5), Inches(0.3)).text_frame.text = '■ DMS'
+    return _ppt_bytes(prs)
+
+
+class ProjectPptTest(TestCase):
+    def run_engine(self, template_bytes):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        wb = spec.build_workbook('AMADEUS', two_project_items(1, 2), spec.Master(), projects=PROJECTS)
+        wb.save(f'{tmp}/s.xlsx')
+        Path(f'{tmp}/t.pptx').write_bytes(template_bytes)
+        _, log = make_ppt.run(f'{tmp}/s.xlsx', f'{tmp}/t.pptx', f'{tmp}/o.pptx')
+        return Presentation(f'{tmp}/o.pptx'), log
+
+    def test_one_summary_slide_per_project(self):
+        prs, log = self.run_engine(make_project_template())
+        texts = _texts(prs)
+        self.assertEqual(len(texts), 3)                              # 추진 내용 1쪽 → 과제 2쪽 + 다른 쪽
+        self.assertIn('▣ AMADEUS 가상화', texts[0])
+        self.assertIn('▣ AMADEUS LLM', texts[1])
+        self.assertIn('Server', texts[0])
+        self.assertNotIn('Switch', texts[0])
+        self.assertIn('Switch', texts[1])
+        self.assertIn('■ AMADEUS', texts[2])                         # 다른 쪽 제목은 업무명
+        self.assertTrue(any(line.startswith('[완료] 추진내용 (AMADEUS 가상화)') for line in log), log)
+
+    def test_existing_summary_pages_are_used_in_order(self):
+        """템플릿(또는 바탕 PPT)에 추진 내용 쪽이 과제 수보다 많으면 앞에서부터 쓰고 남는 쪽은 지운다"""
+        prs = Presentation(io.BytesIO(make_project_template()))
+        from pptx.util import Inches
+        for _ in range(2):
+            s = prs.slides.add_slide(prs.slide_layouts[6])
+            shp = s.shapes.add_table(2, 3, Inches(0.5), Inches(1.5), Inches(8), Inches(0.4))
+            for j, v in enumerate(['항목', '', '내용']):
+                shp.table.cell(0, j).text = v
+        out, _ = self.run_engine(_ppt_bytes(prs))
+        texts = _texts(out)
+        self.assertEqual(len(texts), 3)                              # 추진 내용 3쪽 중 2쪽만 남음
+        self.assertIn('Switch', texts[2])                            # 두 번째 추진 내용 쪽(원래 3번째)이 과제 2
+
+    def test_merge_into_original_with_more_projects(self):
+        from . import ppt_merge
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        gen = make_generated_ppt(cost_pages=1, with_arch=False)
+        dup = make_ppt.duplicate_slide(gen, gen.slides[0], 0)        # 과제 2의 추진 내용 쪽
+        next(x for x in dup.shapes if x.has_table).table.cell(1, 2).text = 'NEW-SUMMARY-B'
+        make_original_ppt().save(f'{tmp}/o.pptx')
+        gen.save(f'{tmp}/g.pptx')
+        log = ppt_merge.merge(f'{tmp}/o.pptx', f'{tmp}/g.pptx', f'{tmp}/out.pptx', [])
+        texts = _texts(Presentation(f'{tmp}/out.pptx'))
+        self.assertIn('NEW-SUMMARY', texts[0])
+        self.assertIn('OTHER-TEAM 메모', texts[0])
+        self.assertIn('NEW-SUMMARY-B', texts[1])
+        self.assertIn('OTHER-TEAM 메모', texts[1])                   # 복사한 쪽도 원본 쪽 모양 그대로
+        self.assertTrue(any('과제별 슬라이드 [1, 2]' in line for line in log), log)

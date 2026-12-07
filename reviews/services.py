@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from assets.services import ValidationError
 from . import spec
-from .models import CpuSpec, MasterList, PartCode, PptTemplate, ReviewCase, ReviewOutput, SpecItem
+from .models import CpuSpec, MasterList, PartCode, PptTemplate, ReviewCase, ReviewOutput, ReviewProject, SpecItem
 
 MAX_EXCEL_SIZE = 20 * 1024 * 1024   # nginx client_max_body_size(20m)와 맞춤
 EXCEL_EXT = ('.xlsx', '.xlsm')
@@ -377,11 +377,103 @@ MAX_ITEMS = 300
 def item_dict(o):
     return {'id': o.id, 'block': o.block, 'kind': o.kind, 'name': o.name, 'usage': o.usage, 'maker': o.maker,
             'model': o.model, 'qty': spec.clean_num(o.qty), 'origin': o.origin, 'from_source': o.from_source, 'note': o.note,
+            'project': o.project_id,
             'data': spec.normalize_server(o.data) if o.block == 'server' else (o.data or {})}
 
 
 def case_items(case):
     return [item_dict(o) for o in case.spec_items.all()]
+
+
+# ---------------------------------------------------------------------------
+# 과제(PJT): 심의 문서 하나에 과제 여러 개 (2026-12-07)
+#   과제가 2개 이상일 때만 ReviewProject 행을 둔다. 하나면 행 없이 심의건의 업무명·제품을 쓴다
+#   과제가 2개 이상이면 모든 구매 사양 줄은 반드시 과제 하나에 속한다 ('공용' 없음)
+# ---------------------------------------------------------------------------
+MAX_PROJECTS = 10
+
+
+def project_dict(p):
+    return {'id': p.id, 'name': p.name, 'product': p.product}
+
+
+def case_projects(case):
+    """[{id, name, product}] 순서대로. 과제가 하나뿐인 심의건은 []"""
+    return [project_dict(p) for p in case.projects.all()] if case.pk else []
+
+
+def ppt_projects(case):
+    """엑셀·PPT용 과제 목록 [{id, name, product}]. 2개 미만이면 [] (예전처럼 한 과제로 만든다)"""
+    projects = case_projects(case)
+    return projects if len(projects) >= 2 else []
+
+
+def clean_projects(rows):
+    """화면에서 보낸 과제 목록 검사: [{id?, name, product}]"""
+    if not isinstance(rows, list):
+        raise ValidationError('과제 형식이 잘못되었습니다.')
+    if len(rows) > MAX_PROJECTS:
+        raise ValidationError(f'과제는 {MAX_PROJECTS}개까지 넣을 수 있습니다.')
+    out, names = [], set()
+    for i, r in enumerate(rows, 1):
+        if not isinstance(r, dict):
+            raise ValidationError(f'{i}번째 과제 형식이 잘못되었습니다.')
+        name = str(r.get('name') or '').strip()[:100]
+        product = str(r.get('product') or '').strip()[:100]
+        if len(rows) >= 2 and not name:
+            raise ValidationError(f'{i}번째 과제의 과제명을 입력해 주세요.')
+        if name and name in names:
+            raise ValidationError(f"과제명 '{name}'이(가) 두 번 들어 있습니다. 과제마다 다른 이름으로 적어 주세요.")
+        names.add(name)
+        out.append({'id': r.get('id') if isinstance(r.get('id'), int) else None, 'name': name, 'product': product})
+    return out
+
+
+def joined_products(projects):
+    """과제들의 제품 (같은 제품은 한 번만, '·'로 이음). 파일 이름·목록 표시용"""
+    seen = []
+    for p in projects:
+        v = (p.get('product') if isinstance(p, dict) else p.product) or ''
+        if v and v not in seen:
+            seen.append(v)
+    return '·'.join(seen)
+
+
+def save_projects(case, rows):
+    """과제 목록 저장. case는 저장된 심의건이어야 한다
+
+    2개 이상: id가 있는 과제는 고치고, 새 과제는 만들고, 빠진 과제는 지운다.
+              지운 과제의 줄과 과제가 비어 있는 줄은 첫 과제로 옮긴다. 심의건 '제품' = 과제 제품들
+    1개 이하: 과제 행을 모두 지우고(줄의 과제도 비움) 한 과제로 돌아간다. 1개면 그 제품을 심의건 '제품'으로
+    """
+    items = clean_projects(rows)
+    with transaction.atomic():
+        existing = {p.id: p for p in case.projects.all()}
+        if len(items) < 2:
+            case.spec_items.update(project=None)
+            case.projects.all().delete()
+            if items and items[0]['product']:
+                case.product = items[0]['product'][:100]
+            case.save()
+            return []
+        kept = []
+        for order, it in enumerate(items):
+            obj = existing.pop(it['id'], None) if it['id'] else None
+            if obj is None:
+                obj = ReviewProject.objects.create(case=case, order=order, name=it['name'], product=it['product'])
+            elif (obj.order, obj.name, obj.product) != (order, it['name'], it['product']):
+                obj.order, obj.name, obj.product = order, it['name'], it['product']
+                obj.save()
+            kept.append(obj)
+        first = kept[0]
+        # 지울 과제의 줄 → 첫 과제 (SET_NULL로 비우기 전에 옮겨 둔다). 과제가 빈 줄도 첫 과제로
+        case.spec_items.filter(project__in=list(existing.values())).update(project=first)
+        case.spec_items.filter(project__isnull=True).update(project=first)
+        for obj in existing.values():
+            obj.delete()
+        case.product = joined_products(items)[:100]
+        case.save()
+    return case_projects(case)
 
 
 def _clean_data(block, data):
@@ -439,6 +531,9 @@ def clean_items(rows):
         it['origin'] = spec.origin_of(r)
         it['from_source'] = r.get('from_source') is True
         it['id'] = r.get('id') if isinstance(r.get('id'), int) else None
+        # 과제 id (과제가 2개 이상인 심의건). 저장할 때 그 심의건 과제인지 다시 맞춘다
+        p = r.get('project')
+        it['project'] = p if isinstance(p, int) and not isinstance(p, bool) else None
         out.append(it)
     return out
 
@@ -448,10 +543,17 @@ def save_items(case, rows):
     items = clean_items(rows)
     # 구역 순서(서버 → 스토리지 → ETC → NW → License), 같은 구역은 화면 순서 그대로
     items.sort(key=lambda it: spec.BLOCKS.index(it['block']))
+    # 과제: 과제가 2개 이상이면 모든 줄이 과제 하나에 속한다. 비었거나 다른 심의건 과제면 첫 과제
+    project_ids = list(case.projects.values_list('id', flat=True))
+    for it in items:
+        if not project_ids:
+            it['project'] = None
+        elif it['project'] not in project_ids:
+            it['project'] = project_ids[0]
     with transaction.atomic():
         existing = {o.id: o for o in case.spec_items.all()}
         for order, it in enumerate(items):
-            fields = {k: v for k, v in it.items() if k != 'id'}
+            fields = {('project_id' if k == 'project' else k): v for k, v in it.items() if k != 'id'}
             obj = existing.pop(it['id'], None) if it['id'] else None
             if obj is None:
                 SpecItem.objects.create(case=case, order=order, **fields)
@@ -573,7 +675,7 @@ def build_spec_excel(case, path):
     items = case_items(case)
     if not items:
         raise ValidationError('구매 사양을 먼저 입력해 주세요.')
-    wb = spec.build_workbook(case.title, items, spec.Master.from_db())
+    wb = spec.build_workbook(case.title, items, spec.Master.from_db(), projects=ppt_projects(case))
     wb.save(path)
     return path
 
@@ -650,7 +752,8 @@ def generate(case, user=None):
         dist = sorted(tmp.glob(f'{stem}_배포용_*.xlsx'))
         if use_form and dist:
             # 화면 입력이면 배포용 엑셀은 배포용 양식으로 다시 만든다 (License는 구매하는 줄만, 기존 장비는 회색)
-            spec.build_workbook(case.title, case_items(case), spec.Master.from_db(), dist=True).save(dist[-1])
+            spec.build_workbook(case.title, case_items(case), spec.Master.from_db(), dist=True,
+                               projects=ppt_projects(case)).save(dist[-1])
         if dist:
             with open(dist[-1], 'rb') as f:
                 output.xlsx.save(dist[-1].name, File(f), save=False)

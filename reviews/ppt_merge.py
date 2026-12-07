@@ -175,6 +175,20 @@ def merge_tables(orig, gen, kind, log):
         log.append(f'[원본 유지] {label}: 올린 PPT에서 표를 찾지 못해 새로 만든 표를 넣지 않았습니다 '
                    f'(표 첫 줄 문구가 바뀌었는지 확인해 주세요)')
         return
+    if kind in make_ppt.ONE_PAGE_ONLY and len(g_pages) > 1:
+        # 과제 여러 개를 묶은 심의의 추진 내용: 과제마다 한 쪽. 원본의 같은 표 쪽에 앞에서부터 차례로 바꿔 끼우고
+        #   원본 쪽이 모자라면 마지막 쪽을 복사해 바로 뒤에 넣는다 (과제 상세 글은 복사한 쪽에서 고쳐 쓰면 됨)
+        n_o = len(o_pages)
+        while len(o_pages) < len(g_pages):
+            last_slide, last_shape = o_pages[-1]
+            new = make_ppt.duplicate_slide(orig, last_slide, _index(orig, last_slide))
+            o_pages.append((new, next(x for x in new.shapes if x.name == last_shape.name and x.has_table)))
+        for (_, o_shp), (_, g_shp) in zip(o_pages, g_pages):
+            swap_table(o_shp, g_shp)
+        nos = [_index(orig, s) + 1 for s, _ in o_pages[:len(g_pages)]]
+        note = f' (원본 {n_o}쪽 → 과제 {len(g_pages)}쪽, 늘어난 쪽은 마지막 쪽을 복사함)' if n_o < len(g_pages) else ''
+        log.append(f'[바꿈] {label}: 과제별 슬라이드 {nos} 표{note}')
+        return
     if kind in make_ppt.ONE_PAGE_ONLY:
         swap_table(o_pages[0][1], g_pages[0][1])
         note = f' (같은 표가 {len(o_pages)}쪽에 있어 첫 번째만 바꿈)' if len(o_pages) > 1 else ''

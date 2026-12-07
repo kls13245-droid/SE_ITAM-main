@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { apiJson, jsonBody, API_BASE_URL } from '../api/client';
 import ReviewPreview from './ReviewPreview';
-import { btn, btnGhost, btnPrimary, input, upload } from './reviewUi';
+import { btn, btnGhost, btnPrimary, input, upload, projectColor } from './reviewUi';
 import FileButton from './FileButton';
 import SpecEditor from './SpecEditor';
 
@@ -275,6 +275,63 @@ function CreateCase({ onCreated, onCancel, showToast }) {
   );
 }
 
+// 제품(과제) 칸: 처음에는 제품 하나. '＋ 제품 추가'를 누르면 과제 목록(그룹 1·2…)이 되고, 구매 사양 화면에서 줄마다 과제를 고른다
+//   과제가 2개 이상이면 모든 줄은 과제 하나에 속한다 ('공용' 없음). 1개로 줄이면 다시 제품 하나로 돌아간다
+function ProjectsField({ edit, setEdit }) {
+  const list = edit.projects || [];
+  const multi = list.length >= 2;
+  const setRow = (i, k, v) => setEdit(s => ({ ...s, projects: s.projects.map((p, j) => (j === i ? { ...p, [k]: v } : p)) }));
+  const addFirst = () => setEdit(s => ({ ...s, projects: [{ name: s.title || '과제 1', product: s.product }, { name: '', product: s.product }] }));
+  const addRow = () => setEdit(s => ({ ...s, projects: [...s.projects, { name: '', product: s.projects[s.projects.length - 1]?.product || '' }] }));
+  const removeRow = (i) => setEdit(s => {
+    const rest = s.projects.filter((_, j) => j !== i);
+    return rest.length >= 2 ? { ...s, projects: rest } : { ...s, projects: [], product: rest[0]?.product ?? s.product };
+  });
+  if (!multi) {
+    return (
+      <label className="text-sm text-slate-600">제품
+        <div className="flex gap-2">
+          <input className={input} value={edit.product} onChange={e => setEdit(s => ({ ...s, product: e.target.value }))} />
+          <button type="button" onClick={addFirst} className={`${btnGhost} shrink-0`} title="과제(PJT) 여러 개를 이 심의 문서 하나로 묶습니다">
+            <Plus size={14} /> 제품 추가</button>
+        </div>
+      </label>
+    );
+  }
+  return (
+    <div className="text-sm text-slate-600 md:col-span-2">
+      <div className="mb-1">제품 (과제) <span className="text-xs text-slate-400">· {list.length}개를 한 문서로 묶음</span></div>
+      <div className="space-y-2">
+        {list.map((p, i) => (
+          <div key={p.id ?? `new-${i}`} className="flex items-center gap-2">
+            <span className={`shrink-0 w-16 text-center text-xs font-bold border rounded-md py-2 ${projectColor(i)}`}>그룹 {i + 1}</span>
+            <input className={`${input} flex-[2]`} value={p.name} placeholder="과제명 (예: AMADEUS 가상화)" onChange={e => setRow(i, 'name', e.target.value)} />
+            <input className={`${input} flex-1`} value={p.product} placeholder="제품" onChange={e => setRow(i, 'product', e.target.value)} />
+            <button type="button" onClick={() => removeRow(i)} title="과제 빼기 (이 과제의 구매 사양 줄은 첫 과제로 옮겨집니다)"
+              className="p-2 text-slate-400 hover:text-red-600"><Trash2 size={14} /></button>
+          </div>
+        ))}
+      </div>
+      <div className="flex items-center gap-3 mt-2">
+        <button type="button" onClick={addRow} className={btnGhost}><Plus size={14} /> 과제 추가</button>
+        <span className="text-xs text-slate-400">구매 사양 화면에서 줄마다 과제를 고릅니다. 새 줄은 첫 과제에 들어가고, 뺀 과제의 줄은 첫 과제로 옮겨집니다.</span>
+      </div>
+    </div>
+  );
+}
+
+function ProjectChips({ projects }) {
+  if (!projects?.length) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5 mt-2">
+      {projects.map((p, i) => (
+        <span key={p.id} className={`text-xs border rounded-md px-2 py-0.5 ${projectColor(i)}`}>
+          그룹 {i + 1} · {p.name}{p.product ? ` (${p.product})` : ''}</span>
+      ))}
+    </div>
+  );
+}
+
 function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWarnings }) {
   const [edit, setEdit] = useState(null);
   const [busy, setBusy] = useState('');
@@ -284,7 +341,8 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
 
   const save = () => {
     setBusy('save');
-    apiJson(`/api/reviews/${c.id}/`, jsonBody('PUT', edit))
+    const projects = (edit.projects || []).length >= 2 ? edit.projects.map(({ id, name, product }) => ({ id, name, product })) : [];
+    apiJson(`/api/reviews/${c.id}/`, jsonBody('PUT', { ...edit, projects }))
       .then(d => { setEdit(null); onChanged(d); showToast('저장했습니다.'); })
       .catch(err => showToast(err.message, 'error')).finally(() => setBusy(''));
   };
@@ -341,8 +399,9 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
         <div className="flex justify-between items-start gap-4">
           {edit ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 flex-1">
-              {[['title', '업무명'], ['line', '라인명'], ['product', '제품'], ['year', '심의 연도']].map(([k, label]) => (
-                <label key={k} className={`text-sm text-slate-600 ${k === 'title' ? 'md:col-span-2' : ''}`}>{label}
+              {[['title', '업무명'], ['line', '라인명'], ['product', '제품'], ['year', '심의 연도']].map(([k, label]) => (k === 'product'
+                ? <ProjectsField key={k} edit={edit} setEdit={setEdit} />
+                : <label key={k} className={`text-sm text-slate-600 ${k === 'title' ? 'md:col-span-2' : ''}`}>{label}
                   <input className={input} value={edit[k]} onChange={e => setEdit(s => ({ ...s, [k]: e.target.value }))} /></label>
               ))}
               <label className="text-sm text-slate-600 md:col-span-2">메모
@@ -356,6 +415,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
             <div className="min-w-0">
               <h3 className="text-xl font-bold text-slate-800">{c.title}</h3>
               <p className="text-sm text-slate-500 mt-1">{[c.year, c.line, c.product].filter(Boolean).join(' · ') || '연도·라인·제품 미입력'}</p>
+              <ProjectChips projects={c.projects} />
               {c.note && <p className="text-sm text-slate-600 mt-2 whitespace-pre-wrap">{c.note}</p>}
               <p className="text-xs text-slate-400 mt-2">작성 {c.created_by || '-'} · {fmtDateTime(c.created_at)}</p>
             </div>
@@ -366,7 +426,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
               {isDone
                 ? <button onClick={reopen} className={btnGhost} title="다시 작성중으로 돌립니다"><RotateCcw size={14} /> 다시 작성</button>
                 : <button onClick={finish} className={`${btn} bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700`}><CheckCircle2 size={14} /> 완료</button>}
-              <button onClick={() => setEdit({ title: c.title, line: c.line, product: c.product, year: c.year, note: c.note })} className={btnGhost}><Pencil size={14} /> 수정</button>
+              <button onClick={() => setEdit({ title: c.title, line: c.line, product: c.product, year: c.year, note: c.note, projects: (c.projects || []).map(p => ({ ...p })) })} className={btnGhost}><Pencil size={14} /> 수정</button>
               <button onClick={onDelete} className={`${btn} bg-white border-red-200 text-red-600 hover:bg-red-50`}><Trash2 size={14} /></button>
             </div>
           )}
