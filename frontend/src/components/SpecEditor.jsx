@@ -44,6 +44,10 @@ const etcGroup = (kind) => (/SAN/i.test(kind) ? '스위치' : /Rack/i.test(kind)
 // NW 제조사 목록: 1G·25G는 기준정보에 따로 있고, 10G는 없으면 스위치 제조사 전체에서 고른다 (추가하면 제조사_10G스위치로)
 const nwMakerLists = (kind) => (/25G/i.test(kind) ? ['제조사_25G스위치'] : /(^|[^0-9])1G/i.test(kind) ? ['제조사_1G스위치']
   : ['제조사_10G스위치', '제조사_25G스위치', '제조사_1G스위치']);
+// 모델 ↔ 기준 Spec (기준정보 '모델 Spec' 탭). 서버 model_specs.link_key와 같은 열쇠 규칙 (S5248F-ON = S5248F)
+const normModel = (v) => { const s = String(v || '').toUpperCase().replace(/[^0-9A-Z]/g, ''); return s.endsWith('ON') && s.length > 4 ? s.slice(0, -2) : s; };
+const linkKey = (group, maker, model) => `${group}|${String(maker || '').trim().toUpperCase()}|${normModel(model)}`;
+const rowGroup = (it) => (it.block === 'etc' ? etcGroup(it.kind) : '스위치');
 // 기존 장비(이미 보유, 구매 안 함) / 신규 장비. License는 서버 줄의 구분으로 보유·구매 수량을 나눠 계산한다
 const ORIGIN_LABEL = { new: '신규', existing: '기존', mixed: '변경(증설)' };
 const isOld = (it) => it.origin === 'existing';
@@ -140,7 +144,7 @@ function Inp({ v, on, w = 'w-24', ph }) {
   return <input className={`${cellCls} ${w}`} value={v ?? ''} placeholder={ph} onChange={e => on(e.target.value)} />;
 }
 // 기준정보 목록에서만 고르는 칸. 목록에 없는 값은 '목록에 추가'로 기준정보에 넣은 뒤 고른다
-function Sel({ v, on, names, lists, onAdd, onSame, w = 'w-28', needs, addTo }) {
+function Sel({ v, on, names, lists, onAdd, onSame, w = 'w-28', needs, addTo, prefer }) {
   if (!names) {
     return <select disabled className={`${cellCls} ${w} text-slate-400`}><option>{needs || '-'}</option></select>;
   }
@@ -158,7 +162,8 @@ function Sel({ v, on, names, lists, onAdd, onSame, w = 'w-28', needs, addTo }) {
       {missing && similar(value, options).map(([o]) => (
         <option key={`same-${o}`} value={SAME + o} className="text-emerald-700">＝ '{o}'와 같은 항목 (다음부터 자동)</option>
       ))}
-      {options.map(o => <option key={o} value={o} className="text-slate-800">{o}</option>)}
+      {prefer && options.includes(prefer) && <option key="__prefer" value={prefer} className="text-teal-700 font-bold" title="모델 기준 Spec">★ {prefer}</option>}
+      {options.filter(o => o !== prefer).map(o => <option key={o} value={o} className="text-slate-800">{o}</option>)}
       <option value={ADD} className="text-blue-600">＋ 목록에 추가…</option>
     </select>
   );
@@ -456,6 +461,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
   const [meta, setMeta] = useState({ sw_products: [], license_basis: {}, kinds: { etc: [], nw: [], license: [] } });
   const [lists, setLists] = useState({});
   const [labels, setLabels] = useState({}); // 이름 관리자 이름 → 화면 이름
+  const [modelSpecs, setModelSpecs] = useState({}); // 모델 열쇠 → { spec, status } (NW·ETC 모델을 고르면 Spec 자동 채움)
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState('');
   const [warnings, setWarnings] = useState(initialWarnings || []);
@@ -497,7 +503,10 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
     apiJson(`/api/reviews/${c.id}/items/`).then(d => {
       setItems(withKeys(d.items)); setCalc(d.calc); setMeta({ sw_products: d.sw_products, license_basis: d.license_basis || {}, kinds: d.kinds });
     }).catch(err => { setLoadErr(err.message); showToast(err.message, 'error'); });
-    apiJson('/api/reviews/master/').then(d => { setLists(Object.fromEntries(d.lists.map(l => [l.name, l.values]))); setLabels(Object.fromEntries(d.lists.map(l => [l.name, l.label]))); })
+    apiJson('/api/reviews/master/').then(d => {
+      setLists(Object.fromEntries(d.lists.map(l => [l.name, l.values]))); setLabels(Object.fromEntries(d.lists.map(l => [l.name, l.label])));
+      setModelSpecs(Object.fromEntries((d.model_specs || []).map(m => [m.key, m])));
+    })
       .catch(() => {});
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [c.id]);
@@ -523,6 +532,17 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
   });
   const setField = (k, field, value) => update(prev => prev.map(it => (it._k === k ? { ...it, [field]: value } : it)));
   const setData = (k, field, value) => update(prev => prev.map(it => (it._k === k ? { ...it, data: { ...it.data, [field]: value } } : it)));
+  // NW·ETC 모델 고르기: Spec이 비었거나 이전 모델의 기준 Spec 그대로면 새 모델의 기준 Spec으로 바꾼다 (직접 고른 Spec은 그대로)
+  const setNwModel = (k, value) => update(prev => prev.map(it => {
+    if (it._k !== k) return it;
+    const group = rowGroup(it);
+    const cur = (it.data || {}).spec || '';
+    const before = modelSpecs[linkKey(group, it.maker, it.model)];
+    const after = modelSpecs[linkKey(group, it.maker, value)];
+    const auto = !cur || (before && cur === before.spec);
+    if (!auto) return { ...it, model: value };
+    return { ...it, model: value, data: { ...it.data, spec: after ? after.spec : (cur && before ? '' : cur) } };
+  }));
   const setSw = (k, key, value) => update(prev => prev.map(it => (it._k === k ? { ...it, data: { ...it.data, sw: { ...(it.data.sw || {}), [key]: value } } } : it)));
   const setDisk = (k, i, field, value) => update(prev => prev.map(it => {
     if (it._k !== k) return it;
@@ -704,8 +724,8 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
   };
 
   // 기준정보 목록에서 고르는 칸. names가 없으면(앞 칸을 아직 안 고름) needs 문구로 막아 둔다
-  const sel = (v, on, names, w, needs, addTo) => (
-    <Sel v={v} on={on} names={names} lists={lists} w={w} needs={needs} addTo={addTo}
+  const sel = (v, on, names, w, needs, addTo, prefer) => (
+    <Sel v={v} on={on} names={names} lists={lists} w={w} needs={needs} addTo={addTo} prefer={prefer}
       onAdd={(name, pick, value) => setAddReq({ name, label: labels[name], on: pick, value })} onSame={sameAs} />
   );
   // '기존 항목과 같음': 이 심의건에서 같은 값을 쓰는 칸을 모두 바꾸고, 별칭을 저장해 다음 PPT부터 자동으로 맞춘다
@@ -1000,6 +1020,8 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                 const k = it._k, cc = calcOf[k];
                 const group = block === 'etc' ? etcGroup(it.kind) : '스위치';
                 const makerLists = block === 'etc' ? (it.kind ? [`제조사_${it.kind}`] : null) : nwMakerLists(it.kind);
+                const link = it.model ? modelSpecs[linkKey(group, it.maker, it.model)] : null;
+                const spec = (it.data || {}).spec || '';
                 return (
                   <tr key={k} {...dropOf(it)} className={`border-b border-slate-50 ${oldRow(it)} ${dropLine(it)}`}>
                     {projCell(it)}<GripCell drag={dragOf(it)} />
@@ -1012,8 +1034,17 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                     <td className={td}><Inp v={it.name} on={v => setField(k, 'name', v)} w="w-28" ph={cc.name} /></td>
                     <td className={td}><Inp v={it.usage} on={v => setField(k, 'usage', v)} w="w-36" ph={cc.usage} /></td>
                     <td className={td}>{sel(it.maker, v => setField(k, 'maker', v), makerLists, 'w-28')}</td>
-                    <td className={td}>{sel(it.model, v => setField(k, 'model', v), it.maker ? [`모델_${group}_${it.maker}`] : null, 'w-40', '제조사 먼저')}<Code v={cc.codes?.etc} /></td>
-                    <td className={td}>{sel(it.data.spec, v => setData(k, 'spec', v), it.maker ? [`Spec_${group}_${it.maker}`] : null, 'w-72', '제조사 먼저')}</td>
+                    <td className={td}>{sel(it.model, v => setNwModel(k, v), it.maker ? [`모델_${group}_${it.maker}`] : null, 'w-40', '제조사 먼저')}<Code v={cc.codes?.etc} /></td>
+                    <td className={td}>{sel(it.data.spec, v => setData(k, 'spec', v), it.maker ? [`Spec_${group}_${it.maker}`] : null, 'w-72', '제조사 먼저', undefined, link?.spec)}
+                      {link && spec === link.spec && (
+                        <span className="block mt-0.5 text-[10px] text-teal-600" title="기준정보 > 모델 Spec에 연결된 값">
+                          모델 기준{link.status === 'DRAFT' ? ' (초안, 확인 전)' : ''}</span>
+                      )}
+                      {link && spec && spec !== link.spec && (
+                        <button type="button" onClick={() => setData(k, 'spec', link.spec)} title={`모델 기준: ${link.spec}`}
+                          className="block mt-0.5 text-[10px] text-amber-700 hover:underline">모델 기준과 다름 · 기준 값으로</button>
+                      )}
+                    </td>
                     <td className={td}><Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-12" /></td>
                     <td className={td}><Inp v={(it.data || {}).ppt_use} on={v => setData(k, 'ppt_use', v)} w="w-40" ph="HW 자원 현황 용도" /></td>
                     <td className={td}><Inp v={it.note} on={v => setField(k, 'note', v)} w="w-32" /></td>

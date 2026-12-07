@@ -7,6 +7,7 @@ import { CIS_OK, btnGhost, btnPrimary, input, upload } from './reviewUi';
 import FileButton from './FileButton';
 import CisCodeAdmin from './CisCodeAdmin';
 import SlotSpecs from './SlotSpecs';
+import ModelSpecs from './ModelSpecs';
 import PartRegister from './PartRegister';
 
 /*
@@ -14,11 +15,12 @@ import PartRegister from './PartRegister';
  *  - CIS 코드 관리: 품목별 CIS 코드 추가·수정·삭제와 변경 이력 (CisCodeAdmin)
  *  - Part 등록: 서버·스토리지·CPU 등 기준정보 부품을 직접 입력 (PartRegister)
  *  - PCIe 슬롯: 서버 모델별 슬롯 (SlotSpecs)
+ *  - 모델 Spec: NW·ETC 모델별 기준 Spec, 구매 사양에서 모델을 고르면 Spec 자동 채움 (ModelSpecs)
  *  - 선택 목록·CPU 사양·검증: 심의 매크로 엑셀의 '이름 관리자' 가져오기, 목록 보기, 검증
  * API는 그대로 /api/reviews/... (코드·DB 분리는 DB 재설계 때)
  */
 
-const TABS = [['codes', 'CIS 코드 관리'], ['parts', 'Part 등록'], ['slots', 'PCIe 슬롯'], ['master', '선택 목록·CPU']];
+const TABS = [['codes', 'CIS 코드 관리'], ['parts', 'Part 등록'], ['slots', 'PCIe 슬롯'], ['modelspecs', '모델 Spec'], ['master', '선택 목록·CPU']];
 
 export default function MasterData({ showToast, askDelete }) {
   const [tab, setTab] = useState('codes');
@@ -36,6 +38,7 @@ export default function MasterData({ showToast, askDelete }) {
       {tab === 'codes' && <CisCodeAdmin showToast={showToast} askDelete={askDelete} />}
       {tab === 'parts' && <PartRegister showToast={showToast} askDelete={askDelete} />}
       {tab === 'slots' && <SlotSpecs showToast={showToast} askDelete={askDelete} />}
+      {tab === 'modelspecs' && <ModelSpecs showToast={showToast} askDelete={askDelete} />}
       {tab === 'master' && <Master showToast={showToast} />}
     </div>
   );

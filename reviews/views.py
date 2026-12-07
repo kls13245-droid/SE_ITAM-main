@@ -10,8 +10,8 @@ from django.utils.http import content_disposition_header
 
 from assets.services import ValidationError
 from assets.views import api, body, error, require_admin_confirm
-from .models import CpuSpec, MasterList, PartCode, PptTemplate, ReviewCase, ReviewOutput, ServerSlotSpec
-from . import cis_sync, master_check, master_edit, slots, spec
+from .models import CpuSpec, MasterList, ModelSpecLink, PartCode, PptTemplate, ReviewCase, ReviewOutput, ServerSlotSpec
+from . import cis_sync, master_check, master_edit, model_specs, slots, spec
 from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, add_list_values, alias_dict, save_aliases, attach_ppt, attach_source, build_spec_excel, calc_items,
                        case_items, case_projects, check_upload, clean_items, generate, preview_pdf, preview_tables, import_items, import_master, import_ppt_items, is_ppt,
                        list_dict, missing_codes, read_ppt, safe_stem, save_items, save_projects)
@@ -380,6 +380,7 @@ def master(request):
         'lists': [list_dict(m) for m in lists],
         'cpus': [master_edit.cpu_dict(c, cpu_lists) for c in CpuSpec.objects.all()],
         'part_categories': [{'key': k, 'label': v} for k, v in master_edit.PART_CATEGORIES],
+        'model_specs': [model_specs.short_dict(o) for o in ModelSpecLink.objects.all()],
     })
 
 
@@ -584,3 +585,37 @@ def slot_spec_detail(request, spec_id):
 def slot_specs_load(request):
     """제조사 사양서 초안 중 DB에 없는 모델만 넣는다"""
     return JsonResponse(slots.load_defaults())
+
+
+# ---------------------------------------------------------------------------
+# NW·ETC 모델별 Spec (모델을 고르면 Spec 자동 채우기)
+# ---------------------------------------------------------------------------
+@api('GET', 'POST')
+def model_spec_links(request):
+    """GET: 모델 Spec 목록 + 연결 없는 모델 + 중복 Spec 후보 / POST: 추가"""
+    if request.method == 'POST':
+        return JsonResponse(model_specs.link_dict(model_specs.save_link(body(request))), status=201)
+    return JsonResponse(model_specs.overview())
+
+
+@api('PUT', 'DELETE')
+def model_spec_link_detail(request, link_id):
+    o = ModelSpecLink.objects.get(id=link_id)
+    if request.method == 'PUT':
+        return JsonResponse(model_specs.link_dict(model_specs.save_link(body(request), o)))
+    require_admin_confirm(request)
+    o.delete()
+    return JsonResponse({'success': True})
+
+
+@api('POST')
+def model_spec_links_load(request):
+    """공식 사양 초안 넣기 (화면에서 고친 모델·지운 모델은 건너뜀)"""
+    return JsonResponse(model_specs.load_defaults())
+
+
+@api('POST')
+def model_spec_merge(request):
+    """중복 Spec 합치기: {list_name, keep, drop: [...]}"""
+    d = body(request)
+    return JsonResponse(model_specs.merge(d.get('list_name'), d.get('keep'), d.get('drop')))
