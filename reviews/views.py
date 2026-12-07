@@ -12,7 +12,7 @@ from assets.views import api, body, error, require_admin_confirm
 from .models import CpuSpec, MasterList, PartCode, PptTemplate, ReviewCase, ReviewOutput, ServerSlotSpec
 from . import cis_sync, master_check, master_edit, slots, spec
 from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, add_list_values, alias_dict, save_aliases, attach_ppt, attach_source, build_spec_excel, calc_items,
-                       case_items, check_upload, clean_items, generate, import_items, import_master, import_ppt_items, is_ppt,
+                       case_items, check_upload, clean_items, generate, preview_pdf, preview_tables, import_items, import_master, import_ppt_items, is_ppt,
                        list_dict, missing_codes, read_ppt, safe_stem, save_items)
 
 CASE_FIELDS = ('title', 'line', 'product', 'year', 'status', 'note', 'input_mode')
@@ -22,7 +22,6 @@ STATUS_LABELS = dict(ReviewCase.STATUS_CHOICES)
 STAGE_LABELS = dict(ReviewCase.STAGE_CHOICES)
 # 한글 이름으로 보내도 받아 준다 (예전 화면·스크립트 호환)
 STATUS_ALIASES = {label: code for code, label in ReviewCase.STATUS_CHOICES}
-STATUS_ALIASES['완료'] = 'APPROVED'
 
 
 def _dt(v):
@@ -228,6 +227,21 @@ def case_generate(request, case_id):
     case = ReviewCase.objects.get(id=case_id)
     output = generate(case, request.user)
     return JsonResponse({'output': output_dict(output), 'case': case_dict(case, outputs=True)})
+
+
+@api('POST')
+def case_preview(request, case_id):
+    """미리 보기: 지금 입력값으로 PPT를 만들어 표를 슬라이드별로 돌려준다 ('만든 자료'에 남기지 않음)"""
+    return JsonResponse(preview_tables(ReviewCase.objects.get(id=case_id)))
+
+
+@api('POST')
+def case_preview_pdf(request, case_id):
+    """미리 보기 슬라이드 PDF (LibreOffice 필요). 브라우저 창에서 바로 연다"""
+    data = preview_pdf(ReviewCase.objects.get(id=case_id))
+    res = HttpResponse(data, content_type='application/pdf')
+    res['Content-Disposition'] = 'inline; filename="preview.pdf"'
+    return res
 
 
 # ---------------------------------------------------------------------------
