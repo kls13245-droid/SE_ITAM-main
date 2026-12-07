@@ -423,6 +423,11 @@ def compute(items, master=None):
         #     (같은 제품을 신규 줄로 따로 넣었으면 그 줄이 구매하므로 더하지 않음)
         pick = origin_of(it)
         add, key = 0, ''
+        # 수량 기준을 골랐어도 SW 수량 산정에 그 제품 수량이 하나도 없으면(빈 표) 직접 입력처럼 입력 수량을 쓴다.
+        #   그대로 두면 구매·보유가 모두 0이 되어 화면에 '-'로 나오고 PPT·엑셀에서 줄이 빠진다
+        basis_empty = basis in SW_BY_KEY and not (sw_total.get(basis) or 0)
+        if basis_empty:
+            basis = ''
         if basis in SW_BY_KEY:
             total = sw_total.get(basis) or 0
             held = sw_existing.get(basis) or 0
@@ -438,6 +443,7 @@ def compute(items, master=None):
                 total += add
                 buy_keys.add(key)   # 같은 제품의 다른 '기존' 줄에는 또 더하지 않음
         c['add_from'] = key if add else ''   # 신규 서버분을 더한 SW 수량 산정 제품 키
+        c['basis_empty'] = basis_empty       # 수량 기준을 골랐지만 SW 수량 산정 값이 없어 입력 수량을 씀
         c['qty'] = clean_num(total - held) if (basis in SW_BY_KEY or num(it.get('qty')) is not None or add) else None
         c['qty_existing'] = clean_num(held)
         c['pick'] = pick
