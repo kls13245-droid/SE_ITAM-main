@@ -274,6 +274,20 @@ def normalize_server(d):
     return out
 
 
+def sw_auto(item, cores=''):
+    """SW 수량 산정 빈 칸의 자동 값 {vm_win, vm_linux, core} (없으면 None)"""
+    d = item.get('data') or {}
+    os_up = text(d.get('os')).upper().replace(' ', '')
+    bare = bool(os_up) and 'VSPHERE' not in os_up
+    units = num(item.get('qty')) or 1
+    cpu_qty, per_cpu = num(d.get('cpu_qty')), num(cores)
+    return {
+        'vm_win': clean_num(units) if bare and os_up.startswith('WINDOWS') else None,
+        'vm_linux': clean_num(units) if bare and os_up.startswith(('RHEL', 'REDHAT')) else None,
+        'core': clean_num(per_cpu * cpu_qty) if per_cpu and cpu_qty else None,
+    }
+
+
 def server_calc(item, master):
     d = item.get('data') or {}
     maker = text(item.get('maker'))
@@ -285,6 +299,13 @@ def server_calc(item, master):
     mem_gb = _mem_gb(d.get('mem'))
     cpu_qty = num(d.get('cpu_qty')) or 0
     win, linux, core = num(d.get('vm_win')), num(d.get('vm_linux')), num(d.get('core'))
+    # 비어 있는 Windows·Linux·Core 칸은 서버 OS·CPU로 채운다 (입력하면 입력값이 우선, 0도 입력값)
+    #   베어메탈 Windows 서버 → Windows = 대수, 베어메탈 RHEL 서버 → Linux = 대수, Core = CPU 코어 × CPU 수
+    #   VM 호스트(vSphere)는 VM 수를 알 수 없어 채우지 않는다
+    auto = sw_auto(item, cores)
+    win = auto['vm_win'] if win is None else win
+    linux = auto['vm_linux'] if linux is None else linux
+    core = auto['core'] if core is None else core
     # SW-수량산정 시트 J~T열 수식
     sw = {}
     base_w = (roundup(win / 2) if is_vm else win) if win is not None else None
@@ -309,6 +330,8 @@ def server_calc(item, master):
                  for p in parts['gpus']],
         'guest': guest,
         'sw': {k: clean_num(v) for k, v in sw.items()},
+        'sw_auto': auto,                    # 빈 칸에 쓴 자동 값 (화면 회색 글자·엑셀 SW-수량산정)
+        'sw_used': {'vm_win': clean_num(win), 'vm_linux': clean_num(linux), 'core': clean_num(core)},
         'codes': {
             'svr': master.code(_code_key((item.get('model') or '').strip(), ' .-('), (item.get('model') or '').strip(), maker) if item.get('model') else '',
             'cpu': master.code(_code_key(d.get('cpu') or '', ' .-'), d.get('cpu'), maker) if d.get('cpu') else '',
@@ -355,7 +378,8 @@ def win_choice(items):
         if it['block'] != 'license':
             continue
         d = it.get('data') or {}
-        k = d.get('basis') if d.get('basis') in WIN_KEYS else basis_for(it.get('model'), d.get('edition'))
+        b = basis_of(it)
+        k = b if b in WIN_KEYS else basis_for(it.get('model'), d.get('edition'))
         if k in WIN_KEYS:
             v = text(d.get('version'))
             if v or k not in out:
@@ -410,13 +434,13 @@ def compute(items, master=None):
     for it in items:
         if it['block'] == 'license' and origin_of(it) != 'existing':
             d = it.get('data') or {}
-            buy_keys.add(d.get('basis') if d.get('basis') in SW_BY_KEY else basis_for(it.get('model'), d.get('edition')))
+            buy_keys.add(basis_of(it) or basis_for(it.get('model'), d.get('edition')))
     buy_keys.discard('')
     for it, c in zip(items, rows):
         if it['block'] != 'license':
             continue
         d = it.get('data') or {}
-        basis = d.get('basis') or ''
+        basis = basis_of(it)
         # 수량 기준이 있으면: 구매 수량 = 신규 장비분, 보유 수량 = 기존 장비분 / 직접 입력이면 모두 구매 수량
         #   줄의 선택이 '신규'면 모두 구매. '기존' + 수량 기준: 자동과 같음 (기존 서버분 보유, 신규 서버분 구매 = 증설)
         #   '기존' + 직접 입력: 입력 수량 = 보유. 같은 제품의 신규 서버분(SW 수량 산정)은 구매(증설)로 더한다
@@ -444,6 +468,8 @@ def compute(items, master=None):
                 buy_keys.add(key)   # 같은 제품의 다른 '기존' 줄에는 또 더하지 않음
         c['add_from'] = key if add else ''   # 신규 서버분을 더한 SW 수량 산정 제품 키
         c['basis_empty'] = basis_empty       # 수량 기준을 골랐지만 SW 수량 산정 값이 없어 입력 수량을 씀
+        c['basis_ignored'] = bool(text(d.get('basis'))) and not basis_of(it)   # 제품에 맞지 않는 기준이라 무시함
+        c['basis_used'] = basis              # 실제로 쓴 수량 기준 ('' = 입력 수량)
         c['qty'] = clean_num(total - held) if (basis in SW_BY_KEY or num(it.get('qty')) is not None or add) else None
         c['qty_existing'] = clean_num(held)
         c['pick'] = pick
@@ -455,6 +481,16 @@ def compute(items, master=None):
         c['codes'] = {'sw': master.code(_code_key(sw_name, ' .-()'), sw_name) if sw_name else ''}
     return {'rows': rows, 'sw_total': sw_total, 'sw_existing': sw_existing,
             'license_needs': license_needs(items, sw_total)}
+
+
+def basis_of(item):
+    """License 줄에 고른 수량 기준. 그 제품에 맞지 않는 기준은 '' (직접 입력)
+
+    자사 프로그램처럼 수량 기준이 없는 제품에 예전에 잘못 골라 둔 기준(예: APMI ADC-R + Win VL)이
+    다른 제품의 합계를 가져오지 않게 한다. 화면도 제품에 맞는 기준만 보여 준다.
+    """
+    b = text((item.get('data') or {}).get('basis'))
+    return b if b in SW_BY_KEY and b in LICENSE_BASIS.get(text(item.get('model')), []) else ''
 
 
 def basis_for(model, edition=''):
@@ -474,7 +510,7 @@ def license_needs(items, sw_total):
     Windows는 DSP(16Core당)와 Volume(2Core당) 중 사용자가 고르므로 두 가지를 같이 돌려준다 (choice).
     """
     lic = [it for it in items if it['block'] == 'license']
-    have_basis = {(it.get('data') or {}).get('basis') for it in lic}
+    have_basis = {basis_of(it) for it in lic}
     have_model = {text(it.get('model')).upper() for it in lic}
     servers = [it for it in items if it['block'] == 'server']
 
@@ -883,7 +919,7 @@ def _sw_sheet(ws, case_title, rows, totals, names=None):
     for it, c in rows:
         d = it.get('data') or {}
         vals = {'C': '서버', 'D': it.get('name'), 'E': clean_num(num(d.get('cpu_qty'))), 'F': 'O' if c['vm'] else None,
-                'G': clean_num(num(d.get('vm_win'))), 'H': clean_num(num(d.get('vm_linux'))), 'I': clean_num(num(d.get('core'))),
+                'G': c['sw_used']['vm_win'], 'H': c['sw_used']['vm_linux'], 'I': c['sw_used']['core'],
                 'U': '기존 장비' if c.get('origin') == 'existing' else None}
         for i, k in enumerate(SW_KEYS):
             v = c['sw'].get(k)
