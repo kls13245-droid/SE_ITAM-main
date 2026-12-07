@@ -107,10 +107,11 @@ def board(items):
     years = sorted({c['year'] for c in items} - {''}, reverse=True)
     if any(not c['year'] for c in items):
         years.append('')   # 연도 없는 심의건
+    # 상태가 하나도 없는 구분(지금은 대기)은 현황판에 보이지 않는다
     return {
         'stages': [{'key': k, 'label': label,
                     'statuses': [s for s, st in ReviewCase.STATUS_STAGE.items() if st == k]}
-                   for k, label in ReviewCase.STAGE_CHOICES],
+                   for k, label in ReviewCase.STAGE_CHOICES if k in ReviewCase.STATUS_STAGE.values()],
         'status_labels': STATUS_LABELS,
         'all': row('', items),
         'years': [row(y, [c for c in items if c['year'] == y]) for y in years],

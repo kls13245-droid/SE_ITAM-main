@@ -643,22 +643,33 @@ class LicenseNeedsTest(TestCase):
 # ---------------------------------------------------------------------------
 class BoardTest(ReviewBase):
     def test_board_counts_by_stage_and_year(self):
+        """작성중(새 심의건)은 진행, 사용자가 완료를 누르면 완료. 대기는 견적서 연동 전까지 쓰지 않아 현황판에 없음"""
         for title, status, year in (('A', 'DRAFT', '2026'), ('B', 'REJECTED', '2026'), ('C', 'REVIEW', '2026'),
                                     ('D', 'APPROVED', '2027'), ('E', 'PURCHASE', '2027'), ('F', 'RECEIVED', '2027'),
-                                    ('G', 'DRAFT', '')):
+                                    ('G', 'DRAFT', ''), ('H', 'DONE', '2026')):
             ReviewCase.objects.create(title=title, status=status, year=year)
         d = self.c.get('/api/reviews/').json()
         stage = {c['title']: c['stage'] for c in d['items']}
-        self.assertEqual(stage, {'A': 'WAIT', 'B': 'WAIT', 'C': 'PROGRESS', 'D': 'PROGRESS', 'E': 'PROGRESS',
-                                 'F': 'DONE', 'G': 'WAIT'})
+        self.assertEqual(stage, {'A': 'PROGRESS', 'B': 'PROGRESS', 'C': 'PROGRESS', 'D': 'PROGRESS', 'E': 'PROGRESS',
+                                 'F': 'DONE', 'G': 'PROGRESS', 'H': 'DONE'})
         b = d['board']
-        self.assertEqual([s['key'] for s in b['stages']], ['WAIT', 'PROGRESS', 'DONE'])
-        self.assertEqual(b['stages'][0]['statuses'], ['DRAFT', 'REJECTED'])
-        self.assertEqual((b['all']['total'], b['all']['WAIT'], b['all']['PROGRESS'], b['all']['DONE']), (7, 3, 3, 1))
+        self.assertEqual([s['key'] for s in b['stages']], ['PROGRESS', 'DONE'])
+        self.assertEqual(b['stages'][1]['statuses'], ['RECEIVED', 'DONE'])
+        self.assertEqual((b['all']['total'], b['all']['WAIT'], b['all']['PROGRESS'], b['all']['DONE']), (8, 0, 6, 2))
         self.assertEqual([r['year'] for r in b['years']], ['2027', '2026', ''])
         y26 = b['years'][1]
-        self.assertEqual((y26['total'], y26['WAIT'], y26['PROGRESS'], y26['DONE']), (3, 2, 1, 0))
+        self.assertEqual((y26['total'], y26['PROGRESS'], y26['DONE']), (4, 3, 1))
         self.assertEqual(y26['by_status']['REJECTED'], 1)
+
+    def test_new_case_is_draft_and_done_by_user(self):
+        case_id = self.json('post', '/api/reviews/', {'title': '새 심의'}).json()['id']
+        c = self.c.get(f'/api/reviews/{case_id}/').json()
+        self.assertEqual((c['status'], c['status_label'], c['stage']), ('DRAFT', '작성중', 'PROGRESS'))
+        c = self.json('put', f'/api/reviews/{case_id}/', {'status': 'DONE'}).json()
+        self.assertEqual((c['status'], c['status_label'], c['stage']), ('DONE', '완료', 'DONE'))
+        self.assertEqual(self.c.get('/api/reviews/').json()['board']['all']['DONE'], 1)
+        c = self.json('put', f'/api/reviews/{case_id}/', {'status': '작성중'}).json()   # 다시 작성
+        self.assertEqual(c['stage'], 'PROGRESS')
 
 
 class CisCodeAdminTest(ReviewBase):
