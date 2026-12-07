@@ -147,7 +147,7 @@ def cases(request):
     case = ReviewCase(created_by=request.user, **fields)
     upload = request.FILES.get('file')
     if is_ppt(upload):
-        return _create_from_ppt(request, case, upload)
+        return _create_from_ppt(request, case, upload, _projects_of(data))
     if upload:
         info = attach_source(case, upload)
         case.input_mode = 'EXCEL'
@@ -163,8 +163,11 @@ def cases(request):
     return JsonResponse(case_dict(case, outputs=True), status=201)
 
 
-def _create_from_ppt(request, case, upload):
-    """완성된 투자심의 PPT로 심의건 만들기: 업무명·라인명·제품은 비어 있으면 PPT에서, 구매 사양은 PPT 표에서 채운다"""
+def _create_from_ppt(request, case, upload, projects=None):
+    """완성된 투자심의 PPT로 심의건 만들기: 업무명·라인명·제품은 비어 있으면 PPT에서, 구매 사양은 PPT 표에서 채운다
+
+    projects: 새 심의건 창에서 과제를 2개 이상 넣었으면 그 목록. PPT에서 읽은 줄은 모두 첫 과제에 들어간다
+    """
     check_upload(upload, exts=PPT_EXT, label='PPT')
     data = upload.read()
     out = read_ppt(data, upload.name)
@@ -180,6 +183,8 @@ def _create_from_ppt(request, case, upload):
     attach_ppt(case, data, upload.name)   # 내려받을 때 이 원본에 ITAMS 부분만 바꿔 끼움
     with transaction.atomic():
         case.save()
+        if projects is not None:
+            save_projects(case, projects)   # 줄보다 먼저: 줄 저장 때 과제가 없으면 첫 과제로 들어감
         save_items(case, out['items'])
     case.refresh_from_db()
     warnings = out['warnings'] + _cis_note(cis_sync.auto_fill_from_ppt(case, data, upload.name))

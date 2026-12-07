@@ -237,7 +237,9 @@ function CreateCase({ onCreated, onCancel, showToast }) {
   const submit = (e) => {
     e.preventDefault();
     setBusy(true);
-    const { file, ...fields } = form;
+    const { file, projects, ...fields } = form;
+    // 과제가 2개 이상일 때만 보낸다 (multipart라 JSON 글자로)
+    if ((projects || []).length >= 2) fields.projects = JSON.stringify(projects.map(({ name, product }) => ({ name, product })));
     upload('/api/reviews/', file, fields).then(onCreated)
       .catch(err => { showToast(err.message, 'error'); setBusy(false); });
   };
@@ -262,7 +264,7 @@ function CreateCase({ onCreated, onCancel, showToast }) {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <label className="text-sm text-slate-600 md:col-span-2">업무명<input className={input} value={form.title} onChange={set('title')} placeholder={isPpt ? '비우면 PPT에서 자동으로' : '비우면 엑셀에서 자동으로'} /></label>
         <label className="text-sm text-slate-600">라인명<input className={input} value={form.line} onChange={set('line')} placeholder={isPpt ? '비우면 PPT에서 자동으로' : ''} /></label>
-        <label className="text-sm text-slate-600">제품<input className={input} value={form.product} onChange={set('product')} placeholder={isPpt ? '비우면 PPT에서 자동으로' : ''} /></label>
+        <ProjectsField edit={form} setEdit={setForm} placeholder={isPpt ? '비우면 PPT에서 자동으로' : ''} />
         <label className="text-sm text-slate-600">심의 연도<input className={input} value={form.year} onChange={set('year')} maxLength={4} /></label>
       </div>
       <div className="flex justify-end gap-2">
@@ -277,7 +279,8 @@ function CreateCase({ onCreated, onCancel, showToast }) {
 
 // 제품(과제) 칸: 처음에는 제품 하나. '＋ 제품 추가'를 누르면 과제 목록(그룹 1·2…)이 되고, 구매 사양 화면에서 줄마다 과제를 고른다
 //   과제가 2개 이상이면 모든 줄은 과제 하나에 속한다 ('공용' 없음). 1개로 줄이면 다시 제품 하나로 돌아간다
-function ProjectsField({ edit, setEdit }) {
+//   새 심의건 창과 수정 화면이 같이 씀. 새 심의건은 과제 id 없이 보낸다
+function ProjectsField({ edit, setEdit, placeholder = '' }) {
   const list = edit.projects || [];
   const multi = list.length >= 2;
   const setRow = (i, k, v) => setEdit(s => ({ ...s, projects: s.projects.map((p, j) => (j === i ? { ...p, [k]: v } : p)) }));
@@ -291,7 +294,7 @@ function ProjectsField({ edit, setEdit }) {
     return (
       <label className="text-sm text-slate-600">제품
         <div className="flex gap-2">
-          <input className={input} value={edit.product} onChange={e => setEdit(s => ({ ...s, product: e.target.value }))} />
+          <input className={input} value={edit.product} placeholder={placeholder} onChange={e => setEdit(s => ({ ...s, product: e.target.value }))} />
           <button type="button" onClick={addFirst} className={`${btnGhost} shrink-0`} title="과제(PJT) 여러 개를 이 심의 문서 하나로 묶습니다">
             <Plus size={14} /> 제품 추가</button>
         </div>

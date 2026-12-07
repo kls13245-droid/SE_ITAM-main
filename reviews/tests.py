@@ -2315,6 +2315,32 @@ class ProjectApiTest(ReviewBase):
         listed = next(c for c in self.c.get('/api/reviews/').json()['items'] if c['id'] == r.json()['id'])
         self.assertEqual(len(listed['projects']), 2)
 
+    def test_create_form_with_projects(self):
+        """새 심의건 창 (multipart, 파일 없음): 과제 목록은 JSON 글자로 온다"""
+        projects = json.dumps([{'name': 'AMADEUS 가상화', 'product': 'AMADEUS'}, {'name': 'AMADEUS LLM', 'product': 'AMADEUS'}])
+        r = self.c.post('/api/reviews/', {'title': '묶음', 'line': '', 'product': 'AMADEUS', 'year': '2027', 'projects': projects},
+                        HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual([p['name'] for p in r.json()['projects']], ['AMADEUS 가상화', 'AMADEUS LLM'])
+        self.assertEqual(r.json()['product'], 'AMADEUS')
+        # 과제명이 비면 만들지 않음
+        r = self.c.post('/api/reviews/', {'title': '묶음2', 'projects': json.dumps([{'name': 'A'}, {'name': ''}])},
+                        HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse(ReviewCase.objects.filter(title='묶음2').exists())
+
+    def test_create_from_ppt_with_projects(self):
+        """완성된 PPT로 만들 때도 과제를 넣을 수 있고, PPT에서 읽은 줄은 모두 첫 과제에 들어간다"""
+        f = SimpleUploadedFile('마스크_DMS_IRB.pptx', make_irb_ppt('없음'), content_type=PPTX)
+        projects = json.dumps([{'name': 'DMS 수집', 'product': 'DMS'}, {'name': 'DMS 분석', 'product': 'DMS'}])
+        r = self.c.post('/api/reviews/', {'file': f, 'title': '', 'projects': projects}, HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 201, r.content)
+        d = r.json()
+        self.assertEqual([p['name'] for p in d['projects']], ['DMS 수집', 'DMS 분석'])
+        self.assertEqual(d['item_count'], 7)
+        first = d['projects'][0]['id']
+        self.assertEqual(set(SpecItem.objects.values_list('project_id', flat=True)), {first})
+
     def test_generate_two_projects(self):
         """과제 2개: PPT 만들기 실행 기록에 과제가 보이고, 엑셀에 '과제' 시트가 생긴다"""
         self.c.post('/api/reviews/template/', {'file': SimpleUploadedFile('template.pptx', make_project_template())},
