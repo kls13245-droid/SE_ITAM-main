@@ -2,7 +2,7 @@
 화면에서 입력한 구매 사양 ↔ 엑셀
 
 - compute(items, ...)        : 엑셀 수식이 하던 계산 (장비 구분, Total, Guest 수량, SW-수량산정, 라이선스 수량, CIS 코드)
-- build_workbook(case, items): 입력값으로 '구매 사양'·'SW-수량산정'·'CPU 호환 모델' 시트를 만든다.
+- build_workbook(case, items): 입력값으로 '구매 사양'·'SW-수량산정'·'리소스 산정'(틀) 시트를 만든다.
                                칸 배치는 심의 매크로 엑셀(V3)과 같아서 기존 PPT 엔진(make_ppt)이 그대로 읽는다.
 - read_items(data)           : 올린 매크로 엑셀의 '구매 사양'·'SW-수량산정' 시트를 화면 입력 줄로 옮긴다.
 
@@ -973,6 +973,9 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
 
     _sw_sheet(wb.create_sheet(SW_SHEET), case_title, sw_rows, calc['sw_total'], sw_names(items),
               labels=[proj(it) or case_title for it, _ in sw_rows])
+    _resource_sheet(wb.create_sheet(RESOURCE_SHEET), case_title,
+                    [(it, c, proj(it) or case_title) for it, c in sw_rows],
+                    [(it, calc_of[id(it)], proj(it) or case_title) for it in storages])
     if projects:
         _project_sheet(wb.create_sheet(PROJECT_SHEET), case_title, projects, hidden=dist)
     # 'CPU 호환 모델' 시트는 넣지 않는다 (K·L열에 클럭·코어 값을 넣으므로 PPT 엔진도 필요 없음)
@@ -994,6 +997,405 @@ def _project_sheet(ws, case_title, projects, hidden=False):
     ws.column_dimensions['C'].width = 20
     if hidden:
         ws.sheet_state = 'hidden'
+
+
+# ── '리소스 산정' 시트 (2026-12-08) ─────────────────────────────────────────────
+# 심의 매크로 엑셀 V2.1(Taylor DM·MDW·ADC·SSAT 배포본)과 같은 틀을 만들고, ITAM이 아는 값
+# (신규 서버 호스트·사양, VM 수, 스토리지 디스크)만 채운다. 노란 칸은 사용자(기준서버·사용률·VM 이름·
+# 디스크 경로)나 DBA(DB 용량)가 채운다. PPT 엔진(make_ppt.read_vms)은 이 시트의 D열(호스트)·
+# E열(VM GUEST)·F열(장비 구분 VM)로 HW 구성도 VM을 그린다.
+RESOURCE_SHEET = '리소스 산정'
+INPUT_FILL = PatternFill('solid', fgColor='FFF2CC')   # 직접 입력 칸
+TITLE_FONT = Font(name='맑은 고딕', size=10, bold=True)
+GUIDE_FONT = Font(name='맑은 고딕', size=9, italic=True, color='808080')
+VM_OS_GB = 200          # VM OS 용량 기본값 (보통 200GB 고정)
+USAGE_LIMIT = 0.7       # 사용율 관리 기준 기본값 (매크로 엑셀과 같음)
+FLASH_DISKS = ('NVME', 'SSD', 'FLASH', 'DFM')   # 압축률(Dedup)을 적는 디스크 종류
+
+RES_HEAD = {
+    4: {'B': '구분', 'C': '기준서버\nHOST', 'D': '신규/증설\nB.M HOST', 'E': '신규/증설서버\nVM GUEST', 'F': '장비\n구분',
+        'G': '사용율 관리 기준', 'I': 'CPU', 'W': '메모리', 'AD': 'GPU', 'AP': 'Remark'},
+    5: {'G': '메모리', 'H': 'CPU', 'I': '기준서버', 'O': '신규/증설 서버', 'W': '기준서버', 'Z': '신규(증설) 서버',
+        'AD': '기준서버', 'AJ': '신규(증설) 서버'},
+    6: {'I': 'Specification', 'L': 'CPU Spec', 'M': '사용율', 'O': 'Specification', 'R': 'CPU Spec', 'S': 'vCore',
+        'T': 'vCore Spec', 'U': '예상 사용율', 'W': '메모리', 'X': '사용율', 'Z': '물리\n메모리', 'AA': 'VM\n메모리',
+        'AB': '예상 사용율', 'AD': 'Specification', 'AH': '사용율', 'AJ': 'Specification', 'AN': '예상 사용율'},
+    7: {'I': 'Model & Qty', 'J': 'vCore', 'K': 'Thread', 'M': 'Peak', 'N': 'AVG', 'O': 'Model & Qty', 'P': 'Core',
+        'Q': 'Thread', 'U': 'Peak', 'V': 'AVG', 'X': 'Peak', 'Y': 'AVG', 'AB': 'Peak', 'AC': 'AVG', 'AD': '모델',
+        'AE': '수량', 'AF': 'FP32', 'AG': 'MEM', 'AH': 'Peak', 'AI': 'AVG', 'AJ': '모델', 'AK': '수량', 'AL': 'FP32',
+        'AM': 'MEM', 'AN': 'Peak', 'AO': 'AVG'},
+}
+RES_MERGE = ('AD4:AO4', 'AP4:AP7', 'B4:B7', 'C4:C7', 'D4:D7', 'E4:E7', 'F4:F7', 'G4:H4', 'I4:V4', 'W4:AC4',
+             'AD5:AI5', 'AJ5:AO5', 'G5:G7', 'H5:H7', 'I5:N5', 'O5:V5', 'W5:Y5', 'Z5:AC5', 'AA6:AA7', 'AB6:AC6',
+             'AD6:AF6', 'AH6:AI6', 'AJ6:AL6', 'AN6:AO6', 'I6:K6', 'L6:L7', 'M6:N6', 'O6:Q6', 'R6:R7', 'S6:S7',
+             'T6:T7', 'U6:V6', 'W6:W7', 'X6:Y6', 'Z6:Z7')
+RES_FIRST_ROW = 8
+# 서버 리소스: 사용자가 채우는 칸 (호스트 줄 / VM GUEST 줄)
+RES_HOST_INPUT = ('C', 'I', 'J', 'K', 'L', 'M', 'N', 'R', 'W', 'X', 'Y', 'AD', 'AE', 'AF', 'AG', 'AH', 'AI', 'AL', 'AM')
+RES_GUEST_INPUT = ('C', 'E', 'I', 'J', 'K', 'L', 'M', 'N', 'S', 'W', 'X', 'Y', 'AA')
+STO_SUB = ('저장기간\n(Day)', '필요\n용량', '여유율', '필요 용량\n(여유율)')
+# 'CASE2. 작성 가이드' 시트의 DB서버 Storage 표 (경로, 도입용량 GB, 상세 내용)
+DB_GUIDE_ROWS = (
+    ('/users', 20, '인프라 표준'), ('/trace', 5, None), ('/Maxgauge_log', 10, None),
+    ('/oracle', 60, 'Oracle Home  (Default : 60GB)'), ('/ora_patch', 30, 'Oracle Patch file  (Default : 30GB)'),
+    ('/oradump', 60, 'Oracle Dump File Directory  (Default : 60GB)'),
+    ('/ora_grid', 60, 'Oracle Cluster Home  (Default : 60GB)'),
+    ('/oracle_upgrade', 120, 'Oracle Patch/Upgrade Diectory (Default : 120GB)'),
+    ('/ora_arc1/ARC', None, 'DB 12시간 Archive 발생량 입력\n※만약 30G보다 작을 경우 30GB로 입력'),
+    (None, None, 'Oracle 설치 기준서 참고하여 작성'),
+    (None, None, '1일 처리해야 할 계측 Data 발생량/보관기간 * 1년'),
+)
+# (열, 글, 첫 줄, 끝 줄) — 줄 번호는 표 첫 데이터 줄부터 0
+DB_GUIDE_GROUPS = (('B', 'DB서버\nStorage', 0, 10), ('C', 'Local\n(서버 1대 기준)', 0, 8), ('C', 'shared 영역', 9, 10),
+                   ('D', 'User', 0, 2), ('D', 'Oracle\nHOME', 3, 7), ('D', 'Archive', 8, 8),
+                   ('D', 'Oracle 설치 공간', 9, 9), ('D', 'Data 영역', 10, 10))
+DB_GUIDE_NOTE_MERGE = ((0, 2),) + tuple((i, i) for i in range(3, 11))
+DB_GUIDE_MEMO = (' 1. Oracle을 사용하는 경우 인프라 표준 및 DBA 확인이\n    필요한 영역은 작성하지 않음.\n\n'
+                 ' 2. Data 영역의 도입용량은 확인이 어려우면 작성하지 않고,\n'
+                 '    도입용량 상세 내용에 Data 영역 산출을 할 수 있는 공식을\n'
+                 '    작성하여 설계 담당자가 용량 산정을 할 수 있도록 작성 필요.\n'
+                 '    (단, 표준 Table에 기준이 작성되어 있는 경우 그대로 전달)')
+DISK_GUIDE_MEMO = ('디스크 도입 용량 작성 가이드\n\n'
+                   ' 1. 로컬디스크의 경우 서버의 수 만큼 작성이 필요함.\n'
+                   '    (단, 동일 업무 A/S 구성인 경우 1개만 작성, 운영/DR은 분리 必)\n'
+                   '    구분 컬럼에는 Host name으로 작성하고\n'
+                   '    Host name이 없는 신규 업무의 경우 업무명으로 작성을 함.')
+_red = Side(style='medium', color='FF0000')
+
+
+def _memo(ws, rng, text_):
+    """매크로 엑셀의 노란 메모(도형)를 셀 묶음으로: 노란 바탕, 빨간 테두리, 굵은 글씨"""
+    cells = [c for row in ws[rng] for c in row]
+    for c in cells:
+        c.fill = PatternFill('solid', fgColor='FFFF00')
+        c.border = Border(left=_red, right=_red, top=_red, bottom=_red)
+    first = cells[0]
+    first.value = text_
+    first.font = Font(name='맑은 고딕', size=9, bold=True)
+    first.alignment = Alignment(horizontal='left', vertical='center', wrap_text=True)
+    ws.merge_cells(rng)
+
+
+def _box(ws, r, c1, c2, fill=None, bold=False):
+    """r행 c1~c2열에 테두리·가운데 정렬 (fill이 있으면 바탕색)"""
+    for c in range(column_index_from_string(c1), column_index_from_string(c2) + 1):
+        cell = ws.cell(r, c)
+        cell.border = BORDER
+        cell.alignment = CENTER_WRAP
+        cell.font = FONT_BOLD if bold else FONT
+        if fill:
+            cell.fill = fill
+
+
+def _inputs(ws, r, cols):
+    for col in cols:
+        ws[f'{col}{r}'].fill = INPUT_FILL
+
+
+def _title(ws, r, text_):
+    ws[f'B{r}'] = text_
+    ws[f'B{r}'].font = TITLE_FONT
+
+
+def _note(ws, r):
+    ws[f'B{r}'] = '흰색 영역은 수정 금지'
+    ws[f'B{r}'].font = GUIDE_FONT
+
+
+def _add_run(runs, label, r1, r2):
+    if runs and runs[-1][0] == label and runs[-1][2] == r1 - 1:
+        runs[-1][2] = r2
+    else:
+        runs.append([label, r1, r2])
+
+
+def _merge_runs(ws, col, runs):
+    for label, r1, r2 in runs:
+        ws[f'{col}{r1}'] = label
+        if r2 > r1:
+            ws.merge_cells(f'{col}{r1}:{col}{r2}')
+
+
+def _size_gb(size, unit):
+    n = num(size)
+    if n is None:
+        return None
+    return clean_num(n * 1000) if text(unit).upper() == 'TB' else clean_num(n)
+
+
+def _host_name(it):
+    return it.get('name') or default_name(it)
+
+
+def _pair_label(names):
+    """같은 사양 서버 묶음 이름: T1-DB-A, T1-DB-S → T1-DB-A/S, SVR-01·02·03 → SVR-01~03"""
+    if len(names) == 1:
+        return names[0]
+    base = names[0].rsplit('-', 1)[0]
+    tails = [n.rsplit('-', 1)[1] for n in names]
+    if len(names) >= 3 and all(t.isdigit() for t in tails):
+        return f'{base}-{tails[0]}~{tails[-1]}'
+    return f"{base}-{'/'.join(tails)}"
+
+
+def _disk_groups(new):
+    """디스크 표 묶음: 이름이 '앞부분-끝'으로 같은 앞부분이고 모델·OS·과제가 같은 서버가 이어지면 한 표 (A/S, 01~03)"""
+    groups = []
+    for it, c, label in new:
+        name = _host_name(it)
+        key = (name.rsplit('-', 1)[0] if '-' in name else name, it.get('model'),
+               (it.get('data') or {}).get('os'), label)
+        if groups and groups[-1][0] == key and '-' in name:
+            groups[-1][1].append(name)
+        else:
+            groups.append([key, [name]])
+    return [_pair_label(names) for _, names in groups]
+
+
+def _resource_sheet(ws, case_title, servers, storages):
+    """'리소스 산정' 시트. servers: [(구매 사양 서버 줄, 계산값, 업무 칸 글)], storages: [(스토리지 줄, 계산값, 업무)]
+    신규 서버만 넣는다 (기존 장비는 제외). VM 호스트는 VM 수(Windows + Linux)만큼 VM GUEST 칸을 만든다."""
+    new = [(it, c, lb) for it, c, lb in servers if c.get('origin') != 'existing']
+    ws['B1'] = '리소스 산정 (ITAM이 틀을 만듦 · 노란 칸은 직접 입력)'
+    ws['B1'].font = TITLE_FONT
+    ws['B3'] = '1.  작성 Guide ※우측 메모 확인!'
+    ws['B3'].font = TITLE_FONT
+
+    # 1. 서버 리소스 (신규 서버만, 기준서버 HOST·사용률·VM 이름은 사용자가 채움)
+    for r, cells in RES_HEAD.items():
+        for col, v in cells.items():
+            ws[f'{col}{r}'] = v
+        _box(ws, r, 'B', 'AP', HEAD_FILL, True)
+    for m in RES_MERGE:
+        ws.merge_cells(m)
+    r, runs, guest_rows = RES_FIRST_ROW, [], {}   # guest_rows: 서버 줄 id → VM GUEST 행 (VM 외부 스토리지 표에서 이름 참조)
+    for it, c, label in new:
+        d = it.get('data') or {}
+        first = r
+        cpu, cpu_qty = text(d.get('cpu')), clean_num(num(d.get('cpu_qty')))
+        core = num(c['sw_used'].get('core'))
+        gpus = server_parts(d)['gpus']
+        vals = {'D': _host_name(it), 'E': 'Hypervisor' if c['vm'] else None,
+                'F': 'VM' if c['vm'] else 'B.M', 'G': USAGE_LIMIT, 'H': USAGE_LIMIT,
+                'O': f'{cpu} * {cpu_qty}' if cpu and cpu_qty else (cpu or None),
+                'P': clean_num(core), 'Q': clean_num(core * 2) if core else None, 'Z': c.get('mem_total'),
+                'AJ': text(gpus[0].get('model')) if gpus else None,
+                'AK': clean_num(num(gpus[0].get('qty'))) if gpus else None}
+        qty = num(it.get('qty')) or 1
+        if qty > 1:
+            vals['AP'] = f'{clean_num(qty)}대 (대별로 나눠 적어 주세요)'
+        for col, v in vals.items():
+            _put(ws, f'{col}{r}', v)
+        for col in ('G', 'H'):
+            ws[f'{col}{r}'].number_format = '0%'
+        if c['vm']:   # VM 호스트: 하이퍼바이저 몫 vCore·메모리는 사용자가 (매크로 엑셀 예: 2 vCore · 4GB)
+            _inputs(ws, r, ('S', 'AA'))
+        else:         # 베어메탈: 예상 사용율 = 기준서버 CPU Spec × 사용율 ÷ 신규 CPU Spec (메모리도 같은 방식)
+            for col, (a, b, cc) in {'U': ('L', 'M', 'R'), 'V': ('L', 'N', 'R'),
+                                    'AB': ('W', 'X', 'Z'), 'AC': ('W', 'Y', 'Z')}.items():
+                ws[f'{col}{r}'] = f'=IFERROR({a}{r}*{b}{r}/{cc}{r},"")'
+        _box(ws, r, 'B', 'AP')
+        _inputs(ws, r, RES_HOST_INPUT)
+        host_r = r
+        r += 1
+        if c['vm']:
+            n = int(num(c.get('guest')) or 0)
+            rows = []
+            for _ in range(max(n, 1)):
+                ws[f'F{r}'] = 'VM'    # 빈 VM 줄도 엔진이 표 끝으로 보지 않게
+                # vCore Spec = 호스트 CPU Spec ÷ 호스트 Thread × vCore, 예상 사용율 = 기준 Spec × 사용율 ÷ vCore Spec
+                ws[f'T{r}'] = f'=IFERROR($R${host_r}/$Q${host_r}*S{r},"")'
+                for col, (a, b, cc) in {'U': ('L', 'M', 'T'), 'V': ('L', 'N', 'T'),
+                                        'AB': ('W', 'X', 'AA'), 'AC': ('W', 'Y', 'AA')}.items():
+                    ws[f'{col}{r}'] = f'=IFERROR({a}{r}*{b}{r}/{cc}{r},"")'
+                _box(ws, r, 'B', 'AP')
+                _inputs(ws, r, RES_GUEST_INPUT)
+                if n == 0:
+                    ws[f'AP{r}'] = 'SW-수량산정 VM 수 미입력'
+                rows.append(r)
+                r += 1
+            guest_rows[id(it)] = (host_r, rows)
+        for col in ('U', 'V', 'AB', 'AC'):
+            for rr in range(first, r):
+                ws[f'{col}{rr}'].number_format = '0.0%'
+        _add_run(runs, label, first, r - 1)
+    _merge_runs(ws, 'B', runs)
+    if not new:
+        ws[f'B{r}'] = '신규 서버 없음'
+        r += 1
+    r += 1
+
+    # 2. 서버별 디스크 도입 용량 (신규 서버만, 같은 사양 A/S·01~03은 한 표, 경로·용량은 사용자가 채움)
+    _title(ws, r, '■ 디스크 도입 용량 산정 기준')
+    r += 1
+    _memo(ws, f'K{r}:Q{r + 7}', DISK_GUIDE_MEMO)
+    memo_end = r + 7
+    for label in _disk_groups(new):
+        _note(ws, r)
+        r += 1
+        for col, v in (('B', '구분'), ('C', '용도'), ('F', '도입용량'), ('G', '도입용량 상세 내용')):
+            ws[f'{col}{r}'] = v
+        for m in (f'B{r}:B{r + 1}', f'C{r}:E{r + 1}', f'F{r}:F{r + 1}', f'G{r}:I{r + 1}'):
+            ws.merge_cells(m)
+        _box(ws, r, 'B', 'I', HEAD_FILL, True)
+        _box(ws, r + 1, 'B', 'I', HEAD_FILL, True)
+        r += 2
+        top = r
+        for _ in range(3):
+            ws.merge_cells(f'D{r}:E{r}')
+            ws.merge_cells(f'G{r}:I{r}')
+            _box(ws, r, 'B', 'I')
+            _inputs(ws, r, ('D', 'F', 'G'))
+            r += 1
+        ws[f'C{top}'] = 'User'
+        ws.merge_cells(f'C{top}:C{r - 1}')
+        ws[f'C{r}'] = '필요 용량'
+        ws[f'F{r}'] = f'=SUM(F{top}:F{r - 1})'
+        ws[f'G{r}'] = 'RAID 1'
+        ws.merge_cells(f'D{r}:E{r}')
+        ws.merge_cells(f'G{r}:I{r}')
+        _box(ws, r, 'B', 'I', bold=True)
+        ws[f'B{top}'] = f'{label}\n로컬디스크'
+        ws.merge_cells(f'B{top}:B{r}')
+        r += 2
+
+    r = max(r, memo_end + 2)   # 서버가 적어도 다음 표가 메모와 겹치지 않게
+
+    # 3. 스토리지 용량 산정 근거 (스토리지·디스크 종류마다 표 하나. 플래시(NVMe·SSD)는 압축률 칸이 있음)
+    _title(ws, r, '■ Storage 용량 산정 근거')
+    r += 1
+    new_sto = [(it, c, lb) for it, c, lb in storages if c.get('origin') != 'existing']
+    if not new_sto:
+        ws[f'B{r}'] = '신규 스토리지 없음'
+        r += 2
+    for it, c, label in new_sto:
+        disks = (it.get('data') or {}).get('disks') or [{}]
+        for i, dk in enumerate(disks):
+            dc = c['disks'][i] if i < len(c['disks']) else {}
+            flash = text(dk.get('type')).upper().startswith(FLASH_DISKS)
+            sub = STO_SUB + (('압축률', '예상 \n사용량') if flash else ()) + \
+                ('SingleDisk\n Size(GB)', 'Number\nof Disks', 'Purchasing Capacity', '가용율', 'usable\nCapacity', '비고')
+            last = get_column_letter(5 + len(sub))
+            for col, v in (('B', '구분'), ('C', '업무명'), ('D', '장비명'), ('E', '용도'), ('F', '산정 근거')):
+                ws[f'{col}{r}'] = v
+            for k, h in enumerate(sub):
+                ws.cell(r + 1, 6 + k, h)
+            for m in (f'B{r}:B{r + 1}', f'C{r}:C{r + 1}', f'D{r}:D{r + 1}', f'E{r}:E{r + 1}', f'F{r}:{last}{r}'):
+                ws.merge_cells(m)
+            _box(ws, r, 'B', last, HEAD_FILL, True)
+            _box(ws, r + 1, 'B', last, HEAD_FILL, True)
+            r += 2
+            top = r
+            for _ in range(3):
+                ws[f'I{r}'] = f'=IF(G{r}="","",G{r}/(1-N(H{r})))'
+                _box(ws, r, 'B', last)
+                _inputs(ws, r, ('E', 'F', 'G', 'H'))
+                r += 1
+            end = r - 1
+            col = 'J'
+            if flash:   # 압축률은 사용자, 예상 사용량 = 필요 용량(여유율) 합계 × 압축률
+                ws[f'J{top}'].fill = INPUT_FILL
+                ws[f'K{top}'] = f'=IF(J{top}="","",SUM(I{top}:I{end})*J{top})'
+                col = 'L'
+            c_size, c_cnt, c_buy, c_av, c_use = (get_column_letter(column_index_from_string(col) + k) for k in range(5))
+            size_gb, count = _size_gb(dk.get('size'), dk.get('unit')), clean_num(num(dk.get('count')))
+            _put(ws, f'{c_size}{top}', size_gb)
+            _put(ws, f'{c_cnt}{top}', count)
+            ws[f'{c_buy}{top}'] = f'=IFERROR({c_size}{top}*{c_cnt}{top},"")'
+            usable_gb = _size_gb(dc.get('usable'), dk.get('unit'))
+            if usable_gb and size_gb and count:   # 가용율 = 구매 사양 usable ÷ 구매 용량
+                ws[f'{c_av}{top}'] = round(usable_gb / (size_gb * count), 4)
+            else:
+                ws[f'{c_av}{top}'].fill = INPUT_FILL
+            ws[f'{c_av}{top}'].number_format = '0%'
+            ws[f'{c_use}{top}'] = f'=IFERROR({c_buy}{top}*{c_av}{top},"")'
+            merge_cols = (['J', 'K'] if flash else []) + [c_size, c_cnt, c_buy, c_av, c_use]
+            for mc in merge_cols:
+                ws.merge_cells(f'{mc}{top}:{mc}{end}')
+            for mc, v in (('B', 'Storage'), ('C', label),
+                          ('D', f"{it.get('name') or it.get('model') or ''}\n({text(dk.get('type'))} {text(dk.get('size'))}{dk.get('unit') or ''})")):
+                ws[f'{mc}{top}'] = v
+                ws.merge_cells(f'{mc}{top}:{mc}{end}')
+            ws[f'I{r}'] = f'=SUM(I{top}:I{end})'
+            ws[f'I{r}'].font = FONT_BOLD
+            r += 2
+
+    # 4. DB서버 Storage (DBA가 채움) — 매크로 엑셀 'CASE2. 작성 가이드' 시트의 표와 메모를 그대로
+    _title(ws, r, '■ DB서버 Storage (DBA 작성)')
+    r += 1
+    top = r
+    ws[f'B{r}'] = '흰색 영역은 수정 금지'
+    ws.merge_cells(f'B{r}:I{r}')
+    _box(ws, r, 'B', 'I', HEAD_FILL, True)
+    ws[f'B{r}'].font = Font(name='맑은 고딕', size=9, bold=True, color='FF0000', underline='single')
+    r += 1
+    for col, v in (('B', '구분'), ('C', '설정'), ('D', '용도'), ('F', '도입용량'), ('G', '도입용량 상세 내용')):
+        ws[f'{col}{r}'] = v
+    for m in (f'B{r}:B{r + 1}', f'C{r}:C{r + 1}', f'D{r}:E{r + 1}', f'F{r}:F{r + 1}', f'G{r}:I{r + 1}'):
+        ws.merge_cells(m)
+    _box(ws, r, 'B', 'I', HEAD_FILL, True)
+    _box(ws, r + 1, 'B', 'I', HEAD_FILL, True)
+    r += 2
+    d0 = r
+    for i, (path, gb, note) in enumerate(DB_GUIDE_ROWS):
+        rr = d0 + i
+        _put(ws, f'E{rr}', path)
+        _put(ws, f'F{rr}', gb)
+        ws[f'F{rr}'].number_format = '#,###"GB"'
+        _put(ws, f'G{rr}', note)
+        _box(ws, rr, 'B', 'I')
+    for col, v, r1, r2 in DB_GUIDE_GROUPS:
+        ws[f'{col}{d0 + r1}'] = v
+        if r2 > r1:
+            ws.merge_cells(f'{col}{d0 + r1}:{col}{d0 + r2}')
+    for r1, r2 in DB_GUIDE_NOTE_MERGE:
+        ws.merge_cells(f'G{d0 + r1}:I{d0 + r2}')
+    ws.row_dimensions[d0 + 8].height = 36
+    ws[f'F{d0 + 10}'].fill = PatternFill('solid', fgColor='FFFF00')   # Data 영역 도입용량 (DBA 입력)
+    r = d0 + len(DB_GUIDE_ROWS)
+    _memo(ws, f'K{top + 1}:Q{top + 10}', DB_GUIDE_MEMO)
+    r += 2
+
+    # 5. VM 외부 스토리지 (VM 호스트가 있을 때만, OS 200GB 기본, Guest 이름은 1번 표의 VM GUEST 칸을 따라감)
+    hosts = [(it, c, lb) for it, c, lb in new if c['vm']]
+    if hosts:
+        _title(ws, r, '2) Virtual Machine external storage')
+        r += 1
+        for col, v in (('B', '업무'), ('C', 'HOST(Physical)'), ('D', 'External Storage 용량'), ('H', '비고')):
+            ws[f'{col}{r}'] = v
+        for col, v in zip('DEFG', ('Guest', '소계', 'OS 용량', 'Data 용량')):
+            ws[f'{col}{r + 1}'] = v
+        for m in (f'B{r}:B{r + 1}', f'C{r}:C{r + 1}', f'D{r}:G{r}', f'H{r}:H{r + 1}'):
+            ws.merge_cells(m)
+        _box(ws, r, 'B', 'H', HEAD_FILL, True)
+        _box(ws, r + 1, 'B', 'H', HEAD_FILL, True)
+        r += 2
+        top, vruns = r, []
+        for it, c, label in hosts:
+            first = r
+            ws[f'C{r}'] = _host_name(it)
+            for gr in guest_rows.get(id(it), (0, []))[1]:
+                ws[f'D{r}'] = f'=IF($E${gr}="","",$E${gr})'
+                ws[f'E{r}'] = f'=IF(AND(F{r}="",G{r}=""),"",SUM(F{r}:G{r}))'
+                ws[f'F{r}'] = VM_OS_GB
+                _box(ws, r, 'B', 'H')
+                _inputs(ws, r, ('F', 'G', 'H'))
+                r += 1
+            if r - 1 > first:
+                ws.merge_cells(f'C{first}:C{r - 1}')
+            _add_run(vruns, label, first, r - 1)
+        _merge_runs(ws, 'B', vruns)
+        ws[f'B{r}'] = '계'
+        ws.merge_cells(f'B{r}:D{r}')
+        for col in 'EFG':
+            ws[f'{col}{r}'] = f'=SUM({col}{top}:{col}{r - 1})'
+        _box(ws, r, 'B', 'H', bold=True)
+
+    widths = {'A': 2, 'B': 16, 'C': 16, 'D': 20, 'E': 22, 'F': 10, 'G': 12, 'AP': 22}
+    for cc in range(1, column_index_from_string('AP') + 1):
+        col = get_column_letter(cc)
+        ws.column_dimensions[col].width = widths.get(col, 10)
+    ws.freeze_panes = f'E{RES_FIRST_ROW}'
 
 
 def _num_or_text(v):

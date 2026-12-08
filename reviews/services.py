@@ -825,7 +825,7 @@ def preview_tables(case):
 # ---------------------------------------------------------------------------
 # 엑셀 미리 보기: 내려받는 구매 사양 엑셀을 시트별 표로 (병합·색·숨긴 칸 반영, 2026-12-08)
 # ---------------------------------------------------------------------------
-PREVIEW_SHEETS = (spec.SRC_SHEET, spec.SW_SHEET)
+PREVIEW_SHEETS = (spec.SRC_SHEET, spec.SW_SHEET, spec.RESOURCE_SHEET)
 PREVIEW_MAX_ROWS, PREVIEW_MAX_COLS = 400, 60
 
 
@@ -927,7 +927,7 @@ def sheet_preview(ws):
 
 
 def preview_excel(case):
-    """엑셀 미리 보기: 구매 사양·SW-수량산정 시트 (없으면 보이는 시트 앞 2개)"""
+    """엑셀 미리 보기: 구매 사양·SW-수량산정·리소스 산정 시트 (없으면 보이는 시트 앞 2개)"""
     wb = preview_workbook(case)
     names = [n for n in PREVIEW_SHEETS if n in wb.sheetnames and wb[n].sheet_state == 'visible']
     if not names:
