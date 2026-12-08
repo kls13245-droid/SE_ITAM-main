@@ -532,5 +532,19 @@ class DeliveryApiTest(ApiTest):
         big = SimpleUploadedFile('b.pdf', b'0' * (10 * 1024 * 1024 + 1))
         self.assertEqual(self.upload(f"/api/receiving/docs/{doc['id']}/file/", file=big).status_code, 400)
 
+    def test_compare_lines_carry_product_name(self):
+        text = (TESTDATA / 'tobedone_sample.txt').read_text(encoding='utf-8')
+        SpecItem.objects.filter(case=self.case).update(name='DB 서버', model='DL320 Gen12')
+        po = self.call('post', '/api/receiving/projects/P-9/po/').json()
+        items = self.upload('/api/receiving/projects/P-9/delivery/parse/', text=text).json()['items']
+        dl = self.call('post', '/api/receiving/projects/P-9/docs/', {'kind': 'DELIVERY', 'items': items}).json()
+        rnd = self.call('post', '/api/receiving/projects/P-9/compare/',
+                        {'base_doc_id': po['id'], 'target_doc_id': dl['id']}).json()
+        first = rnd['lines'][0]
+        self.assertEqual((first['name'], first['block'], first['base_model'], first['target_model']),
+                         ('DB 서버', 'server', 'DL320 Gen12', 'DL320 Gen12'))
+        added = [ln for ln in rnd['lines'] if ln['result'] == 'added']
+        self.assertTrue(all(ln['name'] for ln in added))        # 심의에 없는 줄은 납품 쪽 장비명
+
     def test_parse_login_required(self):
         self.assertEqual(Client().post('/api/receiving/projects/P-9/delivery/parse/', {'text': 'x'}).status_code, 401)
