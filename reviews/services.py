@@ -821,6 +821,119 @@ def preview_tables(case):
         return {'slides': ppt_tables(ppt_path), 'log': log, 'pdf': bool(soffice_path())}
 
 
+# ---------------------------------------------------------------------------
+# 엑셀 미리 보기: 내려받는 구매 사양 엑셀을 시트별 표로 (병합·색·숨긴 칸 반영, 2026-12-08)
+# ---------------------------------------------------------------------------
+PREVIEW_SHEETS = (spec.SRC_SHEET, spec.SW_SHEET)
+PREVIEW_MAX_ROWS, PREVIEW_MAX_COLS = 400, 60
+
+
+def preview_workbook(case):
+    """미리 볼 엑셀 (openpyxl). 화면 입력이면 '만든 자료'와 같은 배포용 엑셀, 엑셀을 올렸으면 올린 엑셀(계산값)"""
+    import openpyxl
+    if case.input_mode == 'FORM':
+        if not case.spec_items.exists():
+            raise ValidationError('구매 사양을 먼저 입력해 주세요.')
+        return spec.build_workbook(case.title, case_items(case), spec.Master.from_db(), dist=True,
+                                   projects=ppt_projects(case))
+    if not case.source_excel:
+        raise ValidationError('먼저 구매 사양 엑셀을 올려 주세요.')
+    with case.source_excel.open('rb') as f:
+        return openpyxl.load_workbook(io.BytesIO(f.read()), data_only=True)
+
+
+def _preview_value(v):
+    if v is None:
+        return ''
+    if isinstance(v, bool):
+        return 'TRUE' if v else 'FALSE'
+    if isinstance(v, float):
+        return str(spec.clean_num(round(v, 4)))
+    if hasattr(v, 'strftime'):
+        return v.strftime('%Y-%m-%d')
+    return str(v).strip()
+
+
+def _rgb(color):
+    """openpyxl 색 → '#RRGGBB' (테마 색 등 알 수 없으면 None)"""
+    try:
+        if color is not None and color.type == 'rgb' and isinstance(color.rgb, str) and len(color.rgb) == 8:
+            return None if color.rgb == '00000000' else '#' + color.rgb[2:]   # 00000000 = 색 없음(기본값)
+    except Exception:
+        pass
+    return None
+
+
+def sheet_preview(ws):
+    """시트 → {name, rows: [[{t, cs?, rs?, b?, bg?, fg?}...]...], cut: 잘렸는지}. 숨긴 행·열은 빼고 병합은 칸 수로"""
+    from openpyxl.utils import get_column_letter, range_boundaries
+    max_r, max_c = ws.max_row or 0, ws.max_column or 0
+    # 끝의 빈 행·열은 뺀다 (서식만 있는 큰 시트)
+    last_r = last_c = 0
+    first_c = None   # 앞쪽 빈 열도 뺀다 (SW-수량산정 시트는 B열부터)
+    for row in ws.iter_rows(min_row=1, max_row=min(max_r, PREVIEW_MAX_ROWS * 3), max_col=min(max_c, PREVIEW_MAX_COLS)):
+        for cell in row:
+            if cell.value not in (None, ''):
+                last_r, last_c = max(last_r, cell.row), max(last_c, cell.column)
+                first_c = cell.column if first_c is None else min(first_c, cell.column)
+    hidden_c = set()
+    for key, dim in ws.column_dimensions.items():
+        if dim.hidden:
+            lo, hi = (dim.min or 0), (dim.max or 0)
+            if not lo:
+                lo = hi = range_boundaries(f'{key}1')[0]
+            hidden_c.update(range(lo, hi + 1))
+    hidden_r = {r for r, dim in ws.row_dimensions.items() if dim.hidden}
+    cut = last_r > PREVIEW_MAX_ROWS
+    rows_v = [r for r in range(1, min(last_r, PREVIEW_MAX_ROWS) + 1) if r not in hidden_r]
+    cols_v = [c for c in range(first_c or 1, last_c + 1) if c not in hidden_c]
+    rset, cset = set(rows_v), set(cols_v)
+    span, covered = {}, set()
+    for rng in ws.merged_cells.ranges:
+        c1, r1, c2, r2 = rng.min_col, rng.min_row, rng.max_col, rng.max_row
+        rr = [r for r in range(r1, r2 + 1) if r in rset]
+        cc = [c for c in range(c1, c2 + 1) if c in cset]
+        if not rr or not cc:
+            continue
+        span[(rr[0], cc[0])] = (len(rr), len(cc), ws.cell(r1, c1))   # 값·서식은 병합 첫 칸
+        covered.update((r, c) for r in rr for c in cc if (r, c) != (rr[0], cc[0]))
+    rows = []
+    for r in rows_v:
+        cells = []
+        for c in cols_v:
+            if (r, c) in covered:
+                continue
+            rs, cs, src = span.get((r, c), (1, 1, None))
+            cell = src or ws.cell(r, c)
+            d = {'t': _preview_value(cell.value)}
+            if rs > 1:
+                d['rs'] = rs
+            if cs > 1:
+                d['cs'] = cs
+            if cell.font is not None and cell.font.b:
+                d['b'] = 1
+            if cell.fill is not None and cell.fill.fill_type == 'solid':
+                bg = _rgb(cell.fill.fgColor)
+                if bg and bg.upper() != '#FFFFFF':
+                    d['bg'] = bg
+            fg = _rgb(cell.font.color) if cell.font is not None else None
+            if fg and fg.upper() not in ('#000000',):
+                d['fg'] = fg
+            cells.append(d)
+        rows.append(cells)
+    return {'name': ws.title, 'rows': rows, 'cut': cut,
+            'cols': [get_column_letter(c) for c in cols_v]}
+
+
+def preview_excel(case):
+    """엑셀 미리 보기: 구매 사양·SW-수량산정 시트 (없으면 보이는 시트 앞 2개)"""
+    wb = preview_workbook(case)
+    names = [n for n in PREVIEW_SHEETS if n in wb.sheetnames and wb[n].sheet_state == 'visible']
+    if not names:
+        names = [n for n in wb.sheetnames if wb[n].sheet_state == 'visible'][:2]
+    return {'sheets': [sheet_preview(wb[n]) for n in names]}
+
+
 def preview_pdf(case):
     """미리 보기 PDF 바이트. LibreOffice가 없으면 ValidationError"""
     import subprocess

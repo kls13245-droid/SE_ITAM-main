@@ -13,7 +13,7 @@ from assets.views import api, body, error, require_admin_confirm
 from .models import CpuSpec, MasterList, ModelSpecLink, PartCode, PptTemplate, ReviewCase, ReviewOutput, ServerSlotSpec
 from . import cis_sync, master_check, master_edit, model_specs, slots, spec
 from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, add_list_values, alias_dict, save_aliases, attach_ppt, attach_source, build_spec_excel, calc_items,
-                       case_items, case_projects, check_upload, clean_items, generate, preview_pdf, preview_tables, import_items, import_master, import_ppt_items, is_ppt,
+                       case_items, case_projects, check_upload, clean_items, generate, preview_excel, preview_pdf, preview_tables, import_items, import_master, import_ppt_items, is_ppt,
                        list_dict, missing_codes, read_ppt, safe_stem, save_items, save_projects)
 
 CASE_FIELDS = ('title', 'line', 'product', 'year', 'status', 'note', 'input_mode')
@@ -264,6 +264,12 @@ def case_generate(request, case_id):
 def case_preview(request, case_id):
     """미리 보기: 지금 입력값으로 PPT를 만들어 표를 슬라이드별로 돌려준다 ('만든 자료'에 남기지 않음)"""
     return JsonResponse(preview_tables(ReviewCase.objects.get(id=case_id)))
+
+
+@api('POST')
+def case_preview_excel(request, case_id):
+    """엑셀 미리 보기: 내려받는 구매 사양 엑셀의 시트를 표로 (템플릿·PPT 없이 바로)"""
+    return JsonResponse(preview_excel(ReviewCase.objects.get(id=case_id)))
 
 
 @api('POST')

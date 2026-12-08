@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, RefreshCw, ExternalLink, Table2, Presentation, AlertTriangle } from 'lucide-react';
+import { X, Loader2, RefreshCw, ExternalLink, FileSpreadsheet, Presentation, AlertTriangle } from 'lucide-react';
 import { apiFetch, apiJson } from '../api/client';
 
 /**
  * ADB 심의 미리 보기 (전체 화면 창)
  *  - 지금 입력값으로 PPT를 만들어 보여 주되 '만든 자료'에는 남기지 않는다
- *  - 표: PPT 안의 표를 슬라이드별로 (서버에 따로 설치할 것 없음)
- *  - 슬라이드: PPT를 PDF로 바꿔 구성도까지 그대로 (서버에 LibreOffice가 있을 때만)
+ *  - 슬라이드: PPT를 PDF로 바꿔 구성도까지 그대로 (서버에 LibreOffice가 있을 때)
+ *              LibreOffice가 없으면 PPT 안의 표를 슬라이드별로 대신 보여 준다
+ *  - 엑셀: 내려받는 구매 사양 엑셀(구매 사양·SW-수량산정 시트)을 병합·색까지 그대로 (2026-12-08)
  */
 export default function ReviewPreview({ c, beforeLoad, onClose }) {
-  const [tab, setTab] = useState('tables');
+  const [tab, setTab] = useState('slides');
+  const [excel, setExcel] = useState({ loading: false, error: '', data: null });
+  const [sheet, setSheet] = useState(0);
   const [data, setData] = useState(null);      // { slides, log, pdf }
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -33,6 +36,7 @@ export default function ReviewPreview({ c, beforeLoad, onClose }) {
       const d = await apiJson(`/api/reviews/${c.id}/preview/`, { method: 'POST' });
       setData(d);
       setActive(d.slides[0]?.no ?? null);
+      return d;
     } catch (err) {
       setError(err.message);
     } finally {
@@ -60,12 +64,26 @@ export default function ReviewPreview({ c, beforeLoad, onClose }) {
     }
   }, [c.id, beforeLoad]);
 
-  // 처음 열 때 표를 불러온다. 닫을 때 PDF 임시 주소를 지운다
+  const loadExcel = useCallback(async () => {
+    setExcel(s => ({ ...s, loading: true, error: '' }));
+    try {
+      if (beforeLoad) await beforeLoad();
+      const d = await apiJson(`/api/reviews/${c.id}/preview/excel/`, { method: 'POST' });
+      setExcel({ loading: false, error: '', data: d });
+      setSheet(i => (i < d.sheets.length ? i : 0));
+    } catch (err) {
+      setExcel({ loading: false, error: err.message, data: null });
+    }
+  }, [c.id, beforeLoad]);
+
+  // 처음 열 때 PPT를 만들어 보고, 서버에 LibreOffice가 있으면 슬라이드(PDF)까지. 닫을 때 PDF 임시 주소를 지운다
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    loadTables();
+    (async () => {
+      const d = await loadTables();
+      if (d?.pdf) loadPdf();
+    })();
     return () => { if (pdfRef.current) URL.revokeObjectURL(pdfRef.current); };
-  }, [loadTables]);
+  }, [loadTables, loadPdf]);
 
   // Esc로 닫기, 창이 열린 동안 뒤 화면 스크롤 막기
   useEffect(() => {
@@ -76,15 +94,18 @@ export default function ReviewPreview({ c, beforeLoad, onClose }) {
     return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prev; };
   }, [onClose]);
 
-  const openSlides = () => {
-    setTab('slides');
-    if (!pdfUrl && !pdfState.loading) loadPdf();
+  const openExcel = () => {
+    setTab('excel');
+    if (!excel.data && !excel.loading) loadExcel();
   };
-  const refresh = () => {
+  const refresh = async () => {
     dropPdf();
-    loadTables();
-    if (tab === 'slides') loadPdf();
+    setExcel(s => ({ ...s, data: null }));
+    if (tab === 'excel') loadExcel();
+    const d = await loadTables();
+    if (d?.pdf) loadPdf();
   };
+  const busy = loading || pdfState.loading || excel.loading;
   const goSlide = (no) => {
     setActive(no);
     bodyRef.current?.querySelector(`[data-slide="${no}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -103,56 +124,99 @@ export default function ReviewPreview({ c, beforeLoad, onClose }) {
             <div className="text-xs text-slate-500">지금 입력한 구매 사양으로 만든 결과입니다. '만든 자료'에는 남지 않습니다.</div>
           </div>
           <div className="flex bg-slate-100 rounded-lg p-1">
-            <button onClick={() => setTab('tables')} className={tabCls('tables')}><Table2 size={15} /> 표</button>
-            <button onClick={() => openSlides()} className={tabCls('slides')}><Presentation size={15} /> 슬라이드</button>
+            <button onClick={() => setTab('slides')} className={tabCls('slides')}><Presentation size={15} /> 슬라이드</button>
+            <button onClick={openExcel} className={tabCls('excel')}><FileSpreadsheet size={15} /> 엑셀</button>
           </div>
           {tab === 'slides' && pdfUrl && (
             <a href={pdfUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm border border-slate-200 text-slate-600 hover:bg-slate-50">
               <ExternalLink size={14} /> 새 창에서 열기</a>
           )}
-          <button onClick={refresh} disabled={loading || pdfState.loading} title="입력을 바꾼 뒤 다시 보기"
+          <button onClick={refresh} disabled={busy} title="입력을 바꾼 뒤 다시 보기"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-50">
-            <RefreshCw size={14} className={loading || pdfState.loading ? 'animate-spin' : ''} /> 다시 만들기</button>
+            <RefreshCw size={14} className={busy ? 'animate-spin' : ''} /> 다시 만들기</button>
           <button onClick={onClose} title="닫기 (Esc)" className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"><X size={18} /></button>
         </div>
 
         {/* 본문 */}
-        {tab === 'tables' ? (
-          loading ? <Center><Loader2 className="animate-spin text-violet-500" /> 미리 보기를 만드는 중입니다…</Center>
-            : error ? <Center><Warn>{error}</Warn></Center>
-              : !data ? null
-                : data.slides.length === 0 ? <Center>PPT에 표가 없습니다. 템플릿에 표가 있는지 확인해 주세요.</Center>
-                  : (
-                    <div className="flex-1 flex min-h-0">
-                      <nav className="w-56 shrink-0 border-r border-slate-200 overflow-y-auto py-2">
-                        {data.slides.map(s => (
-                          <button key={s.no} onClick={() => goSlide(s.no)}
-                            className={`w-full text-left px-4 py-2 text-sm hover:bg-violet-50 ${active === s.no ? 'bg-violet-50 text-violet-700 font-bold' : 'text-slate-600'}`}>
-                            <span className="text-xs text-slate-400 mr-1.5">{s.no}</span>{s.title}
-                          </button>
-                        ))}
-                      </nav>
-                      <div ref={bodyRef} className="flex-1 overflow-auto p-6 space-y-8 bg-slate-50">
-                        {data.slides.map(s => (
-                          <section key={s.no} data-slide={s.no} className="bg-white rounded-xl border border-slate-200 p-5 scroll-mt-4">
-                            <h3 className="text-sm font-bold text-slate-700 mb-3"><span className="text-slate-400 mr-2">슬라이드 {s.no}</span>{s.title}</h3>
-                            <div className="space-y-4">
-                              {s.tables.map((rows, ti) => <PreviewTable key={ti} rows={rows} />)}
-                            </div>
-                          </section>
-                        ))}
-                      </div>
-                    </div>
-                  )
-        ) : (
-          pdfState.loading ? <Center><Loader2 className="animate-spin text-violet-500" /> 슬라이드를 PDF로 바꾸는 중입니다… (몇 초 걸립니다)</Center>
-            : pdfState.error ? <Center><Warn>{pdfState.error}</Warn></Center>
-              : pdfUrl ? <iframe title="슬라이드 미리 보기" src={pdfUrl} className="flex-1 w-full border-0 bg-slate-100" />
+        {tab === 'excel' ? (
+          excel.loading ? <Center><Loader2 className="animate-spin text-violet-500" /> 엑셀을 만드는 중입니다…</Center>
+            : excel.error ? <Center><Warn>{excel.error}</Warn></Center>
+              : excel.data ? <ExcelView sheets={excel.data.sheets} sheet={sheet} setSheet={setSheet} />
                 : null
-        )}
+        ) : pdfUrl ? (
+          <iframe title="슬라이드 미리 보기" src={pdfUrl} className="flex-1 w-full border-0 bg-slate-100" />
+        ) : (loading || pdfState.loading) ? (
+          <Center><Loader2 className="animate-spin text-violet-500" /> {loading ? '미리 보기를 만드는 중입니다…' : '슬라이드를 PDF로 바꾸는 중입니다… (몇 초 걸립니다)'}</Center>
+        ) : error ? (
+          <Center><Warn>{error}</Warn></Center>
+        ) : data && !data.pdf ? (
+          // 서버에 LibreOffice가 없을 때: 슬라이드 대신 PPT 안의 표
+          <div className="flex-1 flex flex-col min-h-0">
+            <div className="px-5 py-2 text-xs text-amber-800 bg-amber-50 border-b border-amber-200">
+              서버에 LibreOffice가 없어 슬라이드 그림 대신 PPT 안의 표만 보여 드립니다. (관리자: sudo apt install libreoffice-impress fonts-nanum)</div>
+            {data.slides.length === 0 ? <Center>PPT에 표가 없습니다. 템플릿에 표가 있는지 확인해 주세요.</Center>
+              : (
+                <div className="flex-1 flex min-h-0">
+                  <nav className="w-56 shrink-0 border-r border-slate-200 overflow-y-auto py-2">
+                    {data.slides.map(s => (
+                      <button key={s.no} onClick={() => goSlide(s.no)}
+                        className={`w-full text-left px-4 py-2 text-sm hover:bg-violet-50 ${active === s.no ? 'bg-violet-50 text-violet-700 font-bold' : 'text-slate-600'}`}>
+                        <span className="text-xs text-slate-400 mr-1.5">{s.no}</span>{s.title}
+                      </button>
+                    ))}
+                  </nav>
+                  <div ref={bodyRef} className="flex-1 overflow-auto p-6 space-y-8 bg-slate-50">
+                    {data.slides.map(s => (
+                      <section key={s.no} data-slide={s.no} className="bg-white rounded-xl border border-slate-200 p-5 scroll-mt-4">
+                        <h3 className="text-sm font-bold text-slate-700 mb-3"><span className="text-slate-400 mr-2">슬라이드 {s.no}</span>{s.title}</h3>
+                        <div className="space-y-4">
+                          {s.tables.map((rows, ti) => <PreviewTable key={ti} rows={rows} />)}
+                        </div>
+                      </section>
+                    ))}
+                  </div>
+                </div>
+              )}
+          </div>
+        ) : pdfState.error ? (
+          <Center><Warn>{pdfState.error}</Warn></Center>
+        ) : null}
       </div>
     </div>,
     document.body,
+  );
+}
+
+// 엑셀 미리 보기: 시트 탭 + 칸 (병합·굵게·바탕색·글자색은 엑셀 그대로)
+function ExcelView({ sheets, sheet, setSheet }) {
+  const cur = sheets[sheet] || sheets[0];
+  if (!cur) return <Center>보여 드릴 시트가 없습니다.</Center>;
+  return (
+    <div className="flex-1 flex flex-col min-h-0">
+      <div className="flex-1 overflow-auto bg-slate-50 p-4">
+        <table className="text-[11px] border-collapse bg-white">
+          <tbody>
+            {cur.rows.map((cells, ri) => (
+              <tr key={ri}>
+                {cells.map((cell, ci) => (
+                  <td key={ci} colSpan={cell.cs || 1} rowSpan={cell.rs || 1}
+                    style={{ background: cell.bg, color: cell.fg }}
+                    className={`border border-slate-300 px-1.5 py-0.5 whitespace-pre-line align-middle text-center ${cell.b ? 'font-bold' : ''}`}>{cell.t}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {cur.cut && <p className="text-xs text-slate-500 mt-2">행이 많아 앞부분만 보여 드립니다. 전체는 엑셀을 내려받아 확인해 주세요.</p>}
+      </div>
+      <div className="flex gap-1 px-3 border-t border-slate-200 bg-slate-100">
+        {sheets.map((sh, i) => (
+          <button key={sh.name} onClick={() => setSheet(i)}
+            className={`px-4 py-1.5 text-xs font-medium border-x border-b rounded-b-md -mt-px ${i === sheet ? 'bg-white text-emerald-700 border-slate-300' : 'text-slate-500 border-transparent hover:text-slate-700'}`}>
+            {sh.name}</button>
+        ))}
+      </div>
+    </div>
   );
 }
 

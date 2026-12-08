@@ -971,7 +971,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
     if dist:   # 배포용: 비고(AE) 오른쪽 칸(CIS 코드·기존/신규·보유 수량)부터 끝까지 숨김
         ws.column_dimensions.group(DIST_HIDE_FROM, 'XFD', hidden=True)
 
-    _sw_sheet(wb.create_sheet(SW_SHEET), case_title, sw_rows, calc['sw_total'], sw_names(items))
+    _sw_sheet(wb.create_sheet(SW_SHEET), case_title, sw_rows, calc['sw_total'], sw_names(items),
+              labels=[proj(it) or case_title for it, _ in sw_rows])
     if projects:
         _project_sheet(wb.create_sheet(PROJECT_SHEET), case_title, projects, hidden=dist)
     # 'CPU 호환 모델' 시트는 넣지 않는다 (K·L열에 클럭·코어 값을 넣으므로 PPT 엔진도 필요 없음)
@@ -1000,7 +1001,8 @@ def _num_or_text(v):
     return clean_num(n) if n is not None and re.fullmatch(r'\s*-?\d+(\.\d+)?\s*', str(v)) else (v or None)
 
 
-def _sw_sheet(ws, case_title, rows, totals, names=None):
+def _sw_sheet(ws, case_title, rows, totals, names=None, labels=None):
+    """SW-수량산정 시트. labels: 서버 줄마다 '업무' 칸 글 (과제가 여럿이면 과제명, 같은 글이 이어지면 한 칸으로 합침)"""
     heads = {'B1': '업무', 'C1': '유형', 'D1': '장비명', 'E1': 'CPU\n수량', 'F1': 'VM\n설치여부', 'G1': 'VM OS Type',
              'G3': 'Windows', 'H3': 'Linux', 'I1': 'Core \n수량', 'J1': 'OS', 'M1': 'Vmware', 'O1': 'HA', 'R1': 'DBMS',
              'U1': '비고', 'J2': 'Spec.', 'M2': 'Spec.', 'O2': 'Spec.', 'R2': 'Spec.'}
@@ -1030,10 +1032,19 @@ def _sw_sheet(ws, case_title, rows, totals, names=None):
         if c.get('origin') == 'existing':
             _gray(ws, r, r, 3, 21)
         r += 1
-    if rows:
-        ws['B5'] = case_title
-        if r - 1 > 5:
-            ws.merge_cells(f'B5:B{r - 1}')
+    # 업무 칸: 과제가 하나면 업무명 한 칸, 여럿이면 같은 과제의 서버끼리 묶어 과제명
+    runs = []
+    for i, label in enumerate(labels or [case_title] * len(rows)):
+        label = label or case_title
+        if runs and runs[-1][0] == label:
+            runs[-1][2] = 5 + i
+        else:
+            runs.append([label, 5 + i, 5 + i])
+    for label, r1, r2 in runs:
+        ws[f'B{r1}'] = label
+        ws[f'B{r1}'].alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+        if r2 > r1:
+            ws.merge_cells(f'B{r1}:B{r2}')
     ws[f'B{r}'] = '소계'
     ws.merge_cells(f'B{r}:I{r}')
     for i, k in enumerate(SW_KEYS):

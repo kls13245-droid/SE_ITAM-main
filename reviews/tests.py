@@ -2612,3 +2612,68 @@ class ModelSpecTest(ReviewBase):
         r = self.json('put', f'/api/reviews/model-specs/{o.id}/', dict(self.ms.link_dict(o), status='OK', checked_on='2026-12-07'))
         self.assertEqual(r.json()['status'], 'OK')
         self.assertNotIn('S4148F-ON', MasterList.objects.get(name='모델_스위치_DELL').values)
+
+
+# ---------------------------------------------------------------------------
+# SW-수량산정 시트 과제 구분, 엑셀 미리 보기 (2026-12-08)
+# ---------------------------------------------------------------------------
+class SwSheetProjectTest(TestCase):
+    def test_sw_sheet_task_column_split_by_project(self):
+        items = [dict(server('Denodo1'), project=1), dict(server('Denodo2'), project=1), dict(server('LLM', os_name='RHEL 9'), project=2)]
+        wb = spec.build_workbook('AMADEUS', items, spec.Master(), projects=PROJECTS)
+        ws = wb['SW-수량산정']
+        self.assertEqual([ws[f'B{r}'].value for r in (5, 7)], ['AMADEUS 가상화', 'AMADEUS LLM'])
+        self.assertIn('B5:B6', {str(m) for m in ws.merged_cells.ranges})
+        self.assertEqual(ws['B8'].value, '소계')
+
+    def test_single_project_sw_sheet_unchanged(self):
+        wb = spec.build_workbook('DMS25', [server('A'), server('B')], spec.Master())
+        ws = wb['SW-수량산정']
+        self.assertEqual(ws['B5'].value, 'DMS25')
+        self.assertIn('B5:B6', {str(m) for m in ws.merged_cells.ranges})
+
+
+class ExcelPreviewTest(ReviewBase):
+    def setUp(self):
+        super().setUp()
+        self.case_id = self.json('post', '/api/reviews/', {'title': 'AMADEUS', 'product': 'AMADEUS'}).json()['id']
+        self.url = f'/api/reviews/{self.case_id}/preview/excel/'
+
+    def test_needs_items(self):
+        r = self.c.post(self.url, HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 400)
+
+    def test_preview_sheets_with_merges_and_hidden_columns(self):
+        ps = self.json('put', f'/api/reviews/{self.case_id}/', {'projects': [{'name': '가상화'}, {'name': 'LLM'}]}).json()['projects']
+        self.json('put', f'/api/reviews/{self.case_id}/items/', {'items': two_project_items(ps[0]['id'], ps[1]['id'])})
+        r = self.c.post(self.url, HTTP_X_CSRFTOKEN=self.token)     # 템플릿 없어도 됨
+        self.assertEqual(r.status_code, 200, r.content)
+        sheets = r.json()['sheets']
+        self.assertEqual([s['name'] for s in sheets], ['구매 사양', 'SW-수량산정'])   # 숨긴 '과제' 시트는 빼고
+        sw = sheets[1]
+        texts = [[c['t'] for c in row] for row in sw['rows']]
+        self.assertTrue(any('가상화' in row for row in texts))
+        self.assertTrue(any('LLM' in row for row in texts))
+        head = sw['rows'][0]
+        self.assertTrue(any(c.get('rs') == 4 for c in head))          # 업무 머리글 4행 병합
+        self.assertTrue(all(c.get('b') for c in head if c['t']))     # 머리글 굵게
+        self.assertTrue(any(c.get('bg') for c in head))
+        self.assertNotIn('Q', sw['cols'])                             # 수량 없는 SW 열은 숨김
+        self.assertEqual(sw['cols'][0], 'B')                          # 앞쪽 빈 A열은 뺌
+        self.assertFalse(ReviewOutput.objects.exists())
+
+    def test_uploaded_excel_case(self):
+        f = SimpleUploadedFile('spec.xlsx', _xlsx_bytes())
+        case = ReviewCase.objects.get(id=self.case_id)
+        case.input_mode = 'EXCEL'
+        case.source_excel.save('spec.xlsx', f, save=True)
+        r = self.c.post(self.url, HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['sheets'][0]['name'], '구매 사양')
+
+
+def _xlsx_bytes():
+    wb = spec.build_workbook('업로드', [server('U1')], spec.Master())
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
