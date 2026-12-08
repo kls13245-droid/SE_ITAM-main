@@ -114,7 +114,6 @@ npm run build
 ```bash
 pip install -r requirements.txt
 python manage.py migrate
-python manage.py collectstatic --noinput
 gunicorn config.wsgi:application --bind 127.0.0.1:8000 --workers 3
 ```
 
@@ -210,3 +209,42 @@ cd /root/SE_ITAM-main && git pull
 - 볼륨이 마운트되지 않으면(`.itam-data` 표시 파일이 없으면) ITAM이 빈 DB를 새로 만들지 않고 시작을 멈춥니다
 - 원래 파일은 지우지 않습니다. 되돌리기: `rm /etc/itam/data_dir && systemctl restart itam`
 - 볼륨은 재부팅 후에도 붙도록 `/etc/fstab`에 등록돼 있어야 합니다
+
+
+## PostgreSQL로 옮기기 (SQLite → PostgreSQL)
+
+기본 DB는 SQLite(`데이터 폴더/db.sqlite3`)입니다. PostgreSQL을 쓰려면 아래 순서로 옮깁니다. 업로드 파일(`media/`)은 그대로 데이터 폴더에 둡니다.
+
+```bash
+# 1) PostgreSQL 설치·DB 만들기 (Rocky/RHEL 기준, 처음 한 번)
+dnf install -y postgresql-server
+postgresql-setup --initdb
+systemctl enable --now postgresql
+sudo -u postgres psql -c "CREATE USER itam WITH PASSWORD '비밀번호';"
+sudo -u postgres psql -c "CREATE DATABASE itam OWNER itam ENCODING 'UTF8' TEMPLATE template0;"
+#    /var/lib/pgsql/data/pg_hba.conf 에서 127.0.0.1 줄의 방식을 scram-sha-256(또는 md5)으로 → systemctl restart postgresql
+
+# 2) 접속 정보 (root만 읽게)
+cat > /etc/itam/db.env <<'CONF'
+ITAM_DB_ENGINE=postgresql
+ITAM_DB_NAME=itam
+ITAM_DB_USER=itam
+ITAM_DB_PASSWORD=비밀번호
+ITAM_DB_HOST=127.0.0.1
+ITAM_DB_PORT=5432
+CONF
+chmod 600 /etc/itam/db.env
+
+# 3) 옮기기 (ITAM 멈춤 → SQLite 백업 → 점검 → 옮기기 → 다시 시작)
+cd /root/SE_ITAM-main && git pull && pip install -r requirements.txt
+systemctl stop itam
+ITAM_DB_ENGINE=sqlite ./backup-db.sh          # 옮기기 전 SQLite 백업
+python scripts/sqlite_to_postgres.py          # 점검만 (글자 길이·NUL 문자·없어진 권한)
+python scripts/sqlite_to_postgres.py --apply  # 표 만들기 → 옮기기 → 표마다 행 수 비교
+systemctl start itam
+```
+
+- 접속 정보는 환경변수 `ITAM_DB_*` 또는 `/etc/itam/db.env`로 정해지며, ITAM·`python manage.py`·`backup-db.sh`가 모두 같은 곳을 씁니다
+- 옮긴 뒤 `./backup-db.sh`는 `pg_dump`로 `backups/db-날짜.pgdump`를 만듭니다 (되돌리기: `pg_restore --clean -d itam 파일`)
+- 원본 `db.sqlite3`는 지우지 않습니다. 되돌리기: `/etc/itam/db.env`의 `ITAM_DB_ENGINE` 줄을 지우고 `systemctl restart itam` (단, PostgreSQL로 바꾼 뒤 입력한 내용은 SQLite에 없습니다)
+- 옮길 PostgreSQL DB는 비어 있어야 합니다. 로그인은 옮긴 뒤 다시 해야 합니다 (세션은 옮기지 않음)

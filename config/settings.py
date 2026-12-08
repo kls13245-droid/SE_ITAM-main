@@ -110,12 +110,39 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/4.2/ref/settings/#databases
 
-DATABASES = {
-    'default': {
+# DB 종류: 기본은 SQLite(데이터 폴더의 db.sqlite3). PostgreSQL로 바꾸려면 아래 값을 준다.
+#   1) 환경변수 ITAM_DB_ENGINE=postgresql, ITAM_DB_NAME, ITAM_DB_USER, ITAM_DB_PASSWORD, ITAM_DB_HOST, ITAM_DB_PORT
+#   2) 없으면 /etc/itam/db.env 파일의 같은 이름 줄 (KEY=VALUE). systemd 밖에서 manage.py를 돌려도 같은 DB를 쓰게 하려고.
+#   비밀번호가 든 파일이므로 root만 읽게 둔다 (chmod 600).
+def _db_settings():
+    conf = {}
+    try:
+        for line in Path('/etc/itam/db.env').read_text(encoding='utf-8').splitlines():
+            line = line.strip()
+            if line and not line.startswith('#') and '=' in line:
+                k, v = line.split('=', 1)
+                conf[k.strip()] = v.strip().strip('"\'')
+    except OSError:
+        pass
+    get = lambda k, d='': os.environ.get(k, conf.get(k, d)).strip()  # noqa: E731
+    engine = get('ITAM_DB_ENGINE', 'sqlite').lower()
+    if engine in ('postgres', 'postgresql', 'pg'):
+        return {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': get('ITAM_DB_NAME', 'itam'),
+            'USER': get('ITAM_DB_USER', 'itam'),
+            'PASSWORD': get('ITAM_DB_PASSWORD'),
+            'HOST': get('ITAM_DB_HOST', '127.0.0.1'),
+            'PORT': get('ITAM_DB_PORT', '5432'),
+            'CONN_MAX_AGE': 60,
+        }
+    return {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': (DATA_DIR or BASE_DIR) / 'db.sqlite3',
     }
-}
+
+
+DATABASES = {'default': _db_settings()}
 
 
 # Password validation
