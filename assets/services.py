@@ -149,6 +149,8 @@ def validate_server_payload(rack, data, exclude_id=None):
     hostname = (data.get("hostname") or "").strip()
     if not hostname:
         raise ValidationError("Hostname은 필수입니다.")
+    from .models import ServerAsset
+    check_text(ServerAsset, {"hostname": hostname})
     if hostname_taken(hostname, exclude_id, building=rack.building):
         raise ValidationError(f"같은 건물에 같은 호스트명의 장비가 이미 있습니다: {hostname}")
 
@@ -232,13 +234,59 @@ def template_csv():
     return "﻿" + out.getvalue()
 
 
+# CSV가 아닌 파일의 첫 바이트 (엑셀 .xlsx/.zip, 옛 엑셀 .xls, PDF)
+BINARY_SIGNATURES = (
+    (b"PK\x03\x04", "엑셀(.xlsx) 또는 압축 파일"),
+    (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "옛 엑셀(.xls) 파일"),
+    (b"%PDF", "PDF 파일"),
+)
+SAVE_AS_CSV = "엑셀에서 '다른 이름으로 저장 → CSV UTF-8(쉼표로 분리)'로 저장한 파일을 올려 주세요."
+
+
 def decode_csv(raw: bytes) -> str:
-    for enc in ("utf-8-sig", "cp949"):
+    """올린 파일을 글자로 읽는다. CSV가 아닌 파일(엑셀 원본 등)은 막는다."""
+    for sig, what in BINARY_SIGNATURES:
+        if raw.startswith(sig):
+            raise ValidationError(f"{what}은 그대로 올릴 수 없습니다. {SAVE_AS_CSV}")
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):  # 엑셀 '유니코드 텍스트'(UTF-16)
+        encodings = ("utf-16",)
+    else:
+        encodings = ("utf-8-sig", "cp949")
+    for enc in encodings:
         try:
-            return raw.decode(enc)
+            text = raw.decode(enc)
         except UnicodeDecodeError:
             continue
-    raise ValidationError("파일 인코딩을 읽을 수 없습니다. 엑셀에서 'CSV UTF-8' 형식으로 저장해 주세요.")
+        if "\x00" in text:
+            break
+        return text
+    raise ValidationError(f"CSV 파일로 읽을 수 없습니다. {SAVE_AS_CSV}")
+
+
+def text_problems(model, values):
+    """저장할 글자 값을 모델 칸 기준으로 점검해 문제 목록을 돌려준다.
+    - 칸 길이 초과 (PostgreSQL은 넘으면 저장 자체가 실패)
+    - 보이지 않는 제어 문자(NUL 등)나 깨진 글자(\ufffd): 바이너리 파일이 글자로 읽혔을 때 생김"""
+    problems = []
+    for name, value in values.items():
+        if not isinstance(value, str) or not value:
+            continue
+        try:
+            field = model._meta.get_field(name)
+        except Exception:
+            field = None
+        label = str(getattr(field, "verbose_name", "") or name)
+        if "\ufffd" in value or any(ord(c) < 32 and c not in "\t\n\r" or ord(c) == 127 for c in value):
+            problems.append(f"{label}에 깨진 글자나 보이지 않는 문자가 있습니다.")
+        elif getattr(field, "max_length", None) and len(value) > field.max_length:
+            problems.append(f"{label}이(가) 너무 깁니다 ({len(value)}자, 최대 {field.max_length}자).")
+    return problems
+
+
+def check_text(model, values):
+    problems = text_problems(model, values)
+    if problems:
+        raise ValidationError(" ".join(problems))
 
 
 def parse_csv(raw: bytes):
@@ -357,6 +405,9 @@ def validate_import(rack, parsed_rows):
                 "os_version": row.get("os_version", ""),
                 "specs": specs,
             }
+            from .models import ServerAsset
+            check_text(ServerAsset, {**{k: v for k, v in data.items() if k != "specs"},
+                                     **{k: specs.get(k, "") for k in ServerAsset.SPEC_COLUMNS}})
             seen_hosts[hostname.lower()] = line_no
             if serial:
                 seen_serials[serial.upper()] = line_no
@@ -467,6 +518,7 @@ def import_field_assets(raw: bytes, dry_run=False):
                 values["pm_date"] = _parse_date(item.get("pm_date"), "PM 날짜")
                 values["warranty_end"] = _parse_date(item.get("warranty_end"), "워런티 종료")
                 values["health"] = clean_health(item, FieldAsset.HEALTH_PARTS)
+                check_text(FieldAsset, {**values, "monday_item_id": item.get("monday_item_id") or ""})
                 values["imported_at"] = now
 
                 mid = item.get("monday_item_id") or None

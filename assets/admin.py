@@ -11,8 +11,27 @@ admin.site.index_title = '데이터센터 자산 관리'
 from django.conf import settings
 admin.site.site_url = settings.FRONTEND_URL  # 우측 상단 '사이트 보기' 링크 (환경변수 FRONTEND_URL)
 
+class SafeTextResource(resources.ModelResource):
+    """가져오기 전에 줄마다 글자를 점검한다: 깨진 글자·보이지 않는 문자·칸 길이 초과가 있으면 그 줄을 오류로 만든다.
+    (2026-10-28 엑셀 파일이 글자로 읽혀 쓰레기 장비 43대가 들어간 일 재발 방지. 오류가 한 줄이라도 있으면 아무것도 저장되지 않음)"""
+
+    def before_import_row(self, row, **kwargs):
+        from .services import text_problems
+        model = self._meta.model
+        values = {}
+        for field in self.get_import_fields():
+            for col in (field.column_name, field.attribute):
+                if col and col in row and isinstance(row[col], str):
+                    values[field.attribute or col] = row[col]
+                    break
+        problems = text_problems(model, values)
+        if problems:
+            raise ValueError(" ".join(problems))
+        super().before_import_row(row, **kwargs)
+
+
 # 1. 엑셀 업로드/다운로드 시 사용할 자원(Resource) 설정
-class ServerAssetResource(resources.ModelResource):
+class ServerAssetResource(SafeTextResource):
     # ⭐️ 핵심 추가: 엑셀의 rack 열에 적힌 '문자열(이름)'을 DB의 Rack 모델의 'name'과 자동 매칭합니다.
     rack = fields.Field(
         column_name='rack',
@@ -52,16 +71,34 @@ class ServerAssetAdmin(ImportExportModelAdmin):
     search_fields = ('hostname', 'model_name', 'os_version')
 
 # 3. 나머지 모델들 등록
+class CampusResource(SafeTextResource):
+    class Meta:
+        model = Campus
+
+
 @admin.register(Campus)
 class CampusAdmin(ImportExportModelAdmin):
+    resource_classes = [CampusResource]
     list_display = ('name',)
+
+class BuildingResource(SafeTextResource):
+    class Meta:
+        model = Building
+
 
 @admin.register(Building)
 class BuildingAdmin(ImportExportModelAdmin):
+    resource_classes = [BuildingResource]
     list_display = ('name', 'campus')
+
+class RackResource(SafeTextResource):
+    class Meta:
+        model = Rack
+
 
 @admin.register(Rack)
 class RackAdmin(ImportExportModelAdmin):
+    resource_classes = [RackResource]
     # ⭐️ 수정: list_display 맨 앞에 'id'를 추가하여 화면에서 랙 고유번호를 바로 볼 수 있게 만듭니다.
     list_display = ('id', 'name', 'building', 'total_u_space', 'location')
     list_display_links = ('id', 'name') # ID 숫자를 클릭해도 상세 페이지로 들어가게끔 설정
