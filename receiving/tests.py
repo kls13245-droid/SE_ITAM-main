@@ -221,3 +221,82 @@ class SpecKeyTest(SimpleTestCase):
         self.assertEqual(s('NIC', '', '10G 2P × 1'), 'added')
         self.assertEqual(s('OS', 'Windows Server 2022', 'windows server 2022'), 'same')
         self.assertEqual(s('OS', 'Windows Server 2022', 'Rocky 9'), 'changed')
+
+
+def _parts(rows):
+    return [{'part_no': no, 'name': name, 'qty': float(q), 'serial': ''} for no, name, q in rows]
+
+
+DB_PARTS = _parts([
+    ('P71437-B21', 'HPE ProLiant Compute DL320 Gen12 SFF Configure-to-order Server', 2),
+    ('P74505-B21', 'Intel Xeon 6511P 2.3GHz 16-core 150W Processor for HPE', 1),
+    ('P71956-B21', 'HPE ProLiant Compute DL320 Gen12 Performance Heat Sink Kit', 1),
+    ('P80763-B21', 'Samsung 64GB 2Rx4 PC5-6400B-R Kit HPE', 2),
+    ('P75084-B21', 'HPE ProLiant Compute DL3XX Gen12 1U 8SFF x1 Tri-Mode U.3 L-Shaped Backplane Kit', 1),
+    ('P75090-B21', 'HPE ProLiant Compute DL320 Gen12 8SFF x1 U.3 OROC Cable Kit', 1),
+    ('P78806-B21', 'HPE 3.84TB NVMe Gen4 High Performance Read Intensive SFF BC U.3 Static PM1753 SSD', 2),
+    ('P47789-B21', 'HPE MR216i-o Gen11 x16 Lanes without Cache OCP SPDM Storage Controller', 1),
+    ('P71430-B21', 'HPE ProLiant Compute DL3X0 Gen12 x16 PCIe Primary Riser Kit', 1),
+    ('P72152-B21', 'HPE ProLiant Compute DL320 Gen12 SP x16 PCIe Secondary Riser Kit', 1),
+    ('P71426-B21', 'HPE ProLiant Compute DL3X0 Gen12 OCP SlotB MCIO Cable Kit', 1),
+    ('P10106-B21', 'Intel E810-XXVDA2 Ethernet 10/25Gb 2-port SFP28 OCP3 Adapter for HPE', 1),
+    ('P08443-B21', 'Intel E810-XXVDA2 Ethernet 10/25Gb 2-port SFP28 Adapter for HPE', 1),
+    ('455883-B21', 'HPE BladeSystem c-Class 10Gb SFP+ SR Transceiver', 2),
+    ('845398-B21', 'HPE 25Gb SFP28 SR 100m Transceiver', 2),
+    ('S4S01A', 'HPE SN1620E 32Gb 2p FC SecureHBA', 1),
+    ('P76981-B21', 'HPE ProLiant Compute iLO7 DC-SCM FIO Management Module Kit', 1),
+    ('P71958-B21', 'HPE ProLiant Compute Gen12 1U High Performance Fan Kit', 7),
+    ('P73190-B21', 'HPE 800W M-CRPS Platinum Hot Plug Power Supply Kit', 2),
+    ('P52349-B21', 'HPE Easy Install Rail 1 Kit', 1),
+    ('P50450-B21', 'HPE ProLiant Gen11 1U Common Bezel Kit', 1),
+    ('512485-B21', 'HPE iLO Advanced 1-server License with 1yr Support on iLO Licensed Features', 1),
+    ('H44TKE', 'HPE 5 Year Tech Care Basic wDMR DL320 Gen12 SP HW Service', 1),
+])
+
+CTRL_PARTS = _parts([
+    ('P65392-B21', 'HPE ProLiant DL20 Gen11 4SFF Hot Plug Configure-to-order Server', 1),
+    ('P77166-B21', 'Intel Xeon 6349P 3.6GHz 6-core 65W FIO Processor for HPE', 1),
+    ('P64339-F21', 'HPE 32GB (1x32GB) Dual Rank x8 DDR5-4800 CAS-40-39-39 Unbuffered Standard FIO Memory Kit', 1),
+    ('P28586-B21', 'HPE 1.2TB SAS 12G Mission Critical 10K SFF BC 3-year Warranty Multi Vendor HDD', 2),
+    ('P47789-B21', 'HPE MR216i-o Gen11 x16 Lanes without Cache OCP SPDM Storage Controller', 1),
+    ('P52753-B21', 'HPE ProLiant DL320 Gen11 x16 FHHL Riser Kit', 1),
+    ('P10106-B21', 'Intel E810-XXVDA2 Ethernet 10/25Gb 2-port SFP28 OCP3 Adapter for HPE', 1),
+    ('P08443-B21', 'Intel E810-XXVDA2 Ethernet 10/25Gb 2-port SFP28 Adapter for HPE', 1),
+    ('865408-B21', 'HPE 500W Flex Slot Platinum Hot Plug Low Halogen Power Supply Kit', 2),
+    ('H42PJE', 'HPE 5 Year Tech Care Basic wDMR DL20 Gen11 HW Service', 1),
+])
+
+
+class DeliveryPartsTest(SimpleTestCase):
+    """납품확인서 부품 줄 → 사양 항목 (입고 1-1)"""
+
+    def test_db_server(self):
+        from .delivery_pdf import specs_from_parts
+        self.assertEqual(specs_from_parts(DB_PARTS), {
+            'CPU': 'Xeon 6511P × 1', '메모리': '64GB × 2', '디스크': '3.84TB NVMe × 2',
+            'NIC': '25G 2P × 2', 'HBA': '32G 2P × 1', '전원': '800W × 2'})
+
+    def test_control_server(self):
+        from .delivery_pdf import specs_from_parts
+        sp = specs_from_parts(CTRL_PARTS)
+        self.assertEqual(sp['CPU'], 'Xeon 6349P × 1')
+        self.assertEqual(sp['메모리'], '32GB × 1')
+        self.assertEqual(sp['디스크'], '1.2TB HDD × 2')
+        self.assertEqual(sp['전원'], '500W × 2')
+        self.assertNotIn('HBA', sp)
+
+    def test_display_rekeys_like_review(self):
+        from .delivery_pdf import specs_from_parts
+        sp = specs_from_parts(DB_PARTS)
+        same = spec_keys.same_by_key
+        self.assertEqual(same('CPU', 'Xeon 6511P × 1', sp['CPU']), 'same')
+        self.assertEqual(same('메모리', 'DDR5 64 × 2', sp['메모리']), 'same')
+        self.assertEqual(same('디스크', '3.84 TB NVMe × 2', sp['디스크']), 'same')
+        self.assertEqual(same('NIC', '10/25G 2p × 2', sp['NIC']), 'same')
+        self.assertEqual(same('HBA', '32G 2p × 1', sp['HBA']), 'same')
+
+    def test_server_model(self):
+        from .delivery_pdf import server_model
+        self.assertEqual(server_model('HPE ProLiant Compute DL320 Gen12 SFF Configure-to-order Server'), 'DL320 Gen12')
+        self.assertEqual(server_model('HPE ProLiant DL20 Gen11 4SFF Hot Plug Configure-to-order Server'), 'DL20 Gen11')
+        self.assertEqual(server_model('Dell PowerEdge R760 Server'), 'R760')
