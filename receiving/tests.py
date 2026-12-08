@@ -448,6 +448,13 @@ class DeliveryCompareTest(TestCase):
         self.assertNotIn(('Control', 'HBA'), items)
         self.assertTrue(all(r == 'same' for r in items.values()), items)
 
+    def test_maker_in_model_name_is_same_product(self):
+        rnd = services.compare(self.project, self.po, self.delivery())
+        st = rnd.lines.get(level='PRODUCT', base_item__model='A30')
+        self.assertEqual((st.target_item.model, st.result), ('NetApp A30', 'same'))
+        self.assertEqual(rnd.lines.get(parent=st, field='디스크').result, 'same')
+        self.assertEqual(services.norm_model('Cisco MDS 9148T'), services.norm_model('MDS 9148T'))
+
     def test_memory_layout_change_and_unsure(self):
         def edit(items):
             items[0]['specs']['메모리'] = '32GB × 4'               # 총용량 같아도 구성이 다름

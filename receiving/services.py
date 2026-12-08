@@ -144,7 +144,8 @@ def add_doc(project, kind, items, user=None, **meta):
 # ---------------------------------------------------------------------------
 # 자동 대조
 # ---------------------------------------------------------------------------
-_MODEL_NOISE = re.compile(r'\b(HPE|HP|PROLIANT|COMPUTE|DELL|EMC|POWEREDGE|LENOVO|THINKSYSTEM|SUPERMICRO)\b')
+_MODEL_NOISE = re.compile(r'\b(HPE|HP|PROLIANT|COMPUTE|DELL|EMC|POWEREDGE|LENOVO|THINKSYSTEM|SUPERMICRO|NETAPP|'
+                          r'CISCO|ARUBA|JUNIPER|HUAWEI|IBM|ATEN|INTEL)\b')
 
 
 def norm_model(v):
