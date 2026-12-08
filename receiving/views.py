@@ -6,7 +6,7 @@ from assets.services import ValidationError, _parse_date
 from assets.views import api, body
 from reviews.models import ReviewCase
 
-from . import services
+from . import delivery_pdf, services
 from .models import CheckLine, CheckRound, Project, ReceivingUnit, SourceDoc
 
 
@@ -26,8 +26,10 @@ def doc_dict(d):
     out = {'id': d.id, 'kind': d.kind, 'kind_label': d.get_kind_display(), 'doc_no': d.doc_no, 'vendor': d.vendor,
            'received_on': d.received_on.isoformat() if d.received_on else None,
            'review_snapshot_at': d.review_snapshot_at.isoformat() if d.review_snapshot_at else None,
-           'items': [{'id': i.id, 'block': i.block, 'maker': i.maker, 'model': i.model, 'part_no': i.part_no,
-                      'qty': i.qty, 'specs': i.specs, 'serial_number': i.serial_number, 'spec_item_id': i.spec_item_id}
+           'file_name': d.file_name, 'has_file': bool(d.file),
+           'items': [{'id': i.id, 'block': i.block, 'name': i.name, 'maker': i.maker, 'model': i.model,
+                      'part_no': i.part_no, 'qty': i.qty, 'specs': i.specs, 'summary': i.summary, 'parts': i.parts,
+                      'serial_number': i.serial_number, 'spec_item_id': i.spec_item_id}
                      for i in d.items.all()]}
     if d.kind == 'PO':
         out['review_changes'] = services.po_changes(d)
@@ -138,3 +140,42 @@ def update_unit(request, unit_id):
     except IntegrityError:
         raise ValidationError('S/N이 다른 장비와 겹칩니다.')
     return JsonResponse({**unit_dict(u), 'warnings': warnings})
+
+
+MAX_UPLOAD = 10 * 1024 * 1024
+
+
+def _upload(request):
+    f = request.FILES.get('file')
+    if f is not None and f.size > MAX_UPLOAD:
+        raise ValidationError('파일이 너무 큽니다. (최대 10MB)')
+    return f
+
+
+@api('POST')
+def parse_delivery(request, code):
+    """납품확인서 PDF(file) 또는 붙여넣은 글자(text)를 읽어 돌려준다. 저장하지 않는다."""
+    Project.objects.get(project_code=code)
+    f = _upload(request)
+    text = request.POST.get('text', '')
+    if f is not None:
+        lines = delivery_pdf.pdf_lines(f)
+    elif text.strip():
+        lines = text.splitlines()
+    else:
+        raise ValidationError('납품확인서 PDF를 고르거나 내용을 붙여넣어 주세요.')
+    parsed = delivery_pdf.parse_lines(lines)
+    return JsonResponse({'meta': parsed['meta'], 'items': delivery_pdf.to_items(parsed)})
+
+
+@api('POST')
+def attach_doc_file(request, doc_id):
+    """비교 자료에 원본 파일(PDF·스캔·엑셀)을 붙인다."""
+    doc = SourceDoc.objects.get(id=doc_id)
+    f = _upload(request)
+    if f is None:
+        raise ValidationError('파일을 골라 주세요.')
+    doc.file_name = f.name[:255]
+    doc.file.save(f.name, f, save=False)
+    doc.save()
+    return JsonResponse(doc_dict(doc))
