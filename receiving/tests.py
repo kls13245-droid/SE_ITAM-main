@@ -2,12 +2,12 @@
 import json
 
 from django.contrib.auth.models import User
-from django.test import Client, TestCase
+from django.test import Client, SimpleTestCase, TestCase
 
 from assets.models import Building, Campus, Rack, ServerAsset
 from reviews.models import ReviewCase, SpecItem
 
-from . import services
+from . import services, spec_keys
 from .models import CheckLine, Project, ReceivingUnit
 
 R760 = 'Dell PowerEdge R760'
@@ -177,3 +177,47 @@ class ApiTest(TestCase):
 
     def test_login_required(self):
         self.assertEqual(Client().get('/api/receiving/projects/').status_code, 401)
+
+
+class SpecKeyTest(SimpleTestCase):
+    """항목 글자 → 비교용 열쇠 (입고 1-1)"""
+
+    def test_cpu(self):
+        k = spec_keys.field_key
+        self.assertEqual(k('CPU', 'Xeon Gold 6430 × 2'), '6430×2')
+        self.assertEqual(k('CPU', 'Intel Xeon 6511P 2.3GHz 16-core 150W Processor for HPE × 1'), '6511P×1')
+        self.assertEqual(k('CPU', 'Xeon 6511P'), '6511P×1')
+        self.assertEqual(k('CPU', 'Xeon Gold 6438Y+ × 2'), '6438Y+×2')
+
+    def test_memory(self):
+        k = spec_keys.field_key
+        self.assertEqual(k('메모리', 'DDR5 32 × 4'), '32GB×4')
+        self.assertEqual(k('메모리', '32GB × 16'), '32GB×16')
+        self.assertEqual(k('메모리', 'Samsung 64GB 2Rx4 PC5-6400B-R Kit HPE × 2'), '64GB×2')
+
+    def test_disk_list(self):
+        k = spec_keys.field_key
+        self.assertEqual(k('디스크', '3.84 TB NVMe × 2'), '3840GB NVME×2')
+        self.assertEqual(k('디스크', '960 GB SSD × 2, 1.2TB HDD × 2'), '1200GB HDD×2, 960GB SSD×2')
+
+    def test_nic_hba_psu(self):
+        k = spec_keys.field_key
+        self.assertEqual(k('NIC', '10/25G 2p × 2'), '25G 2P×2')
+        self.assertEqual(k('NIC', '10G 2Port × 1'), '10G 2P×1')
+        self.assertEqual(k('NIC', '25G 2P × 1, 25G 2P × 1'), '25G 2P×2')
+        self.assertEqual(k('HBA', '32G 2p FC × 1'), '32G 2P×1')
+        self.assertEqual(k('전원', '800W × 2'), '800W×2')
+
+    def test_unparsable_is_none(self):
+        self.assertIsNone(spec_keys.field_key('CPU', '고객 지정'))
+        self.assertIsNone(spec_keys.field_key('전원', '이중화'))
+
+    def test_same_by_key(self):
+        s = spec_keys.same_by_key
+        self.assertEqual(s('CPU', 'Xeon 6511P × 1', 'Intel Xeon 6511P 2.3GHz 16-core × 1'), 'same')
+        self.assertEqual(s('메모리', '32GB × 4', '64GB × 2'), 'changed')
+        self.assertEqual(s('전원', '이중화', '800W × 2'), 'unsure')
+        self.assertEqual(s('NIC', '10G 2P × 1', ''), 'missing')
+        self.assertEqual(s('NIC', '', '10G 2P × 1'), 'added')
+        self.assertEqual(s('OS', 'Windows Server 2022', 'windows server 2022'), 'same')
+        self.assertEqual(s('OS', 'Windows Server 2022', 'Rocky 9'), 'changed')
