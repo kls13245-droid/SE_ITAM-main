@@ -3306,3 +3306,49 @@ class OutputNameTest(ReviewBase):
         from django.utils import timezone
         day = timezone.localtime(b.created_at).strftime('%Y%m%d')
         self.assertIn(quote(f'P4M_AMD_가상화_{day}.pptx'), r['Content-Disposition'])
+
+
+class QtyBasisTest(TestCase):
+    """수량 산정 근거 쪽 (2026-12-08)"""
+
+    def test_lines_and_slide_after_resource_page(self):
+        from pptx import Presentation
+        from .engine import make_ppt
+        P = [{'id': 1, 'name': 'AMADEUS_가상화', 'product': 'AMD_가상화'}, {'id': 2, 'name': 'AMADEUS_LLM', 'product': 'LLM'}]
+        items = [dict(server(n), id=i, project=1) for i, n in enumerate(['Denodo1', 'Denodo2', '설정', 'HA-Proxy1', 'HA-Proxy2'], 1)]
+        items.append(dict(server('LLM', os_name='RHEL 9.5'), id=6, project=2))
+        wb = spec.build_workbook('AMADEUS', items, spec.Master(), projects=P)
+        sh = make_ppt.Sheet(wb[make_ppt.SRC_SHEET]) if hasattr(make_ppt, 'Sheet') else None
+        prs = Presentation()
+        for t in ('표지', 'Ⅱ. 추진 계획 – 3. 자원 현황 (HW, NW)', '끝'):
+            prs.slides.add_slide(prs.slide_layouts[5]).shapes.title.text = t
+        import tempfile as tf
+        with tf.TemporaryDirectory() as d:
+            wb.save(f'{d}/a.xlsx')
+            prs.save(f'{d}/t.pptx')
+            _, log = make_ppt.run(f'{d}/a.xlsx', f'{d}/t.pptx', f'{d}/o.pptx')
+            out = Presentation(f'{d}/o.pptx')
+        self.assertTrue(any(line.startswith('[완료] 수량 산정 근거: 서버 6대 → 슬라이드 3') for line in log), log)
+        text = '\n'.join(s.text_frame.text for s in out.slides[2].shapes if s.has_text_frame)
+        self.assertIn('자원 현황', out.slides[2].shapes.title.text_frame.text)
+        self.assertIn('■ 수량 산정 근거 (AMD 가상화+ LLM)', text)
+        self.assertIn('가상화 서버 : 5ea = Denodo 2ea + 설정 1ea + HA-Proxy 2ea', text)
+        self.assertIn('LLM 서버 : 1ea', text)
+        self.assertNotIn('LLM 서버 : 1ea =', text)
+        self.assertIn('EOS, EOSL 미정', text)
+        _ = sh
+
+
+class OutputVersionTest(TestCase):
+    def test_next_version_and_name(self):
+        from .services import next_version, doc_name, output_name
+        case = ReviewCase.objects.create(title='AMADEUS', line='P4M', product='AMD')
+        self.assertEqual(next_version(case), '0.1')
+        for v in ('0.1', '0.2', '0.9'):
+            ReviewOutput.objects.create(case=case, version=v)
+        self.assertEqual(next_version(case), '1.0')                 # 지운 번호가 있어도 가장 큰 버전 다음
+        ReviewOutput.objects.create(case=case, version='1.9')
+        self.assertEqual(next_version(case), '2.0')
+        self.assertEqual(doc_name(case, '20261208', '0.3'), 'P4M_AMD_v0.3_20261208')
+        o = ReviewOutput.objects.create(case=case, version='2.0')
+        self.assertTrue(output_name(o, 'pptx').startswith('P4M_AMD_v2.0_'))

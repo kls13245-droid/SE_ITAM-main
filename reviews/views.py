@@ -31,16 +31,13 @@ def _dt(v):
 
 
 def output_name(o, kind):
-    """내려받는 파일 이름: 라인_제품_만든 날짜.pptx/.xlsx
-    (저장소는 같은 날 같은 이름이면 뒤에 '_HxQslAL' 같은 임의 글자를 붙여 따로 두므로, 내려받을 때는 깨끗한 이름으로, 2026-12-08)"""
-    from django.utils import timezone
-    from .services import doc_name
-    return f"{doc_name(o.case, timezone.localtime(o.created_at).strftime('%Y%m%d'))}.{kind}"
+    from .services import output_name as _name
+    return _name(o, kind)
 
 
 def output_dict(o):
     return {
-        'id': o.id, 'ok': o.ok, 'log': o.log, 'created_at': _dt(o.created_at),
+        'id': o.id, 'ok': o.ok, 'log': o.log, 'created_at': _dt(o.created_at), 'version': o.version,
         'created_by': o.created_by.username if o.created_by else '',
         'pptx_name': output_name(o, 'pptx') if o.pptx else '',
         'xlsx_name': output_name(o, 'xlsx') if o.xlsx else '',

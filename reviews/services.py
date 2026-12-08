@@ -731,11 +731,27 @@ def _build_ppt(case, tmp, stem, stamp, use_form, tpl_path):
     return ppt_path, log
 
 
-def doc_name(case, day=None):
-    """만든 자료 파일 이름: 라인명_제품_날짜 (예: P4M_AGS_20261208). 라인·제품이 없으면 업무명 (2026-12-08)"""
+def doc_name(case, day=None, version=''):
+    """만든 자료 파일 이름: 라인명_제품_v버전_날짜 (예: P4M_AGS_v0.3_20261208). 라인·제품이 없으면 업무명 (2026-12-08)"""
     day = day or timezone.localtime().strftime('%Y%m%d')
     head = '_'.join(p for p in (case.line, case.product) if p) or case.title
-    return safe_stem(f'{head}_{day}')
+    return safe_stem(f'{head}_v{version}_{day}' if version else f'{head}_{day}')
+
+
+def next_version(case):
+    """심의건의 다음 만든 자료 버전: 0.1씩 올림 (지운 자료가 있어도 가장 큰 버전 다음)"""
+    vs = []
+    for v in case.outputs.values_list('version', flat=True):
+        try:
+            vs.append(float(v))
+        except (TypeError, ValueError):
+            pass
+    return f'{(round(max(vs) * 10) if vs else 0) / 10 + 0.1:.1f}'
+
+
+def output_name(o, kind):
+    """내려받는 파일 이름 (저장소가 같은 이름이면 붙이는 임의 글자 없이)"""
+    return f"{doc_name(o.case, timezone.localtime(o.created_at).strftime('%Y%m%d'), o.version)}.{kind}"
 
 
 def generate(case, user=None):
@@ -743,7 +759,7 @@ def generate(case, user=None):
     use_form, tpl_path = _check_ready(case)
     stamp = timezone.localtime().strftime('%Y%m%d_%H%M')
     stem = safe_stem('_'.join(p for p in (case.year, case.line, case.product, case.title) if p))
-    output = ReviewOutput(case=case, created_by=user)
+    output = ReviewOutput(case=case, created_by=user, version=next_version(case))
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         try:
@@ -757,7 +773,7 @@ def generate(case, user=None):
             raise ValidationError('PPT를 만들다가 오류가 났습니다. 실행 기록을 확인해 주세요.')
         output.log = '\n'.join(log)
         output.ok = not any(line.startswith('[오류]') for line in log)
-        base = doc_name(case)
+        base = doc_name(case, version=output.version)
         with open(ppt_path, 'rb') as f:
             output.pptx.save(f'{base}.pptx', File(f), save=False)
         dist = sorted(tmp.glob(f'{stem}_배포용_*.xlsx'))
