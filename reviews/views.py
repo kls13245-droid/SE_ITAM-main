@@ -30,12 +30,20 @@ def _dt(v):
     return v.isoformat() if v else None
 
 
+def output_name(o, kind):
+    """내려받는 파일 이름: 라인_제품_만든 날짜.pptx/.xlsx
+    (저장소는 같은 날 같은 이름이면 뒤에 '_HxQslAL' 같은 임의 글자를 붙여 따로 두므로, 내려받을 때는 깨끗한 이름으로, 2026-12-08)"""
+    from django.utils import timezone
+    from .services import doc_name
+    return f"{doc_name(o.case, timezone.localtime(o.created_at).strftime('%Y%m%d'))}.{kind}"
+
+
 def output_dict(o):
     return {
         'id': o.id, 'ok': o.ok, 'log': o.log, 'created_at': _dt(o.created_at),
         'created_by': o.created_by.username if o.created_by else '',
-        'pptx_name': os.path.basename(o.pptx.name) if o.pptx else '',
-        'xlsx_name': os.path.basename(o.xlsx.name) if o.xlsx else '',
+        'pptx_name': output_name(o, 'pptx') if o.pptx else '',
+        'xlsx_name': output_name(o, 'xlsx') if o.xlsx else '',
     }
 
 
@@ -96,11 +104,11 @@ def _projects_of(data):
     return rows
 
 
-def _file_response(field):
+def _file_response(field, filename=None):
     if not field:
         raise Http404
     try:
-        return FileResponse(field.open('rb'), as_attachment=True, filename=os.path.basename(field.name))
+        return FileResponse(field.open('rb'), as_attachment=True, filename=filename or os.path.basename(field.name))
     except FileNotFoundError:
         raise Http404
 
@@ -409,10 +417,10 @@ def output_delete(request, output_id):
 
 @api('GET')
 def output_file(request, output_id, kind):
-    o = ReviewOutput.objects.get(id=output_id)
+    o = ReviewOutput.objects.select_related('case').get(id=output_id)
     if kind not in ('pptx', 'xlsx'):
         raise Http404
-    return _file_response(getattr(o, kind))
+    return _file_response(getattr(o, kind), output_name(o, kind))
 
 
 # ---------------------------------------------------------------------------

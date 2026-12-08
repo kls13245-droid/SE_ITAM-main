@@ -3005,15 +3005,26 @@ class RackMergeTest(TestCase):
     def test_replace_existing_rack_slide(self):
         log, tables, titles = self.run_merge(['표지', '[별첨] AEGIS Rack 실장도', '끝'])
         self.assertIn('[바꿈] 랙 실장도: 슬라이드 [2] 쪽 전체', log)
-        self.assertEqual(len(titles), 3)
+        self.assertEqual(len(titles), 4)               # LAN/IP 필요 사항 쪽이 맨 뒤에 붙음
         self.assertTrue(any(tables[1]))
         self.assertEqual(titles[2], '끝')
 
     def test_append_when_missing(self):
         log, tables, titles = self.run_merge(['표지', '끝'])
         self.assertTrue(any(line.startswith('[추가] 랙 실장도') for line in log), log)
-        self.assertEqual(len(titles), 3)
+        self.assertTrue(any(line.startswith('[추가] LAN/IP 필요 사항') for line in log), log)
+        self.assertEqual(len(titles), 4)                 # 랙 실장도 + LAN/IP 필요 사항
         self.assertTrue(any(tables[2]))
+        self.assertIn('LAN/IP', titles[3])
+
+    def test_replace_existing_lanip_slide(self):
+        """바탕 PPT의 견본 'LAN/IP 필요 사항' 쪽(예: AEGIS 표)이 새 표로 바뀜"""
+        log, tables, titles = self.run_merge(['표지', '[별첨] AEGIS Rack 실장도', '[별첨] AEGIS LAN/IP 필요 사항', '끝'])
+        self.assertIn('[바꿈] LAN/IP 필요 사항: 슬라이드 3 쪽 전체', log)
+        self.assertEqual(len(titles), 4)
+        self.assertIn('LAN/IP 필요 사항', titles[2])
+        self.assertTrue(any(tables[2]))
+        self.assertEqual(titles[3], '끝')
 
 
 class ResourceTabTest(TestCase):
@@ -3278,3 +3289,20 @@ class OutputDeleteTest(ReviewBase):
         self.assertFalse(ReviewOutput.objects.filter(id=o.id).exists())
         self.assertFalse(any(p.exists() for p in paths))
         self.assertEqual(self.c.delete(f'/api/reviews/outputs/{o.id}/', HTTP_X_CSRFTOKEN=self.token).status_code, 404)
+
+
+class OutputNameTest(ReviewBase):
+    def test_download_name_has_no_random_suffix(self):
+        from django.core.files.base import ContentFile
+        case = ReviewCase.objects.create(title='AMADEUS', line='P4M', product='AMD_가상화')
+        a = ReviewOutput.objects.create(case=case)
+        a.pptx.save('P4M_AMD_가상화_20261208.pptx', ContentFile(b'1'))
+        b = ReviewOutput.objects.create(case=case)
+        b.pptx.save('P4M_AMD_가상화_20261208.pptx', ContentFile(b'2'))     # 저장소가 임의 글자를 붙임
+        self.assertNotEqual(a.pptx.name, b.pptx.name)
+        r = self.c.get(f'/api/reviews/outputs/{b.id}/pptx/')
+        self.assertEqual(r.status_code, 200)
+        from urllib.parse import quote
+        from django.utils import timezone
+        day = timezone.localtime(b.created_at).strftime('%Y%m%d')
+        self.assertIn(quote(f'P4M_AMD_가상화_{day}.pptx'), r['Content-Disposition'])
