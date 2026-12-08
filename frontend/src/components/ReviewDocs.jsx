@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FileText, Plus, Upload, Download, Presentation, FileSpreadsheet, Trash2, Save, Search,
-  AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Loader2, X, Pencil, CheckCircle2, RotateCcw, Eye,
+  AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Loader2, X, Pencil, CheckCircle2, RotateCcw, Eye, Server,
 } from 'lucide-react';
 import { apiJson, jsonBody, API_BASE_URL } from '../api/client';
 import ReviewPreview from './ReviewPreview';
+import DiagramEditor from './DiagramEditor';
 import { btn, btnGhost, btnPrimary, input, upload, projectColor } from './reviewUi';
 import FileButton from './FileButton';
 import SpecEditor from './SpecEditor';
@@ -381,6 +382,9 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
     if (formMode && editorRef.current?.isDirty()) await editorRef.current.save();
   }, [formMode]);
   const closePreview = useCallback(() => setPreview(false), []);
+  // 구성도 편집 (랙 실장도, 2026-12-08): 화면 입력 구매 사양으로 자동 배치하고 고친 값만 저장
+  const [diagram, setDiagram] = useState(false);
+  const closeDiagram = useCallback(() => setDiagram(false), []);
   const generate = async () => {
     setBusy('generate');
     // 화면 입력: 저장하지 않은 변경이 있으면 먼저 저장
@@ -480,6 +484,11 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
                 : 'PC용 InvestPPT와 같은 방식으로 PPT와 배포용 엑셀(매크로 제거)을 만듭니다.')}
           </p>
           <div className="flex items-center gap-2 shrink-0">
+          <button onClick={() => setDiagram(true)} disabled={!!busy || !formMode || !c.item_count}
+            title={formMode ? '랙 실장도를 자동 배치하고 장비 위치·값을 고칩니다 (PPT·엑셀 만들기에 반영)' : '화면에서 입력한 구매 사양에서만 쓸 수 있습니다'}
+            className={`${btn} px-4 py-2.5 bg-white border-slate-300 text-slate-700 hover:bg-slate-50 text-base font-bold`}>
+            <Server size={18} /> 구성도 편집
+          </button>
           <button onClick={() => setPreview(true)} disabled={!!busy || !hasTemplate || (formMode ? !c.item_count : !c.has_source)}
             title="만든 자료에 남기지 않고 지금 입력값으로 PPT 표·슬라이드를 미리 봅니다"
             className={`${btn} px-4 py-2.5 bg-white border-violet-300 text-violet-700 hover:bg-violet-50 text-base font-bold`}>
@@ -492,6 +501,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
           </div>
         </div>
         {preview && <ReviewPreview c={c} beforeLoad={beforePreview} onClose={closePreview} />}
+        {diagram && <DiagramEditor c={c} beforeLoad={beforePreview} onClose={closeDiagram} showToast={showToast} />}
       </div>
 
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm">

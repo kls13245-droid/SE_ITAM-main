@@ -676,7 +676,7 @@ def build_spec_excel(case, path):
     items = case_items(case)
     if not items:
         raise ValidationError('구매 사양을 먼저 입력해 주세요.')
-    wb = spec.build_workbook(case.title, items, spec.Master.from_db(), projects=ppt_projects(case))
+    wb = spec.build_workbook(case.title, items, spec.Master.from_db(), projects=ppt_projects(case), **rack_args(case))
     wb.save(path)
     return path
 
@@ -754,7 +754,7 @@ def generate(case, user=None):
         if use_form and dist:
             # 화면 입력이면 배포용 엑셀은 배포용 양식으로 다시 만든다 (License는 구매하는 줄만, 기존 장비는 회색)
             spec.build_workbook(case.title, case_items(case), spec.Master.from_db(), dist=True,
-                               projects=ppt_projects(case)).save(dist[-1])
+                               projects=ppt_projects(case), **rack_args(case)).save(dist[-1])
         if dist:
             with open(dist[-1], 'rb') as f:
                 output.xlsx.save(dist[-1].name, File(f), save=False)
@@ -825,7 +825,7 @@ def preview_tables(case):
 # ---------------------------------------------------------------------------
 # 엑셀 미리 보기: 내려받는 구매 사양 엑셀을 시트별 표로 (병합·색·숨긴 칸 반영, 2026-12-08)
 # ---------------------------------------------------------------------------
-PREVIEW_SHEETS = (spec.SRC_SHEET, spec.SW_SHEET, spec.RESOURCE_SHEET)
+PREVIEW_SHEETS = (spec.SRC_SHEET, spec.SW_SHEET, spec.RESOURCE_SHEET, '랙 실장')
 PREVIEW_MAX_ROWS, PREVIEW_MAX_COLS = 400, 60
 
 
@@ -836,7 +836,7 @@ def preview_workbook(case):
         if not case.spec_items.exists():
             raise ValidationError('구매 사양을 먼저 입력해 주세요.')
         return spec.build_workbook(case.title, case_items(case), spec.Master.from_db(), dist=True,
-                                   projects=ppt_projects(case))
+                                   projects=ppt_projects(case), **rack_args(case))
     if not case.source_excel:
         raise ValidationError('먼저 구매 사양 엑셀을 올려 주세요.')
     with case.source_excel.open('rb') as f:
@@ -969,3 +969,74 @@ def merge_into_source(case, tmp, generated, out_path, engine_log):
     except Exception as e:   # 원본을 열 수 없는 등: 템플릿으로 만든 PPT를 그대로 내려준다
         shutil.copyfile(generated, out_path)
         return [f'[오류] 올린 원본 PPT에 바꿔 끼우지 못해 템플릿으로 만든 PPT를 그대로 저장했습니다: {e!r}']
+
+
+# ---------------------------------------------------------------------------
+# 구성도 편집: 랙 실장도 (2026-12-08)
+#   자동 배치·자동값은 구매 사양으로 늘 다시 계산하고, 고친 값만 ReviewDiagram.data에 저장한다
+#   'PPT·엑셀 만들기'·미리 보기는 저장한 편집값으로 '랙 실장' 시트를 만든다 (편집하지 않았으면 자동 배치 그대로)
+# ---------------------------------------------------------------------------
+def diagram_data(case, kind):
+    from .models import ReviewDiagram
+    d = ReviewDiagram.objects.filter(case=case, kind=kind).first()
+    return (d.data or {}) if d else {}
+
+
+def rack_product(case):
+    return (case.product or '').split('·')[0].strip()
+
+
+def rack_args(case):
+    """build_workbook에 넘길 랙 실장도 인수"""
+    return {'rack_data': diagram_data(case, 'rack'), 'product': rack_product(case)}
+
+
+def rack_versions(case):
+    """저장한 버전 (변경 이력, 최근 30개): [{id, at, by, count, data}]"""
+    from .models import ReviewDiagram
+    from . import rack
+    d = ReviewDiagram.objects.filter(case=case, kind='rack').first()
+    if not d:
+        return []
+    out = []
+    for h in d.history.order_by('-history_date')[:30]:
+        who = h.history_user or h.updated_by
+        out.append({'id': h.history_id, 'at': h.history_date.isoformat(),
+                    'by': (who.get_full_name() or who.username) if who else '',
+                    'count': rack.edited_count(h.data or {}), 'data': h.data or {}})
+    return out
+
+
+def rack_layout(case, data):
+    """편집 화면용 배치 결과. 장비마다 Product 칸 글(과제가 여럿이면 과제명, 아니면 제품)을 붙인다"""
+    from . import rack
+    lay = rack.layout(case_items(case), data, rack_product(case))
+    names = {p['id']: p['name'] for p in ppt_projects(case)}
+    for d in lay['devices']:   # Product 칸은 서버만 (원본 실장도처럼 스위치·스토리지·KVM·CTR은 비움)
+        d['product'] = (names.get(d.get('project')) or rack_product(case)) if d['kind'] in ('server', 'gpu') else ''
+    return lay
+
+
+def rack_payload(case, data=None):
+    if data is None:
+        data = diagram_data(case, 'rack')
+    return {'data': data, 'layout': rack_layout(case, data), 'projects': case_projects(case),
+            'product': rack_product(case), 'versions': rack_versions(case)}
+
+
+def clean_rack_data(case, raw):
+    from . import rack
+    try:
+        return rack.clean_data(raw, case_items(case))
+    except ValueError as e:
+        raise ValidationError(str(e))
+
+
+def save_rack(case, raw, user=None):
+    from .models import ReviewDiagram
+    data = clean_rack_data(case, raw)
+    d = ReviewDiagram.objects.filter(case=case, kind='rack').first() or ReviewDiagram(case=case, kind='rack')
+    d.data = data
+    d.updated_by = user if user is not None and user.is_authenticated else None
+    d.save()
+    return rack_payload(case, data)

@@ -733,13 +733,14 @@ def _hide_empty_groups(ws, header_rows):
                 ws.column_dimensions[get_column_letter(c)].hidden = True
 
 
-def build_workbook(case_title, items, master=None, cpus=None, dist=False, projects=None):
+def build_workbook(case_title, items, master=None, cpus=None, dist=False, projects=None, rack_data=None, product=''):
     """화면 입력값 → 엑셀(openpyxl Workbook). 수식 대신 계산값을 넣는다
 
     기존 장비 줄은 연한 회색 바탕(License도 모두 보유면 회색). dist=True(배포용)이면 License 수량 칸에
     합계(보유+구매)를 적고, 기존+신규 섞인 줄은 비고에 '기존 n개 + 신규 n개'와 수량 칸 빨간 글씨.
     dist 엑셀은 PPT 엔진 입력으로 쓰지 않는다.
 
+    rack_data: 랙 실장도 편집값(ReviewDiagram.data). None이 아니면 '랙 실장' 시트를 만든다 (2026-12-08)
     projects: 과제가 2개 이상인 심의건의 과제 목록 [{id, name, product}] (2026-12-07)
       - 구역마다 줄을 과제 순서로 묶고, 서버 줄의 '업무'(A열)는 과제명 (PPT 변경 내용 표가 과제별로 묶임)
       - 줄마다 '과제' 칸(PROJECT_COL)에 과제명, '과제' 시트에 업무명과 과제 목록 (PPT 엔진이 과제별 추진 내용 쪽을 만듦)
@@ -976,6 +977,12 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
     _resource_sheet(wb.create_sheet(RESOURCE_SHEET), case_title,
                     [(it, c, proj(it) or case_title) for it, c in sw_rows],
                     [(it, calc_of[id(it)], proj(it) or case_title) for it in storages])
+    if rack_data is not None:   # 랙 실장도 (구성도 편집값, 2026-12-08). PPT 엔진이 이 시트로 랙 실장도 쪽을 그림
+        from . import rack
+        lay = rack.layout(items, rack_data, product)
+        if lay['devices']:
+            rack.write_sheet(wb.create_sheet(rack.SHEET), lay,
+                             lambda d: (p_name.get(d.get('project')) or product) if d['kind'] in ('server', 'gpu') else '')
     if projects:
         _project_sheet(wb.create_sheet(PROJECT_SHEET), case_title, projects, hidden=dist)
     # 'CPU 호환 모델' 시트는 넣지 않는다 (K·L열에 클럭·코어 값을 넣으므로 PPT 엔진도 필요 없음)

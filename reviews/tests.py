@@ -14,7 +14,7 @@ from pptx import Presentation
 
 from . import spec
 from .engine import make_ppt
-from .models import ReviewCase, ReviewOutput, SpecItem
+from .models import ReviewCase, ReviewDiagram, ReviewOutput, SpecItem
 from catalog.models import CpuSpec, MasterList, PartCode, ValueAlias
 
 XLSM = 'application/vnd.ms-excel.sheet.macroEnabled.12'
@@ -471,7 +471,7 @@ class SpecApiTest(ReviewBase):
         dl = self.c.get(f'{self.url}excel/')
         self.assertEqual(dl.status_code, 200)
         wb = openpyxl.load_workbook(io.BytesIO(dl.content))
-        self.assertEqual(wb.sheetnames, ['구매 사양', 'SW-수량산정', '리소스 산정'])   # CPU 호환 목록은 내보내지 않음
+        self.assertEqual(wb.sheetnames, ['구매 사양', 'SW-수량산정', '리소스 산정', '랙 실장'])   # CPU 호환 목록은 내보내지 않음
         self.assertEqual(wb['구매 사양']['C3'].value, 'DB-A')
 
     def test_in_house_sw_goes_to_ppt_sw_table(self):
@@ -502,7 +502,9 @@ class SpecApiTest(ReviewBase):
         with mock.patch.object(services, 'soffice_path', return_value=None):
             r = self.c.post(url, HTTP_X_CSRFTOKEN=self.token)
             self.assertEqual(r.status_code, 200, r.content)
-            self.assertEqual((r.json()['slides'], r.json()['pdf']), ([], False))   # 빈 템플릿이라 표 없음
+            # 빈 템플릿이라 템플릿 표는 없고, 새로 만드는 랙 실장도 쪽만 (2026-12-08)
+            self.assertEqual([s['title'] for s in r.json()['slides']], ['[별첨] DMS25 Rack 실장도'])
+            self.assertFalse(r.json()['pdf'])
             self.assertIn('[입력] 화면에서 입력한 구매 사양', r.json()['log'])
             r = self.c.post(f'{url}pdf/', HTTP_X_CSRFTOKEN=self.token)
             self.assertEqual(r.status_code, 400)
@@ -2355,7 +2357,7 @@ class ProjectApiTest(ReviewBase):
         self.assertIn('[과제] 2개: AMADEUS 가상화, AMADEUS LLM', log)
         self.assertIn('[완료] 추진내용 (AMADEUS LLM)', log)
         wb = openpyxl.load_workbook(io.BytesIO(self.c.get(f'{self.url}items/excel/').content))
-        self.assertEqual(wb.sheetnames, ['구매 사양', 'SW-수량산정', '리소스 산정', '과제'])
+        self.assertEqual(wb.sheetnames, ['구매 사양', 'SW-수량산정', '리소스 산정', '랙 실장', '과제'])
         # 배포용 엑셀: 과제 시트는 숨김
         o = ReviewOutput.objects.get()
         with o.xlsx.open('rb') as f:
@@ -2650,7 +2652,7 @@ class ExcelPreviewTest(ReviewBase):
         r = self.c.post(self.url, HTTP_X_CSRFTOKEN=self.token)     # 템플릿 없어도 됨
         self.assertEqual(r.status_code, 200, r.content)
         sheets = r.json()['sheets']
-        self.assertEqual([s['name'] for s in sheets], ['구매 사양', 'SW-수량산정', '리소스 산정'])   # 숨긴 '과제' 시트는 빼고
+        self.assertEqual([s['name'] for s in sheets], ['구매 사양', 'SW-수량산정', '리소스 산정', '랙 실장'])   # 숨긴 '과제' 시트는 빼고
         sw = sheets[1]
         texts = [[c['t'] for c in row] for row in sw['rows']]
         self.assertTrue(any('가상화' in row for row in texts))
@@ -2828,3 +2830,174 @@ class ResourceSheetTest(TestCase):
         """매크로 엑셀 V2.1과 ITAM 시트 모두 같은 머리글(E열 VM GUEST)이라 엔진이 같은 방식으로 읽음"""
         from .engine.make_ppt import RESOURCE_SHEET
         self.assertEqual(RESOURCE_SHEET, spec.RESOURCE_SHEET)
+
+
+def aegis_items():
+    """AEGIS 랙 실장도(원본 PPT 16쪽)와 같은 장비 구성. 합계: 6270W · LAN 21 · P.IP 11(+DB-A 1) · Private 31"""
+    def s(i, name, model='DL360 Gen11', qty=1, nic=2, os_name='Windows 2022', gpu=False, **d):
+        data = {'os': os_name, 'cpu': 'Xeon Gold 5515', 'cpu_qty': 2, 'mem': 'DDR5 32', 'mem_qty': 4,
+                'nics': [{'model': '10G 2Port', 'qty': nic}] if nic else [],
+                'gpus': [{'model': 'L40S', 'qty': 2}] if gpu else []}
+        data.update(d)
+        return {'id': i, 'block': 'server', 'name': name, 'maker': 'HPE', 'model': model, 'qty': qty, 'origin': 'new', 'data': data}
+    return [
+        s(1, 'P4M-AGS-ANZ-A/S', qty=2, os_name='vSphere 8.0', vm_win=3), s(2, 'P4M-AGS-ANZ-OFF', os_name='vSphere 8.0', vm_win=2),
+        s(3, 'P4M-AGS-DL-01~02', model='DL380 Gen11', qty=2, nic=0, gpu=True, os_name='RHEL 9'),
+        s(4, 'P4M-AGS-DB-A/S', qty=2), s(5, 'P4M-AGS-ANZ-01/02', qty=2),
+        s(6, 'P4M-AGS-MST-A/S', qty=2, os_name='vSphere 8.0', vm_win=5), s(7, 'P4M-BLUECATS', os_name='RHEL 9'),
+        s(8, 'P4M-AGS-CTR', model='DL20 Gen11'),
+        {'id': 9, 'block': 'storage', 'name': 'P4M-AGS-X20', 'maker': 'PureStorage', 'model': 'X20', 'qty': 1, 'origin': 'new',
+         'data': {'disks': [{'type': 'NVMe', 'size': 4.5, 'unit': 'TB', 'count': 10, 'ratio': 0.71}]}},
+        {'id': 10, 'block': 'nw', 'kind': '10G L2 Switch', 'name': 'DELL 10G Switch', 'model': 'S4148F-ON', 'qty': 1, 'origin': 'new', 'data': {}},
+        {'id': 11, 'block': 'etc', 'kind': 'SAN', 'name': 'SAN Switch', 'model': 'MDS9148T', 'qty': 2, 'origin': 'new', 'data': {}},
+        {'id': 12, 'block': 'etc', 'kind': 'KVM', 'name': 'KVM', 'model': 'CL5716M', 'qty': 1, 'origin': 'new', 'data': {}},
+        {'id': 13, 'block': 'etc', 'kind': 'Rack', 'name': 'Rack', 'model': 'Adv G2 Kit Pllt Rack', 'qty': 1, 'origin': 'new',
+         'data': {'spec': '42U/600mm x 1075mm/32A PDU * 4ea'}},
+        {'id': 14, 'block': 'server', 'name': 'OLD', 'model': 'DL360 Gen10', 'qty': 1, 'origin': 'existing', 'data': {}},
+    ]
+
+
+class RackLayoutTest(TestCase):
+    """랙 실장도 자동 배치·값·요약표 (2026-12-08, reviews/rack.py)"""
+
+    def lay(self, data=None):
+        from . import rack
+        return rack.layout(aegis_items(), data, 'AGS')
+
+    def test_auto_layout_matches_aegis(self):
+        lay = self.lay({'units': {'4#0': {'pip': 2}}})
+        by = {d['host']: d for d in lay['devices']}
+        self.assertNotIn('OLD', by)                                           # 기존 장비 제외
+        self.assertEqual([by[h]['u'] for h in ('DELL 10G Switch', 'SAN Switch (1/2)', 'SAN Switch (2/2)')], [42, 41, 40])
+        self.assertEqual((by['P4M-AGS-X20']['u'], by['P4M-AGS-DL-01']['u'], by['P4M-AGS-DL-02']['u']), (1, 3, 5))
+        self.assertEqual((by['KVM']['u'], by['P4M-AGS-CTR']['u']), (22, 21))
+        self.assertEqual((by['P4M-AGS-ANZ-A']['u'], by['P4M-AGS-ANZ-S']['u']), (7, 8))   # A/S 2대 → 대별 이름
+        self.assertEqual(by['P4M-AGS-CTR']['val']['lan'], 1)                  # 엔트리급 1회선
+        self.assertEqual(by['P4M-AGS-DL-01']['val']['lan'], 0)                # NIC 없음
+        self.assertEqual((by['P4M-AGS-MST-A']['val']['vm'], by['P4M-AGS-MST-S']['val']['vm']), (3, 2))   # VM 5개를 나눔
+        self.assertEqual(lay['totals']['w'], 6270)
+        self.assertEqual((lay['totals']['lan'], lay['totals']['pip'], lay['totals']['priv']), (21, 12, 31))
+        rk = lay['racks'][0]
+        self.assertEqual(rk['size_text'], '42U x 600 x 1075 mm ( H x W x D)')
+        self.assertIn('7040W * 4EA', rk['pdu_text'])
+        self.assertEqual(rk['pdu_capacity'], 14080)
+        power = next(t for t in lay['summary'] if t['key'] == 'power')
+        self.assertEqual(power['rows'][0], {'label': 'AGS 1U Server, Control PC', 'per': 330, 'count': 11, 'total': 3630})
+
+    def test_edits_fixed_position_and_size(self):
+        lay = self.lay({'units': {'7#0': {'u': 30}, '9#0': {'size': 3}}})
+        by = {d['host']: d for d in lay['devices']}
+        self.assertEqual(by['P4M-BLUECATS']['u'], 30)
+        self.assertEqual((by['P4M-AGS-X20']['size'], by['P4M-AGS-DL-01']['u']), (3, 4))   # 스토리지 3U → GPU가 위로
+        self.assertEqual(by['P4M-BLUECATS']['edited'], ['u'])
+
+    def test_overflow_goes_to_second_rack_or_warns(self):
+        from . import rack
+        items = aegis_items()
+        items[12]['qty'] = 2                                                   # 랙 2개
+        items.append({'id': 20, 'block': 'server', 'name': 'BIG', 'model': 'R760', 'qty': 25, 'origin': 'new', 'data': {}})
+        lay = rack.layout(items, None, 'AGS')
+        self.assertEqual(len(lay['racks']), 2)
+        self.assertTrue(any(d['rack'] == 2 for d in lay['devices']))
+        self.assertEqual(lay['unplaced'], [])
+
+    def test_clean_data_keeps_only_changed_values(self):
+        from . import rack
+        data = rack.clean_data({'units': {'4#0': {'pip': 1, 'ha': 1, 'x': 5}, '7#0': {'w': 330}, 'bad': {'u': 1}},
+                                'spec': {'1': {'pdu': '직접 입력'}}}, aegis_items())
+        self.assertEqual(data, {'units': {'4#0': {'ha': 1}}, 'spec': {'1': {'pdu': '직접 입력'}}})
+
+    def test_unit_names(self):
+        from .rack import unit_names
+        self.assertEqual(unit_names('X-A/S', 2), ['X-A', 'X-S'])
+        self.assertEqual(unit_names('X-01~03', 3), ['X-01', 'X-02', 'X-03'])
+        self.assertEqual(unit_names('HA-Proxy', 2), ['HA-Proxy (1/2)', 'HA-Proxy (2/2)'])
+
+    def test_sheet_and_ppt_slide(self):
+        from .engine import make_ppt
+        wb = spec.build_workbook('AEGIS', aegis_items(), spec.Master(), rack_data={}, product='AGS')
+        self.assertIn('랙 실장', wb.sheetnames)
+        with tempfile.TemporaryDirectory() as d:
+            wb.save(f'{d}/in.xlsx')
+            Path(f'{d}/tpl.pptx').write_bytes(blank_template())
+            _, log = make_ppt.run(f'{d}/in.xlsx', f'{d}/tpl.pptx', f'{d}/out.pptx')
+            self.assertTrue(any(line.startswith('[완료] 랙 실장도: 랙 1 장비 18대') for line in log), log)
+            prs = Presentation(f'{d}/out.pptx')
+            tables = [sh.table for sl in prs.slides for sh in sl.shapes if sh.has_table]
+            self.assertTrue(any(t.cell(0, 2).text == 'HOST' and len(t.rows) == 44 for t in tables))
+        # 편집값이 없어도(None 아님) 시트를 만들고, None이면 만들지 않는다 (예전 호출 호환)
+        self.assertNotIn('랙 실장', spec.build_workbook('AEGIS', aegis_items(), spec.Master()).sheetnames)
+
+
+class RackApiTest(ReviewBase):
+    def setUp(self):
+        super().setUp()
+        self.case_id = self.json('post', '/api/reviews/', {'title': 'AEGIS', 'product': 'AGS'}).json()['id']
+        items = [{k: v for k, v in it.items() if k != 'id'} for it in aegis_items()]
+        self.items = self.json('put', f'/api/reviews/{self.case_id}/items/', {'items': items}).json()['items']
+        self.url = f'/api/reviews/{self.case_id}/diagrams/rack/'
+
+    def test_get_calc_save_and_versions(self):
+        r = self.c.get(self.url)
+        self.assertEqual(r.status_code, 200, r.content)
+        lay = r.json()['layout']
+        self.assertEqual(lay['totals']['w'], 6270)
+        self.assertEqual(r.json()['versions'], [])
+        db = next(d for d in lay['devices'] if d['host'] == 'P4M-AGS-DB-A')
+        self.assertEqual(db['product'], 'AGS')
+        data = {'units': {db['key']: {'pip': 2, 'u': 30}}}
+        r = self.json('post', self.url + 'calc/', {'data': data})
+        moved = next(d for d in r.json()['layout']['devices'] if d['key'] == db['key'])
+        self.assertEqual((moved['u'], moved['val']['pip']), (30, 2))
+        self.assertFalse(ReviewDiagram.objects.exists())                       # 계산만, 저장 안 함
+        r = self.json('put', self.url, {'data': data})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(ReviewDiagram.objects.get().data, data)
+        self.assertEqual(len(r.json()['versions']), 1)
+        self.assertEqual(r.json()['versions'][0]['count'], 2)
+        # 저장한 편집값은 PPT용 엑셀 '랙 실장' 시트에 들어간다
+        from .services import build_spec_excel
+        import openpyxl
+        with tempfile.TemporaryDirectory() as d:
+            path = build_spec_excel(ReviewCase.objects.get(id=self.case_id), Path(d) / 's.xlsx')
+            ws = openpyxl.load_workbook(path)['랙 실장']
+            rows = [r for r in ws.iter_rows(values_only=True) if r[0] == 'DEV']
+            self.assertIn((30, 1, 'AGS', 'P4M-AGS-DB-A', 330, 2, 2), [r[1:8] for r in rows])
+
+    def test_bad_data_is_ignored(self):
+        r = self.json('put', self.url, {'data': {'units': {'zz': {'u': 1}, '1#0': {'u': 'abc'}}}})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(ReviewDiagram.objects.get().data, {})
+
+
+class RackMergeTest(TestCase):
+    """바탕 PPT: 랙 실장도 쪽 바꾸기·넣기 (2026-12-08)"""
+
+    def run_merge(self, orig_titles):
+        from . import ppt_merge
+        from .engine import make_ppt
+        with tempfile.TemporaryDirectory() as d:
+            wb = spec.build_workbook('AEGIS', aegis_items(), spec.Master(), rack_data={}, product='AGS')
+            wb.save(f'{d}/in.xlsx')
+            Path(f'{d}/tpl.pptx').write_bytes(blank_template())
+            _, elog = make_ppt.run(f'{d}/in.xlsx', f'{d}/tpl.pptx', f'{d}/gen.pptx')
+            prs = Presentation()
+            for t in orig_titles:
+                prs.slides.add_slide(prs.slide_layouts[5]).shapes.title.text = t
+            prs.save(f'{d}/orig.pptx')
+            log = ppt_merge.merge(f'{d}/orig.pptx', f'{d}/gen.pptx', f'{d}/out.pptx', elog)
+            out = Presentation(f'{d}/out.pptx')
+            return log, [[sh.has_table for sh in sl.shapes] for sl in out.slides], [sl.shapes.title.text if sl.shapes.title else '' for sl in out.slides]
+
+    def test_replace_existing_rack_slide(self):
+        log, tables, titles = self.run_merge(['표지', '[별첨] AEGIS Rack 실장도', '끝'])
+        self.assertIn('[바꿈] 랙 실장도: 슬라이드 [2] 쪽 전체', log)
+        self.assertEqual(len(titles), 3)
+        self.assertTrue(any(tables[1]))
+        self.assertEqual(titles[2], '끝')
+
+    def test_append_when_missing(self):
+        log, tables, titles = self.run_merge(['표지', '끝'])
+        self.assertTrue(any(line.startswith('[추가] 랙 실장도') for line in log), log)
+        self.assertEqual(len(titles), 3)
+        self.assertTrue(any(tables[2]))
