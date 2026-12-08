@@ -2580,10 +2580,34 @@ def _lanip_target(prs):
                     continue
                 if sh.has_text_frame and LANIP_TITLE.search(sh.text_frame.text) and sh.top < H * 0.2:
                     continue
+                if sh.has_text_frame and sh.text_frame.text.strip().startswith("■") and not sh.has_table:
+                    continue   # 템플릿 소제목(예: ■ 삼성 Infra 신청 정보)은 그대로
                 sh._element.getparent().remove(sh._element)
             return sl, False
     sl, _ = _rack_target(prs, 10 ** 6)
     return sl, True
+
+
+def _set_title(slide, title, new, pattern, H):
+    """제목 글을 이 심의건 업무명으로 (템플릿 견본 쪽의 'AEGIS' 같은 예시 업무명이 남지 않게, 2026-12-08). 글꼴은 첫 글자 서식 유지"""
+    from pptx.util import Pt
+    tgt = slide.shapes.title
+    if tgt is None:
+        tgt = next((sh for sh in slide.shapes if sh.has_text_frame and pattern.search(sh.text_frame.text) and sh.top < H * 0.2), None)
+    if tgt is None:
+        return
+    p = tgt.text_frame.paragraphs[0]
+    runs = p.runs
+    if runs:
+        runs[0].text = title
+        for r in runs[1:]:
+            r._r.getparent().remove(r._r)
+        for extra in tgt.text_frame.paragraphs[1:]:
+            extra._p.getparent().remove(extra._p)
+    else:
+        tgt.text_frame.text = title
+    if new:
+        tgt.text_frame.paragraphs[0].runs[0].font.size = Pt(20)
 
 
 def fill_lanip(prs, wb, log, task=""):
@@ -2630,14 +2654,11 @@ def fill_lanip(prs, wb, log, task=""):
     slide, new = _lanip_target(prs)
     W, H = prs.slide_width, prs.slide_height
     title = f"[별첨] {task} LAN/IP 필요 사항".replace("  ", " ")
-    if slide.shapes.title is not None:
-        if new or not slide.shapes.title.text_frame.text.strip():
-            slide.shapes.title.text_frame.text = title
-            if new:
-                slide.shapes.title.text_frame.paragraphs[0].runs[0].font.size = Pt(20)
-    sub = slide.shapes.add_textbox(int(W * 0.05), int(H * 0.14), int(W * 0.5), int(H * 0.05))
-    sub.text_frame.text = "■ Infra 신청 정보"
-    sub.text_frame.paragraphs[0].runs[0].font.size = Pt(14)
+    _set_title(slide, title, new, LANIP_TITLE, H)
+    if not any(sh.has_text_frame and sh.text_frame.text.strip().startswith("■") for sh in slide.shapes):
+        sub = slide.shapes.add_textbox(int(W * 0.05), int(H * 0.14), int(W * 0.5), int(H * 0.05))
+        sub.text_frame.text = "■ Infra 신청 정보"
+        sub.text_frame.paragraphs[0].runs[0].font.size = Pt(14)
     n = len(rows) + 1
     top, avail = int(H * 0.2), int(H * 0.77)
     row_h = min(int(H * 0.034), avail // n)
@@ -2727,11 +2748,10 @@ def fill_rack(prs, wb, log, task=""):
     for rk in racks:
         slide, new = _rack_target(prs, rk["no"])
         title = f"[별첨] {task} Rack 실장도".replace("  ", " ") + (f" ({rk['no']})" if len(racks) > 1 else "")
-        if slide.shapes.title is not None:
-            if new or not slide.shapes.title.text_frame.text.strip():
-                slide.shapes.title.text_frame.text = title
-                if new:   # 새 쪽은 레이아웃 제목 글꼴이 클 수 있어 한 줄에 들어가게
-                    slide.shapes.title.text_frame.paragraphs[0].runs[0].font.size = Pt(20)
+        has_title = slide.shapes.title is not None or any(
+            sh.has_text_frame and RACK_TITLE.search(sh.text_frame.text) and sh.top < H * 0.2 for sh in slide.shapes)
+        if has_title:
+            _set_title(slide, title, new, RACK_TITLE, H)
         else:
             tb = slide.shapes.add_textbox(int(W * 0.03), int(H * 0.03), int(W * 0.9), int(H * 0.08))
             tb.text_frame.text = title
