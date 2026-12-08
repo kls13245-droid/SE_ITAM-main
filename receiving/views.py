@@ -38,7 +38,10 @@ def doc_dict(d):
 
 
 def line_dict(ln):
+    b, t = ln.base_item, ln.target_item
     return {'id': ln.id, 'parent_id': ln.parent_id, 'level': ln.level, 'field': ln.field,
+            'name': (b.name if b and b.name else (t.name if t else '')), 'block': (b or t).block if (b or t) else '',
+            'base_model': b.model if b else '', 'target_model': t.model if t else '',
             'base_value': ln.base_value, 'target_value': ln.target_value, 'result': ln.result,
             'result_label': ln.get_result_display(), 'reason': ln.reason, 'needs_reason': ln.needs_reason}
 
@@ -49,7 +52,7 @@ def round_dict(r, lines=False):
            'confirmed_at': r.confirmed_at.isoformat() if r.confirmed_at else None,
            'missing_reasons': len(services.missing_reasons(r))}
     if lines:
-        out['lines'] = [line_dict(ln) for ln in r.lines.all()]
+        out['lines'] = [line_dict(ln) for ln in r.lines.select_related('base_item', 'target_item')]
     return out
 
 
