@@ -7,7 +7,8 @@ python manage.py apply_master_fixes [--dry-run]
 from django.db import transaction
 
 from . import spec
-from .models import MasterList, PartCode, SpecItem
+from .models import SpecItem
+from catalog.models import MasterList, PartCode
 
 # 1. CPU 호환 목록만 있고 서버 모델 목록에 없던 모델: (목록, 넣을 모델, 이 값 뒤에 넣음)
 ADD_MODELS = [

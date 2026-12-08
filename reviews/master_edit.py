@@ -9,7 +9,7 @@ from django.utils import timezone
 from django.db import transaction
 
 from assets.services import ValidationError
-from .models import CpuSpec, MasterList, ModelSpecLink, PartCode, ServerSlotSpec
+from catalog.models import CpuSpec, MasterList, ModelSpecLink, PartCode, ServerSlotSpec
 from .spec import _code_key
 
 MAX_LEN = 150

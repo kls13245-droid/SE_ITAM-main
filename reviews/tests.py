@@ -14,7 +14,8 @@ from pptx import Presentation
 
 from . import spec
 from .engine import make_ppt
-from .models import CpuSpec, MasterList, PartCode, ReviewCase, ReviewOutput, SpecItem, ValueAlias
+from .models import ReviewCase, ReviewOutput, SpecItem
+from catalog.models import CpuSpec, MasterList, PartCode, ValueAlias
 
 XLSM = 'application/vnd.ms-excel.sheet.macroEnabled.12'
 
@@ -609,7 +610,7 @@ class SpecApiTest(ReviewBase):
 class MasterCheckTest(ReviewBase):
     def setUp(self):
         super().setUp()
-        from .models import CpuSpec, MasterList, PartCode
+        from catalog.models import CpuSpec, MasterList, PartCode
         for name, values in {'제조사_서버': ['DELL', 'LENOVO'], '서버모델_DELL': ['R660', 'R470'],
                              'List_R660': ['Xeon Gold 5515', ' E-2436', 'Xeon Gold 5515', ''],
                              'List_R770': ['Xeon 6505P'], '제조사_스토리지': ['NETAPP'],
@@ -639,7 +640,7 @@ class MasterCheckTest(ReviewBase):
         self.assertNotIn(('ask', 'AFF A250 WAR'), targets)            # 워런티 코드는 '_'로 찾음
         r = self.json('post', '/api/reviews/master/check/fix/', {}).json()
         self.assertEqual(len(r['changes']), 2)
-        from .models import MasterList, PartCode
+        from catalog.models import MasterList, PartCode
         self.assertEqual(MasterList.objects.get(name='List_R660').values, ['Xeon Gold 5515', 'E-2436'])
         self.assertEqual(MasterList.objects.get(name='List_R660').history.count(), 2)
         self.assertEqual(PartCode.objects.get(name='AFF A250 WAR').cis_code, 'Q430-102865')
@@ -852,7 +853,7 @@ class SlotCheckTest(ReviewBase):
         return {'block': 'server', 'name': 'APP01', 'maker': maker, 'model': model, 'qty': 1, 'data': data}
 
     def test_seed_covers_server_model_lists_and_is_idempotent(self):
-        from .models import ServerSlotSpec
+        from catalog.models import ServerSlotSpec
         from .slot_data import SPECS
         self.assertEqual(ServerSlotSpec.objects.count(), len(SPECS))
         self.assertEqual(self.slots.load_defaults()['added'], [])
@@ -2531,7 +2532,7 @@ class ModelSpecTest(ReviewBase):
         self.assertEqual(self.ms.norm_model('S5248F-ON'), self.ms.norm_model('s5248f'))
 
     def test_load_defaults_uses_list_values(self):
-        from .models import ModelSpecLink
+        from catalog.models import ModelSpecLink
         r = self.json('post', '/api/reviews/model-specs/load/', {}).json()
         self.assertIn('DELL S5248F', r['added'])          # 목록의 모델 이름(-ON 없음)으로
         links = {(o.maker, o.model): o for o in ModelSpecLink.objects.all()}
@@ -2579,7 +2580,7 @@ class ModelSpecTest(ReviewBase):
         self.assertEqual(hist[0]['type'], 'Created')
 
     def test_duplicates_and_merge(self):
-        from .models import ModelSpecLink, ValueAlias
+        from catalog.models import ModelSpecLink, ValueAlias
         old = 'SFP(1/10/25Gb) * 24, QSFP(100GbE) * 4'
         new = 'SFP(1/10/25G)*24 & QSFP(100G)*4'
         open_case = ReviewCase.objects.create(title='진행 중')
@@ -2607,7 +2608,7 @@ class ModelSpecTest(ReviewBase):
         self.assertEqual(self.json('post', '/api/reviews/model-specs/merge/', {'list_name': '모델_스위치_DELL', 'keep': 'S5248F', 'drop': ['X9999']}).status_code, 400)
 
     def test_status_change_does_not_touch_lists(self):
-        from .models import ModelSpecLink
+        from catalog.models import ModelSpecLink
         o = ModelSpecLink.objects.create(group='스위치', maker='DELL', model='S4148F-ON', spec='SFP(1/10G)*48 & QSFP(40G)*2 & QSFP(100G)*4')
         r = self.json('put', f'/api/reviews/model-specs/{o.id}/', dict(self.ms.link_dict(o), status='OK', checked_on='2026-12-07'))
         self.assertEqual(r.json()['status'], 'OK')
@@ -2677,3 +2678,54 @@ def _xlsx_bytes():
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+class CatalogLinkTest(TestCase):
+    """2026-12-08 DB 재설계: 구매 사양 줄 ↔ 기준정보 FK, 이름 바뀌면 글자도 따라 바뀜"""
+
+    def setUp(self):
+        from catalog.models import ModelSpecLink, ServerSlotSpec
+        self.case = ReviewCase.objects.create(title='T')
+        self.cpu = CpuSpec.objects.create(name='Gold 6430', clock='2.1', cores='32')
+        self.common = PartCode.objects.create(name='R760', key='code_R760', cis_code='C-1')
+        self.dell = PartCode.objects.create(name='R760', key='code_R760', vendor='DELL', cis_code='C-2')
+        self.slot = ServerSlotSpec.objects.create(model='R760', maker='DELL')
+        self.link = ModelSpecLink.objects.create(group='스위치', maker='Dell', model='S5248F-ON', spec='25G 48P')
+
+    def test_links_on_save(self):
+        it = SpecItem.objects.create(case=self.case, block='server', maker='Dell', model='R760', data={'cpu': 'Gold 6430'})
+        self.assertEqual((it.part_code, it.cpu_spec, it.slot_spec), (self.dell, self.cpu, self.slot))
+        # 벤더 줄이 없는 제조사는 공통 줄
+        it2 = SpecItem.objects.create(case=self.case, block='server', maker='HPE', model='R760')
+        self.assertEqual(it2.part_code, self.common)
+        nw = SpecItem.objects.create(case=self.case, block='nw', maker='Dell', model='s5248f on')
+        self.assertEqual(nw.model_spec, self.link)
+
+    def test_unknown_values_leave_links_empty(self):
+        it = SpecItem.objects.create(case=self.case, block='server', model='없는모델', data={'cpu': '없는 CPU'})
+        self.assertIsNone(it.part_code)
+        self.assertIsNone(it.cpu_spec)
+        self.assertIsNone(it.slot_spec)
+
+    def test_cpu_rename_follows(self):
+        it = SpecItem.objects.create(case=self.case, block='server', model='R760', data={'cpu': 'Gold 6430'})
+        self.cpu.name = 'Xeon Gold 6430'
+        self.cpu.save()
+        it.refresh_from_db()
+        self.assertEqual((it.data['cpu'], it.cpu_spec_id), ('Xeon Gold 6430', self.cpu.id))
+
+    def test_model_rename_follows(self):
+        it = SpecItem.objects.create(case=self.case, block='server', maker='Dell', model='R760')
+        self.slot.model = 'R760xs'
+        self.slot.save()
+        it.refresh_from_db()
+        self.assertEqual(it.model, 'R760xs')
+        # 이름이 바뀐 뒤에도 슬롯 연결은 그대로
+        self.assertEqual(it.slot_spec_id, self.slot.id)
+
+    def test_delete_master_keeps_line(self):
+        it = SpecItem.objects.create(case=self.case, block='server', model='R760', data={'cpu': 'Gold 6430'})
+        self.cpu.delete()
+        it.refresh_from_db()
+        self.assertIsNone(it.cpu_spec)
+        self.assertEqual(it.data['cpu'], 'Gold 6430')

@@ -16,7 +16,8 @@ from django.utils import timezone
 
 from assets.services import ValidationError
 from . import spec
-from .models import CpuSpec, MasterList, PartCode, PptTemplate, ReviewCase, ReviewOutput, ReviewProject, SpecItem
+from .models import PptTemplate, ReviewCase, ReviewOutput, ReviewProject, SpecItem
+from catalog.models import CpuSpec, MasterList, PartCode
 
 MAX_EXCEL_SIZE = 20 * 1024 * 1024   # nginx client_max_body_size(20m)와 맞춤
 EXCEL_EXT = ('.xlsx', '.xlsm')
@@ -291,7 +292,7 @@ def add_list_values(items):
 
 def save_aliases(items):
     """'기존 항목과 같음': [{list_name, alias(다른 표기), value(기준정보 값)}] 저장 (같은 표기는 덮어씀, 변경 이력이 남음)"""
-    from .models import ValueAlias
+    from catalog.models import ValueAlias
     if not isinstance(items, list) or not items:
         raise ValidationError('연결할 값을 골라 주세요.')
     out = []

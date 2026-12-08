@@ -119,7 +119,7 @@ class Index:
 
     @classmethod
     def from_db(cls):
-        from .models import ServerSlotSpec
+        from catalog.models import ServerSlotSpec
         return cls(list(ServerSlotSpec.objects.all()))
 
     def get(self, model):
@@ -227,7 +227,7 @@ def clean_spec(data):
 
 
 def save_spec(data, obj=None):
-    from .models import ServerSlotSpec
+    from catalog.models import ServerSlotSpec
     fields = clean_spec(data)
     dup = ServerSlotSpec.objects.filter(model__iexact=fields['model'])
     if obj is not None:
@@ -253,7 +253,7 @@ def load_defaults(overwrite=False):
     """제조사 사양서 초안(slot_data.SPECS)을 DB에 넣는다.
     - 없는 모델은 추가. 사용자가 지운 모델은 다시 넣지 않는다 (변경 이력에 삭제가 남아 있으면 건너뜀)
     - 이미 있는 모델은 화면에서 고친 적이 없을 때만 새 초안으로 바꾼다 (overwrite면 고친 것도 덮어씀)"""
-    from .models import ServerSlotSpec
+    from catalog.models import ServerSlotSpec
     from .slot_data import SPECS
     have = {norm_model(o.model): o for o in ServerSlotSpec.objects.all()}
     deleted = {norm_model(h.model) for h in ServerSlotSpec.history.filter(history_type='-')}
