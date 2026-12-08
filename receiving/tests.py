@@ -2,6 +2,7 @@
 import json
 
 from django.contrib.auth.models import User
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, SimpleTestCase, TestCase
 
 from assets.models import Building, Campus, Rack, ServerAsset
@@ -457,3 +458,60 @@ class DeliveryCompareTest(TestCase):
         self.assertEqual(items[('Service 서버', 'CPU')], 'unsure')
         rnd = self.project.rounds.order_by('-id').first()
         self.assertTrue(rnd.lines.get(level='ITEM', base_item__name='Service 서버', field='CPU').needs_reason)
+
+
+class DeliveryApiTest(ApiTest):
+    """납품확인서 읽기(저장 안 함)·원본 첨부 API (입고 1-1)"""
+
+    def setUp(self):
+        super().setUp()
+        self.call('post', '/api/receiving/projects/', {'project_code': 'P-9', 'case_id': self.case.id})
+
+    def upload(self, url, **fields):
+        return self.c.post(url, fields, HTTP_X_CSRFTOKEN=self.token)
+
+    def test_parse_text_does_not_save(self):
+        from .models import SourceDoc
+        text = (TESTDATA / 'tobedone_sample.txt').read_text(encoding='utf-8')
+        r = self.upload('/api/receiving/projects/P-9/delivery/parse/', text=text)
+        self.assertEqual(r.status_code, 200, r.content)
+        data = r.json()
+        self.assertEqual(data['meta']['received_on'], '2026-12-03')
+        self.assertEqual((data['items'][0]['name'], data['items'][0]['model'], data['items'][0]['qty']),
+                         ('DB 서버', 'DL320 Gen12', 2))
+        self.assertEqual(SourceDoc.objects.filter(kind='DELIVERY').count(), 0)
+
+    def test_parse_rejects_unknown_and_scan(self):
+        msg = '이 양식은 아직 못 읽습니다'
+        r = self.upload('/api/receiving/projects/P-9/delivery/parse/', text='견적서\n품목 1')
+        self.assertEqual(r.status_code, 400)
+        self.assertIn(msg, r.json()['error'])
+        f = SimpleUploadedFile('scan.pdf', b'%PDF-1.4\n%%EOF', content_type='application/pdf')
+        r = self.upload('/api/receiving/projects/P-9/delivery/parse/', file=f)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn(msg, r.json()['error'])
+        r = self.upload('/api/receiving/projects/P-9/delivery/parse/')
+        self.assertEqual(r.status_code, 400)
+
+    def test_parse_size_limit(self):
+        f = SimpleUploadedFile('big.pdf', b'%PDF' + b'0' * (10 * 1024 * 1024 + 1), content_type='application/pdf')
+        r = self.upload('/api/receiving/projects/P-9/delivery/parse/', file=f)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('10MB', r.json()['error'])
+
+    def test_save_parsed_items_and_attach_file(self):
+        text = (TESTDATA / 'tobedone_sample.txt').read_text(encoding='utf-8')
+        items = self.upload('/api/receiving/projects/P-9/delivery/parse/', text=text).json()['items']
+        doc = self.call('post', '/api/receiving/projects/P-9/docs/', {'kind': 'DELIVERY', 'items': items}).json()
+        self.assertEqual(doc['items'][0]['name'], 'DB 서버')
+        self.assertEqual(len(doc['items'][0]['parts']), 23)
+        self.assertTrue(doc['items'][0]['summary'].startswith('DL320gen12'))
+        f = SimpleUploadedFile('납품확인서_스캔.pdf', b'%PDF-1.4 scan', content_type='application/pdf')
+        r = self.upload(f"/api/receiving/docs/{doc['id']}/file/", file=f)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['file_name'], '납품확인서_스캔.pdf')
+        big = SimpleUploadedFile('b.pdf', b'0' * (10 * 1024 * 1024 + 1))
+        self.assertEqual(self.upload(f"/api/receiving/docs/{doc['id']}/file/", file=big).status_code, 400)
+
+    def test_parse_login_required(self):
+        self.assertEqual(Client().post('/api/receiving/projects/P-9/delivery/parse/', {'text': 'x'}).status_code, 401)
