@@ -471,7 +471,7 @@ class SpecApiTest(ReviewBase):
         dl = self.c.get(f'{self.url}excel/')
         self.assertEqual(dl.status_code, 200)
         wb = openpyxl.load_workbook(io.BytesIO(dl.content))
-        self.assertEqual(wb.sheetnames, ['구매 사양', 'SW-수량산정'])   # CPU 호환 목록은 내보내지 않음
+        self.assertEqual(wb.sheetnames, ['구매 사양', 'SW-수량산정', '리소스 산정'])   # CPU 호환 목록은 내보내지 않음
         self.assertEqual(wb['구매 사양']['C3'].value, 'DB-A')
 
     def test_in_house_sw_goes_to_ppt_sw_table(self):
@@ -2355,7 +2355,7 @@ class ProjectApiTest(ReviewBase):
         self.assertIn('[과제] 2개: AMADEUS 가상화, AMADEUS LLM', log)
         self.assertIn('[완료] 추진내용 (AMADEUS LLM)', log)
         wb = openpyxl.load_workbook(io.BytesIO(self.c.get(f'{self.url}items/excel/').content))
-        self.assertEqual(wb.sheetnames, ['구매 사양', 'SW-수량산정', '과제'])
+        self.assertEqual(wb.sheetnames, ['구매 사양', 'SW-수량산정', '리소스 산정', '과제'])
         # 배포용 엑셀: 과제 시트는 숨김
         o = ReviewOutput.objects.get()
         with o.xlsx.open('rb') as f:
@@ -2436,7 +2436,7 @@ class ProjectExcelTest(TestCase):
 
     def test_single_project_excel_unchanged(self):
         wb = spec.build_workbook('DMS25', SAMPLE_ITEMS, spec.Master(), projects=PROJECTS[:1])
-        self.assertEqual(wb.sheetnames, ['구매 사양', 'SW-수량산정'])
+        self.assertEqual(wb.sheetnames, ['구매 사양', 'SW-수량산정', '리소스 산정'])
         self.assertIsNone(wb['구매 사양']['AS1'].value)
         self.assertEqual(wb['구매 사양']['A3'].value, 'DMS25')
 
@@ -2650,7 +2650,7 @@ class ExcelPreviewTest(ReviewBase):
         r = self.c.post(self.url, HTTP_X_CSRFTOKEN=self.token)     # 템플릿 없어도 됨
         self.assertEqual(r.status_code, 200, r.content)
         sheets = r.json()['sheets']
-        self.assertEqual([s['name'] for s in sheets], ['구매 사양', 'SW-수량산정'])   # 숨긴 '과제' 시트는 빼고
+        self.assertEqual([s['name'] for s in sheets], ['구매 사양', 'SW-수량산정', '리소스 산정'])   # 숨긴 '과제' 시트는 빼고
         sw = sheets[1]
         texts = [[c['t'] for c in row] for row in sw['rows']]
         self.assertTrue(any('가상화' in row for row in texts))
@@ -2729,3 +2729,102 @@ class CatalogLinkTest(TestCase):
         it.refresh_from_db()
         self.assertIsNone(it.cpu_spec)
         self.assertEqual(it.data['cpu'], 'Gold 6430')
+
+
+class ResourceSheetTest(TestCase):
+    """'리소스 산정' 시트 틀 (2026-12-08, 매크로 엑셀 V2.1 배치): 신규 서버만, VM 수만큼 VM GUEST 칸,
+    디스크(같은 사양 A/S 묶음)·스토리지(디스크 종류별)·DB 샘플·VM 외부 스토리지 틀"""
+
+    def setUp(self):
+        self.master = spec.Master({'Xeon Gold 5515': ('3.2', '8')})
+        old = server('OLD-SVR', vm_win=1)
+        old['origin'] = 'existing'
+        self.items = SAMPLE_ITEMS + [old]
+
+    def rows(self, ws, col):
+        return [ws[f'{col}{r}'].value for r in range(1, ws.max_row + 1)]
+
+    def test_sheet_made_with_new_servers_only(self):
+        wb = spec.build_workbook('DMS25', self.items, self.master)
+        self.assertIn(spec.RESOURCE_SHEET, wb.sheetnames)
+        ws = wb[spec.RESOURCE_SHEET]
+        self.assertEqual(ws['E4'].value, '신규/증설서버\nVM GUEST')   # 엔진이 찾는 머리글
+        hosts = self.rows(ws, 'D')
+        self.assertIn('DB-A', hosts)
+        self.assertIn('VM-HOST', hosts)
+        self.assertNotIn('OLD-SVR', hosts)          # 기존 장비 제외
+        r = hosts.index('DB-A') + 1
+        self.assertEqual(r, spec.RES_FIRST_ROW)
+        self.assertEqual(ws[f'F{r}'].value, 'B.M')
+        self.assertEqual(ws[f'O{r}'].value, 'Xeon Gold 5515 * 2')
+        self.assertEqual((ws[f'P{r}'].value, ws[f'Q{r}'].value), (16, 32))
+        self.assertEqual(ws[f'Z{r}'].value, 128)
+        self.assertIsNone(ws[f'C{r}'].value)          # 기준서버는 사용자가 채움
+        self.assertEqual(ws[f'C{r}'].fill.fgColor.rgb[-6:], 'FFF2CC')
+        self.assertTrue(str(ws[f'U{r}'].value).startswith('=IFERROR('))   # 예상 사용율 수식
+
+    def test_vm_guest_rows_follow_vm_count(self):
+        ws = spec.build_workbook('DMS25', self.items, self.master)[spec.RESOURCE_SHEET]
+        hosts = self.rows(ws, 'D')
+        r = hosts.index('VM-HOST') + 1
+        self.assertEqual((ws[f'E{r}'].value, ws[f'F{r}'].value), ('Hypervisor', 'VM'))
+        guests = []
+        rr = r + 1
+        while ws[f'F{rr}'].value == 'VM' and not ws[f'D{rr}'].value:
+            guests.append(rr)
+            rr += 1
+        self.assertEqual(len(guests), 5)               # Windows 3 + Linux 2
+        self.assertTrue(all(ws[f'E{g}'].value is None for g in guests))   # 이름 칸만
+        self.assertEqual(ws[f'T{guests[0]}'].value, f'=IFERROR($R${r}/$Q${r}*S{guests[0]},"")')
+
+    def test_storage_tables_by_disk_type(self):
+        ws = spec.build_workbook('DMS25', self.items, self.master)[spec.RESOURCE_SHEET]
+        d = [str(v or '') for v in self.rows(ws, 'D')]
+        ssd = d.index('ADMS-Unity\n(SSD 800GB)') + 1
+        sata = d.index('ADMS-Unity\n(SATA 6TB)') + 1
+        self.assertEqual(ws[f'J{ssd - 1}'].value, '압축률')                         # 플래시: 압축률 칸
+        self.assertEqual((ws[f'L{ssd}'].value, ws[f'M{ssd}'].value), (800, 7))
+        self.assertEqual(ws[f'J{sata - 1}'].value, 'SingleDisk\n Size(GB)')        # HDD: 압축률 없음
+        self.assertEqual((ws[f'J{sata}'].value, ws[f'K{sata}'].value), (6000, 12))   # 6TB → 6000GB
+        self.assertAlmostEqual(ws[f'M{sata}'].value, round(6 * 10 * 0.8 / (6 * 12), 4))
+
+    def test_disk_db_and_vm_storage_frames(self):
+        ws = spec.build_workbook('DMS25', self.items, self.master)[spec.RESOURCE_SHEET]
+        b = [str(v or '') for v in self.rows(ws, 'B')]
+        self.assertIn('DB-A\n로컬디스크', b)
+        self.assertNotIn('OLD-SVR\n로컬디스크', b)
+        self.assertTrue(any('DB서버 Storage' in v for v in b))
+        r = b.index('DB서버\nStorage') + 1                                      # 가이드 표 그대로
+        self.assertEqual([ws[f'E{r + i}'].value for i in range(3)], ['/users', '/trace', '/Maxgauge_log'])
+        self.assertEqual(ws[f'F{r + 7}'].value, 120)
+        k = [str(v or '') for v in self.rows(ws, 'K')]
+        self.assertTrue(any(v.startswith(' 1. Oracle을 사용하는 경우') for v in k))   # DB 메모
+        self.assertTrue(any(v.startswith('디스크 도입 용량 작성 가이드') for v in k))   # 디스크 메모
+        self.assertIn('2) Virtual Machine external storage', b)
+        self.assertEqual(self.rows(ws, 'F').count(spec.VM_OS_GB), 5)               # VM마다 OS 200GB
+
+    def test_disk_groups_pair_same_spec_servers(self):
+        def row(name):
+            return (server(name), None, '업무')
+        groups = spec._disk_groups([row('T1-DB-A'), row('T1-DB-S'), row('T1-SVR-01'), row('T1-SVR-02'),
+                                    row('T1-SVR-03'), row('BLUECATS')])
+        self.assertEqual(groups, ['T1-DB-A/S', 'T1-SVR-01~03', 'BLUECATS'])
+
+    def test_engine_reads_vms_after_user_fills_names(self):
+        import io
+        import openpyxl
+        from .engine.make_ppt import read_vms
+        wb = spec.build_workbook('DMS25', self.items, self.master)
+        ws = wb[spec.RESOURCE_SHEET]
+        self.assertEqual(read_vms(wb), [])            # 이름이 비어 있으면 VM 없음
+        r = self.rows(ws, 'D').index('VM-HOST') + 1
+        ws[f'E{r + 1}'], ws[f'E{r + 3}'] = 'WEB-01', 'DB-01'    # 일부만 채워도 끝까지 읽음
+        buf = io.BytesIO()
+        wb.save(buf)
+        got = read_vms(openpyxl.load_workbook(io.BytesIO(buf.getvalue()), data_only=True))
+        self.assertEqual(got, [('VM-HOST', ['WEB-01', 'DB-01'])])
+
+    def test_engine_reads_real_v21_layout(self):
+        """매크로 엑셀 V2.1과 ITAM 시트 모두 같은 머리글(E열 VM GUEST)이라 엔진이 같은 방식으로 읽음"""
+        from .engine.make_ppt import RESOURCE_SHEET
+        self.assertEqual(RESOURCE_SHEET, spec.RESOURCE_SHEET)
