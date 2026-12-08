@@ -42,7 +42,7 @@ from pptx.oxml.ns import qn
 # ===========================================================================
 # 설정 (필요하면 여기만 수정)
 # ===========================================================================
-SCRIPT_VERSION = "2026-12-07 (과제별 추진 내용)"  # 완료 창 첫 줄에 표시. 어떤 버전이 실행됐는지 확인용
+SCRIPT_VERSION = "2026-12-08 (랙 실장도)"  # 완료 창 첫 줄에 표시. 어떤 버전이 실행됐는지 확인용
 SRC_SHEET = "구매 사양"
 CPU_SHEET = "CPU 호환 모델"
 
@@ -2397,6 +2397,275 @@ def make_dist_excel(src, dst):
 
 
 # ===========================================================================
+# 랙 실장도 (2026-12-08) — ITAM '구성도 편집'에서 만든 '랙 실장' 시트로 쪽을 그린다
+#   시트가 없으면(매크로 엑셀 등) 아무것도 하지 않는다. 템플릿에 '실장도' 쪽이 있으면 제목만 두고 다시 그리고,
+#   없으면 HW 구성도 쪽과 같은 레이아웃으로 맨 뒤에 새 쪽을 만든다. 랙이 여러 개면 랙마다 한 쪽.
+# ===========================================================================
+RACK_SHEET = "랙 실장"
+RACK_TITLE = re.compile(r"실장도")
+RACK_COLORS = {"server": "6B7080", "ctr": "7A8296", "gpu": "4B5163", "switch": "23262F", "kvm": "3D4250",
+               "storage": "2B2E36"}
+
+
+def read_rack(wb):
+    """'랙 실장' 시트 → [{no, u, size_text, pdu_text, devs: [{top, size, product, host, w, lan, pip, vip, priv, kind}]}], 요약표"""
+    if RACK_SHEET not in wb.sheetnames:
+        return [], []
+    ws = wb[RACK_SHEET]
+    racks, sums, cur = [], {}, None
+    for row in ws.iter_rows(values_only=True):
+        tag = str(row[0] or "").strip()
+        if tag == "RACK":
+            cur = {"no": len(racks) + 1, "u": int(row[2] or 42), "size_text": str(row[4] or ""), "pdu_text": "", "devs": []}
+            racks.append(cur)
+        elif tag == "SPEC" and cur:
+            cur["pdu_text"] = str(row[4] or "")
+        elif tag == "DEV" and cur:
+            cur["devs"].append({"top": int(row[1]), "size": int(row[2] or 1), "product": str(row[3] or ""),
+                                "host": str(row[4] or ""), "w": row[5], "lan": row[6], "pip": row[7], "vip": row[8],
+                                "priv": row[9], "kind": str(row[10] or "server")})
+        elif tag in ("SUMROW", "SUMTOTAL"):
+            sums.setdefault(str(row[1]), {"rows": [], "total": None, "unit": str(row[6] or "")})
+            if tag == "SUMROW":
+                sums[str(row[1])]["rows"].append((str(row[2] or ""), row[3], row[4], row[5]))
+            else:
+                sums[str(row[1])]["total"] = row[5]
+    return racks, list(sums.items())
+
+
+def _rgb(hexstr):
+    from pptx.dml.color import RGBColor
+    return RGBColor.from_string(hexstr)
+
+
+def _cell(cell, text, size=6, bold=False, fill=None, color="000000"):
+    from pptx.util import Pt
+    from pptx.enum.text import PP_ALIGN
+    from pptx.enum.text import MSO_ANCHOR
+    cell.text = "" if text is None else str(text)
+    cell.margin_left = cell.margin_right = cell.margin_top = cell.margin_bottom = 0
+    cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+    for p in cell.text_frame.paragraphs:
+        p.alignment = PP_ALIGN.CENTER
+        p.font.size = Pt(size)          # 빈 칸도 글자 크기를 줄여야 줄 높이가 커지지 않음
+        p.space_before = p.space_after = 0
+        for r in p.runs:
+            r.font.size = Pt(size)
+            r.font.bold = bold
+            r.font.color.rgb = _rgb(color)
+    if fill:
+        cell.fill.solid()
+        cell.fill.fore_color.rgb = _rgb(fill)
+    else:
+        cell.fill.background()
+    _borders(cell)
+
+
+def _borders(cell, color="A6A6A6", width=6350):
+    """칸 테두리를 모두 같은 얇은 선으로 (표 스타일의 굵은 선·없는 선이 섞이지 않게)"""
+    from lxml import etree
+    tcPr = cell._tc.get_or_add_tcPr()
+    for tag in ("a:lnL", "a:lnR", "a:lnT", "a:lnB"):
+        for old in tcPr.findall(qn(tag)):
+            tcPr.remove(old)
+    for i, tag in enumerate(("a:lnL", "a:lnR", "a:lnT", "a:lnB")):
+        ln = etree.SubElement(tcPr, qn(tag), w=str(width), cap="flat", cmpd="sng", algn="ctr")
+        fill = etree.SubElement(ln, qn("a:solidFill"))
+        etree.SubElement(fill, qn("a:srgbClr"), val=color)
+        etree.SubElement(ln, qn("a:prstDash"), val="solid")
+        tcPr.remove(ln)
+        tcPr.insert(i, ln)   # 테두리는 채우기보다 앞에 와야 함 (스키마 순서)
+
+
+def _table(slide, rows, cols, x, y, w, h, col_w=None):
+    shp = slide.shapes.add_table(rows, cols, x, y, w, h)
+    tbl = shp.table
+    tbl.first_row = False
+    tbl.horz_banding = False
+    if col_w:
+        tot = sum(col_w)
+        for i, cw in enumerate(col_w):
+            tbl.columns[i].width = int(w * cw / tot)
+    for r in tbl.rows:
+        r.height = int(h / rows)
+    # 표 스타일 없이 얇은 테두리만: 기본 스타일 대신 'No Style, Table Grid'
+    tbl._tbl.tblPr.find(qn("a:tableStyleId")).text = "{5940675A-B579-460E-94D1-54222C63F5DA}"
+    return tbl
+
+
+THIN, THICK = (0.5, "A6A6A6"), (1.5, "404040")   # 표 안쪽 선 / 바깥·머리글 아래 선 (pt, 색)
+
+
+def _edges(cell, l, r, t, b):
+    """칸 테두리를 직접 지정 (None = 선 없음). 표 스타일마다 굵기가 제각각인 것을 막는다"""
+    from pptx.oxml.xmlchemy import OxmlElement
+    tcPr = cell._tc.get_or_add_tcPr()
+    for tag in ("a:lnL", "a:lnR", "a:lnT", "a:lnB"):
+        for old in tcPr.findall(qn(tag)):
+            tcPr.remove(old)
+    for i, (tag, spec) in enumerate((("a:lnL", l), ("a:lnR", r), ("a:lnT", t), ("a:lnB", b))):
+        ln = OxmlElement(tag)
+        if spec is None:
+            ln.set("w", "0")
+            ln.append(OxmlElement("a:noFill"))
+        else:
+            ln.set("w", str(int(spec[0] * 12700)))
+            fill = OxmlElement("a:solidFill")
+            clr = OxmlElement("a:srgbClr")
+            clr.set("val", spec[1])
+            fill.append(clr)
+            ln.append(fill)
+        tcPr.insert(i, ln)   # 선(lnL~lnB)은 채우기보다 앞에 와야 함
+
+
+def _grid(tbl, body_last, total_free=False, total_line=False):
+    """바깥·머리글 아래는 굵게, 안쪽은 얇게. total_free: 마지막 줄(합계)은 칸 없이 글만,
+    total_line: 마지막 줄 위를 굵게 (요약표 '총 합계')"""
+    rows, cols = len(tbl.rows), len(tbl.columns)
+    for r in range(rows):
+        for c in range(cols):
+            if total_free and r == rows - 1:
+                _edges(tbl.cell(r, c), None, None, THICK, None)
+                continue
+            _edges(tbl.cell(r, c), THICK if c == 0 else THIN, THICK if c == cols - 1 else THIN,
+                     THICK if r == 0 or (total_line and r == rows - 1) else THIN,
+                     THICK if r in (0, body_last) else THIN)
+
+
+def _rack_target(prs, no):
+    """그릴 쪽: 템플릿의 n번째 '실장도' 쪽(제목만 남기고 비움), 없으면 새 쪽"""
+    found = [sl for sl in prs.slides if any(sh.has_text_frame and RACK_TITLE.search(sh.text_frame.text) for sh in sl.shapes)]
+    if no <= len(found):
+        sl = found[no - 1]
+        title = sl.shapes.title
+        for sh in list(sl.shapes):
+            if title is not None and sh.shape_id == title.shape_id:
+                continue
+            if sh.has_text_frame and RACK_TITLE.search(sh.text_frame.text) and sh.top < prs.slide_height * 0.2:
+                continue   # 제목 글상자
+            sh._element.getparent().remove(sh._element)
+        return sl, False
+    base = next((sl for sl in prs.slides for sh in sl.shapes if sh.has_table and _hdr(sh.table) == ["구분", "구성"]), None)
+    layout = base.slide_layout if base is not None else prs.slide_layouts[min(5, len(prs.slide_layouts) - 1)]
+    sl = prs.slides.add_slide(layout)
+    for ph in list(sl.placeholders):
+        if ph.placeholder_format.type not in (1, 3):   # 제목(TITLE·CENTER_TITLE)만 남김
+            ph._element.getparent().remove(ph._element)
+    return sl, True
+
+
+def fill_rack(prs, wb, log, task=""):
+    from pptx.util import Pt, Emu
+    racks, sums = read_rack(wb)
+    if not racks:
+        return
+    W, H = prs.slide_width, prs.slide_height
+    for rk in racks:
+        slide, new = _rack_target(prs, rk["no"])
+        title = f"[별첨] {task} Rack 실장도".replace("  ", " ") + (f" ({rk['no']})" if len(racks) > 1 else "")
+        if slide.shapes.title is not None:
+            if new or not slide.shapes.title.text_frame.text.strip():
+                slide.shapes.title.text_frame.text = title
+                if new:   # 새 쪽은 레이아웃 제목 글꼴이 클 수 있어 한 줄에 들어가게
+                    slide.shapes.title.text_frame.paragraphs[0].runs[0].font.size = Pt(20)
+        else:
+            tb = slide.shapes.add_textbox(int(W * 0.03), int(H * 0.03), int(W * 0.9), int(H * 0.08))
+            tb.text_frame.text = title
+            tb.text_frame.paragraphs[0].runs[0].font.size = Pt(20)
+            tb.text_frame.paragraphs[0].runs[0].font.bold = True
+        top, bottom = int(H * 0.155), int(H * 0.97)
+        n = rk["u"]
+        row_h = (bottom - top) / (n + 2)              # 머리글 + U n줄 + 합계
+        # 1) 랙 그림
+        rw, tw, sw0 = int(W * 0.115), int(W * 0.32), int(W * 0.36)
+        rx = (W - (rw + tw + sw0 + int(W * 0.027))) // 2   # 그림·표·요약을 한 덩어리로 가운데 정렬
+        frame = slide.shapes.add_shape(1, rx - Emu(30000), int(top + row_h) - Emu(30000), rw + Emu(60000), int(row_h * n) + Emu(60000))
+        frame.fill.solid(); frame.fill.fore_color.rgb = _rgb("F4F5F8")
+        frame.line.color.rgb = _rgb("3B3F4A"); frame.line.width = Pt(2)
+        for d in rk["devs"]:
+            y = top + row_h * (1 + n - d["top"])
+            box = slide.shapes.add_shape(1, rx, int(y) + Emu(6000), rw, int(row_h * d["size"]) - Emu(12000))
+            box.fill.solid(); box.fill.fore_color.rgb = _rgb(RACK_COLORS.get(d["kind"], "6B7080"))
+            box.line.fill.background()
+            tf = box.text_frame
+            tf.margin_top = tf.margin_bottom = 0
+            tf.text = d["host"].replace("P4M-", "")
+            r = tf.paragraphs[0].runs[0]
+            r.font.size = Pt(5.5); r.font.bold = True; r.font.color.rgb = _rgb("FFFFFF")
+        # 2) 실장 표 (No·Product·HOST·전기·LAN·P.IP·V.IP·Private)
+        tx = rx + rw + int(W * 0.012)
+        tbl = _table(slide, n + 2, 8, tx, top, tw, bottom - top, [3, 6, 13, 5, 4, 4, 4, 5])
+        for c, h in enumerate(("No", "Product", "HOST", "전기", "LAN", "P.IP", "V.IP", "Private")):
+            _cell(tbl.cell(0, c), h, bold=True, fill="DDEBF7")
+        by_top = {d["top"]: d for d in rk["devs"]}
+        covered = {u for d in rk["devs"] for u in range(d["top"] - d["size"] + 1, d["top"] + 1)}
+        for i in range(n):
+            u = n - i
+            _cell(tbl.cell(1 + i, 0), u, color="7F7F7F")
+            for c in range(1, 8):
+                _cell(tbl.cell(1 + i, c), "")
+        for u, d in by_top.items():
+            r0 = 1 + n - u
+            vals = (d["host"], f"{d['w']}W" if d["w"] else "", d["lan"] or "", d["pip"] or "", d["vip"] or "", d["priv"] or "")
+            for c, v in enumerate(vals, 2):
+                if d["size"] > 1:
+                    tbl.cell(r0, c).merge(tbl.cell(r0 + d["size"] - 1, c))
+                _cell(tbl.cell(r0, c), v)
+        # Product 칸: 같은 글이 이어지는 장비끼리 합침
+        u = n
+        while u >= 1:
+            d = next((x for x in rk["devs"] if x["top"] - x["size"] + 1 <= u <= x["top"]), None)
+            if not d or not d["product"]:
+                u -= 1
+                continue
+            end = u
+            while end - 1 >= 1:
+                nd = next((x for x in rk["devs"] if x["top"] - x["size"] + 1 <= end - 1 <= x["top"]), None)
+                if not nd or nd["product"] != d["product"]:
+                    break
+                end -= 1
+            r0, r1 = 1 + n - u, 1 + n - end
+            if r1 > r0:
+                tbl.cell(r0, 1).merge(tbl.cell(r1, 1))
+            _cell(tbl.cell(r0, 1), d["product"], fill="EEF2FF")
+            u = end - 1
+        tot = {k: sum(int(x[k] or 0) for x in rk["devs"]) for k in ("w", "lan", "pip", "vip", "priv")}
+        last = n + 1
+        _cell(tbl.cell(last, 2), "합계", bold=True)
+        for c, k in zip(range(3, 8), ("w", "lan", "pip", "vip", "priv")):
+            _cell(tbl.cell(last, c), f"{tot[k]}W" if k == "w" else tot[k], bold=True)
+        for c in (0, 1):
+            _cell(tbl.cell(last, c), "")
+        _grid(tbl, n, total_free=True)
+        # 3) 요약표 + SPEC (랙이 하나일 때는 전체 요약, 여럿이면 첫 쪽에만)
+        sx = tx + tw + int(W * 0.015)
+        sw = sw0
+        y = top
+        if rk["no"] == 1:
+            for name, t in sums:
+                rows = len(t["rows"]) + 2
+                h = int(row_h * 1.05 * rows)
+                st = _table(slide, rows, 4, sx, y, sw, h, [14, 5, 4, 5])
+                for c, v in enumerate((name, t["unit"] == "W" and "전력" or "수량", "서버수", "합계")):
+                    _cell(st.cell(0, c), v, size=7, bold=True, fill="1F3F99", color="FFFFFF")
+                for i, (label, per, cnt, total) in enumerate(t["rows"], 1):
+                    for c, v in enumerate((label, f"{per}{t['unit']}", cnt, f"{total}{t['unit']}")):
+                        _cell(st.cell(i, c), v, size=6.5)
+                st.cell(rows - 1, 0).merge(st.cell(rows - 1, 2))
+                _cell(st.cell(rows - 1, 0), "총 합계", size=6.5, bold=True, fill="EEF2FF")
+                _cell(st.cell(rows - 1, 3), f"{t['total']}{t['unit']}", size=6.5, bold=True, fill="EEF2FF")
+                _grid(st, rows - 1, total_line=True)
+                y += h + int(row_h * 0.5)
+        spec = _table(slide, 2, 2, sx, y, sw, int(row_h * 2.2), [5, 20])   # 요약표 바로 아래 (빈 공간 없이)
+        for i, (k, v) in enumerate((("Rack Size", rk["size_text"]), ("PDU", rk["pdu_text"]))):
+            _cell(spec.cell(i, 0), k, size=6.5, bold=True, fill="1F3F99", color="FFFFFF")
+            _cell(spec.cell(i, 1), v, size=6.5)
+        _grid(spec, 1)
+        idx = list(prs.slides).index(slide) + 1
+        log.append(f"[완료] 랙 실장도: 랙 {rk['no']} 장비 {len(rk['devs'])}대 → 슬라이드 {idx}" + (" (새 쪽)" if new else ""))
+
+
+# ===========================================================================
 # 실행
 # ===========================================================================
 # 전체 실행 순서:
@@ -2455,6 +2724,10 @@ def run(excel_path, template_path, out_path=None):
         fill_hw_architecture(prs, items, log, servers, read_vms(wb))
     except Exception as e:
         log.append(f"[오류] 구성도: {e!r}")
+    try:
+        fill_rack(prs, wb, log, (projects[0] if projects else "") or task_name(sh))
+    except Exception as e:
+        log.append(f"[오류] 랙 실장도: {e!r}")
     # 슬라이드 복제·삭제 후 내부 파일 이름(slideN.xml)을 현재 순서대로 다시 매김
     prs.part.rename_slide_parts([sid.rId for sid in prs.slides._sldIdLst])
     fix_row_ids(prs)

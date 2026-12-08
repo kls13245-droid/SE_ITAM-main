@@ -141,6 +141,32 @@ class SpecItem(models.Model):
         return f"{self.get_block_display()} {self.name or self.model}"
 
 
+class ReviewDiagram(models.Model):
+    """심의 PPT 구성도·랙 실장도 편집값 (2026-12-08)
+
+    자동 배치·자동값은 저장하지 않고 구매 사양으로 늘 다시 계산하고, 사용자가 편집 화면에서 고친 값만 data에 둔다.
+      rack: {'units': {'<구매 사양 줄 id>#<대 순번>': {u, rack, size, w, lan, pip, ha, vm, priv}}, 'spec': {'<랙 번호>': {rack_size, pdu}}}
+      hw·sw: 다음 단계 (HW 구성·SW 아키텍처)
+    변경 이력(history)이 '저장한 버전'이 된다.
+    """
+    KIND_CHOICES = [('rack', '랙 실장도'), ('hw', 'HW 구성'), ('sw', 'SW 아키텍처')]
+
+    case = models.ForeignKey(ReviewCase, on_delete=models.CASCADE, related_name='diagrams', verbose_name="심의건")
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES, verbose_name="종류")
+    data = models.JSONField(default=dict, blank=True, verbose_name="고친 값")
+    updated_by = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name='+', verbose_name="저장한 사람")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="저장 시각")
+    history = HistoricalRecords()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['case', 'kind'], name='uniq_review_diagram_case_kind')]
+        verbose_name = verbose_name_plural = "심의 구성도 편집값"
+
+    def __str__(self):
+        return f"{self.case} {self.get_kind_display()}"
+
+
 class ReviewOutput(models.Model):
     """'PPT 만들기'를 한 번 누를 때마다 남는 결과 (PPT, 배포용 엑셀, 실행 기록)"""
     case = models.ForeignKey(ReviewCase, on_delete=models.CASCADE, related_name='outputs', verbose_name="심의건")

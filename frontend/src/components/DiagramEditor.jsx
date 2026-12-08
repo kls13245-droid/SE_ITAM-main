@@ -1,0 +1,376 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { X, Loader2, Save, RotateCcw, Wand2, Eraser, Undo2, AlertTriangle, ChevronUp, ChevronDown, History } from 'lucide-react';
+import { apiJson, jsonBody } from '../api/client';
+
+/**
+ * 구성도 편집 · 랙 실장도 (전체 화면 창, 2026-12-08)
+ *  - 구매 사양으로 서버가 자동 배치·자동값을 계산하고(reviews/rack.py), 사용자가 고친 값만 저장한다 (ReviewDiagram)
+ *  - 랙 그림에서 장비를 끌면 자리 이동 (그때 모든 장비 위치를 고정), 표에서 숫자를 고치면 노란 칸, 비우면 자동값
+ *  - 'PPT·엑셀 만들기'와 미리 보기는 저장한 값으로 '랙 실장' 시트·랙 실장도 쪽을 만든다
+ *  - 다음 단계: HW 구성·SW 아키텍처 탭
+ */
+const ROW = 20;   // U 한 칸 높이 (px)
+const COLS = '180px 36px 84px 200px 60px 44px 44px 44px 56px';
+const KIND_STYLE = {
+  server: 'bg-[repeating-linear-gradient(90deg,#6b7080_0_9px,#585d6b_9px_11px)]',
+  gpu: 'bg-[repeating-linear-gradient(90deg,#4b5163_0_6px,#353a48_6px_8px)]',
+  ctr: 'bg-gradient-to-b from-[#7a8296] to-[#5e6577]',
+  switch: 'bg-[#23262f] bg-[radial-gradient(circle,#9ad_1.2px,transparent_1.6px)] bg-[length:7px_7px]',
+  kvm: 'bg-[linear-gradient(90deg,#1c1f27_0_30%,#3d4250_30%)]',
+  storage: 'bg-[repeating-linear-gradient(60deg,#2b2e36_0_8px,#33363f_8px_16px)]',
+};
+const VALUE_COLS = [['w', '전기'], ['lan', 'LAN'], ['pip', 'P.IP']];
+const FIELDS = [['w', '전기(W)'], ['lan', 'LAN'], ['pip', 'P.IP'], ['ha', 'V.IP HA'], ['vm', 'V.IP VM'], ['priv', 'Private']];
+const clone = (o) => JSON.parse(JSON.stringify(o || {}));
+const fmt = (v) => new Date(v).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Seoul' });
+
+export default function DiagramEditor({ c, beforeLoad, onClose, showToast }) {
+  const [data, setData] = useState({});
+  const [saved, setSaved] = useState('{}');
+  const [lay, setLay] = useState(null);
+  const [versions, setVersions] = useState([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState('load');
+  const [undo, setUndo] = useState([]);
+  const [sel, setSel] = useState(null);
+  const [rackNo, setRackNo] = useState(1);
+  const reqRef = useRef(0);
+
+  const url = `/api/reviews/${c.id}/diagrams/rack/`;
+  const load = useCallback(async () => {
+    setBusy('load'); setError('');
+    try {
+      if (beforeLoad) await beforeLoad();
+      const d = await apiJson(url);
+      setData(d.data || {}); setSaved(JSON.stringify(d.data || {})); setLay(d.layout); setVersions(d.versions || []);
+    } catch (err) { setError(err.message); } finally { setBusy(''); }
+  }, [url, beforeLoad]);
+  useEffect(() => { (async () => { await load(); })(); }, [load]);
+
+  const dirty = JSON.stringify(data) !== saved;
+  const close = useCallback(() => {
+    if (dirty && !window.confirm('저장하지 않은 변경이 있습니다. 닫을까요?')) return;
+    onClose();
+  }, [dirty, onClose]);
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('keydown', onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prev; };
+  }, [close]);
+
+  // 편집값을 바꾸면 서버에서 다시 계산 (저장은 하지 않음). 늦게 온 응답은 버린다
+  const apply = useCallback(async (next, push = true) => {
+    if (push) setUndo(u => [...u.slice(-49), JSON.stringify(data)]);
+    setData(next);
+    const id = ++reqRef.current;
+    try {
+      const d = await apiJson(`${url}calc/`, jsonBody('POST', { data: next }));
+      if (id === reqRef.current) { setLay(d.layout); setData(d.data); }
+    } catch (err) { showToast?.(err.message, 'error'); }
+  }, [data, url, showToast]);
+
+  const edit = (key, field, raw) => {
+    const next = clone(data);
+    next.units = next.units || {};
+    const e = next.units[key] || {};
+    const s = String(raw).trim();
+    if (s === '' || Number.isNaN(Number(s))) delete e[field]; else e[field] = Math.max(0, Math.round(Number(s)));
+    if (Object.keys(e).length) next.units[key] = e; else delete next.units[key];
+    apply(next);
+  };
+  const editSpec = (no, field, v) => {
+    const next = clone(data);
+    next.spec = next.spec || {};
+    const s = { ...(next.spec[no] || {}) };
+    if (v.trim()) s[field] = v; else delete s[field];
+    if (Object.keys(s).length) next.spec[no] = s; else delete next.spec[no];
+    apply(next);
+  };
+  // 자리 이동: 처음 옮길 때 모든 장비의 지금 위치를 고정하고, 옮긴 장비만 새 자리로
+  const moveTo = (dev, u, rack = dev.rack) => {
+    const r = lay.racks[rack - 1];
+    if (!r || u < 1 || u + dev.size - 1 > r.u) return false;
+    const hit = lay.devices.some(o => o.key !== dev.key && o.rack === rack && o.u != null && u <= o.u + o.size - 1 && o.u <= u + dev.size - 1);
+    if (hit) return false;
+    const next = clone(data);
+    next.units = next.units || {};
+    lay.devices.forEach(o => { if (o.u != null) next.units[o.key] = { ...(next.units[o.key] || {}), u: o.u, rack: o.rack }; });
+    next.units[dev.key] = { ...next.units[dev.key], u, rack };
+    apply(next);
+    return true;
+  };
+  const autoPlace = () => {
+    const next = clone(data);
+    Object.values(next.units || {}).forEach(e => { delete e.u; delete e.rack; });
+    Object.keys(next.units || {}).forEach(k => { if (!Object.keys(next.units[k]).length) delete next.units[k]; });
+    apply(next);
+  };
+  const back = () => { if (!undo.length) return; const prev = JSON.parse(undo[undo.length - 1]); setUndo(u => u.slice(0, -1)); apply(prev, false); };
+  const save = async () => {
+    setBusy('save');
+    try {
+      const d = await apiJson(url, jsonBody('PUT', { data }));
+      setData(d.data); setSaved(JSON.stringify(d.data)); setLay(d.layout); setVersions(d.versions || []);
+      showToast?.('랙 실장도를 저장했습니다. PPT·엑셀 만들기에 반영됩니다.');
+    } catch (err) { showToast?.(err.message, 'error'); } finally { setBusy(''); }
+  };
+
+  const rack = lay?.racks?.[rackNo - 1];
+  const devs = useMemo(() => (lay?.devices || []).filter(d => d.rack === rackNo), [lay, rackNo]);
+  const selDev = lay?.devices?.find(d => d.key === sel);
+
+  return createPortal(
+    <div className="fixed inset-0 z-[100] bg-slate-900/40 flex" role="dialog" aria-modal="true" aria-label="구성도 편집">
+      <div className="m-3 flex-1 bg-white rounded-2xl shadow-2xl flex flex-col min-w-0 overflow-hidden">
+        <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-slate-200">
+          <div className="min-w-0 mr-auto">
+            <div className="text-base font-bold text-slate-800 truncate">구성도 편집 · 랙 실장도 · {c.title}</div>
+            <div className="text-xs text-slate-500">구매 사양으로 자동 배치합니다. 장비를 끌어 옮기고 숫자를 고친 뒤 저장하면 PPT·엑셀 만들기에 들어갑니다. 노란 칸 = 고친 값 (비우면 자동값)</div>
+          </div>
+          <Btn onClick={back} disabled={!undo.length}><Undo2 size={14} /> 한 단계 되돌리기</Btn>
+          <Btn onClick={autoPlace} disabled={!lay}><Wand2 size={14} /> 자동 배치 다시</Btn>
+          <Btn onClick={() => apply({})} disabled={!lay}><Eraser size={14} /> 모든 값 자동으로</Btn>
+          <button onClick={save} disabled={!dirty || busy === 'save'}
+            className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-sm font-bold text-white ${dirty ? 'bg-violet-600 hover:bg-violet-700 ring-2 ring-amber-300' : 'bg-violet-300'}`}>
+            {busy === 'save' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} {dirty ? '저장' : '저장됨'}</button>
+          <button onClick={close} title="닫기 (Esc)" className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"><X size={18} /></button>
+        </div>
+
+        {busy === 'load' ? <Center><Loader2 className="animate-spin text-violet-500" /> 구매 사양으로 랙을 배치하는 중입니다…</Center>
+          : error ? <Center><Warn>{error}</Warn></Center>
+            : !lay?.devices?.length ? <Center>랙에 넣을 신규 장비(서버·스토리지·NW·KVM·SAN)가 구매 사양에 없습니다.</Center>
+              : (
+                <div className="flex-1 overflow-auto bg-slate-50">
+                  {(lay.warnings.length > 0 || lay.stale.length > 0) && (
+                    <div className="mx-5 mt-4 space-y-1">
+                      {lay.warnings.map((w, i) => <Warn key={i}>{w}</Warn>)}
+                      {lay.stale.length > 0 && <Warn>구매 사양에서 사라진 장비의 편집값 {lay.stale.length}개는 쓰지 않습니다. 저장하면 지워집니다.</Warn>}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-6 p-5 items-start">
+                    <div>
+                      {lay.racks.length > 1 && (
+                        <div className="flex gap-1 mb-2">
+                          {lay.racks.map(r => (
+                            <button key={r.no} onClick={() => setRackNo(r.no)}
+                              className={`px-3 py-1 rounded-md text-xs font-bold ${r.no === rackNo ? 'bg-violet-600 text-white' : 'bg-white border border-slate-200 text-slate-600'}`}>랙 {r.no}</button>
+                          ))}
+                        </div>
+                      )}
+                      <RackSheet rack={rack} devs={devs} sel={sel} setSel={setSel} moveTo={moveTo} edit={edit} />
+                    </div>
+                    <div className="flex-1 min-w-[340px] max-w-[520px] space-y-4">
+                      <Detail dev={selDev} racks={lay.racks} edit={edit} moveTo={moveTo} />
+                      <Summary lay={lay} />
+                      <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+                        <div className="text-sm font-bold text-slate-700">SPEC (랙 {rackNo})</div>
+                        {[['rack_size', 'Rack Size', rack.size_text], ['pdu', 'PDU', rack.pdu_text]].map(([f, label, val]) => (
+                          <label key={f} className="flex items-center gap-2 text-sm">
+                            <span className="w-20 shrink-0 text-slate-500">{label}</span>
+                            <input defaultValue={val} key={`${rackNo}-${f}-${val}`} onBlur={e => e.target.value !== val && editSpec(String(rackNo), f, e.target.value)}
+                              className={`flex-1 border rounded-md px-2 py-1.5 ${data.spec?.[rackNo]?.[f] ? 'bg-amber-50 border-amber-300' : 'border-slate-200'}`} />
+                          </label>
+                        ))}
+                        <p className="text-xs text-slate-500">ETC Rack 줄 Spec(예: 42U/600mm x 1075mm/32A PDU * 4ea)에서 읽습니다. 비우면 다시 자동.
+                          {rack.pdu_capacity ? ` 총 ${rack.power.toLocaleString()}W / 이중화 기준 가용 ${rack.pdu_capacity.toLocaleString()}W (${Math.round(rack.power / rack.pdu_capacity * 100)}%)` : ''}</p>
+                      </div>
+                      <Versions versions={versions} cur={JSON.stringify(data)} onPick={(v) => apply(clone(v.data))} />
+                    </div>
+                  </div>
+                </div>
+              )}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+// 랙 그림 + 실장 표 (U 한 줄 = ROW px, 그림과 표가 같은 줄 높이)
+function RackSheet({ rack, devs, sel, setSel, moveTo, edit }) {
+  const n = rack.u;
+  const [drag, setDrag] = useState(null);
+  const rowOf = (u) => n - u + 2;   // 1행 = 머리글
+  const byTop = devs.map(d => ({ ...d, top: d.u + d.size - 1 }));
+  const occupied = new Set(byTop.flatMap(d => Array.from({ length: d.size }, (_, i) => d.u + i)));
+  // Product 칸: 같은 글이 이어지는 장비끼리 합침
+  const products = [];
+  [...byTop].sort((a, b) => b.top - a.top).forEach(d => {
+    const label = d.product || '';
+    const last = products[products.length - 1];
+    if (last && last.label === label && last.bottom === d.top + 1 && label) { last.bottom = d.u; } else products.push({ label, top: d.top, bottom: d.u });
+  });
+  const onDown = (e, d) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDrag({ key: d.key, y0: e.clientY, u0: d.u, du: 0, moved: false });
+  };
+  const onMove = (e) => {
+    if (!drag) return;
+    const dy = e.clientY - drag.y0;
+    setDrag(s => ({ ...s, du: -Math.round(dy / ROW), moved: s.moved || Math.abs(dy) > 3 }));
+  };
+  const onUp = (d) => {
+    if (!drag) return;
+    if (!drag.moved) setSel(d.key);
+    else if (drag.du && !moveTo(d, drag.u0 + drag.du)) { /* 다른 장비와 겹치면 제자리 */ }
+    else setSel(d.key);
+    setDrag(null);
+  };
+  const cell = 'border-r border-b border-slate-200 flex items-center justify-center text-[12px] overflow-hidden whitespace-nowrap';
+  return (
+    <div className="relative bg-white border border-slate-300" style={{ display: 'grid', gridTemplateColumns: COLS, gridTemplateRows: `30px repeat(${n}, ${ROW}px) 26px`, width: 'max-content' }}>
+      {['', 'No', 'Product', 'HOST', '전기', 'LAN', 'P.IP', 'V.IP', 'Private'].map((h, i) => (
+        <div key={i} style={{ gridRow: 1, gridColumn: i + 1 }} className={`${cell} font-bold bg-indigo-50 ${i === 0 ? 'bg-transparent border-b-0' : ''}`}>{h}</div>
+      ))}
+      <div style={{ gridRow: `2 / span ${n}`, gridColumn: 1 }} className="bg-slate-100 border-x-[6px] border-slate-600" />
+      {Array.from({ length: n }, (_, i) => n - i).map(u => (
+        <div key={`no${u}`} style={{ gridRow: rowOf(u), gridColumn: 2 }} className={`${cell} text-slate-400`}>{u}</div>
+      ))}
+      {Array.from({ length: n }, (_, i) => n - i).filter(u => !occupied.has(u)).map(u => (
+        [3, 4, 5, 6, 7, 8, 9].filter(col => col !== 3 || !products.some(p => p.label && u <= p.top && u >= p.bottom)).map(col => (
+          <div key={`e${u}-${col}`} style={{ gridRow: rowOf(u), gridColumn: col }} className={cell} />
+        ))
+      ))}
+      {products.map((p, i) => (
+        <div key={`p${i}`} style={{ gridRow: `${rowOf(p.top)} / span ${p.top - p.bottom + 1}`, gridColumn: 3 }} className={`${cell} bg-indigo-50/60 whitespace-normal text-center leading-tight`}>{p.label}</div>
+      ))}
+      {byTop.map(d => {
+        const span = { gridRow: `${rowOf(d.top)} / span ${d.size}` };
+        const ed = (f) => d.edited.includes(f);
+        const active = sel === d.key ? 'bg-indigo-100' : '';
+        return [
+          <div key={`h${d.key}`} style={{ ...span, gridColumn: 4 }} className={`${cell} ${active} px-1`} title={d.model}>{d.host}</div>,
+          ...VALUE_COLS.map(([f], i) => (
+            <div key={`${f}${d.key}`} style={{ ...span, gridColumn: 5 + i }} className={`${cell} ${ed(f) ? 'bg-amber-100' : active}`}>
+              <NumInput value={d.val[f]} onCommit={(v) => edit(d.key, f, v)} label={`${d.host} ${f}`} />
+            </div>
+          )),
+          <button key={`v${d.key}`} style={{ ...span, gridColumn: 8 }} onClick={() => setSel(d.key)} title="V.IP는 오른쪽에서 HA·VM으로 나눠 고칩니다"
+            className={`${cell} ${ed('ha') || ed('vm') ? 'bg-amber-100' : active}`}>{(d.val.ha + d.val.vm) || ''}</button>,
+          <div key={`pv${d.key}`} style={{ ...span, gridColumn: 9 }} className={`${cell} ${ed('priv') ? 'bg-amber-100' : active}`}>
+            <NumInput value={d.val.priv} onCommit={(v) => edit(d.key, 'priv', v)} label={`${d.host} Private`} />
+          </div>,
+        ];
+      })}
+      {/* 랙 그림의 장비 (끌어서 이동) */}
+      {byTop.map(d => {
+        const isDrag = drag?.key === d.key && drag.moved;
+        const shift = isDrag ? -drag.du * ROW : 0;
+        return (
+          <div key={`r${d.key}`} onPointerDown={(e) => onDown(e, d)} onPointerMove={onMove} onPointerUp={() => onUp(d)}
+            style={{ position: 'absolute', left: 8, width: 164, top: 30 + (n - d.top) * ROW + 1 + shift, height: d.size * ROW - 2, touchAction: 'none' }}
+            className={`${KIND_STYLE[d.kind] || KIND_STYLE.server} rounded-sm flex items-center justify-center cursor-grab select-none shadow-inner
+              ${sel === d.key ? 'outline outline-[3px] outline-yellow-400 z-10' : ''} ${isDrag ? 'opacity-80 z-20 cursor-grabbing' : ''}`}
+            title={`${d.host} · ${d.model} · U${d.u}${d.size > 1 ? `–${d.top}` : ''} (끌어서 옮기기)`}>
+            <span className="text-[11px] font-bold text-white bg-black/35 px-1.5 rounded truncate max-w-[150px]">{d.host.replace(/^P4M-/, '')}</span>
+          </div>
+        );
+      })}
+      <div style={{ gridRow: n + 2, gridColumn: '4 / span 1' }} className={`${cell} font-bold`}>합계</div>
+      {['w', 'lan', 'pip', 'vip', 'priv'].map((k, i) => (
+        <div key={k} style={{ gridRow: n + 2, gridColumn: 5 + i }} className={`${cell} font-bold`}>
+          {devs.reduce((s, d) => s + (k === 'vip' ? d.val.ha + d.val.vm : d.val[k]), 0)}{k === 'w' ? 'W' : ''}</div>
+      ))}
+    </div>
+  );
+}
+
+function NumInput({ value, onCommit, label }) {
+  return (
+    <input key={value} defaultValue={value || ''} aria-label={label} inputMode="numeric"
+      onBlur={e => String(e.target.value) !== String(value || '') && onCommit(e.target.value)}
+      onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+      className="w-full h-full bg-transparent text-center outline-none focus:ring-2 focus:ring-violet-400" />
+  );
+}
+
+function Detail({ dev, racks, edit, moveTo }) {
+  if (!dev) {
+    return <div className="bg-white rounded-xl border border-slate-200 p-4 text-sm text-slate-500">랙 그림이나 V.IP 칸을 누르면 자동값의 근거와 함께 여기서 고칠 수 있습니다.</div>;
+  }
+  const fieldVal = (f) => (f === 'size' ? dev.size : dev.val[f]);
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-4">
+      <div className="text-base font-bold text-slate-800">{dev.host}</div>
+      <div className="text-xs text-slate-500 mb-3">{[dev.maker, dev.model, `${dev.size}U`].filter(Boolean).join(' · ')}</div>
+      <div className="flex items-center gap-2 mb-3 text-sm">
+        <Btn onClick={() => moveTo(dev, dev.u + 1)} title="한 칸 위로"><ChevronUp size={14} /></Btn>
+        <Btn onClick={() => moveTo(dev, dev.u - 1)} title="한 칸 아래로"><ChevronDown size={14} /></Btn>
+        <span>위치 <b>{dev.u != null ? `U${dev.u}${dev.size > 1 ? `–${dev.u + dev.size - 1}` : ''}` : '배치 못 함'}</b></span>
+        {racks.length > 1 && (
+          <select value={dev.rack || 1} onChange={e => {
+            const r = Number(e.target.value);
+            const top = racks[r - 1].u;
+            for (let u = 1; u + dev.size - 1 <= top; u += 1) if (moveTo(dev, u, r)) break;
+          }} className="ml-auto border border-slate-200 rounded-md px-2 py-1">
+            {racks.map(r => <option key={r.no} value={r.no}>랙 {r.no}</option>)}
+          </select>
+        )}
+      </div>
+      {[['size', '크기(U)', `모델로 추정 ${dev.auto_size}U`], ...FIELDS.map(([f, l]) => [f, l, `자동 ${dev.auto[f]} · ${dev.why[f]}`])].map(([f, label, hint]) => (
+        <div key={f} className="grid grid-cols-[80px_80px_1fr] gap-2 items-center py-1.5 border-t border-slate-100 text-sm">
+          <span className="text-slate-600">{label}</span>
+          <input key={`${dev.key}-${f}-${fieldVal(f)}`} defaultValue={fieldVal(f)} inputMode="numeric"
+            onBlur={e => String(e.target.value) !== String(fieldVal(f)) && edit(dev.key, f, e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+            className={`border rounded-md px-2 py-1 text-right ${dev.edited.includes(f) ? 'bg-amber-50 border-amber-300' : 'border-slate-200'}`} />
+          <span className="text-xs text-slate-500 leading-tight">{hint}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Summary({ lay }) {
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+      <div className="text-sm font-bold text-slate-700">요약표 <span className="font-normal text-xs text-slate-500">실장 표를 집계 (직접 고치지 않음)</span></div>
+      {lay.summary.map(t => (
+        <table key={t.key} className="w-full text-xs border-collapse">
+          <thead>
+            <tr className="bg-indigo-700 text-white"><th className="text-left px-2 py-1">{t.title}</th><th className="px-2 text-right">{t.col}</th><th className="px-2 text-right">서버수</th><th className="px-2 text-right">합계</th></tr>
+          </thead>
+          <tbody>
+            {t.rows.map((r, i) => (
+              <tr key={i} className="border-b border-slate-100"><td className="px-2 py-1">{r.label}</td><td className="px-2 text-right">{r.per}{t.unit}</td><td className="px-2 text-right">{r.count}</td><td className="px-2 text-right">{r.total}{t.unit}</td></tr>
+            ))}
+            <tr className="bg-indigo-50 font-bold"><td className="px-2 py-1" colSpan={3}>총 합계</td><td className="px-2 text-right">{t.total}{t.unit}</td></tr>
+          </tbody>
+        </table>
+      ))}
+    </div>
+  );
+}
+
+function Versions({ versions, cur, onPick }) {
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-4">
+      <div className="text-sm font-bold text-slate-700 flex items-center gap-1.5"><History size={14} /> 저장한 버전</div>
+      <p className="text-xs text-slate-500 mb-2">'한 단계 되돌리기'는 편집 중 바로 전 동작만 취소합니다. 저장한 시점으로 돌아가려면 고르세요. 되돌린 뒤 '저장'해야 반영됩니다.</p>
+      {versions.length === 0 ? <div className="text-xs text-slate-400">아직 저장한 적이 없습니다.</div>
+        : versions.map(v => (
+          <div key={v.id} className="flex items-center gap-2 py-1.5 border-t border-slate-100 text-sm">
+            <div className="flex-1 min-w-0">{fmt(v.at)} · {v.by || '-'}<div className="text-xs text-slate-500">고친 값 {v.count}개</div></div>
+            {JSON.stringify(v.data) === cur ? <span className="text-xs text-emerald-600 font-bold">지금 화면</span>
+              : <Btn onClick={() => onPick(v)}><RotateCcw size={13} /> 이 버전으로</Btn>}
+          </div>
+        ))}
+    </div>
+  );
+}
+
+function Btn({ children, ...p }) {
+  return <button {...p} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40">{children}</button>;
+}
+function Center({ children }) {
+  return <div className="flex-1 flex items-center justify-center gap-2 p-10 text-sm text-slate-500 text-center">{children}</div>;
+}
+function Warn({ children }) {
+  return (
+    <div className="inline-flex items-start gap-2 text-left bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-3 py-2 text-sm">
+      <AlertTriangle size={15} className="shrink-0 mt-0.5" /><span className="whitespace-pre-line">{children}</span>
+    </div>
+  );
+}

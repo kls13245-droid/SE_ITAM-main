@@ -10,6 +10,7 @@ PPT로 만든 심의건은 다른 파트가 고친 쪽(과제 상세·추진 일
          여러 쪽으로 나뉘는 표(HW·SW·비용)는 쪽 수를 새 PPT에 맞춘다 (모자라면 원본 마지막 쪽을 복사, 남으면 삭제).
          한 쪽짜리 표(추진 내용·변경 내용)는 원본의 첫 번째 표만 바꾸고 다른 쪽은 지우지 않는다.
        - 구성도(SW·HW): ITAMS가 실제로 다시 그린 쪽만 쪽 전체를 바꾼다.
+       - 랙 실장도(2026-12-08): '실장도' 글이 있는 쪽을 바꾸고, 없으면 맨 뒤에 넣는다 (구성도 편집 기능).
   3) 원본에서 찾지 못한 부분은 넣지 않고 경고만 남긴다 (원본 그대로).
 
 표는 첫 행(헤더) 모양으로 찾는다 (make_ppt.SIGNATURES). 다른 파트가 헤더 문구를 바꾸면 찾지 못할 수 있다.
@@ -406,6 +407,38 @@ def merge_arch(orig, gen, kind, drawn, log):
         log.append(f'[바꿈] {label}: 슬라이드 {done} 쪽 전체')
 
 
+RACK_DONE = re.compile(r'^\[완료\] 랙 실장도: 랙 (\d+) .*슬라이드 (\d+)')
+
+
+def merge_rack(orig, gen, engine_log, log):
+    """랙 실장도 (2026-12-08): 새로 그린 쪽으로 원본의 '실장도' 쪽을 바꾸고, 원본에 없으면 맨 뒤에 넣는다"""
+    drawn = [int(m.group(2)) for m in map(RACK_DONE.match, engine_log) if m]
+    if not drawn:
+        return
+    g_slides = [gen.slides[i - 1] for i in drawn if i <= len(gen.slides)]
+    o_slides = [sl for sl in orig.slides
+                if any(sh.has_text_frame and make_ppt.RACK_TITLE.search(sh.text_frame.text) for sh in sl.shapes)]
+    done, added = [], []
+    for i, g in enumerate(g_slides):
+        if i < len(o_slides):
+            o = o_slides[i]
+            new = copy_slide_into(orig, g, o.slide_layout, _index(orig, o))
+            if new is None:
+                log.append(f'[원본 유지] 랙 실장도: 옮길 수 없는 내용이 있어 슬라이드 {_index(orig, o) + 1}은 원본 그대로 둠')
+                continue
+            make_ppt.delete_slide(orig, o)
+            done.append(_index(orig, new) + 1)
+        else:
+            layout = orig.slides[-1].slide_layout if len(orig.slides) else orig.slide_layouts[0]
+            new = copy_slide_into(orig, g, layout, len(orig.slides) - 1)
+            if new is not None:
+                added.append(_index(orig, new) + 1)
+    if done:
+        log.append(f'[바꿈] 랙 실장도: 슬라이드 {done} 쪽 전체')
+    if added:
+        log.append(f'[추가] 랙 실장도: 올린 PPT에 실장도 쪽이 없어 맨 뒤에 넣음 (슬라이드 {added})')
+
+
 def merge(original_path, generated_path, out_path, engine_log):
     """원본 PPT + 새로 만든 PPT → out_path. 실행 기록 줄 목록을 돌려준다"""
     orig = Presentation(str(original_path))
@@ -422,6 +455,10 @@ def merge(original_path, generated_path, out_path, engine_log):
             merge_arch(orig, gen, kind, drawn[kind], log)
         except Exception as e:
             log.append(f'[오류] {LABELS[kind]} 바꿔 끼우기: {e!r} (원본 그대로)')
+    try:
+        merge_rack(orig, gen, engine_log, log)
+    except Exception as e:
+        log.append(f'[오류] 랙 실장도 바꿔 끼우기: {e!r} (원본 그대로)')
     orig.part.rename_slide_parts([sid.rId for sid in orig.slides._sldIdLst])
     make_ppt.fix_row_ids(orig)
     orig.save(str(out_path))
