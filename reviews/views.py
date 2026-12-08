@@ -682,3 +682,13 @@ def model_spec_merge(request):
     """중복 Spec 합치기: {list_name, keep, drop: [...]}"""
     d = body(request)
     return JsonResponse(model_specs.merge(d.get('list_name'), d.get('keep'), d.get('drop')))
+
+
+@api('GET', 'PUT')
+def case_hw(request, case_id):
+    """HW 아키텍처 탭. GET: 자동 박스 + 편집값, PUT {data}: 저장 (고친 값만)"""
+    from .services import hw_payload, save_hw
+    case = ReviewCase.objects.get(id=case_id)
+    if request.method == 'PUT':
+        return JsonResponse(save_hw(case, body(request).get('data') or {}, request.user))
+    return JsonResponse(hw_payload(case))

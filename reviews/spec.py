@@ -734,7 +734,7 @@ def _hide_empty_groups(ws, header_rows):
 
 
 def build_workbook(case_title, items, master=None, cpus=None, dist=False, projects=None, rack_data=None, product='',
-                   res_data=None, sw_data=None):
+                   res_data=None, sw_data=None, hw_data=None):
     """화면 입력값 → 엑셀(openpyxl Workbook). 수식 대신 계산값을 넣는다
 
     기존 장비 줄은 연한 회색 바탕(License도 모두 보유면 회색). dist=True(배포용)이면 License 수량 칸에
@@ -742,7 +742,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
     dist 엑셀은 PPT 엔진 입력으로 쓰지 않는다.
 
     rack_data: 랙 실장도 편집값(ReviewDiagram.data). None이 아니면 '랙 실장' 시트를 만든다 (2026-12-08)
-    res_data: '리소스 산정' 탭 값(노란 칸·VM 이름), sw_data: SW 아키텍처 편집값. sw_data가 None이 아니면 'SW 구성' 시트를 만든다
+    res_data: '리소스 산정' 탭 값(노란 칸·VM 이름), sw_data·hw_data: SW·HW 아키텍처 편집값. None이 아니면 'SW 구성'·'HW 구성' 시트를 만든다
     projects: 과제가 2개 이상인 심의건의 과제 목록 [{id, name, product}] (2026-12-07)
       - 구역마다 줄을 과제 순서로 묶고, 서버 줄의 '업무'(A열)는 과제명 (PPT 변경 내용 표가 과제별로 묶임)
       - 줄마다 '과제' 칸(PROJECT_COL)에 과제명, '과제' 시트에 업무명과 과제 목록 (PPT 엔진이 과제별 추진 내용 쪽을 만듦)
@@ -985,6 +985,11 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
         if lay['devices']:
             rack.write_sheet(wb.create_sheet(rack.SHEET), lay,
                              lambda d: (p_name.get(d.get('project')) or product) if d['kind'] in ('server', 'gpu') else '')
+    if hw_data is not None:   # HW 아키텍처 (구성도 편집값, 2026-12-08). 엔진 fill_hw_config가 이 시트로 HW 구성도 TO-BE 줄을 그림
+        from . import hwarch
+        lay = hwarch.layout(items, hw_data, res_data, master)
+        if lay['boxes']:
+            hwarch.write_sheet(wb.create_sheet(hwarch.SHEET), lay)
     if sw_data is not None:   # SW 아키텍처 (구성도 편집값, 2026-12-08). 엔진 fill_sw_config가 이 시트로 SW 구성도 쪽을 그림
         from . import swarch
         lay = swarch.layout(items, sw_data, res_data, case_title, product)

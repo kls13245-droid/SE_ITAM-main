@@ -989,7 +989,7 @@ def rack_product(case):
 def rack_args(case):
     """build_workbook에 넘길 구성도 편집 인수 (랙 실장도·리소스 산정·SW 아키텍처)"""
     return {'rack_data': diagram_data(case, 'rack'), 'product': rack_product(case),
-            'res_data': diagram_data(case, 'res'), 'sw_data': _saved_data(case, 'sw')}
+            'res_data': diagram_data(case, 'res'), 'sw_data': _saved_data(case, 'sw'), 'hw_data': _saved_data(case, 'hw')}
 
 
 def _saved_data(case, kind):
@@ -1051,6 +1051,33 @@ def save_res(case, raw, user=None):
     data = clean_res_data(case, raw)
     _save_diagram(case, 'res', data, user)
     return res_payload(case, data)
+
+
+# HW 아키텍처 탭 (2026-12-08)
+def hw_layout(case, data):
+    from . import hwarch
+    return hwarch.layout(case_items(case), data, diagram_data(case, 'res'), spec.Master.from_db())
+
+
+def hw_payload(case, data=None):
+    from . import hwarch
+    if data is None:
+        data = diagram_data(case, 'hw')
+    return {'data': data, 'layout': hw_layout(case, data), 'versions': diagram_versions(case, 'hw', hwarch.edited_count)}
+
+
+def clean_hw_data(case, raw):
+    from . import hwarch
+    try:
+        return hwarch.clean_data(raw, case_items(case), diagram_data(case, 'res'))
+    except ValueError as e:
+        raise ValidationError(str(e))
+
+
+def save_hw(case, raw, user=None):
+    data = clean_hw_data(case, raw)
+    _save_diagram(case, 'hw', data, user)
+    return hw_payload(case, data)
 
 
 # SW 아키텍처 탭 (2026-12-08)

@@ -3144,3 +3144,63 @@ class DiagramTabsApiTest(ReviewBase):
         tags = [(row[0], row[1]) for row in wb['SW 구성'].iter_rows(values_only=True)]
         self.assertIn(('PRG', 'IIS'), tags)
         self.assertIn(('VM', 'AGS-MST-WEB-01/02'), tags)
+
+
+class HwArchTest(TestCase):
+    """구성도 편집 'HW 아키텍처' 탭 → 'HW 구성' 시트 → 엔진 fill_hw_config (2026-12-08)"""
+
+    def test_auto_clean_sheet_and_draw(self):
+        from . import hwarch, resource
+        from .engine import make_ppt
+        items = aegis_items()
+        rows = {r['host']: r for r in resource.rows(items)}
+        res = {'rows': {rows['P4M-AGS-MST-A/S']['key']: {'guests': [{'E': 'AGS-MST-WEB-01'}, {'E': 'vCenter'}]}}}
+        boxes, devs = hwarch.auto_items(items, res, spec.Master())
+        by = {b['key']: b for b in boxes}
+        self.assertEqual(by['P4M-AGS-DB-A/S']['qty'], 2)
+        self.assertEqual(by['P4M-AGS-DB-A/S']['nets'], {'act': True, 'stb': True, 'mgmt': True, 'san': False, 'mir': True})
+        self.assertEqual(by['P4M-AGS-CTR']['nets']['stb'], False)          # 엔트리급은 1회선
+        self.assertEqual(by['P4M-AGS-MST-A/S']['vmhosts'], [{'host': 'P4M-AGS-MST-A/S', 'vms': ['AGS-MST-WEB-01', 'vCenter']}])
+        self.assertEqual(sorted(d['kind'] for d in devs), ['san', 'storage', 'switch'])
+        keys = [b['key'] for b in boxes]
+        raw = {'order': keys[::-1], 'boxes': {b['key']: {'status': b['status'], 'nets': b['nets']} for b in boxes + devs}}
+        raw['boxes']['P4M-AGS-DB-A/S'] = {'status': '증설', 'nets': dict(by['P4M-AGS-DB-A/S']['nets'], san=True)}
+        raw['boxes']['P4M-AGS-CTR'] = {'status': '없는 상태'}
+        data = hwarch.clean_data(raw, items, res)
+        self.assertEqual(data, {'order': keys[::-1], 'boxes': {'P4M-AGS-DB-A/S': {
+            'status': '증설', 'nets': dict(by['P4M-AGS-DB-A/S']['nets'], san=True)}}})
+        wb = spec.build_workbook('AEGIS', items, spec.Master(), res_data=res, hw_data=data)
+        cfg = make_ppt.read_hw_config(wb)
+        db = next(s for s in cfg['servers'] if s['title'] == 'P4M-AGS-DB-A/S')
+        self.assertEqual((db['status'], db['nets']['san'], db['qty']), ('증설', True, 2))
+        self.assertEqual(cfg['servers'][0]['title'], keys[-1])
+        mst = next(s for s in cfg['servers'] if s['title'] == 'P4M-AGS-MST-A/S')
+        self.assertEqual(mst['vmhosts'], [('P4M-AGS-MST-A/S', ['AGS-MST-WEB-01', 'vCenter'])])
+        self.assertEqual(len(cfg['devices']), 3)
+        from pptx import Presentation
+        from . import ppt_merge
+        prs, log = Presentation(), []
+        make_ppt.fill_hw_config(prs, cfg, log)
+        self.assertTrue(log[-1].startswith('[완료] HW 구성도: TO-BE 편집값'), log)
+        self.assertEqual(ppt_merge.drawn_arch_slides(log)['HW구성도'], {1})
+
+
+class HwApiTest(ReviewBase):
+    def test_get_put(self):
+        case_id = self.json('post', '/api/reviews/', {'title': 'AEGIS', 'product': 'DM'}).json()['id']
+        items = [{k: v for k, v in it.items() if k != 'id'} for it in aegis_items()]
+        self.json('put', f'/api/reviews/{case_id}/items/', {'items': items})
+        url = f'/api/reviews/{case_id}/diagrams/hw/'
+        r = self.c.get(url)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertTrue(any(b['key'] == 'P4M-AGS-DB-A/S' for b in r.json()['layout']['boxes']))
+        from .services import build_spec_excel
+        import openpyxl
+        case = ReviewCase.objects.get(id=case_id)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertNotIn('HW 구성', openpyxl.load_workbook(build_spec_excel(case, Path(d) / 'a.xlsx')).sheetnames)
+        r = self.json('put', url, {'data': {'boxes': {'P4M-AGS-DB-A/S': {'status': '증설'}}}})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(ReviewDiagram.objects.get(kind='hw').data, {'boxes': {'P4M-AGS-DB-A/S': {'status': '증설'}}})
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIn('HW 구성', openpyxl.load_workbook(build_spec_excel(case, Path(d) / 'a.xlsx')).sheetnames)

@@ -1,0 +1,214 @@
+"""HW 아키텍처 편집 (구성도 편집 'HW 아키텍처' 탭, 2026-12-08)
+
+심의 PPT 'Technical Architecture 변화 (HW Configuration)' 쪽의 TO-BE 줄을 값으로 편집한다.
+  - 서버: SW 아키텍처와 같은 묶음(DB-A·DB-S → DB-A/S). 라벨 = 호스트 / (제조사/모델 / 클럭, CPU/코어, 메모리), 아이콘 = 대수
+  - 상태(박스 색): 신규·증설·해지·투자없음. 기본은 신규, 기존 장비는 투자없음
+  - 망 연결(세로선): 서비스 Active·서비스 Standby·관리용(위쪽 선), SAN·미래로(아래쪽 선)
+      기본: Active = 랙 실장도 LAN이 있는 서버, Standby = LAN 2회선, 관리용 = 모두, SAN = HBA가 있는 서버, 미래로 = 모두
+  - VM: '리소스 산정' 탭 VM 이름을 서버 아래에 (엑셀 '리소스 산정' 시트와 같은 값)
+  - 스토리지·SAN 스위치·L2 스위치: 아래 줄에 상자로 (스토리지·SAN 스위치 = SAN, 스위치 = 미래로)
+  - 저장 형식(ReviewDiagram kind='hw'): {'order': [키], 'boxes': {키: {status, nets}}}  (고친 값만)
+  - 엑셀 'HW 구성' 시트(A열 꼬리표) → 엔진 fill_hw_config가 TO-BE 줄을 다시 그림
+"""
+from .spec import text, num, clean_num
+
+SHEET = 'HW 구성'
+STATUS = ['신규', '증설', '해지', '투자없음']
+NETS = [('act', '서비스 Active'), ('stb', '서비스 Standby'), ('mgmt', '관리용'), ('san', '스토리지 SAN'), ('mir', '미래로')]
+NET_KEYS = [k for k, _ in NETS]
+DEV_NETS = {'storage': ['san'], 'san': ['san'], 'switch': ['mir']}
+
+
+def _mem_text(it):
+    from . import spec
+    d = it.get('data') or {}
+    g, q = spec._mem_gb(d.get('mem')), num(d.get('mem_qty'))
+    return f'{clean_num(g * q)}GB' if g is not None and q else ''
+
+
+def auto_items(items, res_data=None, master=None):
+    """자동 서버 박스·아래 장비 목록"""
+    from . import spec, rack, resource
+    from .engine.make_ppt import group_servers_by_role
+    if not items:
+        return [], []
+    calc = spec.compute(items, master)
+    calc_of = {id(it): c for it, c in zip(items, calc['rows'])}
+    lan = {}
+    for d in rack.devices(items)[0]:
+        lan[d['item_id']] = max(lan.get(d['item_id'], 0), d['auto']['lan'])
+    guests = resource.guest_names(items, res_data)
+    srv = [it for it in items if it.get('block') == 'server']
+    rows = []
+    for it in srv:
+        c = calc_of[id(it)]
+        d = it.get('data') or {}
+        rows.append({'host': spec._host_name(it), 'qty': num(it.get('qty')) or 1,
+                     'origin': '기존' if it.get('origin') == 'existing' else '신규',
+                     'manuf': text(it.get('maker')), 'model': text(it.get('model')),
+                     'speed': text(c.get('clock')) or '-', 'core': text(c.get('cores')) or '-',
+                     'cpu_qty': text(clean_num(num(d.get('cpu_qty')))), 'mem': _mem_text(it), '_it': it})
+    by_host = {}
+    for r in rows:
+        by_host.setdefault(r['host'], []).append(r['_it'])
+    boxes, seen = [], set()
+    for g in group_servers_by_role([{k: v for k, v in r.items() if k != '_it'} for r in rows]):
+        its = []
+        for h in g['members']:
+            for it in by_host.get(h, []):
+                if all(it is not x for x in its):
+                    its.append(it)
+        key = g['host']
+        while key in seen:
+            key += '*'
+        seen.add(key)
+        spec_ = []
+        if g.get('speed', '-') not in ('-', '') and g.get('core', '-') not in ('-', ''):
+            spec_.append(f"{g['speed']}GHz, {g.get('cpu_qty') or 1}P/{g['core']}C")
+        if g.get('mem'):
+            spec_.append(f"{g['mem']} MEM")
+        gpus = [p for it in its for p in spec.server_parts(it.get('data') or {})['gpus'] if text(p.get('model'))]
+        if gpus:
+            spec_.append(f"{text(gpus[0].get('model'))}*{clean_num(num(gpus[0].get('qty'))) or 1}")
+        ln = max([lan.get(it.get('id'), 0) for it in its] + [0])
+        hba = any(spec.server_parts(it.get('data') or {})['hbas'] for it in its)
+        vmh = [{'host': spec._host_name(it), 'vms': guests.get(str(it.get('id')), [])} for it in its
+               if guests.get(str(it.get('id')))]
+        boxes.append({
+            'key': key, 'title': g['host'], 'qty': int(g['qty']),
+            'lines': [f"({g.get('manuf', '')}/{g.get('model', '')}" + ('' if spec_ else ')')] + ([', '.join(spec_) + ')'] if spec_ else []),
+            'status': '투자없음' if g.get('origin') == '기존' else '신규',
+            'nets': {'act': ln >= 1, 'stb': ln >= 2, 'mgmt': True, 'san': bool(hba), 'mir': True},
+            'vmhosts': vmh,
+        })
+    devs = []
+    for it in items:
+        block, kind_txt = it.get('block'), text(it.get('kind')).upper()
+        if block == 'storage':
+            kind = 'storage'
+        elif block == 'nw':
+            kind = 'san' if 'SAN' in (kind_txt + text(it.get('name')).upper()) else 'switch'
+        elif block == 'etc' and kind_txt == 'SAN':
+            kind = 'san'
+        else:
+            continue
+        name = text(it.get('name')) or text(it.get('model'))
+        c = calc_of[id(it)]
+        if kind == 'storage':
+            usable = ''
+            ds = c.get('disks') or []
+            if ds and ds[0].get('usable'):
+                unit = text(((it.get('data') or {}).get('disks') or [{}])[0].get('unit'))
+                usable = f"{text(ds[0]['usable'])}{unit}"
+            lines = [f'{name} Storage' if 'STORAGE' not in name.upper() else name,
+                     f"{text(it.get('maker'))} {text(it.get('model'))}".strip()] + ([f'(Usable {usable})'] if usable else [])
+        else:
+            lines = [name or ('SAN Switch' if kind == 'san' else 'Switch'), f"{text(it.get('maker'))} {text(it.get('model'))}".strip()]
+        key = f"dev:{it.get('id')}"
+        devs.append({'key': key, 'kind': kind, 'title': lines[0], 'lines': lines[1:], 'qty': int(num(it.get('qty')) or 1),
+                     'status': '투자없음' if it.get('origin') == 'existing' else '신규',
+                     'nets': {k: k in DEV_NETS[kind] for k in NET_KEYS}})
+    return boxes, devs
+
+
+def _clean_entry(v):
+    e = {}
+    if not isinstance(v, dict):
+        return e
+    if v.get('status') in STATUS:
+        e['status'] = v['status']
+    if isinstance(v.get('nets'), dict):
+        e['nets'] = {k: bool(v['nets'].get(k)) for k in NET_KEYS}
+    return e
+
+
+def clean_data(data, items=None, res_data=None):
+    if not isinstance(data, dict):
+        raise ValueError('HW 아키텍처 편집값 형식이 잘못되었습니다.')
+    auto = None
+    if items is not None:
+        b, d = auto_items(items, res_data)
+        auto = {x['key']: x for x in b + d}
+        srv_keys = [x['key'] for x in b]
+    out_boxes = {}
+    for k, v in (data.get('boxes') or {}).items():
+        k = text(k)[:100]
+        e = _clean_entry(v)
+        if auto is not None:
+            a = auto.get(k)
+            if a is None:
+                continue
+            for f in list(e):
+                if e[f] == a[f]:
+                    e.pop(f)
+        if e:
+            out_boxes[k] = e
+    out = {}
+    order = [text(k) for k in (data.get('order') or []) if isinstance(k, str)][:60]
+    if auto is not None:
+        order = [k for k in order if k in auto and not k.startswith('dev:')]
+        if order == srv_keys[:len(order)] and len(order) == len(srv_keys):
+            order = []
+    if order:
+        out['order'] = order
+    if out_boxes:
+        out['boxes'] = out_boxes
+    return out
+
+
+def layout(items, data=None, res_data=None, master=None):
+    data = data or {}
+    boxes, devs = auto_items(items, res_data, master)
+    by = {b['key']: b for b in boxes}
+    order = [k for k in data.get('order') or [] if k in by]
+    order += [b['key'] for b in boxes if b['key'] not in order]
+    edits = data.get('boxes') or {}
+
+    def apply(a):
+        e = edits.get(a['key']) or {}
+        b = dict(a, **{f: e[f] for f in ('status', 'nets') if f in e})
+        b['edited'] = sorted(f for f in ('status', 'nets') if f in e)
+        b['auto'] = {'status': a['status'], 'nets': a['nets']}
+        return b
+    known = set(by) | {d['key'] for d in devs}
+    return {'boxes': [apply(by[k]) for k in order], 'devices': [apply(d) for d in devs],
+            'stale': [k for k in edits if k not in known], 'nets': NETS, 'status': STATUS}
+
+
+def edited_count(data):
+    return len((data or {}).get('boxes') or {}) + (1 if (data or {}).get('order') else 0)
+
+
+def write_sheet(ws, lay):
+    """'HW 구성' 시트: A열 꼬리표 SRV/VMH/VM/DEV. 엔진 make_ppt.read_hw_config가 읽음"""
+    from openpyxl.styles import Font, PatternFill
+    head = ['꼬리표', '이름', '라벨 2줄', '라벨 3줄', '대수', '상태'] + [label for _, label in NETS] + ['종류']
+    for i, h in enumerate(head, 1):
+        c = ws.cell(1, i, h)
+        c.fill = PatternFill('solid', fgColor='DDEBF7')
+        c.font = Font(bold=True)
+    r = 2
+
+    def put(tag, b, kind=''):
+        nonlocal r
+        lines = b['lines'] + ['', '']
+        vals = [tag, b['title'], lines[0] or None, lines[1] or None, b['qty'], b['status']] + \
+            [1 if b['nets'].get(k) else 0 for k in NET_KEYS] + [kind or None]
+        for i, v in enumerate(vals, 1):
+            ws.cell(r, i, v)
+        r += 1
+    for b in lay['boxes']:
+        put('SRV', b)
+        for vh in b['vmhosts']:
+            ws.cell(r, 1, 'VMH')
+            ws.cell(r, 2, vh['host'])
+            r += 1
+            for vm in vh['vms']:
+                ws.cell(r, 1, 'VM')
+                ws.cell(r, 2, vm)
+                r += 1
+    for d in lay['devices']:
+        put('DEV', d, d['kind'])
+    ws.column_dimensions['B'].width = 28
+    ws.column_dimensions['C'].width = 26
+    ws.column_dimensions['D'].width = 30

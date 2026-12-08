@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, Save, Wand2, Eraser, Undo2, ChevronUp, ChevronDown, Server, Cpu, Boxes } from 'lucide-react';
+import { X, Loader2, Save, Wand2, Eraser, Undo2, ChevronUp, ChevronDown, Server, Cpu, Boxes, Network } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 import { Btn, Center, Warn, Versions } from './diagramUi';
 import { clone } from './diagramUtil';
 import ResourcePane from './ResourcePane';
 import SwPane from './SwPane';
+import HwPane from './HwPane';
 
 /**
  * 구성도 편집 · 랙 실장도 (전체 화면 창, 2026-12-08)
  *  - 구매 사양으로 서버가 자동 배치·자동값을 계산하고(reviews/rack.py), 사용자가 고친 값만 저장한다 (ReviewDiagram)
  *  - 랙 그림에서 장비를 끌면 자리 이동 (그때 모든 장비 위치를 고정), 표에서 숫자를 고치면 노란 칸, 비우면 자동값
  *  - 'PPT·엑셀 만들기'와 미리 보기는 저장한 값으로 '랙 실장' 시트·랙 실장도 쪽을 만든다
- *  - 탭: 랙 실장도 / 리소스 산정(ResourcePane, VM 이름 → HW 구성도) / SW 아키텍처(SwPane)
+ *  - 탭: 랙 실장도 / 리소스 산정(ResourcePane, VM 이름) / HW 아키텍처(HwPane) / SW 아키텍처(SwPane)
  */
 const ROW = 20;   // U 한 칸 높이 (px)
 const COLS = '180px 36px 84px 200px 60px 44px 44px 44px 56px';
@@ -27,7 +28,7 @@ const KIND_STYLE = {
 const VALUE_COLS = [['w', '전기'], ['lan', 'LAN'], ['pip', 'P.IP']];
 const FIELDS = [['w', '전기(W)'], ['lan', 'LAN'], ['pip', 'P.IP'], ['ha', 'V.IP HA'], ['vm', 'V.IP VM'], ['priv', 'Private']];
 
-const TABS = [['rack', '랙 실장도', Server], ['res', '리소스 산정', Cpu], ['sw', 'SW 아키텍처', Boxes]];
+const TABS = [['rack', '랙 실장도', Server], ['res', '리소스 산정', Cpu], ['hw', 'HW 아키텍처', Network], ['sw', 'SW 아키텍처', Boxes]];
 
 export default function DiagramEditor({ c, beforeLoad, onClose, showToast }) {
   const [tab, setTab] = useState('rack');
@@ -52,8 +53,8 @@ export default function DiagramEditor({ c, beforeLoad, onClose, showToast }) {
     return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prev; };
   }, [close]);
   const setD = useCallback((k) => (v) => setDirty(d => (d[k] === v ? d : { ...d, [k]: v })), []);
-  const onDirty = useMemo(() => ({ rack: setD('rack'), res: setD('res'), sw: setD('sw') }), [setD]);
-  // 리소스 산정(VM 이름)을 저장하면 SW 아키텍처 VM 박스 기본값이 바뀌므로 그 탭을 다시 읽음
+  const onDirty = useMemo(() => ({ rack: setD('rack'), res: setD('res'), hw: setD('hw'), sw: setD('sw') }), [setD]);
+  // 리소스 산정(VM 이름)을 저장하면 HW·SW 아키텍처의 VM이 바뀌므로 두 탭을 다시 읽음
   const [swKey, setSwKey] = useState(0);
 
   return createPortal(
@@ -77,6 +78,7 @@ export default function DiagramEditor({ c, beforeLoad, onClose, showToast }) {
               <>
                 <div className={tab === 'rack' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><RackPane c={c} showToast={showToast} onDirty={onDirty.rack} /></div>
                 <div className={tab === 'res' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><ResourcePane c={c} showToast={showToast} onDirty={onDirty.res} onSaved={() => setSwKey(k => k + 1)} /></div>
+                <div className={tab === 'hw' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><HwPane key={swKey} c={c} showToast={showToast} onDirty={onDirty.hw} /></div>
                 <div className={tab === 'sw' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><SwPane key={swKey} c={c} showToast={showToast} onDirty={onDirty.sw} /></div>
               </>
             )}
