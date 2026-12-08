@@ -3230,3 +3230,31 @@ class SwFramesTest(TestCase):
         prs, log = Presentation(), []
         make_ppt.fill_sw_config(prs, cfg, log)
         self.assertTrue(log[-1].startswith('[완료] SW 구성도'))
+
+
+class LanIpTemplateTest(TestCase):
+    """템플릿 견본 'LAN/IP 필요 사항' 쪽: 제목의 예시 업무명·표를 이 심의건 값으로 바꿈 (2026-12-08)"""
+
+    def test_template_slide_replaced(self):
+        from pptx import Presentation
+        from pptx.util import Inches
+        from .engine import make_ppt
+        prs = Presentation()
+        sl = prs.slides.add_slide(prs.slide_layouts[5])
+        sl.shapes.title.text_frame.text = '[별첨] AEGIS LAN/IP 필요 사항'
+        sub = sl.shapes.add_textbox(Inches(0.5), Inches(1.6), Inches(4), Inches(0.4))
+        sub.text_frame.text = '■ 삼성 Infra 신청 정보'
+        sl.shapes.add_table(3, 3, Inches(0.5), Inches(2.2), Inches(6), Inches(1))
+        items = aegis_items()
+        wb = spec.build_workbook('AMADEUS', items, spec.Master(), rack_data={}, product='AMD')
+        log = []
+        make_ppt.fill_lanip(prs, wb, log, 'AMADEUS')
+        self.assertEqual(len(prs.slides), 1)                                   # 새 쪽을 만들지 않고 견본 쪽을 씀
+        self.assertEqual(sl.shapes.title.text_frame.text, '[별첨] AMADEUS LAN/IP 필요 사항')
+        texts = [sh.text_frame.text for sh in sl.shapes if sh.has_text_frame]
+        self.assertIn('■ 삼성 Infra 신청 정보', texts)                          # 템플릿 소제목은 그대로
+        self.assertNotIn('■ Infra 신청 정보', texts)
+        tables = [sh for sh in sl.shapes if sh.has_table]
+        self.assertEqual(len(tables), 1)
+        self.assertEqual(tables[0].table.cell(0, 0).text, '제품')
+        self.assertTrue(log[-1].startswith('[완료] LAN/IP 필요 사항'))
