@@ -11,6 +11,27 @@ DATA_DIR="${DATA_DIR:-$ROOT}"
 DB="$DATA_DIR/db.sqlite3"
 BACKUP_DIR="${BACKUP_DIR:-$DATA_DIR/backups}"
 KEEP="${KEEP:-14}"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+
+# PostgreSQL을 쓰면 (환경변수 ITAM_DB_* 또는 /etc/itam/db.env, config/settings.py와 같은 규칙) pg_dump로 백업
+if [ -f /etc/itam/db.env ]; then
+  while IFS='=' read -r k v; do
+    case "$k" in ITAM_DB_*) [ -z "${!k:-}" ] && export "$k=$(echo "$v" | tr -d "\"'" | xargs)";; esac
+  done < <(grep -E '^ITAM_DB_[A-Z_]+=' /etc/itam/db.env)
+fi
+case "$(echo "${ITAM_DB_ENGINE:-sqlite}" | tr '[:upper:]' '[:lower:]')" in
+  postgres|postgresql|pg)
+    mkdir -p "$BACKUP_DIR"
+    DEST="$BACKUP_DIR/db-$STAMP.pgdump"
+    PGPASSWORD="${ITAM_DB_PASSWORD:-}" pg_dump -Fc -h "${ITAM_DB_HOST:-127.0.0.1}" -p "${ITAM_DB_PORT:-5432}" \
+      -U "${ITAM_DB_USER:-itam}" -f "$DEST" "${ITAM_DB_NAME:-itam}"
+    ls -1t "$BACKUP_DIR"/db-*.pgdump 2>/dev/null | tail -n +"$((KEEP + 1))" | xargs -r rm -f
+    echo "백업 완료 (PostgreSQL): $DEST"
+    echo "되돌리기: pg_restore --clean -d ${ITAM_DB_NAME:-itam} $DEST"
+    ls -lh "$DEST"
+    exit 0
+    ;;
+esac
 
 if [ ! -f "$DB" ]; then
   echo "DB 파일이 없습니다: $DB" >&2
@@ -18,7 +39,6 @@ if [ ! -f "$DB" ]; then
 fi
 
 mkdir -p "$BACKUP_DIR"
-STAMP="$(date +%Y%m%d-%H%M%S)"
 DEST="$BACKUP_DIR/db-$STAMP.sqlite3"
 
 # 사용 중에도 안전하게 복사
