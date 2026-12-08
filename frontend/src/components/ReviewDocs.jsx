@@ -343,6 +343,13 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
   const editorRef = useRef(null);
   const formMode = c.input_mode !== 'EXCEL';
 
+  // 만든 자료 지우기 (2026-12-08): 파일·실행 기록이 모두 지워지고 되돌릴 수 없음
+  const removeOutput = (o) => {
+    if (!window.confirm(`${fmtDateTime(o.created_at)}에 만든 자료(PPT·배포용 엑셀·실행 기록)를 지울까요? 되돌릴 수 없습니다.`)) return;
+    apiJson(`/api/reviews/outputs/${o.id}/`, { method: 'DELETE' })
+      .then(d => { onChanged(d); showToast('만든 자료를 지웠습니다.'); })
+      .catch(err => showToast(err.message, 'error'));
+  };
   const save = () => {
     setBusy('save');
     const projects = (edit.projects || []).length >= 2 ? edit.projects.map(({ id, name, product }) => ({ id, name, product })) : [];
@@ -519,6 +526,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
                   <button onClick={() => setOpenLog(openLog === o.id ? null : o.id)} className={btnGhost}>
                     실행 기록 {openLog === o.id ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                   </button>
+                  <button onClick={() => removeOutput(o)} className="p-2 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50" title="이 자료 지우기 (PPT·배포용 엑셀·실행 기록)" aria-label="만든 자료 지우기"><Trash2 size={14} /></button>
                 </div>
               </div>
               {openLog === o.id && <pre className="mt-3 p-3 bg-slate-900 text-slate-200 text-xs rounded-lg whitespace-pre-wrap max-h-64 overflow-y-auto">{o.log || '(기록 없음)'}</pre>}

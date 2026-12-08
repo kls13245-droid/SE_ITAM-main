@@ -22,6 +22,7 @@ urlpatterns = [
     path('api/reviews/<int:case_id>/preview/', views.case_preview, name='review_case_preview'),
     path('api/reviews/<int:case_id>/preview/pdf/', views.case_preview_pdf, name='review_case_preview_pdf'),
     path('api/reviews/<int:case_id>/preview/excel/', views.case_preview_excel, name='review_case_preview_excel'),
+    path('api/reviews/outputs/<int:output_id>/', views.output_delete, name='review_output_delete'),
     path('api/reviews/outputs/<int:output_id>/<str:kind>/', views.output_file, name='review_output_file'),
     path('api/reviews/template/', views.template, name='review_template'),
     path('api/reviews/template/file/', views.template_file, name='review_template_file'),

@@ -395,6 +395,18 @@ def case_items_excel(request, case_id):
     return resp
 
 
+@api('DELETE')
+def output_delete(request, output_id):
+    """만든 자료 한 건 지우기 (PPT·배포용 엑셀 파일도 함께). 지운 뒤 심의건을 돌려준다 (2026-12-08)"""
+    o = ReviewOutput.objects.select_related('case').get(id=output_id)
+    case = o.case
+    for f in (o.pptx, o.xlsx):
+        if f:
+            f.delete(save=False)
+    o.delete()
+    return JsonResponse(case_dict(case, outputs=True))
+
+
 @api('GET')
 def output_file(request, output_id, kind):
     o = ReviewOutput.objects.get(id=output_id)

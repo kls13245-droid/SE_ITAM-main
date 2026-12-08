@@ -3258,3 +3258,23 @@ class LanIpTemplateTest(TestCase):
         self.assertEqual(len(tables), 1)
         self.assertEqual(tables[0].table.cell(0, 0).text, '제품')
         self.assertTrue(log[-1].startswith('[완료] LAN/IP 필요 사항'))
+
+
+class OutputDeleteTest(ReviewBase):
+    """만든 자료 지우기 (2026-12-08)"""
+
+    def test_delete_output_and_files(self):
+        from django.core.files.base import ContentFile
+        case = ReviewCase.objects.create(title='AEGIS')
+        o = ReviewOutput.objects.create(case=case, log='x')
+        o.pptx.save('a.pptx', ContentFile(b'p'))
+        o.xlsx.save('a.xlsx', ContentFile(b'x'))
+        paths = [Path(o.pptx.path), Path(o.xlsx.path)]
+        keep = ReviewOutput.objects.create(case=case, log='y')
+        self.assertTrue(all(p.exists() for p in paths))
+        r = self.c.delete(f'/api/reviews/outputs/{o.id}/', HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual([x['id'] for x in r.json()['outputs']], [keep.id])
+        self.assertFalse(ReviewOutput.objects.filter(id=o.id).exists())
+        self.assertFalse(any(p.exists() for p in paths))
+        self.assertEqual(self.c.delete(f'/api/reviews/outputs/{o.id}/', HTTP_X_CSRFTOKEN=self.token).status_code, 404)
