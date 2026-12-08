@@ -97,6 +97,31 @@ def hostname_taken(hostname, exclude_id=None, building=None):
     return qs.exists()
 
 
+def serial_owner(serial, exclude_id=None):
+    """S/N이 이미 다른 랙 장비에 있으면 그 장비 (대소문자 무시). 없으면 None."""
+    serial = (serial or "").strip()
+    if not serial:
+        return None
+    qs = ServerAsset.objects.filter(serial_number__iexact=serial)
+    if exclude_id:
+        qs = qs.exclude(id=exclude_id)
+    return qs.first()
+
+
+def ip_warnings(specs, exclude_id=None):
+    """다른 랙 장비가 이미 쓰는 IP 목록을 경고 문장으로. 저장은 막지 않는다 (기획: 중복 경고)."""
+    warnings = []
+    mine = {f: split_ips((specs or {}).get(f, "")) for f in ("public_ip", "private_ip", "mgmt_ip")}
+    wanted = {ip for ips in mine.values() for ip in ips}
+    if not wanted:
+        return warnings
+    owners = _existing_ip_owners(exclude_id)
+    for ip in sorted(wanted):
+        if ip in owners:
+            warnings.append(f"IP {ip}을(를) 다른 장비({owners[ip]})도 쓰고 있습니다.")
+    return warnings
+
+
 def normalize_ip_list(value):
     """'1.1.1.1; 2.2.2.2' / 줄바꿈 / 쉼표 → '1.1.1.1, 2.2.2.2'. 잘못된 IP는 ValidationError."""
     parts = [p.strip() for p in re.split(r"[,;\s]+", value or "") if p.strip()]
@@ -142,6 +167,10 @@ def validate_server_payload(rack, data, exclude_id=None):
         if specs.get(field):
             specs[field] = normalize_ip_list(specs[field])
     os_version = normalize_os(data, specs)
+    serial = (specs.get("serial_number") or "").strip()
+    owner = serial_owner(serial, exclude_id)
+    if owner:
+        raise ValidationError(f"S/N {serial}은(는) 이미 다른 장비({owner.hostname or owner.model_name})에 등록되어 있습니다.")
 
     return {
         "hostname": hostname,
@@ -240,11 +269,14 @@ def parse_csv(raw: bytes):
     return parsed, unknown
 
 
-def _existing_ip_owners():
+def _existing_ip_owners(exclude_id=None):
     owners = {}
-    for s in ServerAsset.objects.only("id", "hostname", "specs"):
+    qs = ServerAsset.objects.only("id", "hostname", "public_ip", "private_ip", "mgmt_ip")
+    if exclude_id:
+        qs = qs.exclude(id=exclude_id)
+    for s in qs:
         for field in ("public_ip", "private_ip", "mgmt_ip"):
-            for ip in split_ips((s.specs or {}).get(field, "")):
+            for ip in split_ips(getattr(s, field) or ""):
                 owners.setdefault(ip, s.hostname or f"#{s.id}")
     return owners
 
@@ -253,6 +285,7 @@ def validate_import(rack, parsed_rows):
     """각 행을 검증해 저장할 값(data)과 오류/경고를 붙여 돌려준다. 저장은 하지 않음."""
     results = []
     seen_hosts = {}
+    seen_serials = {}
     placed = []  # 이 파일 안에서 앞서 배치된 (이름, start, size)
     ip_owners = _existing_ip_owners()
 
@@ -294,6 +327,14 @@ def validate_import(rack, parsed_rows):
             if setup_year and not re.fullmatch(r"\d{4}", setup_year):
                 raise ValidationError(f"setup_year는 4자리 연도여야 합니다: '{setup_year}'")
 
+            serial = (row.get("serial_number") or "").strip()
+            if serial:
+                if serial.upper() in seen_serials:
+                    raise ValidationError(f"파일 안에서 {seen_serials[serial.upper()]}행과 S/N이 중복됩니다: {serial}")
+                owner = serial_owner(serial)
+                if owner:
+                    raise ValidationError(f"S/N {serial}은(는) 이미 다른 장비({owner.hostname or owner.model_name})에 등록되어 있습니다.")
+
             for f in IP_FIELDS:
                 row[f] = normalize_ip_list(row.get(f, ""))
                 if f == "virtual_ip":
@@ -317,6 +358,8 @@ def validate_import(rack, parsed_rows):
                 "specs": specs,
             }
             seen_hosts[hostname.lower()] = line_no
+            if serial:
+                seen_serials[serial.upper()] = line_no
             placed.append((hostname, start_u, size_u))
             for f in ("public_ip", "private_ip", "mgmt_ip"):
                 for ip in split_ips(row[f]):
@@ -603,16 +646,15 @@ def place_field_assets(dry_run=False):
     from django.db import transaction
     from .models import Building, Campus, FieldAsset, Rack
 
-    placed_ids = {
-        str(s.specs.get("field_asset_id")) for s in ServerAsset.objects.only("specs")
-        if isinstance(s.specs, dict) and s.specs.get("field_asset_id")
-    }
+    placed_ids = {str(fid) for fid in ServerAsset.objects.filter(field_asset__isnull=False)
+                  .values_list("field_asset_id", flat=True)}
     todo = [a for a in FieldAsset.objects.order_by("complex", "site_group", "hostname") if str(a.id) not in placed_ids]
 
     groups = defaultdict(list)
     for a in todo:
         groups[(a.complex or "단지 미지정", site_from_group(a.site_group), a.product or "기타")].append(a)
 
+    placed_serials = set()
     summary = {"placed": 0, "skipped_already": len(placed_ids), "racks_created": 0,
                "renamed": [], "ip_fixed": [], "racks": []}
     with transaction.atomic():
@@ -643,7 +685,13 @@ def place_field_assets(dry_run=False):
                     summary["renamed"].append(f"{site}: {hostname} → {hostname} ({n})")
                     hostname = f"{hostname} ({n})"
 
-                specs = {"asset_type": guess_asset_type(a), "serial_number": a.serial_number,
+                serial = (a.serial_number or "").strip()
+                if serial and (serial_owner(serial) or serial.upper() in placed_serials):
+                    notes.append(f"S/N {serial}: 다른 랙 장비와 겹쳐 비워 둠")
+                    serial = ""
+                if serial:
+                    placed_serials.add(serial.upper())
+                specs = {"asset_type": guess_asset_type(a), "serial_number": serial,
                          "field_asset_id": a.id, "monday_item_id": a.monday_item_id or "",
                          "power_w": "", "public_lan": "", "private_lan": "", "virtual_ip": "", "os_version": ""}
                 for src, dst in (("ipmi_ip", "mgmt_ip"), ("public_ip", "public_ip"), ("private_ip", "private_ip")):
@@ -673,13 +721,10 @@ def place_field_assets(dry_run=False):
 # ---------------------------------------------------------------------------
 def rack_servers_by_field_asset(asset_ids=None):
     """현장 장비 id → 배치된 랙 장비. (랙 장비 specs.field_asset_id 로 연결)"""
-    qs = ServerAsset.objects.select_related("rack__building__campus").filter(rack__isnull=False)
-    result = {}
-    for s in qs:
-        fid = (s.specs or {}).get("field_asset_id") if isinstance(s.specs, dict) else None
-        if fid and (asset_ids is None or int(fid) in asset_ids):
-            result[int(fid)] = s
-    return result
+    qs = ServerAsset.objects.select_related("rack__building__campus").filter(rack__isnull=False, field_asset__isnull=False)
+    if asset_ids is not None:
+        qs = qs.filter(field_asset_id__in=asset_ids)
+    return {s.field_asset_id: s for s in qs}
 
 
 def rack_link(server):
@@ -705,7 +750,10 @@ def sync_rack_server(asset):
     if not server:
         return None
     specs = dict(server.specs or {})
-    specs["serial_number"] = asset.serial_number
+    serial = (asset.serial_number or "").strip()
+    # 다른 랙 장비가 같은 S/N을 쓰고 있으면 S/N은 바꾸지 않는다 (고유)
+    if not serial_owner(serial, exclude_id=server.id):
+        specs["serial_number"] = serial
     for src, dst in (("ipmi_ip", "mgmt_ip"), ("public_ip", "public_ip"), ("private_ip", "private_ip")):
         raw = getattr(asset, src) or ""
         specs[dst] = (_clean_ip_for_rack(raw) or "") if raw else ""

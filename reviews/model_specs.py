@@ -172,7 +172,7 @@ def clean_link(data):
 
 
 def _find_list(name):
-    from .models import MasterList
+    from catalog.models import MasterList
     return MasterList.objects.filter(name__iexact=name).first()
 
 
@@ -188,7 +188,7 @@ def _ensure_value(name, value, reason=''):
 
 def save_link(data, obj=None, sync_lists=True):
     """모델 Spec 저장. sync_lists면 모델·Spec이 선택 목록에 없을 때 목록에도 더한다 (구매 사양에서 고를 수 있게)"""
-    from .models import ModelSpecLink
+    from catalog.models import ModelSpecLink
     fields = clean_link(data)
     key = link_key(fields['group'], fields['maker'], fields['model'])
     others = ModelSpecLink.objects.filter(group=fields['group'], maker__iexact=fields['maker'])
@@ -222,7 +222,7 @@ def save_link(data, obj=None, sync_lists=True):
 
 def listed_models():
     """기준정보 모델 목록 [(구분, 제조사, 모델)]"""
-    from .models import MasterList
+    from catalog.models import MasterList
     out = []
     for m in MasterList.objects.filter(name__startswith='모델_'):
         parts = split_list_name(m.name)
@@ -234,7 +234,7 @@ def listed_models():
 
 def overview():
     """화면 '모델 Spec' 탭: 연결 목록 + 연결 없는 모델 + 중복 Spec 후보"""
-    from .models import ModelSpecLink
+    from catalog.models import ModelSpecLink
     links = list(ModelSpecLink.objects.all())
     listed = listed_models()
     listed_keys = {link_key(g, mk, m) for g, mk, m in listed}
@@ -260,7 +260,7 @@ def load_defaults(overwrite=False):
     - 이미 있는 모델은 화면에서 고친 적이 없을 때만 새 초안으로 바꾼다 (overwrite면 고친 것도 덮어씀)
     - 모델이 기준정보 모델 목록에 있으면: 목록의 모델 이름을 쓰고, Spec은 같은 포트 구성의 목록 값을 쓴다.
       같은 구성이 목록에 없으면 Spec 목록에 더한다. 모델이 목록에 없으면 선택 목록은 건드리지 않는다."""
-    from .models import ModelSpecLink
+    from catalog.models import ModelSpecLink
     from .model_spec_data import SPECS
     have = {link_key(o.group, o.maker, o.model): o for o in ModelSpecLink.objects.all()}
     deleted = {link_key(h.group, h.maker, h.model) for h in ModelSpecLink.history.filter(history_type='-')}
@@ -319,7 +319,7 @@ def _usage():
 def duplicates(links=None):
     """Spec 목록마다 같은 포트 구성인데 글자가 다른 값 묶음.
     남길 값(keep) 제안: 모델 Spec에 연결된 값 → 구매 사양에서 많이 쓴 값 → 목록에서 앞에 있는 값"""
-    from .models import MasterList, ModelSpecLink
+    from catalog.models import MasterList, ModelSpecLink
     links = links if links is not None else list(ModelSpecLink.objects.all())
     linked = {(o.group, o.maker.upper(), o.spec) for o in links}
     usage = _usage()
@@ -347,7 +347,8 @@ def merge(list_name, keep, drop):
     - 선택 목록에서 drop 값을 빼고, drop → keep 별칭을 남긴다 (PPT 가져오기 때 같은 값으로 인식)
     - 진행 중인 심의건의 구매 사양 줄에서 drop 값을 keep으로 바꾼다. 완료된 심의건은 그대로 둔다
     - 모델 Spec 연결에 drop 값이 있으면 keep으로 바꾼다"""
-    from .models import ModelSpecLink, ReviewCase, SpecItem
+    from .models import ReviewCase, SpecItem
+    from catalog.models import ModelSpecLink
     from .services import list_dict, save_aliases
     lst = _find_list(list_name)
     parts = split_list_name(lst.name) if lst else None

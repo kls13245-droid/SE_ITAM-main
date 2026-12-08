@@ -13,4 +13,5 @@ urlpatterns = [
     path('', include('assets.urls')),
     path('', include('reviews.urls')),
     path('', include('incidents.urls')),
+    path('', include('receiving.urls')),
 ]

@@ -580,7 +580,9 @@ export default function App() {
     .then(savedData => {
       const completeData = { ...editForm, ...savedData };
       updateLocalState(completeData, isNew);
-      showToast(isNew ? "새 장비 실장 완료" : "업데이트 완료", "success");
+      const warn = (savedData.warnings || []).join(' ');
+      // IP 중복은 막지 않고 알려만 준다 (S/N 중복은 서버가 저장을 막음)
+      showToast((isNew ? "새 장비 실장 완료" : "업데이트 완료") + (warn ? ` · 확인: ${warn}` : ''), warn ? "error" : "success");
     }).catch(err => showToast(err.message, 'error'));
   };
 

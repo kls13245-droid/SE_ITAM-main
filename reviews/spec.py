@@ -171,7 +171,7 @@ class Master:
 
     @classmethod
     def from_db(cls):
-        from .models import CpuSpec, PartCode
+        from catalog.models import CpuSpec, PartCode
         codes = list(PartCode.objects.exclude(key=''))
         return cls({c.name: (c.clock, c.cores) for c in CpuSpec.objects.all()},
                    {p.key: p.cis_code for p in codes if not p.vendor},

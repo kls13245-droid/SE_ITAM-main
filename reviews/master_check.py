@@ -12,7 +12,7 @@ from collections import defaultdict
 from django.db import transaction
 
 from . import spec
-from .models import CpuSpec, MasterList, PartCode
+from catalog.models import CpuSpec, MasterList, PartCode
 
 CIS_OK = re.compile(r'^Q4\w{2}-\d{6}$')
 # 서버 모델명 앞부분 → 제조사 (CPU 호환 목록만 있고 서버 모델 목록에 없는 모델의 제조사 추정용)
@@ -212,7 +212,7 @@ def check():
                         _issue(out, 'info', '라이선스', _clean(prod), f'{word} 목록({_us(prod)}{suffix})이 없음')
 
     # 9. 서버 모델별 PCIe 슬롯 정보: 없거나, 사양서로 확정 못 해 '확인 필요'인 모델
-    from .models import ServerSlotSpec
+    from catalog.models import ServerSlotSpec
     from .slots import norm_model
     slot_specs = {norm_model(s.model): s for s in ServerSlotSpec.objects.all()}
     for model, maker in models.items():

@@ -14,11 +14,11 @@ from .models import Building, Campus, FieldAsset, PMRecord, Rack, ServerAsset, U
 from .services import (
     ValidationError, clean_field_asset, clean_health, field_template_csv, import_field_assets, parse_csv,
     place_field_assets, rack_link, rack_servers_by_field_asset, refresh_asset_pm, sync_rack_server,
-    template_csv, to_int, validate_import, validate_server_payload, _parse_date,
+    template_csv, to_int, validate_import, validate_server_payload, _parse_date, ip_warnings,
 )
 
 SERVER_FIELDS = ('id', 'hostname', 'start_u', 'size_u', 'status', 'model_name',
-                 'setup_year', 'description', 'specs', 'os_version')
+                 'setup_year', 'description', 'specs', 'os_version', 'serial_number', 'field_asset_id')
 
 
 def error(message, status=400, **extra):
@@ -322,7 +322,7 @@ def add_server(request):
             setup_year=data.get('setup_year', ''), description=data.get('description', ''),
             **clean,
         )
-    return JsonResponse({**server_dict(server), 'message': 'Success'})
+    return JsonResponse({**server_dict(server), 'message': 'Success', 'warnings': ip_warnings(server.specs, server.id)})
 
 
 @api('PUT')
@@ -350,7 +350,8 @@ def update_server(request, server_id):
         server.setup_year = data.get('setup_year', server.setup_year)
         server.description = data.get('description', server.description)
         server.save()
-    return JsonResponse({**server_dict(server), 'message': 'Updated successfully'})
+    return JsonResponse({**server_dict(server), 'message': 'Updated successfully',
+                         'warnings': ip_warnings(server.specs, server.id)})
 
 
 @api('DELETE')

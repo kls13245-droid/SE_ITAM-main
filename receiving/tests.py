@@ -1,0 +1,179 @@
+"""발주·납품 비교·입고 장비 (2026-12-08 DB 재설계)"""
+import json
+
+from django.contrib.auth.models import User
+from django.test import Client, TestCase
+
+from assets.models import Building, Campus, Rack, ServerAsset
+from reviews.models import ReviewCase, SpecItem
+
+from . import services
+from .models import CheckLine, Project, ReceivingUnit
+
+R760 = 'Dell PowerEdge R760'
+
+
+class Base(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user('kms', password='pw')
+        self.case = ReviewCase.objects.create(title='P2F MMS 서버 교체')
+        SpecItem.objects.create(case=self.case, block='server', order=0, maker='Dell', model=R760, qty=6,
+                                data={'cpu': 'Xeon Gold 6430', 'cpu_qty': 2, 'mem': '32GB', 'mem_qty': 16,
+                                      'nics': [{'model': '10G 2P', 'qty': 1}], 'os': 'Windows Server 2022'})
+        SpecItem.objects.create(case=self.case, block='storage', order=1, maker='Dell', model='ME5024', qty=1)
+        SpecItem.objects.create(case=self.case, block='nw', order=2, maker='Cisco', model='N9K-C93180YC-FX3', qty=2)
+        self.project = Project.objects.create(project_code='P-2026-0412', case=self.case, name='평택 P2')
+        self.po = services.make_po(self.project, self.user)
+
+    def delivery(self, **over):
+        rows = [
+            {'block': 'server', 'maker': 'Dell', 'model': R760, 'qty': 6,
+             'specs': {'CPU': 'Xeon Gold 6438Y+ × 2', '메모리': '32GB × 16', 'OS': 'Windows Server 2022'}},
+            {'block': 'storage', 'maker': 'Dell', 'model': 'ME5012', 'qty': 1},
+            {'block': 'nw', 'maker': 'Cisco', 'model': 'N9K-C93180YC-FX3', 'qty': 2, 'serial_number': 'NW-1, NW-2'},
+            {'block': 'etc', 'maker': 'Dell', 'model': 'ReadyRails', 'qty': 6},
+        ]
+        return services.add_doc(self.project, 'DELIVERY', over.get('rows', rows), self.user, doc_no='DL-1203')
+
+
+class PoTest(Base):
+    def test_po_is_snapshot_of_review(self):
+        items = list(self.po.items.all())
+        self.assertEqual([i.model for i in items], [R760, 'ME5024', 'N9K-C93180YC-FX3'])
+        self.assertEqual(items[0].specs['CPU'], 'Xeon Gold 6430 × 2')
+        self.assertEqual(items[0].specs['NIC'], '10G 2P × 1')
+        self.assertEqual(items[0].spec_item.case, self.case)
+        self.assertEqual(services.po_changes(self.po), [])
+
+    def test_review_change_after_po_is_reported(self):
+        it = SpecItem.objects.get(case=self.case, block='server')
+        it.qty = 8
+        it.save()
+        changes = services.po_changes(self.po)
+        self.assertEqual(len(changes), 1)
+        self.assertIn(R760, changes[0]['what'])
+
+    def test_po_cannot_be_uploaded(self):
+        with self.assertRaises(services.ValidationError):
+            services.add_doc(self.project, 'PO', [{'model': 'x'}])
+
+
+class CompareTest(Base):
+    def test_auto_compare(self):
+        rnd = services.compare(self.project, self.po, self.delivery())
+        prod = {ln.base_value or ln.target_value: ln.result for ln in rnd.lines.filter(level='PRODUCT')}
+        self.assertEqual(prod[f'{R760} × 6'], 'same')
+        self.assertEqual(prod['ME5024 × 1'], 'product')        # 다른 제품 (같은 구역 순서로 짝지음)
+        self.assertEqual(prod['N9K-C93180YC-FX3 × 2'], 'same')
+        self.assertEqual(prod['ReadyRails × 6'], 'added')
+        items = {ln.field: ln.result for ln in rnd.lines.filter(level='ITEM', base_item__model=R760)}
+        self.assertEqual(items['CPU'], 'changed')
+        self.assertEqual(items['메모리'], 'same')
+        self.assertEqual(items['NIC'], 'missing')
+
+    def test_qty_difference(self):
+        rows = [{'block': 'server', 'model': R760, 'qty': 4}]
+        rnd = services.compare(self.project, self.po, self.delivery(rows=rows))
+        self.assertEqual(rnd.lines.get(level='PRODUCT', base_item__model=R760).result, 'qty')
+        self.assertEqual(rnd.lines.get(level='PRODUCT', base_item__model='ME5024').result, 'missing')
+
+    def test_confirm_needs_reasons_then_creates_units(self):
+        rnd = services.compare(self.project, self.po, self.delivery())
+        with self.assertRaises(services.ValidationError):
+            services.confirm(rnd, self.user)
+        for ln in services.missing_reasons(rnd):
+            services.set_reason(ln, '대체 모델', self.user)
+        units = services.confirm(rnd, self.user)
+        # 서버 6 + 스토리지 1 + 스위치 2 = 9대 (ETC 레일은 입고 장비 아님)
+        self.assertEqual(len(units), 9)
+        nw = ReceivingUnit.objects.filter(block='nw').order_by('seq')
+        self.assertEqual([u.serial_number for u in nw], ['NW-1', 'NW-2'])
+        self.assertEqual(ReceivingUnit.objects.filter(block='server').first().spec_item.block, 'server')
+        # 두 번 확정해도 늘지 않음
+        self.assertEqual(services.confirm(rnd, self.user), [])
+        with self.assertRaises(services.ValidationError):
+            services.set_reason(rnd.lines.first(), 'x')
+
+    def test_confirm_blocked_when_review_changed(self):
+        rnd = services.compare(self.project, self.po, self.delivery())
+        for ln in services.missing_reasons(rnd):
+            services.set_reason(ln, '사유', self.user)
+        it = SpecItem.objects.get(case=self.case, block='storage')
+        it.model = 'ME5012'
+        it.save()
+        with self.assertRaises(services.ValidationError) as e:
+            services.confirm(rnd, self.user)
+        self.assertIn('ADB 심의', str(e.exception))
+
+
+class UnitTest(Base):
+    def setUp(self):
+        super().setUp()
+        rnd = services.compare(self.project, self.po, self.delivery())
+        for ln in services.missing_reasons(rnd):
+            services.set_reason(ln, '사유')
+        services.confirm(rnd)
+        self.a, self.b = ReceivingUnit.objects.filter(block='server')[:2]
+
+    def test_serial_unique(self):
+        services.save_unit(self.a, {'serial_number': 'SN-1'})
+        with self.assertRaises(services.ValidationError):
+            services.save_unit(self.b, {'serial_number': 'sn-1'})
+        # 빈 값은 여러 대 허용
+        services.save_unit(self.b, {'serial_number': ''})
+        self.assertIsNone(ReceivingUnit.objects.get(id=self.b.id).serial_number)
+
+    def test_hostname_ip_port_warn_only(self):
+        services.save_unit(self.a, {'hostname': 'DB01', 'ipmi_ip': '10.0.0.1', 'switch_port': 'SW1-1'})
+        w = services.save_unit(self.b, {'hostname': 'db01', 'ipmi_ip': '10.0.0.1', 'switch_port': 'sw1-1'})
+        self.assertEqual(len(w), 3)
+        self.assertEqual(ReceivingUnit.objects.get(id=self.b.id).hostname, 'db01')
+
+    def test_serial_seen_on_rack_server_warns(self):
+        rack = Rack.objects.create(building=Building.objects.create(campus=Campus.objects.create(name='C'), name='B'), name='R')
+        ServerAsset.objects.create(rack=rack, hostname='old', model_name='R660', start_u=1, specs={'serial_number': 'SN-X'})
+        w = services.save_unit(self.a, {'serial_number': 'SN-X'})
+        self.assertTrue(any('랙 장비' in x for x in w))
+
+
+class ApiTest(TestCase):
+    def setUp(self):
+        User.objects.create_user('kms', password='pw')
+        self.c = Client(enforce_csrf_checks=True)
+        token = self.c.get('/api/csrf/').json()['csrf_token']
+        r = self.c.post('/api/login/', json.dumps({'username': 'kms', 'password': 'pw'}),
+                        content_type='application/json', HTTP_X_CSRFTOKEN=token)
+        self.token = r.json()['csrf_token']
+        self.case = ReviewCase.objects.create(title='T')
+        SpecItem.objects.create(case=self.case, block='server', model=R760, qty=2)
+
+    def call(self, method, url, data=None):
+        if method == 'get':
+            return self.c.get(url)
+        return getattr(self.c, method)(url, json.dumps(data or {}), content_type='application/json',
+                                       HTTP_X_CSRFTOKEN=self.token)
+
+    def test_flow(self):
+        r = self.call('post', '/api/receiving/projects/', {'project_code': 'P-1', 'case_id': self.case.id})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.call('post', '/api/receiving/projects/', {'project_code': 'p-1'}).status_code, 400)
+        po = self.call('post', '/api/receiving/projects/P-1/po/').json()
+        self.assertFalse(po['stale'])
+        dl = self.call('post', '/api/receiving/projects/P-1/docs/', {
+            'kind': 'DELIVERY', 'received_on': '2026-12-03',
+            'items': [{'block': 'server', 'model': R760, 'qty': 1}]}).json()
+        rnd = self.call('post', '/api/receiving/projects/P-1/compare/',
+                        {'base_doc_id': po['id'], 'target_doc_id': dl['id']}).json()
+        self.assertEqual(rnd['missing_reasons'], 1)
+        self.assertEqual(self.call('post', f"/api/receiving/rounds/{rnd['id']}/confirm/").status_code, 400)
+        line = next(ln for ln in rnd['lines'] if ln['needs_reason'])
+        self.assertEqual(self.call('put', f"/api/receiving/lines/{line['id']}/", {'reason': '1대 추후 납품'}).status_code, 200)
+        ok = self.call('post', f"/api/receiving/rounds/{rnd['id']}/confirm/").json()
+        self.assertEqual((ok['status'], ok['units_created']), ('CONFIRMED', 1))
+        unit = self.call('get', '/api/receiving/projects/P-1/').json()['units'][0]
+        r = self.call('put', f"/api/receiving/units/{unit['id']}/", {'serial_number': 'SN-1', 'hostname': 'DB01'})
+        self.assertEqual(r.json()['serial_number'], 'SN-1')
+        self.assertEqual(CheckLine.objects.filter(reason='1대 추후 납품').count(), 1)
+
+    def test_login_required(self):
+        self.assertEqual(Client().get('/api/receiving/projects/').status_code, 401)

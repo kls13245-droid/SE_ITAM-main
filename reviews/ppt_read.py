@@ -728,7 +728,7 @@ def _license(eq, maker, prod, spec_text, qty, lists, check, cis=''):
 
 def master_lists():
     """DB 기준정보 → Lists"""
-    from .models import CpuSpec, MasterList, PartCode, ValueAlias
+    from catalog.models import CpuSpec, MasterList, PartCode, ValueAlias
     aliases, codes = {}, {}
     for a in ValueAlias.objects.all():
         aliases.setdefault(a.list_name, {})[a.alias] = a.value

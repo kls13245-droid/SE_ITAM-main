@@ -587,3 +587,62 @@ class HistoryTimeTest(BaseTest):
         h.save()
         r = self.c.get(f'/api/server/history/{s.id}/')
         self.assertEqual(r.json()[0]['date'], '2026-12-03 12:00:00')
+
+
+class SerialIpColumnTest(BaseTest):
+    """2026-12-08 DB 재설계: S/N·IP·현장 장비 연결을 specs JSON에서 칸으로"""
+
+    def test_specs_values_go_to_columns(self):
+        r = self.add('a', 1, specs={'serial_number': ' SN-1 ', 'mgmt_ip': '10.0.0.1', 'public_ip': '1.1.1.1; 1.1.1.2'})
+        self.assertEqual(r.status_code, 200)
+        s = ServerAsset.objects.get(hostname='a')
+        self.assertEqual((s.serial_number, s.mgmt_ip, s.public_ip), ('SN-1', '10.0.0.1', '1.1.1.1, 1.1.1.2'))
+        # 화면 호환: specs에도 같은 값
+        self.assertEqual(s.specs['serial_number'], 'SN-1')
+        self.assertEqual(r.json()['serial_number'], 'SN-1')
+
+    def test_column_write_updates_specs(self):
+        s = ServerAsset.objects.create(rack=self.rack, hostname='b', model_name='R660', start_u=2, specs={'serial_number': 'OLD'})
+        s = ServerAsset.objects.get(id=s.id)
+        s.serial_number = 'NEW'
+        s.save()
+        s.refresh_from_db()
+        self.assertEqual((s.serial_number, s.specs['serial_number']), ('NEW', 'NEW'))
+
+    def test_empty_serial_allowed_many_times(self):
+        self.assertEqual(self.add('a', 1, specs={'serial_number': ''}).status_code, 200)
+        self.assertEqual(self.add('b', 2, specs={}).status_code, 200)
+        self.assertEqual(ServerAsset.objects.filter(serial_number__isnull=True).count(), 2)
+
+    def test_duplicate_serial_blocked(self):
+        self.assertEqual(self.add('a', 1, specs={'serial_number': 'SN-1'}).status_code, 200)
+        r = self.add('b', 2, specs={'serial_number': 'sn-1'})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('S/N', r.json()['error'])
+        a = ServerAsset.objects.get(hostname='a')
+        # 자기 자신은 그대로 저장 가능
+        self.assertEqual(self.put(f'/api/server/update/{a.id}/', {'specs': {'serial_number': 'SN-1'}}).status_code, 200)
+
+    def test_duplicate_ip_warns_but_saves(self):
+        self.add('a', 1, specs={'private_ip': '10.0.0.5'})
+        r = self.add('b', 2, specs={'private_ip': '10.0.0.5'})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(any('10.0.0.5' in w for w in r.json()['warnings']))
+
+    def test_csv_duplicate_serial_is_error(self):
+        self.add('a', 1, specs={'serial_number': 'SN-9'})
+        head = 'hostname,model_name,start_u,size_u,serial_number\n'
+        res = self.upload(head + 'x,R660,5,1,SN-9\ny,R660,6,1,SN-7\nz,R660,7,1,SN-7\n').json()['rows']
+        self.assertIn('S/N', res[0]['errors'][0])
+        self.assertEqual(res[1]['errors'], [])
+        self.assertIn('S/N', res[2]['errors'][0])
+
+    def test_field_asset_link_column(self):
+        fa = FieldAsset.objects.create(hostname='P1-DB', site_group='P1 DM', serial_number='FSN')
+        s = ServerAsset.objects.create(rack=self.rack, hostname='c', model_name='R660', start_u=3,
+                                       specs={'field_asset_id': fa.id})
+        self.assertEqual(s.field_asset_id, fa.id)
+        # 없는 현장 장비 번호는 연결하지 않음
+        s2 = ServerAsset.objects.create(rack=self.rack, hostname='d', model_name='R660', start_u=4,
+                                        specs={'field_asset_id': 99999})
+        self.assertIsNone(s2.field_asset_id)

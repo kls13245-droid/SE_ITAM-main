@@ -1,0 +1,140 @@
+"""발주·납품 비교 API (2026-12-08). 화면은 시안(디자인) 확인 뒤 붙인다."""
+from django.http import JsonResponse
+from django.db import IntegrityError
+
+from assets.services import ValidationError, _parse_date
+from assets.views import api, body
+from reviews.models import ReviewCase
+
+from . import services
+from .models import CheckLine, CheckRound, Project, ReceivingUnit, SourceDoc
+
+
+def project_dict(p, detail=False):
+    out = {'project_code': p.project_code, 'name': p.name, 'customer': p.customer, 'line': p.line,
+           'status': p.status, 'case_id': p.case_id, 'case_title': p.case.title if p.case_id else '',
+           'review_project_id': p.review_project_id, 'updated_at': p.updated_at.isoformat()}
+    if detail:
+        docs = list(p.docs.all())
+        out['docs'] = [doc_dict(d) for d in docs]
+        out['rounds'] = [round_dict(r) for r in p.rounds.all()]
+        out['units'] = [unit_dict(u) for u in p.units.all()]
+    return out
+
+
+def doc_dict(d):
+    out = {'id': d.id, 'kind': d.kind, 'kind_label': d.get_kind_display(), 'doc_no': d.doc_no, 'vendor': d.vendor,
+           'received_on': d.received_on.isoformat() if d.received_on else None,
+           'review_snapshot_at': d.review_snapshot_at.isoformat() if d.review_snapshot_at else None,
+           'items': [{'id': i.id, 'block': i.block, 'maker': i.maker, 'model': i.model, 'part_no': i.part_no,
+                      'qty': i.qty, 'specs': i.specs, 'serial_number': i.serial_number, 'spec_item_id': i.spec_item_id}
+                     for i in d.items.all()]}
+    if d.kind == 'PO':
+        out['review_changes'] = services.po_changes(d)
+        out['stale'] = bool(out['review_changes'])
+    return out
+
+
+def line_dict(ln):
+    return {'id': ln.id, 'parent_id': ln.parent_id, 'level': ln.level, 'field': ln.field,
+            'base_value': ln.base_value, 'target_value': ln.target_value, 'result': ln.result,
+            'result_label': ln.get_result_display(), 'reason': ln.reason, 'needs_reason': ln.needs_reason}
+
+
+def round_dict(r, lines=False):
+    out = {'id': r.id, 'base_doc_id': r.base_doc_id, 'target_doc_id': r.target_doc_id, 'status': r.status,
+           'confirmed_by': r.confirmed_by.username if r.confirmed_by_id else '',
+           'confirmed_at': r.confirmed_at.isoformat() if r.confirmed_at else None,
+           'missing_reasons': len(services.missing_reasons(r))}
+    if lines:
+        out['lines'] = [line_dict(ln) for ln in r.lines.all()]
+    return out
+
+
+def unit_dict(u):
+    return {'id': u.id, 'block': u.block, 'maker': u.maker, 'model': u.model, 'seq': u.seq,
+            'serial_number': u.serial_number or '', 'hostname': u.hostname,
+            'ipmi_ip': u.ipmi_ip, 'service_ip': u.service_ip, 'switch_port': u.switch_port, 'stage': u.stage,
+            'spec_item_id': u.spec_item_id, 'server_asset_id': u.server_asset_id, 'field_asset_id': u.field_asset_id}
+
+
+@api('GET', 'POST')
+def projects(request):
+    if request.method == 'GET':
+        return JsonResponse({'projects': [project_dict(p) for p in Project.objects.select_related('case')]})
+    data = body(request)
+    code = str(data.get('project_code') or '').strip()
+    if not code:
+        raise ValidationError('프로젝트 코드를 입력해 주세요.')
+    if Project.objects.filter(project_code__iexact=code).exists():
+        raise ValidationError(f'프로젝트 코드 {code}가 이미 있습니다.')
+    case = ReviewCase.objects.get(id=data['case_id']) if data.get('case_id') else None
+    rp = case.projects.get(id=data['review_project_id']) if case and data.get('review_project_id') else None
+    p = Project.objects.create(project_code=code, case=case, review_project=rp, created_by=request.user,
+                               **{k: str(data.get(k) or '').strip() for k in ('name', 'customer', 'line')})
+    return JsonResponse(project_dict(p, detail=True))
+
+
+@api('GET')
+def project_detail(request, code):
+    return JsonResponse(project_dict(Project.objects.get(project_code=code), detail=True))
+
+
+@api('POST')
+def make_po(request, code):
+    p = Project.objects.get(project_code=code)
+    data = body(request)
+    doc = services.make_po(p, request.user, doc_no=str(data.get('doc_no') or ''), vendor=str(data.get('vendor') or ''))
+    return JsonResponse(doc_dict(doc))
+
+
+@api('POST')
+def add_doc(request, code):
+    p = Project.objects.get(project_code=code)
+    data = body(request)
+    doc = services.add_doc(p, data.get('kind'), data.get('items') or [], request.user,
+                           doc_no=str(data.get('doc_no') or ''), vendor=str(data.get('vendor') or ''),
+                           received_on=_parse_date(str(data.get('received_on') or ''), '받은 날'), note=str(data.get('note') or ''))
+    return JsonResponse(doc_dict(doc))
+
+
+@api('POST')
+def compare(request, code):
+    p = Project.objects.get(project_code=code)
+    data = body(request)
+    base = SourceDoc.objects.get(id=data['base_doc_id'])
+    target = SourceDoc.objects.get(id=data['target_doc_id'])
+    return JsonResponse(round_dict(services.compare(p, base, target, request.user), lines=True))
+
+
+@api('GET')
+def round_detail(request, round_id):
+    return JsonResponse(round_dict(CheckRound.objects.get(id=round_id), lines=True))
+
+
+@api('PUT')
+def line_reason(request, line_id):
+    ln = services.set_reason(CheckLine.objects.get(id=line_id), body(request).get('reason'), request.user)
+    return JsonResponse(line_dict(ln))
+
+
+@api('POST')
+def confirm_round(request, round_id):
+    r = CheckRound.objects.get(id=round_id)
+    units = services.confirm(r, request.user)
+    return JsonResponse({**round_dict(r), 'units_created': len(units)})
+
+
+@api('POST')
+def reopen_round(request, round_id):
+    return JsonResponse(round_dict(services.reopen(CheckRound.objects.get(id=round_id))))
+
+
+@api('PUT')
+def update_unit(request, unit_id):
+    u = ReceivingUnit.objects.get(id=unit_id)
+    try:
+        warnings = services.save_unit(u, body(request))
+    except IntegrityError:
+        raise ValidationError('S/N이 다른 장비와 겹칩니다.')
+    return JsonResponse({**unit_dict(u), 'warnings': warnings})

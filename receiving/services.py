@@ -1,0 +1,323 @@
+"""발주·납품 비교 로직 (2026-12-08 DB 재설계)
+
+- 발주서 만들기: ADB 심의 최종본(지금 구매 사양)을 그대로 떠서 발주서 줄로 남긴다 (make_po)
+- 심의가 그 뒤에 바뀌었는지 (po_changes)
+- 자동 대조: 제품(모델·품번)·수량 판정 + 사양 항목 대조 (compare)
+- 확정: 차이마다 사유가 있어야 하고, 확정하면 입고 장비가 1대 = 1줄로 생긴다 (confirm)
+"""
+import re
+
+from django.db import transaction
+from django.utils import timezone
+
+from assets.services import ValidationError
+from reviews import spec as spec_mod
+
+from .models import CheckLine, CheckRound, ReceivingUnit, SourceDoc, SourceItem
+
+UNIT_BLOCKS = ('server', 'storage', 'nw')   # 입고 장비(1대 = 1줄)를 만드는 구역
+FIELD_ORDER = ('CPU', '메모리', '디스크', 'HBA', 'NIC', 'GPU', '전원', 'OS')
+
+
+# ---------------------------------------------------------------------------
+# 사양 항목 (구매 사양 data → 대조용 글자)
+# ---------------------------------------------------------------------------
+def _qty(v):
+    n = spec_mod.num(v)
+    return spec_mod.clean_num(n) if n else ''
+
+
+def _times(name, qty):
+    name = str(name or '').strip()
+    if not name:
+        return ''
+    q = _qty(qty)
+    return f'{name} × {q}' if q else name
+
+
+def _parts(parts, label):
+    out = []
+    for p in parts or []:
+        if label == 'disk':
+            size = ' '.join(x for x in (str(p.get('size') or '').strip(), str(p.get('unit') or '').strip()) if x)
+            name = ' '.join(x for x in (size, str(p.get('type') or '').strip()) if x)
+            out.append(_times(name, p.get('qty') or p.get('count')))
+        else:
+            out.append(_times(p.get('model'), p.get('qty')))
+    return ', '.join(x for x in out if x)
+
+
+def spec_fields(block, data):
+    """구매 사양 data → {항목: 글자}. 빈 항목은 뺀다."""
+    d = data if isinstance(data, dict) else {}
+    out = {}
+    if block == 'server':
+        parts = spec_mod.server_parts(d)
+        out = {'CPU': _times(d.get('cpu'), d.get('cpu_qty')), '메모리': _times(d.get('mem'), d.get('mem_qty')),
+               '디스크': _parts(parts['disks'], 'disk'), 'HBA': _parts(parts['hbas'], 'part'),
+               'NIC': _parts(parts['nics'], 'part'), 'GPU': _parts(parts['gpus'], 'part'),
+               '전원': str(d.get('psu') or '').strip(), 'OS': str(d.get('os') or '').strip()}
+    elif block == 'storage':
+        out = {'디스크': _parts(d.get('disks'), 'disk')}
+    elif block in ('etc', 'nw'):
+        out = {'Spec': str(d.get('spec') or '').strip()}
+    return {k: v for k, v in out.items() if v}
+
+
+# ---------------------------------------------------------------------------
+# 발주서 (= 심의 최종본)
+# ---------------------------------------------------------------------------
+def _case_items(project):
+    if not project.case_id:
+        raise ValidationError('프로젝트에 심의건이 연결되어 있지 않습니다.')
+    qs = project.case.spec_items.all()
+    if project.review_project_id:
+        qs = qs.filter(project_id=project.review_project_id)
+    return qs.order_by('order', 'id')
+
+
+def make_po(project, user=None, doc_no='', vendor=''):
+    """ADB 심의 구매 사양(지금 값)을 떠서 발주서를 만든다. 그 시각을 기준 시각으로 남긴다."""
+    items = list(_case_items(project))
+    if not items:
+        raise ValidationError('심의건에 구매 사양 줄이 없습니다.')
+    with transaction.atomic():
+        doc = SourceDoc.objects.create(project=project, kind='PO', doc_no=doc_no, vendor=vendor,
+                                       review_snapshot_at=timezone.now(), created_by=user)
+        SourceItem.objects.bulk_create([
+            SourceItem(doc=doc, order=i, block=it.block, maker=it.maker, model=it.model or it.name,
+                       part_no=(it.part_code.cis_code if it.part_code_id else ''), qty=it.qty,
+                       specs=spec_fields(it.block, it.data), spec_item=it)
+            for i, it in enumerate(items)
+        ])
+    return doc
+
+
+def po_changes(po):
+    """발주서를 만든 뒤 ADB 심의 구매 사양이 바뀐 기록 (최근 순). 없으면 빈 목록."""
+    from reviews.models import SpecItem
+    if po.kind != 'PO' or not po.review_snapshot_at or not po.project.case_id:
+        return []
+    qs = SpecItem.history.filter(case_id=po.project.case_id, history_date__gt=po.review_snapshot_at)
+    if po.project.review_project_id:
+        qs = qs.filter(project_id=po.project.review_project_id)
+    kinds = {'+': '추가', '~': '수정', '-': '삭제'}
+    return [{'at': h.history_date.isoformat(), 'by': getattr(h.history_user, 'username', '') or '',
+             'what': f"{kinds.get(h.history_type, '')} {h.name or h.model}".strip()}
+            for h in qs.select_related('history_user').order_by('-history_date')[:50]]
+
+
+def add_doc(project, kind, items, user=None, **meta):
+    """비교 자료를 줄 목록(dict)으로 넣는다. 엑셀·PDF 읽기는 다음 단계에서 이 함수를 부른다."""
+    if kind not in dict(SourceDoc.KIND_CHOICES):
+        raise ValidationError(f'알 수 없는 자료 종류: {kind}')
+    if kind == 'PO':
+        raise ValidationError('발주서는 ADB 심의 최종본에서 만듭니다 (발주서 만들기).')
+    if not items:
+        raise ValidationError('자료에 줄이 하나도 없습니다.')
+    allowed = {'doc_no', 'vendor', 'received_on', 'note', 'file_name'}
+    with transaction.atomic():
+        doc = SourceDoc.objects.create(project=project, kind=kind, created_by=user,
+                                       **{k: v for k, v in meta.items() if k in allowed and v not in (None,)})
+        rows = []
+        for i, r in enumerate(items):
+            specs = r.get('specs') or {}
+            if not isinstance(specs, dict):
+                raise ValidationError(f'{i + 1}번째 줄: 사양 항목 형식이 올바르지 않습니다.')
+            qty = r.get('qty')
+            rows.append(SourceItem(doc=doc, order=i, block=str(r.get('block') or '').strip(),
+                                   maker=str(r.get('maker') or '').strip(), model=str(r.get('model') or '').strip(),
+                                   part_no=str(r.get('part_no') or '').strip(),
+                                   qty=float(qty) if qty not in (None, '') else None,
+                                   specs={str(k): str(v).strip() for k, v in specs.items() if str(v).strip()},
+                                   serial_number=str(r.get('serial_number') or '').strip()))
+        SourceItem.objects.bulk_create(rows)
+    return doc
+
+
+# ---------------------------------------------------------------------------
+# 자동 대조
+# ---------------------------------------------------------------------------
+def norm_model(v):
+    return re.sub(r'[\s_\-]+', '', str(v or '').upper())
+
+
+def _same_value(a, b):
+    squash = lambda s: re.sub(r'\s+', '', str(s or '')).upper().replace('×', 'X')  # noqa: E731
+    return squash(a) == squash(b)
+
+
+def pair_items(base, target):
+    """기준 줄과 비교 줄을 짝짓는다 → [(기준, 비교)] (한쪽이 None이면 누락·추가)
+    1) 품번이 같으면 2) 모델이 같으면 3) 남은 줄은 같은 구역 안에서 순서대로 (= 다른 제품)"""
+    pairs, left = [], list(target)
+
+    def take(pred):
+        for t in left:
+            if pred(t):
+                left.remove(t)
+                return t
+        return None
+
+    rest = []
+    for b in base:
+        t = (take(lambda t: b.part_no and t.part_no and b.part_no.upper() == t.part_no.upper())
+             or take(lambda t: norm_model(b.model) and norm_model(b.model) == norm_model(t.model)))
+        if t:
+            pairs.append((b, t))
+        else:
+            rest.append(b)
+    for b in rest:
+        t = take(lambda t: b.block and t.block == b.block)
+        pairs.append((b, t))
+    pairs.extend((None, t) for t in left)
+    return pairs
+
+
+def product_result(b, t):
+    if t is None:
+        return 'missing'
+    if b is None:
+        return 'added'
+    same_product = (b.part_no and t.part_no and b.part_no.upper() == t.part_no.upper()) \
+        or norm_model(b.model) == norm_model(t.model)
+    if not same_product:
+        return 'product'
+    if (b.qty or 0) != (t.qty or 0):
+        return 'qty'
+    return 'same'
+
+
+def item_result(a, b):
+    if _same_value(a, b):
+        return 'same'
+    if not b:
+        return 'missing'
+    if not a:
+        return 'added'
+    return 'changed'
+
+
+def compare(project, base_doc, target_doc, user=None):
+    """자동 대조 → 비교 회차 하나 (제품 줄 + 항목 줄)"""
+    if base_doc.project_id != project.project_code or target_doc.project_id != project.project_code:
+        raise ValidationError('다른 프로젝트의 자료와는 비교할 수 없습니다.')
+    if base_doc.id == target_doc.id:
+        raise ValidationError('같은 자료끼리는 비교할 수 없습니다.')
+    base = list(base_doc.items.all())
+    target = list(target_doc.items.all())
+    with transaction.atomic():
+        rnd = CheckRound.objects.create(project=project, base_doc=base_doc, target_doc=target_doc)
+        order = 0
+        for b, t in pair_items(base, target):
+            parent = CheckLine.objects.create(
+                round=rnd, order=order, level='PRODUCT', base_item=b, target_item=t,
+                base_value=_product_text(b), target_value=_product_text(t), result=product_result(b, t))
+            order += 1
+            if b is None or t is None:
+                continue
+            bs, ts = b.specs or {}, t.specs or {}
+            keys = [k for k in FIELD_ORDER if k in bs or k in ts] + sorted(set(bs) | set(ts) - set(FIELD_ORDER))
+            for k in keys:
+                # 비교 자료에 그 항목이 아예 없으면(예: PDF에 CPU 칸이 없음) 대조하지 않는다
+                if k not in ts and k in bs and not ts:
+                    continue
+                CheckLine.objects.create(round=rnd, parent=parent, order=order, level='ITEM', field=k,
+                                         base_item=b, target_item=t, base_value=bs.get(k, ''),
+                                         target_value=ts.get(k, ''), result=item_result(bs.get(k, ''), ts.get(k, '')))
+                order += 1
+    return rnd
+
+
+def _product_text(it):
+    if it is None:
+        return ''
+    q = spec_mod.clean_num(it.qty) if it.qty is not None else ''
+    return f"{it.model}{' × ' + str(q) if q != '' else ''}"
+
+
+# ---------------------------------------------------------------------------
+# 사유·확정
+# ---------------------------------------------------------------------------
+def set_reason(line, reason, user=None):
+    if line.round.status == 'CONFIRMED':
+        raise ValidationError('확정된 비교입니다. 확정을 푼 뒤 고쳐 주세요.')
+    line.reason = str(reason or '').strip()[:300]
+    line.reason_by = user if line.reason else None
+    line.save()
+    return line
+
+
+def missing_reasons(rnd):
+    return [ln for ln in rnd.lines.all() if ln.needs_reason]
+
+
+def confirm(rnd, user=None):
+    """확정: 차이마다 사유가 있어야 한다. 발주서가 심의보다 오래됐으면 막는다.
+    확정하면 비교 자료 줄(서버·스토리지·NW)마다 수량만큼 입고 장비를 만든다 (이미 있으면 그대로)."""
+    if rnd.status == 'CONFIRMED':
+        return []
+    left = missing_reasons(rnd)
+    if left:
+        raise ValidationError(f'차이 나는 줄에 사유를 적어 주세요 (남은 사유 {len(left)}개).')
+    if rnd.base_doc.kind == 'PO' and po_changes(rnd.base_doc):
+        raise ValidationError('발주서를 만든 뒤 ADB 심의 사양이 바뀌었습니다. 최신 심의로 발주서를 다시 만들거나 '
+                              '바뀐 내용을 확인해 주세요.')
+    created = []
+    with transaction.atomic():
+        rnd.status, rnd.confirmed_by, rnd.confirmed_at = 'CONFIRMED', user, timezone.now()
+        rnd.save()
+        if rnd.target_doc.kind == 'DELIVERY':
+            spec_by_target = {ln.target_item_id: ln.base_item.spec_item_id
+                              for ln in rnd.lines.filter(level='PRODUCT').select_related('base_item')
+                              if ln.target_item_id and ln.base_item_id}
+            for it in rnd.target_doc.items.all():
+                if it.block not in UNIT_BLOCKS or not it.qty or it.units.exists():
+                    continue
+                serials = [s.strip() for s in re.split(r'[,;\n]+', it.serial_number or '') if s.strip()]
+                for n in range(1, int(it.qty) + 1):
+                    created.append(ReceivingUnit.objects.create(
+                        project=rnd.project, source_item=it, spec_item_id=spec_by_target.get(it.id), seq=n,
+                        block=it.block, maker=it.maker, model=it.model,
+                        serial_number=serials[n - 1] if n <= len(serials) else None))
+    return created
+
+
+def reopen(rnd):
+    rnd.status, rnd.confirmed_by, rnd.confirmed_at = 'CHECKING', None, None
+    rnd.save()
+    return rnd
+
+
+# ---------------------------------------------------------------------------
+# 입고 장비 저장 (S/N은 막고, 호스트명·IP는 경고)
+# ---------------------------------------------------------------------------
+UNIT_FIELDS = ('serial_number', 'hostname', 'ipmi_ip', 'service_ip', 'switch_port', 'stage')
+
+
+def save_unit(unit, data):
+    from assets.models import ServerAsset
+    for f in UNIT_FIELDS:
+        if f in data:
+            setattr(unit, f, str(data[f] or '').strip())
+    if unit.stage not in dict(ReceivingUnit.STAGE_CHOICES):
+        raise ValidationError(f'알 수 없는 단계: {unit.stage}')
+    v = (unit.serial_number or '').strip()
+    if v and ReceivingUnit.objects.filter(serial_number__iexact=v).exclude(id=unit.id).exists():
+        raise ValidationError(f'S/N {v}은(는) 이미 다른 입고 장비에 등록되어 있습니다.')
+    warnings = []
+    sn = (unit.serial_number or '').strip()
+    if sn:
+        other = ServerAsset.objects.filter(serial_number__iexact=sn).exclude(receiving_unit=unit).first()
+        if other:
+            warnings.append(f'S/N {sn}이(가) 랙 장비({other.hostname or other.model_name})에도 있습니다.')
+    if unit.hostname and ReceivingUnit.objects.filter(hostname__iexact=unit.hostname).exclude(id=unit.id).exists():
+        warnings.append(f'호스트명 {unit.hostname}을(를) 다른 입고 장비도 씁니다.')
+    for f in ('ipmi_ip', 'service_ip'):
+        for ip in [p.strip() for p in re.split(r'[,;\s]+', getattr(unit, f) or '') if p.strip()]:
+            if ReceivingUnit.objects.filter(**{f'{f}__icontains': ip}).exclude(id=unit.id).exists():
+                warnings.append(f'IP {ip}을(를) 다른 입고 장비도 씁니다.')
+    if unit.switch_port and ReceivingUnit.objects.filter(switch_port__iexact=unit.switch_port).exclude(id=unit.id).exists():
+        warnings.append(f'스위치 포트 {unit.switch_port}이(가) 겹칩니다.')
+    unit.save()
+    return warnings

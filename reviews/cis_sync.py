@@ -16,7 +16,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from assets.services import ValidationError
-from .models import CpuSpec, MasterList, PartCode
+from catalog.models import CpuSpec, MasterList, PartCode
 from .spec import _code_key, norm_vendor
 
 CIS_PATTERN = re.compile(r'^Q4\w{2}-\w+$')

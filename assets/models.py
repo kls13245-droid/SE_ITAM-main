@@ -52,7 +52,62 @@ class ServerAsset(models.Model):
     os_version = models.CharField(max_length=100, blank=True, verbose_name="OS 버전")
     
     specs = models.JSONField(default=dict, blank=True, verbose_name="상세 제원 (JSON)")
+
+    # S/N·IP·현장 장비 연결은 칸이 기준 (2026-12-08 DB 재설계). 예전엔 specs JSON 안에만 있어 중복을 막거나 찾기 어려웠다.
+    #   화면·CSV 호환을 위해 specs에도 같은 값을 둔다 (os_version과 같은 방식). 저장할 때 save()가 둘을 맞춘다.
+    #   S/N은 겹치면 저장이 막힌다 (비어 있으면 여러 대 허용). IP·호스트명은 겹쳐도 저장되고 경고만 한다.
+    serial_number = models.CharField(max_length=100, null=True, blank=True, unique=True, verbose_name="S/N")
+    mgmt_ip = models.CharField(max_length=200, blank=True, verbose_name="관리 IP (iDRAC/iLO)")
+    public_ip = models.CharField(max_length=200, blank=True, verbose_name="Public IP")
+    private_ip = models.CharField(max_length=200, blank=True, verbose_name="Private IP")
+    virtual_ip = models.CharField(max_length=200, blank=True, verbose_name="Virtual IP")
+    field_asset = models.ForeignKey('FieldAsset', on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='rack_servers', verbose_name="연결된 현장 장비")
     history = HistoricalRecords()
+
+    # specs 키 → 칸 이름
+    SPEC_COLUMNS = ('serial_number', 'mgmt_ip', 'public_ip', 'private_ip', 'virtual_ip')
+
+    @classmethod
+    def from_db(cls, db, field_names, values):
+        obj = super().from_db(db, field_names, values)
+        obj._loaded_specs = dict(obj.specs) if isinstance(obj.specs, dict) else {}
+        return obj
+
+    def sync_spec_columns(self):
+        """specs ↔ 칸을 맞춘다. 불러온 뒤 specs 쪽 값이 바뀌었으면 specs를, 아니면 칸을 기준으로 삼는다.
+        (화면·CSV·현장 장비 동기화는 specs에 쓰고, 새 코드는 칸에 쓴다)"""
+        specs = dict(self.specs) if isinstance(self.specs, dict) else {}
+        loaded = getattr(self, '_loaded_specs', None)
+        for key in self.SPEC_COLUMNS:
+            in_specs = key in specs
+            spec_val = (specs.get(key) or '').strip() if in_specs else ''
+            if in_specs and (loaded is None or spec_val != (loaded.get(key) or '').strip()):
+                value = spec_val
+            else:
+                value = (getattr(self, key) or '').strip()
+            if key == 'serial_number':
+                setattr(self, key, value or None)
+            else:
+                setattr(self, key, value)
+            specs[key] = value
+        fid = specs.get('field_asset_id')
+        if fid not in (None, '') and (loaded is None or str(fid) != str(loaded.get('field_asset_id') or '')):
+            try:
+                fid = int(fid)
+            except (TypeError, ValueError):
+                fid = None
+            if fid and FieldAsset.objects.filter(id=fid).exists():
+                self.field_asset_id = fid
+        if self.field_asset_id:
+            specs['field_asset_id'] = self.field_asset_id
+        self.specs = specs
+
+    def save(self, *args, **kwargs):
+        self.sync_spec_columns()
+        super().save(*args, **kwargs)
+        self._loaded_specs = dict(self.specs)
+
     def __str__(self):
         return f"{self.hostname or self.model_name} ({self.rack.name if self.rack else '미실장'})"
 

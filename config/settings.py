@@ -68,8 +68,10 @@ INSTALLED_APPS = [
     'rest_framework',
     'import_export',
     'simple_history',
+    'catalog',
     'reviews',
     'incidents',
+    'receiving',
 ]
 
 MIDDLEWARE = [
