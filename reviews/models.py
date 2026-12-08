@@ -146,10 +146,12 @@ class ReviewDiagram(models.Model):
 
     자동 배치·자동값은 저장하지 않고 구매 사양으로 늘 다시 계산하고, 사용자가 편집 화면에서 고친 값만 data에 둔다.
       rack: {'units': {'<구매 사양 줄 id>#<대 순번>': {u, rack, size, w, lan, pip, ha, vm, priv}}, 'spec': {'<랙 번호>': {rack_size, pdu}}}
-      hw·sw: 다음 단계 (HW 구성·SW 아키텍처)
+      res: 리소스 산정 탭 {'rows': {'<줄 id>': {'host': {열: 값}, 'guests': [{열: 값}]}}} (reviews/resource.py)
+      sw: SW 아키텍처 탭 {'title', 'order', 'boxes': {박스 키: {고친 칸}}} (reviews/swarch.py)
+      hw: HW 구성도는 '리소스 산정' VM 이름으로 엔진이 그림 (따로 편집값 없음)
     변경 이력(history)이 '저장한 버전'이 된다.
     """
-    KIND_CHOICES = [('rack', '랙 실장도'), ('hw', 'HW 구성'), ('sw', 'SW 아키텍처')]
+    KIND_CHOICES = [('rack', '랙 실장도'), ('res', '리소스 산정'), ('hw', 'HW 구성'), ('sw', 'SW 아키텍처')]
 
     case = models.ForeignKey(ReviewCase, on_delete=models.CASCADE, related_name='diagrams', verbose_name="심의건")
     kind = models.CharField(max_length=10, choices=KIND_CHOICES, verbose_name="종류")

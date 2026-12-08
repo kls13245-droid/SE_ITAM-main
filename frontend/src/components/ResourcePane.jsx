@@ -1,0 +1,200 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Loader2, Save, Plus, Trash2, Undo2 } from 'lucide-react';
+import { apiJson, jsonBody } from '../api/client';
+import { Btn, Center, Warn, Versions } from './diagramUi';
+import { clone } from './diagramUtil';
+
+/**
+ * 구성도 편집 · 리소스 산정 탭 (2026-12-08)
+ *  - 엑셀 '리소스 산정' 시트의 서버 리소스 표(신규 서버만)를 화면에서 채운다 (reviews/resource.py)
+ *  - 회색 칸 = 구매 사양으로 ITAM이 채움, 흰 칸 = 직접 입력 (엑셀의 노란 칸). 예상 사용율은 엑셀 수식과 같은 계산
+ *  - VM 호스트는 VM 줄이 붙는다 (기본 줄 수 = SW-수량산정 VM 수). VM 이름은 PPT HW 구성도의 VM과 SW 아키텍처 탭 VM 박스가 된다
+ */
+const LIMIT = 70;   // 사용율 관리 기준 (%)
+const n = (v) => (v === '' || v == null || Number.isNaN(Number(v)) ? null : Number(v));
+const pct = (a, b, c) => { const x = n(a), y = n(b), z = n(c); return x != null && y != null && z ? (x * y) / z : null; };
+
+export default function ResourcePane({ c, showToast, onDirty, onSaved }) {
+  const [rows, setRows] = useState([]);
+  const [vals, setVals] = useState({});
+  const [saved, setSaved] = useState('{}');
+  const [versions, setVersions] = useState([]);
+  const [busy, setBusy] = useState('load');
+  const [error, setError] = useState('');
+  const url = `/api/reviews/${c.id}/diagrams/res/`;
+
+  const take = useCallback((d) => {
+    const v = {};
+    d.rows.forEach(r => { v[r.key] = { host: { ...r.host_vals }, guests: clone(r.guests) }; });
+    setRows(d.rows); setVals(v); setSaved(JSON.stringify(v)); setVersions(d.versions || []);
+  }, []);
+  useEffect(() => {
+    (async () => {
+      try { take(await apiJson(url)); } catch (err) { setError(err.message); } finally { setBusy(''); }
+    })();
+  }, [url, take]);
+
+  const dirty = JSON.stringify(vals) !== saved;
+  useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
+
+  const setVal = (key, gi, col, v) => setVals(p => {
+    const next = clone(p);
+    const tgt = gi == null ? next[key].host : next[key].guests[gi];
+    if (String(v).trim() === '') delete tgt[col]; else tgt[col] = v;
+    return next;
+  });
+  const addGuest = (key) => setVals(p => { const next = clone(p); next[key].guests.push({}); return next; });
+  const delGuest = (key, gi) => setVals(p => { const next = clone(p); next[key].guests.splice(gi, 1); return next; });
+  const save = async () => {
+    setBusy('save');
+    try {
+      const data = { rows: Object.fromEntries(Object.entries(vals).map(([k, v]) => [k, { host: v.host, guests: v.guests }])) };
+      take(await apiJson(url, jsonBody('PUT', { data })));
+      showToast?.('리소스 산정을 저장했습니다. 엑셀 \'리소스 산정\' 시트와 PPT HW 구성도(VM)에 반영됩니다.');
+      onSaved?.();
+    } catch (err) { showToast?.(err.message, 'error'); } finally { setBusy(''); }
+  };
+  const pickVersion = (v) => setVals(p => {
+    const next = clone(p);
+    rows.forEach(r => {
+      const s = v.data?.rows?.[r.key] || {};
+      next[r.key] = { host: { ...(s.host || {}) }, guests: Array.isArray(s.guests) ? clone(s.guests) : Array.from({ length: r.vm ? Math.max(r.guest_auto, 1) : 0 }, () => ({})) };
+    });
+    return next;
+  });
+  const named = useMemo(() => Object.values(vals).reduce((a, v) => a + v.guests.filter(g => (g.E || '').trim()).length, 0), [vals]);
+  const total = useMemo(() => Object.values(vals).reduce((a, v) => a + v.guests.length, 0), [vals]);
+
+  if (busy === 'load') return <Center><Loader2 className="animate-spin text-violet-500" /> 신규 서버를 읽는 중입니다…</Center>;
+  if (error) return <Center><Warn>{error}</Warn></Center>;
+  if (!rows.length) return <Center>구매 사양에 신규 서버가 없습니다.</Center>;
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-slate-200">
+        <div className="text-xs text-slate-500 mr-auto max-w-[760px]">
+          엑셀 '리소스 산정' 시트의 서버 리소스 표입니다. <b>회색</b> = 구매 사양에서 자동, <b>흰 칸</b> = 직접 입력(엑셀 노란 칸), 사용율은 % 숫자로.
+          VM 이름은 PPT HW 구성도의 VM과 SW 아키텍처 탭의 VM 박스가 됩니다. 디스크·스토리지·DB 표는 엑셀에서 채워 주세요.
+          <span className="ml-1 font-bold text-slate-700">VM 이름 {named}/{total}</span>
+        </div>
+        <Btn onClick={() => setVals(JSON.parse(saved))} disabled={!dirty}><Undo2 size={14} /> 변경 취소</Btn>
+        <button onClick={save} disabled={!dirty || busy === 'save'}
+          className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-sm font-bold text-white ${dirty ? 'bg-violet-600 hover:bg-violet-700 ring-2 ring-amber-300' : 'bg-violet-300'}`}>
+          {busy === 'save' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} {dirty ? '저장' : '저장됨'}</button>
+      </div>
+      <div className="flex-1 overflow-auto bg-slate-50 p-5 space-y-5">
+        <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+          <table className="text-xs border-collapse min-w-full">
+            <thead className="sticky top-0 z-10">
+              <tr className="bg-slate-700 text-white">
+                <th rowSpan={2} className="px-2 py-1.5 text-left">구분</th>
+                <th rowSpan={2} className="px-2 text-left min-w-[190px]">신규 HOST / VM GUEST</th>
+                <th rowSpan={2} className="px-2">기준서버 HOST</th>
+                <th colSpan={6} className="px-2 border-l border-slate-500">기준서버 CPU</th>
+                <th colSpan={5} className="px-2 border-l border-slate-500">신규 CPU</th>
+                <th colSpan={3} className="px-2 border-l border-slate-500">기준서버 메모리</th>
+                <th colSpan={3} className="px-2 border-l border-slate-500">신규 메모리</th>
+                <th rowSpan={2} className="px-2 border-l border-slate-500" />
+              </tr>
+              <tr className="bg-slate-600 text-white">
+                {['Model & Qty', 'vCore', 'Thread', 'CPU Spec', 'Peak %', 'AVG %'].map((h, i) => <th key={h} className={`px-2 py-1 font-medium ${i === 0 ? 'border-l border-slate-500' : ''}`}>{h}</th>)}
+                {['사양 · Core/Thread', 'CPU Spec', 'vCore', 'vCore Spec', '예상 Peak/AVG'].map((h, i) => <th key={h} className={`px-2 font-medium ${i === 0 ? 'border-l border-slate-500' : ''}`}>{h}</th>)}
+                {['GB', 'Peak %', 'AVG %'].map((h, i) => <th key={h} className={`px-2 font-medium ${i === 0 ? 'border-l border-slate-500' : ''}`}>{h}</th>)}
+                {['물리·VM GB', '예상 Peak', '예상 AVG'].map((h, i) => <th key={h} className={`px-2 font-medium ${i === 0 ? 'border-l border-slate-500' : ''}`}>{h}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(r => {
+                const v = vals[r.key];
+                if (!v) return null;
+                const h = v.host;
+                const R = h.R, Q = r.auto.Q;
+                const hostCpu = r.vm ? [null, null] : [pct(h.L, h.M, R), pct(h.L, h.N, R)];
+                const hostMem = r.vm ? [null, null] : [pct(h.W, h.X, r.auto.Z), pct(h.W, h.Y, r.auto.Z)];
+                return [
+                  <tr key={r.key} className="bg-indigo-50/60 border-t-2 border-slate-300">
+                    <td className="px-2 py-1 text-slate-500 whitespace-nowrap">{r.project || c.title}</td>
+                    <td className="px-2 font-bold text-slate-800 whitespace-nowrap">{r.host}
+                      <span className="ml-1 font-normal text-slate-500">{r.vm ? `VM 호스트 · ${r.os}` : `B.M · ${r.os}`}{r.qty > 1 ? ` · ${r.qty}대` : ''}</span></td>
+                    <Cell v={h.C} on={x => setVal(r.key, null, 'C', x)} w={110} text />
+                    <Cell v={h.I} on={x => setVal(r.key, null, 'I', x)} w={120} text />
+                    <Cell v={h.J} on={x => setVal(r.key, null, 'J', x)} />
+                    <Cell v={h.K} on={x => setVal(r.key, null, 'K', x)} />
+                    <Cell v={h.L} on={x => setVal(r.key, null, 'L', x)} />
+                    <Cell v={h.M} on={x => setVal(r.key, null, 'M', x)} />
+                    <Cell v={h.N} on={x => setVal(r.key, null, 'N', x)} />
+                    <Auto>{r.auto.O || '-'}{r.auto.P ? ` · ${r.auto.P}/${r.auto.Q}` : ''}</Auto>
+                    <Cell v={h.R} on={x => setVal(r.key, null, 'R', x)} />
+                    {r.vm ? <Cell v={h.S} on={x => setVal(r.key, null, 'S', x)} title="하이퍼바이저 몫 vCore (예: 2)" /> : <Auto />}
+                    <Auto />
+                    <Use v={hostCpu} />
+                    <Cell v={h.W} on={x => setVal(r.key, null, 'W', x)} />
+                    <Cell v={h.X} on={x => setVal(r.key, null, 'X', x)} />
+                    <Cell v={h.Y} on={x => setVal(r.key, null, 'Y', x)} />
+                    <Auto>{r.auto.Z ?? '-'}{r.vm ? <> · <MiniCell v={h.AA} on={x => setVal(r.key, null, 'AA', x)} title="하이퍼바이저 몫 메모리 GB (예: 4)" /></> : ''}</Auto>
+                    <UseOne v={hostMem[0]} /><UseOne v={hostMem[1]} />
+                    <td className="px-1">{r.vm && <button onClick={() => addGuest(r.key)} title="VM 줄 추가" className="p-1 rounded text-violet-600 hover:bg-violet-100"><Plus size={14} /></button>}</td>
+                  </tr>,
+                  ...v.guests.map((g, gi) => {
+                    const T = n(R) && n(Q) && n(g.S) ? (n(R) / n(Q)) * n(g.S) : null;
+                    return (
+                      <tr key={`${r.key}-${gi}`} className="border-t border-slate-100 bg-white">
+                        <td />
+                        <td className="pl-6 pr-2 py-0.5"><input value={g.E || ''} onChange={e => setVal(r.key, gi, 'E', e.target.value)} placeholder={`VM ${gi + 1} 이름`}
+                          className={`w-full border rounded px-1.5 py-1 ${g.E ? 'border-slate-200' : 'border-amber-300 bg-amber-50'}`} /></td>
+                        <Cell v={g.C} on={x => setVal(r.key, gi, 'C', x)} w={110} text />
+                        <Cell v={g.I} on={x => setVal(r.key, gi, 'I', x)} w={120} text />
+                        <Cell v={g.J} on={x => setVal(r.key, gi, 'J', x)} />
+                        <Cell v={g.K} on={x => setVal(r.key, gi, 'K', x)} />
+                        <Cell v={g.L} on={x => setVal(r.key, gi, 'L', x)} />
+                        <Cell v={g.M} on={x => setVal(r.key, gi, 'M', x)} />
+                        <Cell v={g.N} on={x => setVal(r.key, gi, 'N', x)} />
+                        <Auto>VM</Auto>
+                        <Auto />
+                        <Cell v={g.S} on={x => setVal(r.key, gi, 'S', x)} />
+                        <Auto>{T != null ? T.toFixed(1) : '-'}</Auto>
+                        <Use v={[pct(g.L, g.M, T), pct(g.L, g.N, T)]} />
+                        <Cell v={g.W} on={x => setVal(r.key, gi, 'W', x)} />
+                        <Cell v={g.X} on={x => setVal(r.key, gi, 'X', x)} />
+                        <Cell v={g.Y} on={x => setVal(r.key, gi, 'Y', x)} />
+                        <Cell v={g.AA} on={x => setVal(r.key, gi, 'AA', x)} />
+                        <UseOne v={pct(g.W, g.X, g.AA)} /><UseOne v={pct(g.W, g.Y, g.AA)} />
+                        <td className="px-1"><button onClick={() => delGuest(r.key, gi)} title="이 VM 줄 삭제" className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-50"><Trash2 size={13} /></button></td>
+                      </tr>
+                    );
+                  }),
+                ];
+              })}
+            </tbody>
+          </table>
+        </div>
+        <p className="text-xs text-slate-500">예상 사용율 = 기준 CPU Spec × 사용율 ÷ 신규 CPU Spec (VM은 vCore Spec = 호스트 CPU Spec ÷ 호스트 Thread × vCore). 메모리도 같은 방식. 관리 기준 {LIMIT}%를 넘으면 빨간색.</p>
+        <div className="max-w-[520px]"><Versions versions={versions} cur={JSON.stringify(vals)} onPick={pickVersion} label="채운 칸" /></div>
+      </div>
+    </>
+  );
+}
+
+function Cell({ v, on, w = 56, text = false, title }) {
+  return (
+    <td className="px-0.5 py-0.5">
+      <input value={v ?? ''} onChange={e => on(e.target.value)} inputMode={text ? 'text' : 'decimal'} title={title}
+        style={{ width: w }} className={`border border-slate-200 rounded px-1.5 py-1 ${text ? '' : 'text-right'} focus:border-violet-400 outline-none`} />
+    </td>
+  );
+}
+function MiniCell({ v, on, title }) {
+  return <input value={v ?? ''} onChange={e => on(e.target.value)} inputMode="decimal" title={title} placeholder="HV"
+    className="w-10 border border-slate-200 rounded px-1 py-0.5 text-right bg-white" />;
+}
+function Auto({ children }) {
+  return <td className="px-2 py-1 text-slate-600 bg-slate-100/80 whitespace-nowrap text-right">{children}</td>;
+}
+function UseOne({ v }) {
+  return <td className={`px-2 text-right whitespace-nowrap ${v != null && v > LIMIT ? 'text-red-600 font-bold' : 'text-slate-700'}`}>{v != null ? `${v.toFixed(1)}%` : '-'}</td>;
+}
+function Use({ v }) {
+  const [a, b] = v;
+  const s = (x) => (x != null ? `${x.toFixed(1)}%` : '-');
+  return <td className={`px-2 text-right whitespace-nowrap ${(a ?? 0) > LIMIT || (b ?? 0) > LIMIT ? 'text-red-600 font-bold' : 'text-slate-700'}`}>{s(a)} / {s(b)}</td>;
+}

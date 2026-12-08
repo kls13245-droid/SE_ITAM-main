@@ -987,15 +987,23 @@ def rack_product(case):
 
 
 def rack_args(case):
-    """build_workbook에 넘길 랙 실장도 인수"""
-    return {'rack_data': diagram_data(case, 'rack'), 'product': rack_product(case)}
+    """build_workbook에 넘길 구성도 편집 인수 (랙 실장도·리소스 산정·SW 아키텍처)"""
+    return {'rack_data': diagram_data(case, 'rack'), 'product': rack_product(case),
+            'res_data': diagram_data(case, 'res'), 'sw_data': _saved_data(case, 'sw')}
 
 
-def rack_versions(case):
+def _saved_data(case, kind):
+    """한 번이라도 저장했으면 편집값(dict), 아니면 None. SW 아키텍처는 저장한 심의건만 'SW 구성' 시트를 만들고
+    (저장 전에는 예전처럼 엔진이 템플릿 박스를 늘려 그림)"""
+    from .models import ReviewDiagram
+    d = ReviewDiagram.objects.filter(case=case, kind=kind).first()
+    return (d.data or {}) if d else None
+
+
+def diagram_versions(case, kind, count_fn):
     """저장한 버전 (변경 이력, 최근 30개): [{id, at, by, count, data}]"""
     from .models import ReviewDiagram
-    from . import rack
-    d = ReviewDiagram.objects.filter(case=case, kind='rack').first()
+    d = ReviewDiagram.objects.filter(case=case, kind=kind).first()
     if not d:
         return []
     out = []
@@ -1003,8 +1011,75 @@ def rack_versions(case):
         who = h.history_user or h.updated_by
         out.append({'id': h.history_id, 'at': h.history_date.isoformat(),
                     'by': (who.get_full_name() or who.username) if who else '',
-                    'count': rack.edited_count(h.data or {}), 'data': h.data or {}})
+                    'count': count_fn(h.data or {}), 'data': h.data or {}})
     return out
+
+
+def rack_versions(case):
+    from . import rack
+    return diagram_versions(case, 'rack', rack.edited_count)
+
+
+def _save_diagram(case, kind, data, user):
+    from .models import ReviewDiagram
+    d = ReviewDiagram.objects.filter(case=case, kind=kind).first() or ReviewDiagram(case=case, kind=kind)
+    d.data = data
+    d.updated_by = user if user is not None and user.is_authenticated else None
+    d.save()
+
+
+# 리소스 산정 탭: 엑셀 '리소스 산정' 시트 서버 리소스 표의 노란 칸·VM 이름 (2026-12-08)
+def res_payload(case, data=None):
+    from . import resource
+    if data is None:
+        data = diagram_data(case, 'res')
+    names = {p['id']: p['name'] for p in ppt_projects(case)}
+    return {'data': data, 'rows': resource.rows(case_items(case), data, spec.Master.from_db(), names),
+            'host_fields': resource.HOST_FIELDS, 'guest_fields': resource.GUEST_FIELDS,
+            'versions': diagram_versions(case, 'res', resource.filled_count)}
+
+
+def clean_res_data(case, raw):
+    from . import resource
+    try:
+        return resource.clean_data(raw, case_items(case))
+    except ValueError as e:
+        raise ValidationError(str(e))
+
+
+def save_res(case, raw, user=None):
+    data = clean_res_data(case, raw)
+    _save_diagram(case, 'res', data, user)
+    return res_payload(case, data)
+
+
+# SW 아키텍처 탭 (2026-12-08)
+def sw_layout(case, data):
+    from . import swarch
+    return swarch.layout(case_items(case), data, diagram_data(case, 'res'), case.title, rack_product(case))
+
+
+def sw_payload(case, data=None):
+    from . import swarch
+    if data is None:
+        data = diagram_data(case, 'sw')
+    return {'data': data, 'layout': sw_layout(case, data),
+            'suggest': sorted(set(swarch.SW_LABEL.values()) | {'IIS', 'NLB', 'Docker', 'Kafka', '.NET', 'Tomcat', 'Nginx', 'HA-Proxy'}),
+            'versions': diagram_versions(case, 'sw', swarch.edited_count)}
+
+
+def clean_sw_data(case, raw):
+    from . import swarch
+    try:
+        return swarch.clean_data(raw, case_items(case), diagram_data(case, 'res'), case.title, rack_product(case))
+    except ValueError as e:
+        raise ValidationError(str(e))
+
+
+def save_sw(case, raw, user=None):
+    data = clean_sw_data(case, raw)
+    _save_diagram(case, 'sw', data, user)
+    return sw_payload(case, data)
 
 
 def rack_layout(case, data):
@@ -1033,10 +1108,6 @@ def clean_rack_data(case, raw):
 
 
 def save_rack(case, raw, user=None):
-    from .models import ReviewDiagram
     data = clean_rack_data(case, raw)
-    d = ReviewDiagram.objects.filter(case=case, kind='rack').first() or ReviewDiagram(case=case, kind='rack')
-    d.data = data
-    d.updated_by = user if user is not None and user.is_authenticated else None
-    d.save()
+    _save_diagram(case, 'rack', data, user)
     return rack_payload(case, data)

@@ -3013,3 +3013,134 @@ class RackMergeTest(TestCase):
         self.assertTrue(any(line.startswith('[추가] 랙 실장도') for line in log), log)
         self.assertEqual(len(titles), 3)
         self.assertTrue(any(tables[2]))
+
+
+class ResourceTabTest(TestCase):
+    """구성도 편집 '리소스 산정' 탭: 노란 칸·VM 이름 저장 → 엑셀 '리소스 산정' 시트 → 엔진 VM 목록 (2026-12-08)"""
+
+    def test_rows_clean_and_sheet(self):
+        from . import resource
+        from .engine.make_ppt import read_vms
+        items = aegis_items()
+        rows = {r['host']: r for r in resource.rows(items)}
+        mst = rows['P4M-AGS-MST-A/S']
+        self.assertTrue(mst['vm'])
+        self.assertEqual(len(mst['guests']), mst['guest_auto'])
+        self.assertFalse(rows['P4M-AGS-DB-A/S']['vm'])
+        raw = {'rows': {
+            mst['key']: {'host': {'C': ' OLD-MST ', 'M': '45%', 'R': 'abc', 'ZZ': 1},
+                         'guests': [{'E': 'AGS-MST-WEB-01', 'S': '4', 'AA': 16}, {'E': 'AGS-MST-WEB-02'}]},
+            rows['P4M-AGS-ANZ-OFF']['key']: {'guests': [{} for _ in range(rows['P4M-AGS-ANZ-OFF']['guest_auto'])]},
+            '99999': {'host': {'C': 'x'}}}}
+        data = resource.clean_data(raw, items)
+        self.assertEqual(data, {'rows': {mst['key']: {
+            'host': {'C': 'OLD-MST', 'M': 45},
+            'guests': [{'E': 'AGS-MST-WEB-01', 'S': 4, 'AA': 16}, {'E': 'AGS-MST-WEB-02'}]}}})   # 기본과 같은 빈 VM 줄·없는 줄은 버림
+        wb = spec.build_workbook('AEGIS', items, spec.Master(), res_data=data)
+        ws = wb[spec.RESOURCE_SHEET]
+        host_r = next(r for r in range(8, 60) if ws[f'D{r}'].value == 'P4M-AGS-MST-A/S')
+        self.assertEqual((ws[f'C{host_r}'].value, ws[f'M{host_r}'].value), ('OLD-MST', 0.45))
+        self.assertEqual([ws[f'E{host_r + k}'].value for k in (1, 2)], ['AGS-MST-WEB-01', 'AGS-MST-WEB-02'])
+        self.assertNotEqual(ws[f'F{host_r + 3}'].value, 'VM')    # VM 줄 수 = 저장한 줄 수 (2)
+        self.assertEqual(ws[f'S{host_r + 1}'].value, 4)
+        self.assertIn(('P4M-AGS-MST-A/S', ['AGS-MST-WEB-01', 'AGS-MST-WEB-02']), read_vms(wb))
+
+
+class SwArchTest(TestCase):
+    """구성도 편집 'SW 아키텍처' 탭 → 'SW 구성' 시트 → 엔진 fill_sw_config (2026-12-08)"""
+
+    def setUp(self):
+        from . import resource
+        self.items = aegis_items()
+        rows = {r['host']: r for r in resource.rows(self.items)}
+        self.res = {'rows': {rows['P4M-AGS-MST-A/S']['key']: {'guests': [
+            {'E': 'AGS-MST-WEB-01'}, {'E': 'AGS-MST-WEB-02'}, {'E': 'AGS-MST-FILE-A'}, {'E': 'AGS-MST-FILE-S'}]}}}
+
+    def test_auto_boxes(self):
+        from . import swarch
+        lay = swarch.layout(self.items, {}, self.res, 'AEGIS', 'DM')
+        by = {b['key']: b for b in lay['boxes']}
+        self.assertEqual(lay['title'], 'AEGIS - DM')
+        self.assertIn('P4M-AGS-DB-A/S', by)
+        self.assertEqual(by['P4M-AGS-DB-A/S']['os'], 'Windows Server 2022')
+        mst = by['P4M-AGS-MST-A/S']
+        self.assertEqual([v['name'] for v in mst['vms']], ['AGS-MST-WEB-01/02', 'AGS-MST-FILE-A/S'])
+        self.assertTrue(mst['os'].startswith('VMware vSphere'))
+        self.assertNotIn('VMware vSphere Standard', mst['programs'])   # OS 칸이 하이퍼바이저면 프로그램에 다시 넣지 않음
+        self.assertTrue(all(b['origin'] == '신규' for b in lay['boxes']))
+
+    def test_clean_keeps_only_changes_and_draws(self):
+        from . import swarch
+        from .engine import make_ppt
+        auto = swarch.layout(self.items, {}, self.res, 'AEGIS', 'DM')['boxes']
+        keys = [b['key'] for b in auto]
+        raw = {'title': 'AEGIS - DM', 'order': keys[::-1],
+               'boxes': {b['key']: {f: b[f] for f in swarch.BOX_FIELDS} for b in auto}}
+        raw['boxes']['P4M-AGS-DB-A/S']['programs'] = ['Rose HA', 'Oracle Enter. 19C']
+        raw['boxes']['P4M-AGS-CTR']['public'] = False
+        raw['boxes']['없는 박스'] = {'programs': ['x']}
+        data = swarch.clean_data(raw, self.items, self.res, 'AEGIS', 'DM')
+        self.assertEqual(data, {'order': keys[::-1], 'boxes': {
+            'P4M-AGS-DB-A/S': {'programs': ['Rose HA', 'Oracle Enter. 19C']}, 'P4M-AGS-CTR': {'public': False}}})
+        lay = swarch.layout(self.items, data, self.res, 'AEGIS', 'DM')
+        self.assertEqual([b['key'] for b in lay['boxes']], keys[::-1])
+        wb = spec.build_workbook('AEGIS', self.items, spec.Master(), product='DM', res_data=self.res, sw_data=data)
+        cfg = make_ppt.read_sw_config(wb)
+        db = next(b for b in cfg['boxes'] if b['title'] == 'P4M-AGS-DB-A/S')
+        self.assertEqual((db['programs'], db['os']), (['Rose HA', 'Oracle Enter. 19C'], 'Windows Server 2022'))
+        self.assertFalse(next(b for b in cfg['boxes'] if b['title'] == 'P4M-AGS-CTR')['public'])
+        mst = next(b for b in cfg['boxes'] if b['title'] == 'P4M-AGS-MST-A/S')
+        self.assertEqual(len(mst['vms']), 2)
+        # 엔진: 새 쪽에 그리고, 결과 그룹에 'Private Network' 글이 있어 바탕 PPT 합치기도 알아봄
+        from pptx import Presentation
+        from . import ppt_merge
+        prs = Presentation()
+        log = []
+        make_ppt.fill_sw_config(prs, cfg, log, 'AEGIS')
+        self.assertTrue(log[-1].startswith('[완료] SW 구성도: 편집값 서버 박스'), log)
+        self.assertTrue(ppt_merge.is_sw_arch(prs.slides[0]))
+        self.assertEqual(ppt_merge.drawn_arch_slides(log)['SW구성도'], {1})
+        # 같은 쪽에 다시 그리면 그 자리(그룹)를 바꿈 — 쪽이 늘지 않음
+        make_ppt.fill_sw_config(prs, cfg, log, 'AEGIS')
+        self.assertEqual(len(prs.slides), 1)
+        self.assertEqual(sum(1 for sh in prs.slides[0].shapes if sh.shape_type == 6), 1)
+
+
+class DiagramTabsApiTest(ReviewBase):
+    def setUp(self):
+        super().setUp()
+        self.case_id = self.json('post', '/api/reviews/', {'title': 'AEGIS', 'product': 'DM'}).json()['id']
+        items = [{k: v for k, v in it.items() if k != 'id'} for it in aegis_items()]
+        self.json('put', f'/api/reviews/{self.case_id}/items/', {'items': items})
+        self.base = f'/api/reviews/{self.case_id}/diagrams/'
+
+    def excel_sheets(self):
+        from .services import build_spec_excel
+        import openpyxl
+        with tempfile.TemporaryDirectory() as d:
+            path = build_spec_excel(ReviewCase.objects.get(id=self.case_id), Path(d) / 's.xlsx')
+            wb = openpyxl.load_workbook(path)
+            return wb.sheetnames, wb
+
+    def test_res_then_sw(self):
+        r = self.c.get(self.base + 'res/')
+        self.assertEqual(r.status_code, 200, r.content)
+        mst = next(x for x in r.json()['rows'] if x['host'] == 'P4M-AGS-MST-A/S')
+        r = self.json('put', self.base + 'res/', {'data': {'rows': {mst['key']: {'guests': [{'E': 'AGS-MST-WEB-01'}, {'E': 'AGS-MST-WEB-02'}]}}}})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(len(r.json()['versions']), 1)
+        self.assertNotIn('SW 구성', self.excel_sheets()[0])        # SW 아키텍처는 저장 전엔 시트 없음 (엔진 예전 방식)
+        r = self.c.get(self.base + 'sw/')
+        self.assertEqual(r.status_code, 200, r.content)
+        box = next(b for b in r.json()['layout']['boxes'] if b['key'] == 'P4M-AGS-MST-A/S')
+        self.assertEqual([v['name'] for v in box['vms']], ['AGS-MST-WEB-01/02'])   # 리소스 산정 VM 이름
+        r = self.json('post', self.base + 'sw/calc/', {'data': {'boxes': {'P4M-AGS-MST-A/S': {'programs': ['IIS']}}}})
+        self.assertEqual(r.json()['layout']['boxes'][[b['key'] for b in r.json()['layout']['boxes']].index('P4M-AGS-MST-A/S')]['programs'], ['IIS'])
+        self.assertFalse(ReviewDiagram.objects.filter(kind='sw').exists())
+        r = self.json('put', self.base + 'sw/', {'data': {'boxes': {'P4M-AGS-MST-A/S': {'programs': ['IIS']}}}})
+        self.assertEqual(r.status_code, 200, r.content)
+        names, wb = self.excel_sheets()
+        self.assertIn('SW 구성', names)
+        tags = [(row[0], row[1]) for row in wb['SW 구성'].iter_rows(values_only=True)]
+        self.assertIn(('PRG', 'IIS'), tags)
+        self.assertIn(('VM', 'AGS-MST-WEB-01/02'), tags)
