@@ -246,5 +246,7 @@ systemctl start itam
 
 - 접속 정보는 환경변수 `ITAM_DB_*` 또는 `/etc/itam/db.env`로 정해지며, ITAM·`python manage.py`·`backup-db.sh`가 모두 같은 곳을 씁니다
 - 옮긴 뒤 `./backup-db.sh`는 `pg_dump`로 `backups/db-날짜.pgdump`를 만듭니다 (되돌리기: `pg_restore --clean -d itam 파일`)
-- 원본 `db.sqlite3`는 지우지 않습니다. 되돌리기: `/etc/itam/db.env`의 `ITAM_DB_ENGINE` 줄을 지우고 `systemctl restart itam` (단, PostgreSQL로 바꾼 뒤 입력한 내용은 SQLite에 없습니다)
+- 원본 `db.sqlite3`는 지우지 않습니다. 되돌리기: `/etc/itam/db.env`의 줄을 `ITAM_DB_ENGINE=sqlite`로 바꾸고 `systemctl restart itam` (단, PostgreSQL로 바꾼 뒤 입력한 내용은 SQLite에 없습니다)
+- 옮기기가 끝나면 데이터 폴더(`db.sqlite3` 옆)에 `MOVED_TO_POSTGRESQL` 표시 파일이 생깁니다. 이 파일이 있으면 DB 설정(`ITAM_DB_ENGINE`)이 빠졌을 때 ITAM과 `backup-db.sh`가 옛 SQLite로 동작하지 않고 멈춥니다 (원인은 `journalctl -u itam`에 나옴). 일부러 SQLite를 쓰려면 `ITAM_DB_ENGINE=sqlite`를 적습니다
+- 이 표시 파일 기능 전에 옮긴 서버는 한 번만: `echo "PostgreSQL로 옮김" > "$(cat /etc/itam/data_dir 2>/dev/null || pwd)/MOVED_TO_POSTGRESQL"`
 - 옮길 PostgreSQL DB는 비어 있어야 합니다. 로그인은 옮긴 뒤 다시 해야 합니다 (세션은 옮기지 않음)
