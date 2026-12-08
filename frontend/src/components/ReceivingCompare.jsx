@@ -138,16 +138,16 @@ export default function ReceivingCompare({ roundId, po, onChanged, showToast }) 
                         <span className="block text-xs text-slate-500">{BLOCK_LABEL[p.block] || p.block}</span></span>
                     </button>
                   </td>
-                  <td className="px-3 py-2">{p.base_value || <span className="text-slate-400">(발주서에 없음)</span>}</td>
-                  <td className="px-3 py-2">{p.target_value || <span className="text-slate-400">(납품 안 됨)</span>}</td>
+                  <td className="px-3 py-2 min-w-[150px]">{p.base_value || <span className="text-slate-400">(발주서에 없음)</span>}</td>
+                  <td className="px-3 py-2 min-w-[200px]">{p.target_value || <span className="text-slate-400">(납품 안 됨)</span>}</td>
                   <td className="px-3 py-2"><Badge result={p.result} /></td>
                   <td className="px-3 py-2"><ReasonCell key={`${p.id}:${p.reason}`} line={p} locked={locked} onSaved={replaceLine} showToast={showToast} /></td>
                 </tr>,
                 ...(isClosed ? [] : items.map((l) => (
                   <tr key={l.id} className="border-t border-slate-100">
                     <td className="px-3 py-1.5 pl-9 text-slate-600">{l.field}</td>
-                    <td className="px-3 py-1.5">{l.base_value || <span className="text-slate-400">—</span>}</td>
-                    <td className="px-3 py-1.5">{l.target_value || <span className="text-slate-400">—</span>}</td>
+                    <td className="px-3 py-1.5 min-w-[150px]">{l.base_value || <span className="text-slate-400">—</span>}</td>
+                    <td className="px-3 py-1.5 min-w-[200px]">{l.target_value || <span className="text-slate-400">—</span>}</td>
                     <td className="px-3 py-1.5"><Badge result={l.result} /></td>
                     <td className="px-3 py-1.5"><ReasonCell key={`${l.id}:${l.reason}`} line={l} locked={locked} onSaved={replaceLine} showToast={showToast} /></td>
                   </tr>

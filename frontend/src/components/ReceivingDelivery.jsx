@@ -172,10 +172,15 @@ export default function ReceivingDelivery({ project, po, deliveries, onSaved, sh
           <div className="flex-1 min-w-[320px]">
             <textarea className={`${input} w-full h-32 font-mono text-xs`} value={text} onChange={(e) => setText(e.target.value)}
               placeholder="납품확인서 PDF를 열어 표 전체를 복사해 붙여넣으세요 (PRODUCT ID · MODEL NAME · Q'TY 머리 포함)" />
-            <label className="mt-1 text-xs text-slate-500 flex items-center gap-2">원본(스캔본) 같이 남기기
-              <input type="file" className="text-xs" onChange={(e) => setScan(e.target.files?.[0] || null)} />
-              {scan && <span className="text-slate-700">{scan.name}</span>}
-            </label>
+            <div className="mt-1 text-xs text-slate-500 flex flex-wrap items-center gap-2">
+              {scan ? (
+                <span className="inline-flex items-center text-slate-700"><Paperclip size={12} className="mr-0.5" />원본으로 같이 남김: {scan.name}
+                  <button className="ml-1 text-slate-400 hover:text-red-500" onClick={() => setScan(null)} title="빼기"><X size={12} /></button></span>
+              ) : (
+                <label className="flex items-center gap-2">원본(스캔본) 같이 남기기
+                  <input type="file" className="text-xs" onChange={(e) => setScan(e.target.files?.[0] || null)} /></label>
+              )}
+            </div>
           </div>
         )}
         <button className={btnGhost} onClick={read} disabled={busy !== '' || (tab === 'pdf' ? !file : !text.trim())}>
