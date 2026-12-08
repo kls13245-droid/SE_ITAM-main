@@ -386,9 +386,10 @@ def case_items_excel(request, case_id):
     """화면 입력값으로 만든 구매 사양 엑셀 내려받기 (PPT 없이 엑셀만)"""
     case = ReviewCase.objects.get(id=case_id)
     with tempfile.TemporaryDirectory() as tmp:
-        path = build_spec_excel(case, Path(tmp) / 'spec.xlsx')
+        path = build_spec_excel(case, Path(tmp) / 'spec.xlsx', for_engine=False)
         data = path.read_bytes()
-    name = f"{safe_stem('_'.join(p for p in (case.year, case.line, case.product, case.title) if p))}_구매사양.xlsx"
+    from .services import doc_name
+    name = f"{doc_name(case)}.xlsx"
     resp = HttpResponse(data, content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     resp['Content-Disposition'] = content_disposition_header(True, name)
     return resp

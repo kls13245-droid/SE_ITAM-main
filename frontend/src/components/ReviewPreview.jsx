@@ -190,11 +190,31 @@ export default function ReviewPreview({ c, beforeLoad, onClose }) {
 // 엑셀 미리 보기: 시트 탭 + 칸 (병합·굵게·바탕색·글자색은 엑셀 그대로)
 function ExcelView({ sheets, sheet, setSheet }) {
   const cur = sheets[sheet] || sheets[0];
+  const drag = useRef(null);
+  // 마우스로 끌어서 좌우·위아래로 넘기기 (스크롤 막대 화살표만 되던 것, 2026-12-08)
+  const onDown = (e) => {
+    if (e.button !== 0) return;
+    const el = e.currentTarget;
+    drag.current = { x: e.clientX, y: e.clientY, l: el.scrollLeft, t: el.scrollTop, moved: false };
+    el.setPointerCapture(e.pointerId);
+  };
+  const onMove = (e) => {
+    const d = drag.current;
+    if (!d) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (!d.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+    d.moved = true;
+    e.currentTarget.scrollLeft = d.l - dx;
+    e.currentTarget.scrollTop = d.t - dy;
+  };
+  const onUp = (e) => { drag.current = null; e.currentTarget.releasePointerCapture?.(e.pointerId); };
   if (!cur) return <Center>보여 드릴 시트가 없습니다.</Center>;
   return (
     <div className="flex-1 flex flex-col min-h-0">
-      <div className="flex-1 overflow-auto bg-slate-50 p-4">
+      <div className="flex-1 overflow-auto bg-slate-50 p-4 cursor-grab active:cursor-grabbing select-none"
+        onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
         <table className="text-[11px] border-collapse bg-white">
+          {cur.widths && <colgroup>{cur.widths.map((w, i) => <col key={i} style={{ minWidth: w, width: w }} />)}</colgroup>}
           <tbody>
             {cur.rows.map((cells, ri) => (
               <tr key={ri}>

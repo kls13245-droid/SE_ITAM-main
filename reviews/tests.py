@@ -305,7 +305,7 @@ class SpecCalcTest(TestCase):
                                                         ('MSSQL', '3')])
         cost = [r['cells'] for b in make_ppt.build_비용(sh, cpu)[0] for r in b]
         self.assertIn(['HW', 'DB-A', 'DELL', 'R660 - Mainboard', 'R660', '1', '', '', 'Q430-128953', '', '', ''], cost)
-        self.assertEqual(wb['SW-수량산정']['J7'].value, 24)   # 소계 행 (서버 2줄 아래)
+        self.assertEqual(wb['SW-수량산정']['I7'].value, 24)   # 소계 행 (서버 2줄 아래, 2026-12-08부터 A열 시작)
 
     def test_read_items_round_trip(self):
         wb = spec.build_workbook('DMS25', SAMPLE_ITEMS, self.master)
@@ -471,7 +471,7 @@ class SpecApiTest(ReviewBase):
         dl = self.c.get(f'{self.url}excel/')
         self.assertEqual(dl.status_code, 200)
         wb = openpyxl.load_workbook(io.BytesIO(dl.content))
-        self.assertEqual(wb.sheetnames, ['구매 사양', 'SW-수량산정', '리소스 산정', '랙 실장'])   # CPU 호환 목록은 내보내지 않음
+        self.assertEqual(wb.sheetnames, ['구매 사양', 'SW-수량산정', '리소스 산정'])   # CPU 호환 목록·엔진 전용 시트는 내보내지 않음
         self.assertEqual(wb['구매 사양']['C3'].value, 'DB-A')
 
     def test_in_house_sw_goes_to_ppt_sw_table(self):
@@ -503,7 +503,7 @@ class SpecApiTest(ReviewBase):
             r = self.c.post(url, HTTP_X_CSRFTOKEN=self.token)
             self.assertEqual(r.status_code, 200, r.content)
             # 빈 템플릿이라 템플릿 표는 없고, 새로 만드는 랙 실장도 쪽만 (2026-12-08)
-            self.assertEqual([s['title'] for s in r.json()['slides']], ['[별첨] DMS25 Rack 실장도'])
+            self.assertEqual([s['title'] for s in r.json()['slides']], ['[별첨] DMS25 Rack 실장도', '[별첨] DMS25 LAN/IP 필요 사항'])
             self.assertFalse(r.json()['pdf'])
             self.assertIn('[입력] 화면에서 입력한 구매 사양', r.json()['log'])
             r = self.c.post(f'{url}pdf/', HTTP_X_CSRFTOKEN=self.token)
@@ -1429,7 +1429,7 @@ class SpecOriginTest(ReviewBase):
         summary = [r['cells'] for b in make_ppt.build_추진내용(sh)[0] for r in b]
         self.assertIn(['H/W', 'Server', '1ea'], summary)
         self.assertFalse(any(r[1] == 'Storage' for r in summary))
-        self.assertEqual(wb['SW-수량산정']['U6'].value, '기존 장비')
+        self.assertEqual(wb['SW-수량산정']['T6'].value, '기존 장비')
         # 엑셀 다시 불러오기: 구분 유지
         items, _ = spec.read_items(wb)
         self.assertEqual([it['origin'] for it in items[:3]], ['new', 'existing', 'existing'])
@@ -1564,8 +1564,8 @@ class SwAutoFillTest(TestCase):
         self.assertEqual(calc['rows'][4]['sw']['win_vl'], 0)
         # 엑셀 SW-수량산정 시트에도 쓴 값이 들어간다
         ws = spec.build_workbook('T', items, m)[spec.SW_SHEET]
-        self.assertEqual([ws[f'G{r}'].value for r in range(5, 10)], [2, None, None, None, 0])
-        self.assertEqual(ws['H6'].value, 1)
+        self.assertEqual([ws[f'F{r}'].value for r in range(5, 10)], [2, None, None, None, 0])
+        self.assertEqual(ws['G6'].value, 1)
 
 
 class SwMergeTest(TestCase):
@@ -1665,8 +1665,8 @@ class DistExcelTest(TestCase):
         self.assertEqual(ws[f'C{old}'].fill.fgColor.rgb[-6:], 'EDEDED')
         self.assertNotEqual((ws[f'C{new}'].fill.fgColor.rgb or '')[-6:], 'EDEDED')
         sw = dist['SW-수량산정']
-        self.assertEqual(sw['D5'].fill.fgColor.rgb[-6:], 'EDEDED')
-        cols = {p['key']: get_column_letter(spec.SW_FIRST_COL + i) for i, p in enumerate(spec.SW_PRODUCTS)}
+        self.assertEqual(sw['C5'].fill.fgColor.rgb[-6:], 'EDEDED')
+        cols = {p['key']: get_column_letter(spec.SW_FIRST_COL - 1 + i) for i, p in enumerate(spec.SW_PRODUCTS)}
         self.assertFalse(sw.column_dimensions[cols['rhel']].hidden)
         self.assertTrue(sw.column_dimensions[cols['mssql']].hidden)
         for book in (full, dist):   # 눈금선 끔
@@ -2357,7 +2357,7 @@ class ProjectApiTest(ReviewBase):
         self.assertIn('[과제] 2개: AMADEUS 가상화, AMADEUS LLM', log)
         self.assertIn('[완료] 추진내용 (AMADEUS LLM)', log)
         wb = openpyxl.load_workbook(io.BytesIO(self.c.get(f'{self.url}items/excel/').content))
-        self.assertEqual(wb.sheetnames, ['구매 사양', 'SW-수량산정', '리소스 산정', '랙 실장', '과제'])
+        self.assertEqual(wb.sheetnames, ['구매 사양', 'SW-수량산정', '리소스 산정', '과제'])   # 엔진 전용 '랙 실장'은 내려받는 엑셀에 없음
         # 배포용 엑셀: 과제 시트는 숨김
         o = ReviewOutput.objects.get()
         with o.xlsx.open('rb') as f:
@@ -2625,15 +2625,16 @@ class SwSheetProjectTest(TestCase):
         items = [dict(server('Denodo1'), project=1), dict(server('Denodo2'), project=1), dict(server('LLM', os_name='RHEL 9'), project=2)]
         wb = spec.build_workbook('AMADEUS', items, spec.Master(), projects=PROJECTS)
         ws = wb['SW-수량산정']
-        self.assertEqual([ws[f'B{r}'].value for r in (5, 7)], ['AMADEUS 가상화', 'AMADEUS LLM'])
-        self.assertIn('B5:B6', {str(m) for m in ws.merged_cells.ranges})
-        self.assertEqual(ws['B8'].value, '소계')
+        self.assertEqual([ws[f'A{r}'].value for r in (5, 7)], ['AMADEUS 가상화', 'AMADEUS LLM'])
+        self.assertIn('A5:A6', {str(m) for m in ws.merged_cells.ranges})
+        self.assertEqual(ws['A8'].value, '소계')
 
     def test_single_project_sw_sheet_unchanged(self):
         wb = spec.build_workbook('DMS25', [server('A'), server('B')], spec.Master())
         ws = wb['SW-수량산정']
-        self.assertEqual(ws['B5'].value, 'DMS25')
-        self.assertIn('B5:B6', {str(m) for m in ws.merged_cells.ranges})
+        self.assertEqual(ws['A5'].value, 'DMS25')
+        self.assertIn('A5:A6', {str(m) for m in ws.merged_cells.ranges})
+        self.assertEqual(ws['A1'].value, '업무')   # 빈 A열 없음 (2026-12-08)
 
 
 class ExcelPreviewTest(ReviewBase):
@@ -2652,7 +2653,7 @@ class ExcelPreviewTest(ReviewBase):
         r = self.c.post(self.url, HTTP_X_CSRFTOKEN=self.token)     # 템플릿 없어도 됨
         self.assertEqual(r.status_code, 200, r.content)
         sheets = r.json()['sheets']
-        self.assertEqual([s['name'] for s in sheets], ['구매 사양', 'SW-수량산정', '리소스 산정', '랙 실장'])   # 숨긴 '과제' 시트는 빼고
+        self.assertEqual([s['name'] for s in sheets], ['구매 사양', 'SW-수량산정', '리소스 산정'])   # 숨긴 '과제' 시트는 빼고
         sw = sheets[1]
         texts = [[c['t'] for c in row] for row in sw['rows']]
         self.assertTrue(any('가상화' in row for row in texts))
@@ -2661,8 +2662,8 @@ class ExcelPreviewTest(ReviewBase):
         self.assertTrue(any(c.get('rs') == 4 for c in head))          # 업무 머리글 4행 병합
         self.assertTrue(all(c.get('b') for c in head if c['t']))     # 머리글 굵게
         self.assertTrue(any(c.get('bg') for c in head))
-        self.assertNotIn('Q', sw['cols'])                             # 수량 없는 SW 열은 숨김
-        self.assertEqual(sw['cols'][0], 'B')                          # 앞쪽 빈 A열은 뺌
+        self.assertNotIn('P', sw['cols'])                             # 수량 없는 SW 열은 숨김 (A열부터라 한 칸 앞)
+        self.assertEqual(sw['cols'][0], 'A')                          # 2026-12-08부터 업무가 A열
         self.assertFalse(ReviewOutput.objects.exists())
 
     def test_uploaded_excel_case(self):
@@ -3129,7 +3130,7 @@ class DiagramTabsApiTest(ReviewBase):
         r = self.json('put', self.base + 'res/', {'data': {'rows': {mst['key']: {'guests': [{'E': 'AGS-MST-WEB-01'}, {'E': 'AGS-MST-WEB-02'}]}}}})
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(len(r.json()['versions']), 1)
-        self.assertNotIn('SW 구성', self.excel_sheets()[0])        # SW 아키텍처는 저장 전엔 시트 없음 (엔진 예전 방식)
+        self.assertIn('SW 구성', self.excel_sheets()[0])           # SW 아키텍처는 저장 전에도 자동값으로 그림 (2026-12-08)
         r = self.c.get(self.base + 'sw/')
         self.assertEqual(r.status_code, 200, r.content)
         box = next(b for b in r.json()['layout']['boxes'] if b['key'] == 'P4M-AGS-MST-A/S')
@@ -3198,9 +3199,34 @@ class HwApiTest(ReviewBase):
         import openpyxl
         case = ReviewCase.objects.get(id=case_id)
         with tempfile.TemporaryDirectory() as d:
-            self.assertNotIn('HW 구성', openpyxl.load_workbook(build_spec_excel(case, Path(d) / 'a.xlsx')).sheetnames)
+            self.assertIn('HW 구성', openpyxl.load_workbook(build_spec_excel(case, Path(d) / 'a.xlsx')).sheetnames)   # 저장 전에도 자동값
         r = self.json('put', url, {'data': {'boxes': {'P4M-AGS-DB-A/S': {'status': '증설'}}}})
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(ReviewDiagram.objects.get(kind='hw').data, {'boxes': {'P4M-AGS-DB-A/S': {'status': '증설'}}})
         with tempfile.TemporaryDirectory() as d:
             self.assertIn('HW 구성', openpyxl.load_workbook(build_spec_excel(case, Path(d) / 'a.xlsx')).sheetnames)
+
+
+class SwFramesTest(TestCase):
+    """SW 아키텍처: 과제(제품)가 둘이면 바깥 틀을 과제마다 (2026-12-08)"""
+
+    def test_frames_per_project(self):
+        from . import swarch
+        from .engine import make_ppt
+        items = [dict(server('Denodo1'), id=1, project=1), dict(server('Denodo2'), id=2, project=1),
+                 dict(server('LLM', os_name='RHEL 9'), id=3, project=2)]
+        lay = swarch.layout(items, {}, None, 'AMADEUS', 'AMD', PROJECTS)
+        self.assertEqual([(f['title'], f['boxes']) for f in lay['frames']],
+                         [('AMADEUS 가상화 - AMADEUS', ['Denodo1/2']), ('AMADEUS LLM - AMADEUS', ['LLM'])])
+        data = swarch.clean_data({'titles': {'2': 'LLM 서버'}, 'order': ['LLM', 'Denodo1/2']}, items, None, 'AMADEUS', 'AMD', PROJECTS)
+        self.assertEqual(data['titles'], {'2': 'LLM 서버'})
+        lay = swarch.layout(items, data, None, 'AMADEUS', 'AMD', PROJECTS)
+        self.assertEqual([b['key'] for b in lay['boxes']], ['Denodo1/2', 'LLM'])   # 틀 순서가 먼저
+        wb = spec.build_workbook('AMADEUS', items, spec.Master(), projects=PROJECTS, sw_data=data)
+        cfg = make_ppt.read_sw_config(wb)
+        self.assertEqual([(f['title'], [b['title'] for b in f['boxes']]) for f in cfg['frames']],
+                         [('AMADEUS 가상화 - AMADEUS', ['Denodo1/2']), ('LLM 서버', ['LLM'])])
+        from pptx import Presentation
+        prs, log = Presentation(), []
+        make_ppt.fill_sw_config(prs, cfg, log)
+        self.assertTrue(log[-1].startswith('[완료] SW 구성도'))

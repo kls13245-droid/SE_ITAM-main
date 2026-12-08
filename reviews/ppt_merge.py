@@ -57,7 +57,9 @@ def table_pages(prs, kind, loose=False):
 
 
 def is_sw_arch(slide):
-    return any(sh.shape_type == 6 and 'Private Network' in make_ppt._el_text(sh._element) for sh in slide.shapes)
+    """SW 구성도 쪽: 'Private Network' 그룹이 있거나, 제목에 'SW Configuration'이 있는 쪽 (템플릿마다 그림 구성이 달라서, 2026-12-08)"""
+    return any((sh.shape_type == 6 and 'Private Network' in make_ppt._el_text(sh._element))
+               or (sh.has_text_frame and 'SW Configuration' in sh.text_frame.text) for sh in slide.shapes)
 
 
 def is_hw_arch(slide):

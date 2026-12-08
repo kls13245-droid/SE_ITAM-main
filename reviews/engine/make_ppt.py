@@ -42,7 +42,7 @@ from pptx.oxml.ns import qn
 # ===========================================================================
 # 설정 (필요하면 여기만 수정)
 # ===========================================================================
-SCRIPT_VERSION = "2026-12-08 (랙 실장도·SW·HW 구성)"  # 완료 창 첫 줄에 표시. 어떤 버전이 실행됐는지 확인용
+SCRIPT_VERSION = "2026-12-08 (랙 실장도·LAN/IP·SW·HW 구성)"  # 완료 창 첫 줄에 표시. 어떤 버전이 실행됐는지 확인용
 SRC_SHEET = "구매 사양"
 CPU_SHEET = "CPU 호환 모델"
 
@@ -1965,6 +1965,8 @@ def fill_hw_architecture(prs, items, log, servers=None, vms=None):
         slot = (band_right_srv - band_left_srv) / n
         lab_w = min(max(lab_w0, slot * 0.9), slot * 0.94)
         fs = max(0.75, min(1.0, lab_w / lab_w0))
+        rp = label_tmpl.find(".//" + qn("a:rPr"))
+        lab_pt = int(rp.get("sz")) / 100 if rp is not None and rp.get("sz") else 8
         gen = _id_gen(slide)
         centers = []
         for i, sv in enumerate(servers):
@@ -1983,7 +1985,6 @@ def fill_hw_architecture(prs, items, log, servers=None, vms=None):
                     _set_xy(ln, x=x0 + j * iw + iw / 2, y=up_to, cx=0, cy=max(0, icon_y - up_to))
                     tree.append(ln)
             lab = _reid(deepcopy(label_tmpl), gen)
-            _set_xy(lab, x=cx - lab_w / 2, y=lab_y, cx=lab_w, cy=lab_h)
             spec = []
             if sv.get("speed", "-") != "-" and sv.get("core", "-") != "-":
                 spec.append(f"{sv['speed']}GHz, {sv.get('cpu_qty') or 1}P/{sv['core']}C")
@@ -1992,6 +1993,10 @@ def fill_hw_architecture(prs, items, log, servers=None, vms=None):
             lines = [sv["host"], f"({sv['manuf']}/{sv['model']}" + ("" if spec else ")")]
             if spec:  # 사양은 다음 줄로: (제조사/모델 ↵ 클럭, CPU/코어, 메모리)
                 lines.append(", ".join(spec) + ")")
+            # 상자 폭 = 글 길이에 맞춤 (서버가 적을 때 칸 폭만큼 늘어나 좌우 여백이 컸던 것, 2026-12-08)
+            need = max(_text_em_fine(x) for x in lines) * lab_pt * 12700 * fs + 120000
+            w_i = min(max(need, icon_w * 2.2), lab_w)
+            _set_xy(lab, x=cx - w_i / 2, y=lab_y, cx=w_i, cy=lab_h)
             _set_sp_text(lab, lines, fs, first_bold=True)
             if sv.get("origin") == "기존":   # 기존 서버는 흰 바탕 (신규는 템플릿 색 그대로)
                 _set_fill(lab, "FFFFFF")
@@ -2054,13 +2059,13 @@ def fill_hw_architecture(prs, items, log, servers=None, vms=None):
             _set_sp_text(e, lines, first_bold=True)
             if o is not None and o.get("origin") == "기존":   # 기존 장비는 흰 바탕
                 _set_fill(e, "FFFFFF")
-            if widen:
-                rp = e.find(".//" + qn("a:rPr"))
-                pt = int(rp.get("sz")) / 100 if rp is not None and rp.get("sz") else 7
-                need = max(_text_em(x) for x in lines) * pt * 12700 * 1.1 + 60000
-                x, y, cx, cy = _get_xy(e)
-                if need > cx:
-                    _set_xy(e, x=x - (need - cx) / 2, cx=need)
+            # 상자 폭을 글에 맞춤: 모자라면 넓히고(widen), 남으면 줄임 (좌우 여백 최소화, 2026-12-08). 가운데 기준
+            rp = e.find(".//" + qn("a:rPr"))
+            pt = int(rp.get("sz")) / 100 if rp is not None and rp.get("sz") else 7
+            need = max(_text_em_fine(x) for x in lines) * pt * 12700 + 120000
+            x, y, cx, cy = _get_xy(e)
+            if (widen and need > cx) or need < cx * 0.92:
+                _set_xy(e, x=x - (need - cx) / 2, cx=need)
 
         def speed(t):
             m = re.match(r"\s*(\d+G)", t.upper())
@@ -2423,7 +2428,10 @@ def read_rack(wb):
         elif tag == "DEV" and cur:
             cur["devs"].append({"top": int(row[1]), "size": int(row[2] or 1), "product": str(row[3] or ""),
                                 "host": str(row[4] or ""), "w": row[5], "lan": row[6], "pip": row[7], "vip": row[8],
-                                "priv": row[9], "kind": str(row[10] or "server")})
+                                "priv": row[9], "kind": str(row[10] or "server"),
+                                "model": str(row[11] or "") if len(row) > 11 else "",
+                                "vms": [v for v in str(row[12] or "").split("\n") if v.strip()] if len(row) > 12 else [],
+                                "ord": int(row[13]) if len(row) > 13 and row[13] is not None else 0})
         elif tag in ("SUMROW", "SUMTOTAL"):
             sums.setdefault(str(row[1]), {"rows": [], "total": None, "unit": str(row[6] or "")})
             if tag == "SUMROW":
@@ -2527,9 +2535,13 @@ def _grid(tbl, body_last, total_free=False, total_line=False):
             if total_free and r == rows - 1:
                 _edges(tbl.cell(r, c), None, None, THICK, None)
                 continue
-            _edges(tbl.cell(r, c), THICK if c == 0 else THIN, THICK if c == cols - 1 else THIN,
-                     THICK if r == 0 or (total_line and r == rows - 1) else THIN,
-                     THICK if r in (0, body_last) else THIN)
+            cell = tbl.cell(r, c)
+            # 병합 칸은 끝 줄·끝 칸 기준으로 (첫 칸 선이 병합 범위 전체에 쓰여 바깥 굵은 선이 끊겨 보이던 것)
+            r2 = r + cell.span_height - 1 if cell.is_merge_origin else r
+            c2 = c + cell.span_width - 1 if cell.is_merge_origin else c
+            _edges(cell, THICK if c == 0 else THIN, THICK if c2 == cols - 1 else THIN,
+                   THICK if r == 0 or (total_line and r == rows - 1) else THIN,
+                   THICK if r2 in (0, body_last) else THIN)
 
 
 def _rack_target(prs, no):
@@ -2552,6 +2564,158 @@ def _rack_target(prs, no):
         if ph.placeholder_format.type not in (1, 3):   # 제목(TITLE·CENTER_TITLE)만 남김
             ph._element.getparent().remove(ph._element)
     return sl, True
+
+
+LANIP_TITLE = re.compile(r"LAN\s*/\s*IP\s*필요")
+
+
+def _lanip_target(prs):
+    """'LAN/IP 필요 사항' 쪽(제목만 남기고 비움), 없으면 새 쪽 (맨 뒤 = 랙 실장도 다음)"""
+    H = prs.slide_height
+    for sl in prs.slides:
+        if any(sh.has_text_frame and LANIP_TITLE.search(sh.text_frame.text) and sh.top < H * 0.2 for sh in sl.shapes):
+            title = sl.shapes.title
+            for sh in list(sl.shapes):
+                if title is not None and sh.shape_id == title.shape_id:
+                    continue
+                if sh.has_text_frame and LANIP_TITLE.search(sh.text_frame.text) and sh.top < H * 0.2:
+                    continue
+                sh._element.getparent().remove(sh._element)
+            return sl, False
+    sl, _ = _rack_target(prs, 10 ** 6)
+    return sl, True
+
+
+def fill_lanip(prs, wb, log, task=""):
+    """[별첨] LAN/IP 필요 사항: '랙 실장' 시트 값(LAN·P.IP·V.IP·Private)을 제품·호스트·VM별 표로 (2026-12-08)"""
+    from pptx.util import Pt
+    racks, _ = read_rack(wb)
+    devs = sorted((d for rk in racks for d in rk["devs"]), key=lambda d: d["ord"])
+    if not devs:
+        return
+    n0 = lambda v: int(v or 0)  # noqa: E731
+    servers = [d for d in devs if d["kind"] in ("server", "gpu", "ctr")]
+    etc = [d for d in devs if d not in servers and any(n0(d[k]) for k in ("lan", "pip", "vip", "priv"))]
+    groups, order = {}, []
+    for d in servers:
+        # 랙 실장도 Product 칸은 CTR 등에서 비어 있음 → 앞 서버의 제품(없으면 업무명)으로
+        p = d["product"] or (order[-1] if order else "") or task or "서버"
+        if p not in groups:
+            groups[p] = []
+            order.append(p)
+        groups[p].append(d)
+    # 줄 만들기: (종류, 값...) — 종류 host(VM 없음)·vm(호스트의 VM 한 줄)·sub(제품 합계)·etc·etcsub·total
+    rows = []
+    for p in order:
+        start = len(rows)
+        for d in groups[p]:
+            vms = d["vms"]
+            if not vms:
+                rows.append(("host", p, d, None, n0(d["vip"])))
+                continue
+            vip = n0(d["vip"])
+            per = [1 if i < vip else 0 for i in range(len(vms))]   # VM마다 1개, 남는 V.IP는 첫 VM에
+            if vip > len(vms):
+                per[0] += vip - len(vms)
+            for i, vm in enumerate(vms):
+                rows.append(("vm", p, d, (vm, i, len(vms)), per[i]))
+        rows.append(("sub", p, groups[p], start, None))
+    if etc:
+        start = len(rows)
+        for d in etc:
+            rows.append(("etc", "ETC", d, None, n0(d["vip"])))
+        rows.append(("etcsub", "ETC", etc, start, None))
+    rows.append(("total", None, servers + etc, None, None))
+
+    slide, new = _lanip_target(prs)
+    W, H = prs.slide_width, prs.slide_height
+    title = f"[별첨] {task} LAN/IP 필요 사항".replace("  ", " ")
+    if slide.shapes.title is not None:
+        if new or not slide.shapes.title.text_frame.text.strip():
+            slide.shapes.title.text_frame.text = title
+            if new:
+                slide.shapes.title.text_frame.paragraphs[0].runs[0].font.size = Pt(20)
+    sub = slide.shapes.add_textbox(int(W * 0.05), int(H * 0.14), int(W * 0.5), int(H * 0.05))
+    sub.text_frame.text = "■ Infra 신청 정보"
+    sub.text_frame.paragraphs[0].runs[0].font.size = Pt(14)
+    n = len(rows) + 1
+    top, avail = int(H * 0.2), int(H * 0.77)
+    row_h = min(int(H * 0.034), avail // n)
+    size = 9 if row_h >= H * 0.03 else max(6, 9 * row_h / (H * 0.03))
+    tbl = _table(slide, n, 7, int(W * 0.06), top, int(W * 0.6), row_h * n, [12, 12, 12, 6, 6, 6, 6])
+    for c, h in enumerate(("제품", "HOST NAME", "VM", "PUBLIC LAN", "PUBLIC IP", "Virtual IP", "MIRERO")):
+        _cell(tbl.cell(0, c), h, size=size, bold=True, fill="2F5597", color="FFFFFF")
+    for r in range(1, n):
+        for c in range(7):
+            _cell(tbl.cell(r, c), "", size=size)
+    dash = lambda v: v if n0(v) else "-"  # noqa: E731
+    tot = {k: 0 for k in ("lan", "pip", "vip", "priv")}
+    green, yellow = "E2EFDA", "FFFF00"
+    i = 0
+    while i < len(rows):
+        kind, p, d, extra, vip = rows[i]
+        r = i + 1
+        if kind == "host":
+            tbl.cell(r, 1).merge(tbl.cell(r, 2))
+            _cell(tbl.cell(r, 1), d["host"], size=size)
+            for c, v in ((3, d["lan"]), (4, d["pip"]), (5, vip), (6, d["priv"])):
+                _cell(tbl.cell(r, c), dash(v), size=size)
+            i += 1
+        elif kind == "vm":
+            k = extra[2]
+            if k > 1:
+                for c in (1, 3, 4, 6):
+                    tbl.cell(r, c).merge(tbl.cell(r + k - 1, c))
+            _cell(tbl.cell(r, 1), d["host"], size=size)
+            for c, v in ((3, d["lan"]), (4, d["pip"]), (6, d["priv"])):
+                _cell(tbl.cell(r, c), dash(v), size=size)
+            for j in range(k):
+                _, _, _, (vm, _, _), v = rows[i + j]
+                _cell(tbl.cell(r + j, 2), vm, size=size)
+                _cell(tbl.cell(r + j, 5), dash(v), size=size)
+            i += k
+        elif kind == "etc":
+            _cell(tbl.cell(r, 1), d["host"], size=size)
+            _cell(tbl.cell(r, 2), "-", size=size)
+            for c, v in ((3, d["lan"]), (4, d["pip"]), (5, vip), (6, d["priv"])):
+                _cell(tbl.cell(r, c), dash(v), size=size)
+            i += 1
+        elif kind in ("sub", "etcsub"):
+            items = d
+            s = {k: sum(n0(x[k]) for x in items) for k in tot}
+            if kind == "sub":
+                for k in tot:
+                    tot[k] += s[k]
+            else:
+                for k in tot:
+                    tot[k] += s[k]
+            start = extra + 1
+            if r - 1 > start:
+                tbl.cell(start, 0).merge(tbl.cell(r - 1, 0))
+            _cell(tbl.cell(start, 0), p, size=size)
+            _cell(tbl.cell(r, 0), "", size=size, fill=green)
+            _cell(tbl.cell(r, 1), f"{p} 합계" if kind == "sub" else "기타 합계", size=size, fill=green)
+            _cell(tbl.cell(r, 2), "", size=size, fill=green)
+            for c, k in zip(range(3, 7), ("lan", "pip", "vip", "priv")):
+                _cell(tbl.cell(r, c), s[k], size=size, bold=True, fill=green)
+            i += 1
+        else:   # total
+            tbl.cell(r, 0).merge(tbl.cell(r, 2))
+            _cell(tbl.cell(r, 0), "RACK 합계", size=size, fill=yellow)
+            for c, k in zip(range(3, 7), ("lan", "pip", "vip", "priv")):
+                _cell(tbl.cell(r, c), tot[k], size=size, bold=True, fill=yellow, color="FF0000")
+            i += 1
+    _grid(tbl, n - 1)
+    tb = slide.shapes.add_textbox(int(W * 0.69), int(H * 0.19), int(W * 0.29), int(H * 0.25))
+    tf = tb.text_frame
+    for j, line in enumerate((f"- Public LAN(이중화 포함) : {tot['lan']}EA", f"- Public IP : {tot['pip']}EA",
+                              f"- Virtual IP : {tot['vip']} EA", f"- Backbone GBIC : {tot['lan']}EA")):
+        para = tf.paragraphs[0] if j == 0 else tf.add_paragraph()
+        para.text = line
+        para.runs[0].font.size = Pt(14)
+    idx = list(prs.slides).index(slide) + 1
+    log.append(f"[완료] LAN/IP 필요 사항: LAN {tot['lan']} · P.IP {tot['pip']} · V.IP {tot['vip']} · MIRERO {tot['priv']}"
+               f" → 슬라이드 {idx}" + (" (새 쪽)" if new else ""))
 
 
 def fill_rack(prs, wb, log, task=""):
@@ -2577,14 +2741,15 @@ def fill_rack(prs, wb, log, task=""):
         n = rk["u"]
         row_h = (bottom - top) / (n + 2)              # 머리글 + U n줄 + 합계
         # 1) 랙 그림
-        rw, tw, sw0 = int(W * 0.115), int(W * 0.32), int(W * 0.36)
+        rw, tw, sw0 = int(W * 0.115), int(W * 0.27), int(W * 0.43)
         rx = (W - (rw + tw + sw0 + int(W * 0.027))) // 2   # 그림·표·요약을 한 덩어리로 가운데 정렬
-        frame = slide.shapes.add_shape(1, rx - Emu(30000), int(top + row_h) - Emu(30000), rw + Emu(60000), int(row_h * n) + Emu(60000))
+        rack_grp = slide.shapes.add_group_shape()   # 랙 그림은 한 그룹으로 (옮기기 쉽게)
+        frame = rack_grp.shapes.add_shape(1, rx - Emu(30000), int(top + row_h) - Emu(30000), rw + Emu(60000), int(row_h * n) + Emu(60000))
         frame.fill.solid(); frame.fill.fore_color.rgb = _rgb("F4F5F8")
         frame.line.color.rgb = _rgb("3B3F4A"); frame.line.width = Pt(2)
         for d in rk["devs"]:
             y = top + row_h * (1 + n - d["top"])
-            box = slide.shapes.add_shape(1, rx, int(y) + Emu(6000), rw, int(row_h * d["size"]) - Emu(12000))
+            box = rack_grp.shapes.add_shape(1, rx, int(y) + Emu(6000), rw, int(row_h * d["size"]) - Emu(12000))
             box.fill.solid(); box.fill.fore_color.rgb = _rgb(RACK_COLORS.get(d["kind"], "6B7080"))
             box.line.fill.background()
             tf = box.text_frame
@@ -2594,7 +2759,7 @@ def fill_rack(prs, wb, log, task=""):
             r.font.size = Pt(5.5); r.font.bold = True; r.font.color.rgb = _rgb("FFFFFF")
         # 2) 실장 표 (No·Product·HOST·전기·LAN·P.IP·V.IP·Private)
         tx = rx + rw + int(W * 0.012)
-        tbl = _table(slide, n + 2, 8, tx, top, tw, bottom - top, [3, 6, 13, 5, 4, 4, 4, 5])
+        tbl = _table(slide, n + 2, 8, tx, top, tw, bottom - top, [3, 6, 9, 5, 4, 4, 4, 5])
         for c, h in enumerate(("No", "Product", "HOST", "전기", "LAN", "P.IP", "V.IP", "Private")):
             _cell(tbl.cell(0, c), h, bold=True, fill="DDEBF7")
         by_top = {d["top"]: d for d in rk["devs"]}
@@ -2641,25 +2806,30 @@ def fill_rack(prs, wb, log, task=""):
         sx = tx + tw + int(W * 0.015)
         sw = sw0
         y = top
+        # 요약표·SPEC 줄 높이: 실장 표 위~아래 높이를 모두 쓰도록 (표 사이 틈 0.6줄, 최대 2.2줄 높이)
+        n_rows = (sum(len(t["rows"]) + 2 for _, t in sums) if rk["no"] == 1 else 0) + 2
+        n_gaps = len(sums) if rk["no"] == 1 else 0
+        s_h = min(row_h * 2.2, (bottom - top) / (n_rows + n_gaps * 0.6))
+        fz = max(7.5, min(10.0, s_h / 12700 * 0.55))   # 줄 높이에 맞춘 글자 크기 (pt)
         if rk["no"] == 1:
             for name, t in sums:
                 rows = len(t["rows"]) + 2
-                h = int(row_h * 1.05 * rows)
+                h = int(s_h * rows)
                 st = _table(slide, rows, 4, sx, y, sw, h, [14, 5, 4, 5])
                 for c, v in enumerate((name, t["unit"] == "W" and "전력" or "수량", "서버수", "합계")):
-                    _cell(st.cell(0, c), v, size=7, bold=True, fill="1F3F99", color="FFFFFF")
+                    _cell(st.cell(0, c), v, size=fz + 0.5, bold=True, fill="1F3F99", color="FFFFFF")
                 for i, (label, per, cnt, total) in enumerate(t["rows"], 1):
                     for c, v in enumerate((label, f"{per}{t['unit']}", cnt, f"{total}{t['unit']}")):
-                        _cell(st.cell(i, c), v, size=6.5)
+                        _cell(st.cell(i, c), v, size=fz)
                 st.cell(rows - 1, 0).merge(st.cell(rows - 1, 2))
-                _cell(st.cell(rows - 1, 0), "총 합계", size=6.5, bold=True, fill="EEF2FF")
-                _cell(st.cell(rows - 1, 3), f"{t['total']}{t['unit']}", size=6.5, bold=True, fill="EEF2FF")
+                _cell(st.cell(rows - 1, 0), "총 합계", size=fz, bold=True, fill="EEF2FF")
+                _cell(st.cell(rows - 1, 3), f"{t['total']}{t['unit']}", size=fz, bold=True, fill="EEF2FF")
                 _grid(st, rows - 1, total_line=True)
-                y += h + int(row_h * 0.5)
-        spec = _table(slide, 2, 2, sx, y, sw, int(row_h * 2.2), [5, 20])   # 요약표 바로 아래 (빈 공간 없이)
+                y += h + int(s_h * 0.6)
+        spec = _table(slide, 2, 2, sx, y, sw, int(s_h * 2), [5, 20])   # 요약표 바로 아래 (빈 공간 없이)
         for i, (k, v) in enumerate((("Rack Size", rk["size_text"]), ("PDU", rk["pdu_text"]))):
-            _cell(spec.cell(i, 0), k, size=6.5, bold=True, fill="1F3F99", color="FFFFFF")
-            _cell(spec.cell(i, 1), v, size=6.5)
+            _cell(spec.cell(i, 0), k, size=fz, bold=True, fill="1F3F99", color="FFFFFF")
+            _cell(spec.cell(i, 1), v, size=fz)
         _grid(spec, 1)
         idx = list(prs.slides).index(slide) + 1
         log.append(f"[완료] 랙 실장도: 랙 {rk['no']} 장비 {len(rk['devs'])}대 → 슬라이드 {idx}" + (" (새 쪽)" if new else ""))
@@ -2687,18 +2857,23 @@ def read_sw_config(wb):
     if SW_SHEET not in wb.sheetnames:
         return None
     ws = wb[SW_SHEET]
-    out, box, vm = {"title": "", "boxes": []}, None, None
+    out, box, vm = {"title": "", "boxes": [], "frames": []}, None, None
     for row in ws.iter_rows(min_row=1, max_col=5, values_only=True):
         row = list(row) + [None] * (5 - len(row))
         tag, val = str(row[0] or "").strip().upper(), str(row[1] or "").strip()
         if tag == "TITLE":
             out["title"] = val
+        elif tag == "FRAME":   # 과제(제품)별 바깥 틀 (2026-12-08)
+            out["frames"].append({"title": val, "boxes": []})
         elif tag == "BOX":
             box = {"title": val, "public": str(row[2]) not in ("0", "None", ""),
                    "private": str(row[3]) not in ("0", "None", ""), "os": str(row[4] or "").strip(),
                    "programs": [], "vms": []}
             vm = None
             out["boxes"].append(box)
+            if not out["frames"]:
+                out["frames"].append({"title": out["title"], "boxes": []})
+            out["frames"][-1]["boxes"].append(box)
         elif tag == "PRG" and box is not None and val:
             box["programs"].append(val)
             vm = None
@@ -2782,9 +2957,9 @@ def fill_sw_config(prs, cfg, log, task=""):
 
     def title_on_line(cx, y, s, size, color, maxw):
         # 테두리 위에 흰 바탕 글 (한 줄). 자리가 모자라면 글자를 줄임 (최소 5pt)
-        per = 12700 * 0.6   # 1pt 글자 한 자 폭(대략, 영문·숫자 기준)
-        size = max(5.0, min(size, (maxw - 60000) / max(len(s), 1) / per))
-        w = min(maxw, len(s) * size * per + 80000)
+        em = max(_text_em_fine(s), 1)   # 글자 폭(한글 1, 영문 약 0.6)
+        size = max(5.0, min(size, (maxw - 60000) / em / 12700))
+        w = min(maxw, em * size * 12700 + 120000)
         sh = write(rect(cx - w / 2, y - Pt(size) * 0.75, w, Pt(size) * 1.5, line=None, fill="FFFFFF"), s, size, color)
         sh.text_frame.word_wrap = False
 
@@ -2797,29 +2972,45 @@ def fill_sw_config(prs, cfg, log, task=""):
             y -= gap
         return y
 
-    # 망 선(아래), 바깥 틀
+    # 망 선(아래), 바깥 틀 (과제·제품마다 하나, 폭은 박스 무게에 비례)
     pub_y, priv_y = ay + ah * 0.885, ay + ah * 0.915
-    fx, fy, fw, fh = ax + aw * 0.025, ay + ah * 0.05, aw * 0.95, ah * 0.79
-    rect(fx, fy, fw, fh, lw=1.25)
-    title_on_line(fx + fw / 2, fy, cfg["title"] or task, 14, SW_BLUE, fw * 0.8)
+    frames = [f for f in cfg.get("frames") or [{"title": cfg["title"], "boxes": boxes}] if f["boxes"]]
+    fwts = [sum(max(1, len(b["vms"])) for b in f["boxes"]) + 0.3 for f in frames]
+    fgap = aw * 0.015
+    fx0, fy, fw_all, fh = ax + aw * 0.025, ay + ah * 0.05, aw * 0.95, ah * 0.79
+    fx = fx0
+    spans = []
+    for f, wt in zip(frames, fwts):
+        fw = (fw_all - fgap * (len(frames) - 1)) * wt / sum(fwts)
+        rect(fx, fy, fw, fh, lw=1.25)
+        title_on_line(fx + fw / 2, fy, f["title"] or task, 14 if len(frames) == 1 else 12, SW_BLUE, fw * 0.9)
+        spans.append((fx, fw, f["boxes"]))
+        fx += fw + fgap
     line(ax + aw * 0.01, pub_y, ax + aw * 0.99, pub_y, SW_RED, 2.5)
     line(ax + aw * 0.01, priv_y, ax + aw * 0.99, priv_y, SW_NAVY, 2.5)
     write(rect(ax + aw * 0.01, pub_y - ah * 0.045, aw * 0.12, ah * 0.04, line=None), "Public", 11, SW_RED, align="l")
     write(rect(ax + aw * 0.75, priv_y + ah * 0.005, aw * 0.24, ah * 0.04, line=None), "Private Network", 11, SW_NAVY, align="r")
 
-    # 서버 박스 (폭은 VM 수에 비례)
-    weights = [max(1, len(b["vms"])) for b in boxes]
-    inner_x, inner_w = fx + fw * 0.025, fw * 0.95
-    gap = min(inner_w * 0.03, inner_w * 0.2 / max(n - 1, 1))
-    unit = (inner_w - gap * (max(n, 1) - 1)) / max(sum(weights), 1)
+    # 서버 박스 (폭은 VM 수에 비례). 모든 틀이 같은 단위 폭을 쓰도록 계산
     top, bottom = fy + fh * 0.15, fy + fh * 0.96
+    gap = min(fw_all * 0.02, fw_all * 0.2 / max(n - 1, 1))
+    unit = min((fw - fw * 0.05 - gap * (len(bx) - 1)) / max(sum(max(1, len(b["vms"])) for b in bx), 1)
+               for fx_, fw, bx in spans)
+    unit = min(unit, fw_all * 0.18)   # 박스가 적어도 너무 넓어지지 않게
     rows = max([len(b["programs"]) + (1 if b["os"] else 0)
                 + ((max(len(v["programs"]) for v in b["vms"]) + 2) if b["vms"] else 0) for b in boxes] + [1])
     bh = min(ah * 0.045, (bottom - top) * 0.8 / rows)
     pg = bh * 0.25
     psize = max(6.0, 9 * fs)
-    x = inner_x
-    for b, wt in zip(boxes, weights):
+    order = []
+    for fx_, fw_, bx in spans:   # 틀 안에서 가운데 정렬
+        tw_ = sum(unit * max(1, len(b["vms"])) for b in bx) + gap * (len(bx) - 1)
+        x0 = fx_ + (fw_ - tw_) / 2
+        for b in bx:
+            order.append((b, x0))
+            x0 += unit * max(1, len(b["vms"])) + gap
+    for b, x in order:
+        wt = max(1, len(b["vms"]))
         w = unit * wt
         rect(x, top, w, bottom - top, lw=1.25)
         title_on_line(x + w / 2, top, b["title"], max(7.0, 12 * fs), SW_BLUE, w + gap * 0.8)   # 이름은 박스 사이 틈까지 써도 됨
@@ -3001,11 +3192,13 @@ def fill_hw_config(prs, cfg, log):
                 if sv["nets"].get(net):
                     lx = ix + iw * (0.5 + off)
                     line(lx, ys[net], lx, icon_y + icon_h - iw * 0.9, net)
-        lab = box(cx - lw_ / 2, lab_y, lw_, lab_h, fill=HW_STATUS_FILL.get(sv["status"], "CFEEFD"), line="7F7F7F")
+        need = max(_text_em_fine(x) for x in [sv["title"]] + sv["lines"]) * 8.5 * fs * 12700 + 120000
+        wl = min(max(need, iw * k + iw * 0.4), lw_)   # 글 길이에 맞춤 (좌우 여백 줄임)
+        lab = box(cx - wl / 2, lab_y, wl, lab_h, fill=HW_STATUS_FILL.get(sv["status"], "CFEEFD"), line="7F7F7F")
         write(lab, [sv["title"]] + sv["lines"], 8.5 * fs)
         for off, net in ((-0.12, "san"), (0.12, "mir")):
             if sv["nets"].get(net):
-                lx = cx + lw_ * off
+                lx = cx + wl * off
                 line(lx, lab_y + lab_h, lx, ys[net], net)
         # VM: 호스트(연한 주황) 안에 VM(진한 주황)
         hosts = sv["vmhosts"]
@@ -3030,10 +3223,12 @@ def fill_hw_config(prs, cfg, log):
         dy, dh = ay + ah * 0.86, ah * 0.1
         d0 = ax + aw / 2 - dw * len(devices) / 2
         for i, d in enumerate(devices):
-            x = d0 + i * dw + dw * 0.08
-            w = dw * 0.84
+            txt = [d["title"]] + d["lines"] + ([f"x {d['qty']}"] if d["qty"] > 1 and d.get("kind") != "storage" else [])
+            need = max(_text_em_fine(t) for t in txt) * 8 * fs * 12700 + 120000
+            w = min(dw * 0.84, need)   # 글 길이에 맞춤 (좌우 여백 최소화)
+            x = d0 + i * dw + (dw - w) / 2
             b = box(x, dy, w, dh, fill=HW_STATUS_FILL.get(d["status"], "CFEEFD"), line="7F7F7F")
-            write(b, [d["title"]] + d["lines"] + ([f"x {d['qty']}"] if d["qty"] > 1 and d.get("kind") != "storage" else []), 8 * fs)
+            write(b, txt, 8 * fs)
             for off, net in ((-0.1, "san"), (0.1, "mir")):
                 if d["nets"].get(net):
                     lx = x + w * (0.5 + off)
@@ -3127,6 +3322,10 @@ def run(excel_path, template_path, out_path=None):
         fill_rack(prs, wb, log, (projects[0] if projects else "") or task_name(sh))
     except Exception as e:
         log.append(f"[오류] 랙 실장도: {e!r}")
+    try:
+        fill_lanip(prs, wb, log, (projects[0] if projects else "") or task_name(sh))
+    except Exception as e:
+        log.append(f"[오류] LAN/IP 필요 사항: {e!r}")
     # 슬라이드 복제·삭제 후 내부 파일 이름(slideN.xml)을 현재 순서대로 다시 매김
     prs.part.rename_slide_parts([sid.rId for sid in prs.slides._sldIdLst])
     fix_row_ids(prs)

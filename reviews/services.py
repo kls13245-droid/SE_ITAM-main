@@ -671,12 +671,14 @@ def attach_ppt(case, data, file_name):
     case.source_ppt_name = Path(file_name).name[:255]
 
 
-def build_spec_excel(case, path):
-    """화면에서 입력한 구매 사양으로 엑셀을 만든다 (PPT 엔진이 읽는 칸 배치)"""
+def build_spec_excel(case, path, for_engine=True):
+    """화면에서 입력한 구매 사양으로 엑셀을 만든다 (PPT 엔진이 읽는 칸 배치).
+    for_engine=False(사람이 내려받는 엑셀)면 엔진 전용 시트('랙 실장'·'HW 구성'·'SW 구성')는 넣지 않는다"""
     items = case_items(case)
     if not items:
         raise ValidationError('구매 사양을 먼저 입력해 주세요.')
-    wb = spec.build_workbook(case.title, items, spec.Master.from_db(), projects=ppt_projects(case), **rack_args(case))
+    wb = spec.build_workbook(case.title, items, spec.Master.from_db(), projects=ppt_projects(case),
+                             **(rack_args(case) if for_engine else user_args(case)))
     wb.save(path)
     return path
 
@@ -729,6 +731,13 @@ def _build_ppt(case, tmp, stem, stamp, use_form, tpl_path):
     return ppt_path, log
 
 
+def doc_name(case, day=None):
+    """만든 자료 파일 이름: 라인명_제품_날짜 (예: P4M_AGS_20261208). 라인·제품이 없으면 업무명 (2026-12-08)"""
+    day = day or timezone.localtime().strftime('%Y%m%d')
+    head = '_'.join(p for p in (case.line, case.product) if p) or case.title
+    return safe_stem(f'{head}_{day}')
+
+
 def generate(case, user=None):
     """심의건의 구매 사양(화면 입력 또는 올린 엑셀)으로 PPT와 배포용 엑셀을 만들어 ReviewOutput으로 남긴다"""
     use_form, tpl_path = _check_ready(case)
@@ -748,16 +757,17 @@ def generate(case, user=None):
             raise ValidationError('PPT를 만들다가 오류가 났습니다. 실행 기록을 확인해 주세요.')
         output.log = '\n'.join(log)
         output.ok = not any(line.startswith('[오류]') for line in log)
+        base = doc_name(case)
         with open(ppt_path, 'rb') as f:
-            output.pptx.save(ppt_path.name, File(f), save=False)
+            output.pptx.save(f'{base}.pptx', File(f), save=False)
         dist = sorted(tmp.glob(f'{stem}_배포용_*.xlsx'))
         if use_form and dist:
             # 화면 입력이면 배포용 엑셀은 배포용 양식으로 다시 만든다 (License는 구매하는 줄만, 기존 장비는 회색)
             spec.build_workbook(case.title, case_items(case), spec.Master.from_db(), dist=True,
-                               projects=ppt_projects(case), **rack_args(case)).save(dist[-1])
+                               projects=ppt_projects(case), **user_args(case)).save(dist[-1])
         if dist:
             with open(dist[-1], 'rb') as f:
-                output.xlsx.save(dist[-1].name, File(f), save=False)
+                output.xlsx.save(f'{base}.xlsx', File(f), save=False)
         output.save()
     ReviewCase.objects.filter(pk=case.pk).update(updated_at=timezone.now())
     return output
@@ -825,7 +835,7 @@ def preview_tables(case):
 # ---------------------------------------------------------------------------
 # 엑셀 미리 보기: 내려받는 구매 사양 엑셀을 시트별 표로 (병합·색·숨긴 칸 반영, 2026-12-08)
 # ---------------------------------------------------------------------------
-PREVIEW_SHEETS = (spec.SRC_SHEET, spec.SW_SHEET, spec.RESOURCE_SHEET, '랙 실장')
+PREVIEW_SHEETS = (spec.SRC_SHEET, spec.SW_SHEET, spec.RESOURCE_SHEET)
 PREVIEW_MAX_ROWS, PREVIEW_MAX_COLS = 400, 60
 
 
@@ -836,7 +846,7 @@ def preview_workbook(case):
         if not case.spec_items.exists():
             raise ValidationError('구매 사양을 먼저 입력해 주세요.')
         return spec.build_workbook(case.title, case_items(case), spec.Master.from_db(), dist=True,
-                                   projects=ppt_projects(case), **rack_args(case))
+                                   projects=ppt_projects(case), **user_args(case))
     if not case.source_excel:
         raise ValidationError('먼저 구매 사양 엑셀을 올려 주세요.')
     with case.source_excel.open('rb') as f:
@@ -922,8 +932,9 @@ def sheet_preview(ws):
                 d['fg'] = fg
             cells.append(d)
         rows.append(cells)
+    widths = [round((ws.column_dimensions[get_column_letter(c)].width or 8.43) * 7 + 5) for c in cols_v]   # 엑셀 너비 → px
     return {'name': ws.title, 'rows': rows, 'cut': cut,
-            'cols': [get_column_letter(c) for c in cols_v]}
+            'cols': [get_column_letter(c) for c in cols_v], 'widths': widths}
 
 
 def preview_excel(case):
@@ -989,15 +1000,13 @@ def rack_product(case):
 def rack_args(case):
     """build_workbook에 넘길 구성도 편집 인수 (랙 실장도·리소스 산정·SW 아키텍처)"""
     return {'rack_data': diagram_data(case, 'rack'), 'product': rack_product(case),
-            'res_data': diagram_data(case, 'res'), 'sw_data': _saved_data(case, 'sw'), 'hw_data': _saved_data(case, 'hw')}
+            'res_data': diagram_data(case, 'res'), 'sw_data': diagram_data(case, 'sw'), 'hw_data': diagram_data(case, 'hw')}
+    # HW·SW 아키텍처는 저장하지 않아도 자동값으로 그림 (저장 전엔 적용이 안 되던 것, 2026-12-08)
 
 
-def _saved_data(case, kind):
-    """한 번이라도 저장했으면 편집값(dict), 아니면 None. SW 아키텍처는 저장한 심의건만 'SW 구성' 시트를 만들고
-    (저장 전에는 예전처럼 엔진이 템플릿 박스를 늘려 그림)"""
-    from .models import ReviewDiagram
-    d = ReviewDiagram.objects.filter(case=case, kind=kind).first()
-    return (d.data or {}) if d else None
+def user_args(case):
+    """사람이 보는 엑셀(내려받기·배포용·미리 보기): 리소스 산정 값만 넣고 엔진 전용 시트는 만들지 않음 (2026-12-08)"""
+    return {'product': rack_product(case), 'res_data': diagram_data(case, 'res')}
 
 
 def diagram_versions(case, kind, count_fn):
@@ -1083,7 +1092,7 @@ def save_hw(case, raw, user=None):
 # SW 아키텍처 탭 (2026-12-08)
 def sw_layout(case, data):
     from . import swarch
-    return swarch.layout(case_items(case), data, diagram_data(case, 'res'), case.title, rack_product(case))
+    return swarch.layout(case_items(case), data, diagram_data(case, 'res'), case.title, rack_product(case), ppt_projects(case))
 
 
 def sw_payload(case, data=None):
@@ -1098,7 +1107,8 @@ def sw_payload(case, data=None):
 def clean_sw_data(case, raw):
     from . import swarch
     try:
-        return swarch.clean_data(raw, case_items(case), diagram_data(case, 'res'), case.title, rack_product(case))
+        return swarch.clean_data(raw, case_items(case), diagram_data(case, 'res'), case.title, rack_product(case),
+                                 ppt_projects(case))
     except ValueError as e:
         raise ValidationError(str(e))
 

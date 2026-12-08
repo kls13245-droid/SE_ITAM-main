@@ -379,13 +379,15 @@ SHEET = '랙 실장'
 DEV_HEAD = ('No(U)', '크기(U)', 'Product', 'HOST', '전기', 'LAN', 'P.IP', 'V.IP', 'Private', '종류', '모델')
 
 
-def write_sheet(ws, lay, product_of=None):
-    """layout() 결과를 시트로. product_of(장비) → Product 칸 글"""
+def write_sheet(ws, lay, product_of=None, vms_of=None):
+    """layout() 결과를 시트로. product_of(장비) → Product 칸 글, vms_of(장비) → VM 이름 목록 (LAN/IP 별첨용)"""
     from openpyxl.styles import Font, PatternFill
     head_fill = PatternFill('solid', fgColor='DDEBF7')
     tag_font = Font(name='맑은 고딕', size=8, color='A6A6A6')
     bold = Font(name='맑은 고딕', size=9, bold=True)
     product_of = product_of or (lambda d: '')
+    vms_of = vms_of or (lambda d: [])
+    order = {d['key']: i for i, d in enumerate(lay['devices'])}   # 구매 사양 순서 (LAN/IP 별첨 표 순서)
     ws['B1'] = '랙 실장도 (ADB 심의 > 구성도 편집에서 만든 값 · PPT 랙 실장도 쪽을 이 시트로 그림)'
     ws['B1'].font = bold
     r = 3
@@ -406,7 +408,7 @@ def write_sheet(ws, lay, product_of=None):
         for d in devs:
             v = d['val']
             row = ('DEV', d['u'] + d['size'] - 1, d['size'], product_of(d), d['host'], v['w'], v['lan'], v['pip'],
-                   v['ha'] + v['vm'], v['priv'], d['kind'], d['model'])
+                   v['ha'] + v['vm'], v['priv'], d['kind'], d['model'], '\n'.join(vms_of(d)) or None, order[d['key']])
             for c, val in enumerate(row, 1):
                 ws.cell(r, c, val)
             r += 1
