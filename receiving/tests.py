@@ -300,3 +300,96 @@ class DeliveryPartsTest(SimpleTestCase):
         self.assertEqual(server_model('HPE ProLiant Compute DL320 Gen12 SFF Configure-to-order Server'), 'DL320 Gen12')
         self.assertEqual(server_model('HPE ProLiant DL20 Gen11 4SFF Hot Plug Configure-to-order Server'), 'DL20 Gen11')
         self.assertEqual(server_model('Dell PowerEdge R760 Server'), 'R760')
+
+
+TESTDATA = __import__('pathlib').Path(__file__).resolve().parent / 'testdata'
+
+
+class DeliveryParseTest(SimpleTestCase):
+    """납품확인서 글자 줄 → 묶음 목록 (입고 1-1)"""
+
+    def lines(self):
+        return (TESTDATA / 'tobedone_sample.txt').read_text(encoding='utf-8').splitlines()
+
+    def test_meta_and_groups(self):
+        from .delivery_pdf import parse_lines
+        p = parse_lines(self.lines())
+        self.assertEqual(p['meta']['received_on'], '2026-12-03')
+        self.assertEqual(p['meta']['vendor'], '투비던아이티')
+        self.assertEqual(p['meta']['title'], '천안S-PKG연구소 DM25')
+        names = [(g['name'], g['block'], g['model'], g['qty']) for g in p['groups']]
+        self.assertEqual(names[:3], [('DB 서버', 'server', 'DL320 Gen12', 2), ('Service 서버', 'server', 'DL320 Gen12', 3),
+                                     ('Control 서버', 'server', 'DL20 Gen11', 1)])
+        self.assertIn(('넷앱 스토리지', 'storage', 'NetApp A30', 1), names)
+        self.assertIn(('SAN Switch', 'nw', 'Cisco MDS 9148T 32G FC switch, w/ 24 active ports', 2), names)
+        self.assertIn(('25G Switch', 'nw', 'Dell EMC 스위치 S5224F-ON 스위치, 24x 25GbE SFP28, 2x PSU', 1), names)
+        self.assertEqual(len([n for n in names if n[0] == '랙 옵션' and n[1] == 'etc']), 4)
+
+    def test_server_group_details(self):
+        from .delivery_pdf import parse_lines
+        g = parse_lines(self.lines())['groups']
+        svc = g[1]
+        self.assertTrue(svc['summary'].startswith('DL320gen12 16core'))
+        self.assertEqual(len(svc['parts']), 23)
+        self.assertEqual(svc['specs']['메모리'], '96GB × 1')
+        self.assertEqual(svc['parts'][0]['part_no'], 'P71437-B21')
+        self.assertEqual(g[0]['specs']['NIC'], '25G 2P × 2')
+
+    def test_serials_and_continuation(self):
+        from .delivery_pdf import parse_lines
+        g = {x['model']: x for x in parse_lines(self.lines())['groups']}
+        self.assertEqual(g['Cisco MDS 9148T 32G FC switch, w/ 24 active ports']['serials'], ['FLM30123SWG', 'FLM30123ULY'])
+        netapp = g['NetApp A30']
+        self.assertEqual(netapp['serials'], [])
+        self.assertEqual(netapp['specs'], {'디스크': '1.92TB NVMe × 20'})
+        self.assertIn('Usable 26TB', ' '.join(p['name'] for p in netapp['parts']))
+
+    def test_page_header_inside_group(self):
+        from .delivery_pdf import parse_lines
+        lines = self.lines()
+        i = next(n for n, ln in enumerate(lines) if ln.startswith('P78806-B21'))   # DB 서버 중간
+        cut = lines[:i] + ['1 / 2', lines[0], '물품납품(설치) 인수 확인서', 'PRODUCT ID MODEL NAME Q\'TY REMARK'] + lines[i:]
+        db = parse_lines(cut)['groups'][0]
+        self.assertEqual(len(db['parts']), 23)
+        self.assertEqual(db['specs']['디스크'], '3.84TB NVMe × 2')
+
+    def test_unknown_format(self):
+        from .delivery_pdf import UnknownFormat, parse_lines
+        with self.assertRaises(UnknownFormat):
+            parse_lines(['견적서', '품목 수량 단가', 'A 1 100'])
+        with self.assertRaises(UnknownFormat):
+            parse_lines([])
+
+    def test_to_items(self):
+        from .delivery_pdf import parse_lines, to_items
+        items = to_items(parse_lines(self.lines()))
+        db = items[0]
+        self.assertEqual((db['block'], db['name'], db['model'], db['qty'], db['part_no']),
+                         ('server', 'DB 서버', 'DL320 Gen12', 2, 'P71437-B21'))
+        self.assertEqual(db['maker'], 'HPE')
+        self.assertEqual(len(db['parts']), 23)
+        san = next(i for i in items if i['model'].startswith('Cisco MDS'))
+        self.assertEqual(san['serial_number'], 'FLM30123SWG, FLM30123ULY')
+        self.assertEqual(san['maker'], 'Cisco')
+
+
+class DeliveryQtyColumnTest(SimpleTestCase):
+    """이름이 길어 수량 칸까지 넘친 줄 (실제 샘플: 'FIO Memo1ry Kit') — 수량은 Q'TY 칸 위치로 가른다"""
+
+    def test_control_server_all_parts(self):
+        from .delivery_pdf import parse_lines
+        lines = (TESTDATA / 'tobedone_sample.txt').read_text(encoding='utf-8').splitlines()
+        ctrl = parse_lines(lines)['groups'][2]
+        self.assertEqual(ctrl['name'], 'Control 서버')
+        self.assertEqual(len(ctrl['parts']), 17)
+        self.assertEqual(ctrl['specs'], {'CPU': 'Xeon 6349P × 1', '메모리': '32GB × 1', '디스크': '1.2TB HDD × 2',
+                                         'NIC': '25G 2P × 2', '전원': '500W × 2'})
+
+    def test_qty_chars_taken_from_column(self):
+        from .delivery_pdf import _line_with_qty
+        def ch(t, x):
+            return {'text': t, 'x0': x, 'x1': x + 5, 'top': 100.0}
+        chars = [ch(c, 300 + i * 6) for i, c in enumerate('Memo')] + [ch('1', 410)] + \
+                [ch(c, 430 + i * 6) for i, c in enumerate('ry')]
+        text, qty = _line_with_qty(chars, (403, 432))
+        self.assertEqual((text.replace(' ', ''), qty), ('Memory', '1'))

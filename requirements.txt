@@ -7,3 +7,4 @@ gunicorn>=22.0
 openpyxl>=3.1
 python-pptx>=1.0
 psycopg[binary]>=3.1  # PostgreSQL을 쓸 때 (2026-12-08). SQLite만 쓰면 없어도 됨
+pdfplumber>=0.10
