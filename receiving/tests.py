@@ -455,6 +455,18 @@ class DeliveryCompareTest(TestCase):
         self.assertEqual(rnd.lines.get(parent=st, field='디스크').result, 'same')
         self.assertEqual(services.norm_model('Cisco MDS 9148T'), services.norm_model('MDS 9148T'))
 
+    def test_switch_model_inside_description(self):
+        SpecItem.objects.create(case=self.case, block='nw', order=4, maker='Dell', model='S5224F-ON', qty=1)
+        SpecItem.objects.create(case=self.case, block='nw', order=5, maker='Cisco', model='MDS 9148T', qty=2)
+        SpecItem.objects.create(case=self.case, block='nw', order=6, maker='Aruba', model='1960 48G', qty=1)
+        self.po = services.make_po(self.project, self.user)
+        rnd = services.compare(self.project, self.po, self.delivery())
+        res = {ln.base_item.model: (ln.target_item.model if ln.target_item else None, ln.result)
+               for ln in rnd.lines.filter(level='PRODUCT', base_item__block='nw')}
+        self.assertEqual(res['MDS 9148T'], ('Cisco MDS 9148T 32G FC switch, w/ 24 active ports', 'same'))
+        self.assertEqual(res['S5224F-ON'][1], 'same')
+        self.assertEqual(res['1960 48G'], ('Aruba Instant On 1830 48G 4SFP Switch', 'product'))   # 진짜 다른 모델
+
     def test_memory_layout_change_and_unsure(self):
         def edit(items):
             items[0]['specs']['메모리'] = '32GB × 4'               # 총용량 같아도 구성이 다름

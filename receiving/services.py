@@ -153,6 +153,16 @@ def norm_model(v):
     return re.sub(r'[\s_\-]+', '', _MODEL_NOISE.sub(' ', str(v or '').upper()))
 
 
+def same_model(a, b):
+    """같은 모델인지: 정규화해 같거나, 짧은 쪽(4글자 이상)이 긴 쪽 설명 안에 들어 있으면 같다
+    ('MDS 9148T' ↔ 'Cisco MDS 9148T 32G FC switch, w/ 24 active ports')"""
+    na, nb = norm_model(a), norm_model(b)
+    if not na or not nb:
+        return False
+    short, long_ = sorted((na, nb), key=len)
+    return na == nb or (len(short) >= 4 and short in long_)
+
+
 def norm_name(v):
     """장비명(역할) 비교용: 'DB 서버' = 'DB', 'Control 서버' = 'control'"""
     return re.sub(r'\s+|서버|SERVER', '', str(v or '').upper())
@@ -174,9 +184,9 @@ def pair_items(base, target):
     rest = []
     for b in base:
         t = (take(lambda t: norm_name(b.name) and norm_name(b.name) == norm_name(t.name)
-                  and norm_model(b.model) == norm_model(t.model))
+                  and same_model(b.model, t.model))
              or take(lambda t: b.part_no and t.part_no and b.part_no.upper() == t.part_no.upper())
-             or take(lambda t: norm_model(b.model) and norm_model(b.model) == norm_model(t.model)))
+             or take(lambda t: same_model(b.model, t.model)))
         if t:
             pairs.append((b, t))
         else:
@@ -194,7 +204,7 @@ def product_result(b, t):
     if b is None:
         return 'added'
     same_product = (b.part_no and t.part_no and b.part_no.upper() == t.part_no.upper()) \
-        or norm_model(b.model) == norm_model(t.model)
+        or same_model(b.model, t.model)
     if not same_product:
         return 'product'
     if (b.qty or 0) != (t.qty or 0):
