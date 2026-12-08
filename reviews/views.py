@@ -303,6 +303,36 @@ def case_rack_calc(request, case_id):
     return JsonResponse({'data': data, 'layout': rack_layout(case, data)})
 
 
+# 구성도 편집: 리소스 산정·SW 아키텍처 탭 (2026-12-08)
+@api('GET', 'PUT')
+def case_res(request, case_id):
+    """GET: 신규 서버 줄(자동값) + 저장한 노란 칸·VM 이름, PUT {data}: 저장"""
+    from .services import res_payload, save_res
+    case = ReviewCase.objects.get(id=case_id)
+    if request.method == 'PUT':
+        return JsonResponse(save_res(case, body(request).get('data') or {}, request.user))
+    return JsonResponse(res_payload(case))
+
+
+@api('GET', 'PUT')
+def case_sw(request, case_id):
+    """GET: 자동 박스 + 저장한 편집값, PUT {data}: 저장 (고친 칸만)"""
+    from .services import sw_payload, save_sw
+    case = ReviewCase.objects.get(id=case_id)
+    if request.method == 'PUT':
+        return JsonResponse(save_sw(case, body(request).get('data') or {}, request.user))
+    return JsonResponse(sw_payload(case))
+
+
+@api('POST')
+def case_sw_calc(request, case_id):
+    """저장하지 않고 편집값으로 다시 계산"""
+    from .services import clean_sw_data, sw_layout
+    case = ReviewCase.objects.get(id=case_id)
+    data = clean_sw_data(case, body(request).get('data') or {})
+    return JsonResponse({'data': data, 'layout': sw_layout(case, data)})
+
+
 # ---------------------------------------------------------------------------
 # 화면에서 입력하는 구매 사양
 # ---------------------------------------------------------------------------
@@ -652,3 +682,13 @@ def model_spec_merge(request):
     """중복 Spec 합치기: {list_name, keep, drop: [...]}"""
     d = body(request)
     return JsonResponse(model_specs.merge(d.get('list_name'), d.get('keep'), d.get('drop')))
+
+
+@api('GET', 'PUT')
+def case_hw(request, case_id):
+    """HW 아키텍처 탭. GET: 자동 박스 + 편집값, PUT {data}: 저장 (고친 값만)"""
+    from .services import hw_payload, save_hw
+    case = ReviewCase.objects.get(id=case_id)
+    if request.method == 'PUT':
+        return JsonResponse(save_hw(case, body(request).get('data') or {}, request.user))
+    return JsonResponse(hw_payload(case))

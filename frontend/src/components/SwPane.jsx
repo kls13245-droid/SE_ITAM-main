@@ -1,0 +1,227 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Loader2, Save, Plus, Trash2, Undo2, Eraser, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
+import { apiJson, jsonBody } from '../api/client';
+import { Btn, Center, Warn, Versions } from './diagramUi';
+import { clone } from './diagramUtil';
+
+/**
+ * 구성도 편집 · SW 아키텍처 탭 (2026-12-08)
+ *  - 심의 PPT 'Technical Architecture 변화 (SW Configuration)' 쪽을 값으로 편집 (reviews/swarch.py)
+ *  - 서버 박스는 구매 사양 서버를 역할별로 묶어 자동으로 만들고(DB-A·DB-S → DB-A/S), 프로그램은 SW-수량산정 제품이 기본
+ *  - VM 박스는 '리소스 산정' 탭의 VM 이름. 박스 안 프로그램은 위→아래 순서(맨 아래 OS)로 PPT에 쌓인다
+ *  - 저장하면 'PPT·엑셀 만들기'에서 엑셀 'SW 구성' 시트 → 엔진 fill_sw_config가 그 쪽을 다시 그린다
+ */
+const FIELDS = ['title', 'os', 'programs', 'vms', 'public', 'private'];
+
+export default function SwPane({ c, showToast, onDirty }) {
+  const [lay, setLay] = useState(null);
+  const [title, setTitle] = useState('');
+  const [boxes, setBoxes] = useState([]);
+  const [saved, setSaved] = useState('');
+  const [suggest, setSuggest] = useState([]);
+  const [versions, setVersions] = useState([]);
+  const [sel, setSel] = useState(null);
+  const [undo, setUndo] = useState([]);
+  const [busy, setBusy] = useState('load');
+  const [error, setError] = useState('');
+  const url = `/api/reviews/${c.id}/diagrams/sw/`;
+  const snap = (t, b) => JSON.stringify({ t, b: b.map(x => [x.key, ...FIELDS.map(f => x[f])]) });
+
+  const take = useCallback((d) => {
+    const L = d.layout;
+    setLay(L); setTitle(L.title); setBoxes(L.boxes); setSaved(snap(L.title, L.boxes));
+    if (d.suggest) setSuggest(d.suggest);
+    if (d.versions) setVersions(d.versions);
+    setSel(s => s ?? L.boxes[0]?.key ?? null);
+  }, []);
+  useEffect(() => {
+    (async () => {
+      try { take(await apiJson(url)); } catch (err) { setError(err.message); } finally { setBusy(''); }
+    })();
+  }, [url, take]);
+
+  const cur = snap(title, boxes);
+  const dirty = !!lay && cur !== saved;
+  useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
+
+  const push = () => setUndo(u => [...u.slice(-49), JSON.stringify({ title, boxes })]);
+  const change = (key, fn) => { push(); setBoxes(bs => bs.map(b => (b.key === key ? fn(clone(b)) : b))); };
+  const move = (key, d) => {
+    push();
+    setBoxes(bs => { const i = bs.findIndex(b => b.key === key); const j = i + d; if (j < 0 || j >= bs.length) return bs; const n = [...bs]; [n[i], n[j]] = [n[j], n[i]]; return n; });
+  };
+  const back = () => { if (!undo.length) return; const p = JSON.parse(undo[undo.length - 1]); setUndo(u => u.slice(0, -1)); setTitle(p.title); setBoxes(p.boxes); };
+  const payload = () => ({
+    title, order: boxes.map(b => b.key),
+    boxes: Object.fromEntries(boxes.map(b => [b.key, Object.fromEntries(FIELDS.map(f => [f, b[f]]))])),
+  });
+  const save = async () => {
+    setBusy('save');
+    try {
+      take(await apiJson(url, jsonBody('PUT', { data: payload() })));
+      setUndo([]);
+      showToast?.('SW 아키텍처를 저장했습니다. PPT·엑셀 만들기에 반영됩니다.');
+    } catch (err) { showToast?.(err.message, 'error'); } finally { setBusy(''); }
+  };
+  const loadData = async (data) => {   // 저장한 버전·모두 자동값 (저장은 하지 않음)
+    try {
+      const d = await apiJson(`${url}calc/`, jsonBody('POST', { data }));
+      push(); setTitle(d.layout.title); setBoxes(d.layout.boxes);
+    } catch (err) { showToast?.(err.message, 'error'); }
+  };
+
+  if (busy === 'load') return <Center><Loader2 className="animate-spin text-violet-500" /> 서버 박스를 만드는 중입니다…</Center>;
+  if (error) return <Center><Warn>{error}</Warn></Center>;
+  if (!boxes.length) return <Center>구매 사양에 신규 서버가 없습니다.</Center>;
+  const box = boxes.find(b => b.key === sel) || boxes[0];
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-slate-200">
+        <div className="text-xs text-slate-500 mr-auto max-w-[720px]">
+          서버 박스는 구매 사양 서버를 역할별로 묶어 만듭니다. 그림에서 박스를 고르고 오른쪽에서 프로그램·VM·망 선을 고치세요.
+          프로그램은 위→아래 순서로 쌓이고 OS는 맨 아래입니다. VM 이름은 '리소스 산정' 탭에서 가져옵니다.
+        </div>
+        <Btn onClick={back} disabled={!undo.length}><Undo2 size={14} /> 한 단계 되돌리기</Btn>
+        <Btn onClick={() => loadData({})}><Eraser size={14} /> 모두 자동값으로</Btn>
+        <button onClick={save} disabled={!dirty || busy === 'save'}
+          className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-sm font-bold text-white ${dirty ? 'bg-violet-600 hover:bg-violet-700 ring-2 ring-amber-300' : 'bg-violet-300'}`}>
+          {busy === 'save' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} {dirty ? '저장' : '저장됨'}</button>
+      </div>
+      <div className="flex-1 overflow-auto bg-slate-50">
+        {lay.stale?.length > 0 && <div className="mx-5 mt-4"><Warn>구매 사양에서 사라진 서버 박스의 편집값 {lay.stale.length}개는 쓰지 않습니다. 저장하면 지워집니다.</Warn></div>}
+        <div className="flex flex-wrap gap-5 p-5 items-start">
+          <div className="flex-1 min-w-[620px] space-y-2">
+            <label className="flex items-center gap-2 text-sm">
+              <span className="text-slate-500 shrink-0">바깥 틀 제목</span>
+              <input value={title} onChange={e => { setTitle(e.target.value); }} placeholder={lay.auto_title}
+                className={`flex-1 border rounded-md px-2 py-1.5 ${title !== lay.auto_title ? 'bg-amber-50 border-amber-300' : 'border-slate-200'}`} />
+            </label>
+            <Preview title={title} boxes={boxes} sel={box.key} setSel={setSel} />
+          </div>
+          <div className="w-[400px] shrink-0 space-y-4">
+            <BoxEditor box={box} idx={boxes.indexOf(box)} count={boxes.length} change={change} move={move} suggest={suggest} />
+            <Versions versions={versions} cur={JSON.stringify(payload())} onPick={(v) => loadData(clone(v.data))} />
+          </div>
+        </div>
+        <datalist id="sw-suggest">{suggest.map(s => <option key={s} value={s} />)}</datalist>
+      </div>
+    </>
+  );
+}
+
+// PPT 쪽과 같은 모양의 미리 보기 (박스 폭은 VM 수에 비례, 프로그램은 아래에서 위로)
+function Preview({ title, boxes, sel, setSel }) {
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-4 overflow-x-auto">
+      <div className="relative border border-slate-800 pt-6 pb-3 px-3 w-max min-w-full">
+        <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-white px-3 text-blue-700 text-base">{title}</div>
+        <div className="flex gap-3 items-stretch">
+          {boxes.map(b => (
+            <div key={b.key} style={{ flex: Math.max(1, b.vms.length), minWidth: 96 * Math.max(1, b.vms.length) }} className="flex flex-col items-center" title={b.title}>
+              <button onClick={() => setSel(b.key)}
+                className={`relative w-full border border-slate-800 mt-3 pt-5 px-1.5 pb-1.5 min-h-[300px] flex flex-col justify-end gap-1 text-left ${sel === b.key ? 'outline outline-3 outline-amber-400' : 'hover:bg-violet-50/40'}`}>
+                <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 bg-white px-1 text-[11px] text-blue-700 whitespace-nowrap max-w-full truncate">{b.title}</span>
+                {b.vms.length > 0 && (
+                  <div className="flex gap-1 flex-1 mb-1">
+                    {b.vms.map((v, i) => (
+                      <div key={i} className="relative flex-1 min-w-0 border border-slate-600 pt-3 px-1 pb-1 flex flex-col justify-end gap-0.5">
+                        <span className="absolute -top-2 left-1/2 -translate-x-1/2 bg-white px-0.5 text-[10px] whitespace-nowrap max-w-full truncate">{v.name}</span>
+                        {v.programs.map((p, k) => <Bar key={k} small>{p}</Bar>)}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {b.programs.map((p, k) => <Bar key={k}>{p}</Bar>)}
+                {b.os && <Bar>{b.os}</Bar>}
+                {(b.edited.length > 0 || FIELDS.some(f => JSON.stringify(b[f]) !== JSON.stringify(b.auto[f]))) && <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-amber-400" title="고친 박스" />}
+              </button>
+              <div className="flex gap-2 h-8">
+                <span className={`w-0.5 ${b.public ? 'bg-red-500' : 'bg-transparent'}`} />
+                <span className={`w-0.5 ${b.private ? 'bg-blue-600' : 'bg-transparent'}`} />
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="mt-0 h-0.5 bg-red-500" /><div className="text-[11px] text-red-600 -mt-0.5">Public</div>
+        <div className="mt-0.5 h-0.5 bg-blue-600" /><div className="text-[11px] text-blue-700 text-right">Private Network</div>
+      </div>
+    </div>
+  );
+}
+function Bar({ children, small }) {
+  return <div className={`border border-slate-800 bg-white text-center font-bold truncate ${small ? 'text-[9px] py-0' : 'text-[10px] py-0.5'}`}>{children}</div>;
+}
+
+function BoxEditor({ box, idx, count, change, move, suggest }) {
+  const set = (f, v) => change(box.key, b => ({ ...b, [f]: v }));
+  const ed = (f) => box.edited.includes(f) || JSON.stringify(box[f]) !== JSON.stringify(box.auto[f]);
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+      <div className="flex items-center gap-1">
+        <div className="text-sm font-bold text-slate-700 mr-auto truncate">{box.auto.title}
+          <span className="ml-1 font-normal text-xs text-slate-500">{box.members.length > 1 ? `${box.members.join(', ')}` : ''}</span></div>
+        <Btn onClick={() => move(box.key, -1)} disabled={idx === 0} title="왼쪽으로"><ChevronLeft size={14} /></Btn>
+        <Btn onClick={() => move(box.key, 1)} disabled={idx === count - 1} title="오른쪽으로"><ChevronRight size={14} /></Btn>
+        <Btn onClick={() => change(box.key, b => ({ ...b, ...clone(box.auto) }))} title="이 박스를 자동값으로"><RotateCcw size={13} /></Btn>
+      </div>
+      <Field label="박스 이름" on={ed('title')}><input value={box.title} onChange={e => set('title', e.target.value)} className={inp(ed('title'))} /></Field>
+      <Field label="OS (맨 아래)" on={ed('os')}><input value={box.os} onChange={e => set('os', e.target.value)} className={inp(ed('os'))} /></Field>
+      <div className="flex gap-4 text-sm">
+        <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={box.public} onChange={e => set('public', e.target.checked)} /> <span className="text-red-600 font-bold">Public</span> 선</label>
+        <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={box.private} onChange={e => set('private', e.target.checked)} /> <span className="text-blue-700 font-bold">Private</span> 선</label>
+      </div>
+      <ProgList label="프로그램 (위→아래, OS 위에 쌓임)" list={box.programs} on={(l) => set('programs', l)} edited={ed('programs')} />
+      <div className={`rounded-lg border p-2 space-y-2 ${ed('vms') ? 'border-amber-300 bg-amber-50/40' : 'border-slate-200'}`}>
+        <div className="flex items-center text-xs font-bold text-slate-600">VM 박스 <span className="font-normal text-slate-500 ml-1">기본 = 리소스 산정 VM 이름</span>
+          <button onClick={() => set('vms', [...box.vms, { name: `VM-${box.vms.length + 1}`, programs: [] }])} className="ml-auto inline-flex items-center gap-1 text-violet-600 hover:underline"><Plus size={12} /> VM 추가</button></div>
+        {box.vms.length === 0 && <div className="text-xs text-slate-400">VM 없음</div>}
+        {box.vms.map((v, i) => (
+          <div key={i} className="bg-white rounded-md border border-slate-200 p-2 space-y-1.5">
+            <div className="flex items-center gap-1">
+              <input value={v.name} onChange={e => set('vms', box.vms.map((x, k) => (k === i ? { ...x, name: e.target.value } : x)))} className="flex-1 border border-slate-200 rounded px-2 py-1 text-sm" />
+              <MiniBtn onClick={() => set('vms', swap(box.vms, i, -1))} disabled={i === 0} title="왼쪽으로"><ChevronLeft size={12} /></MiniBtn>
+              <MiniBtn onClick={() => set('vms', swap(box.vms, i, 1))} disabled={i === box.vms.length - 1} title="오른쪽으로"><ChevronRight size={12} /></MiniBtn>
+              <MiniBtn onClick={() => set('vms', box.vms.filter((_, k) => k !== i))} title="VM 박스 삭제"><Trash2 size={12} /></MiniBtn>
+            </div>
+            <ProgList list={v.programs} on={(l) => set('vms', box.vms.map((x, k) => (k === i ? { ...x, programs: l } : x)))} compact />
+          </div>
+        ))}
+      </div>
+      {suggest.length === 0 ? null : <p className="text-[11px] text-slate-400">입력 칸에서 자주 쓰는 프로그램 이름을 고를 수 있습니다.</p>}
+    </div>
+  );
+}
+
+function ProgList({ label, list, on, edited, compact }) {
+  const [draft, setDraft] = useState('');
+  const ref = useRef(null);
+  const add = () => { const s = draft.trim(); if (!s) return; on([...list, s]); setDraft(''); ref.current?.focus(); };
+  return (
+    <div className={compact ? 'space-y-1' : `rounded-lg border p-2 space-y-1 ${edited ? 'border-amber-300 bg-amber-50/40' : 'border-slate-200'}`}>
+      {label && <div className="text-xs font-bold text-slate-600">{label}</div>}
+      {list.map((p, i) => (
+        <div key={i} className="flex items-center gap-1">
+          <input value={p} list="sw-suggest" onChange={e => on(list.map((x, k) => (k === i ? e.target.value : x)))} className="flex-1 border border-slate-200 rounded px-2 py-0.5 text-sm bg-white" />
+          <MiniBtn onClick={() => on(swap(list, i, -1))} disabled={i === 0} title="위로"><ChevronUp size={12} /></MiniBtn>
+          <MiniBtn onClick={() => on(swap(list, i, 1))} disabled={i === list.length - 1} title="아래로"><ChevronDown size={12} /></MiniBtn>
+          <MiniBtn onClick={() => on(list.filter((_, k) => k !== i))} title="삭제"><Trash2 size={12} /></MiniBtn>
+        </div>
+      ))}
+      <div className="flex items-center gap-1">
+        <input ref={ref} value={draft} list="sw-suggest" onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') add(); }}
+          placeholder="프로그램 추가 (Enter)" className="flex-1 border border-dashed border-slate-300 rounded px-2 py-0.5 text-sm bg-white" />
+        <MiniBtn onClick={add} title="추가"><Plus size={12} /></MiniBtn>
+      </div>
+    </div>
+  );
+}
+
+const swap = (l, i, d) => { const j = i + d; if (j < 0 || j >= l.length) return l; const n = [...l]; [n[i], n[j]] = [n[j], n[i]]; return n; };
+const inp = (on) => `w-full border rounded-md px-2 py-1 text-sm ${on ? 'bg-amber-50 border-amber-300' : 'border-slate-200'}`;
+function Field({ label, children }) {
+  return <label className="grid grid-cols-[88px_1fr] items-center gap-2 text-sm"><span className="text-slate-500">{label}</span>{children}</label>;
+}
+function MiniBtn({ children, ...p }) {
+  return <button {...p} className="p-1 rounded border border-slate-200 text-slate-500 hover:bg-slate-50 disabled:opacity-30">{children}</button>;
+}

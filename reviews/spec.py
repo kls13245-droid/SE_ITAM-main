@@ -733,7 +733,8 @@ def _hide_empty_groups(ws, header_rows):
                 ws.column_dimensions[get_column_letter(c)].hidden = True
 
 
-def build_workbook(case_title, items, master=None, cpus=None, dist=False, projects=None, rack_data=None, product=''):
+def build_workbook(case_title, items, master=None, cpus=None, dist=False, projects=None, rack_data=None, product='',
+                   res_data=None, sw_data=None, hw_data=None):
     """화면 입력값 → 엑셀(openpyxl Workbook). 수식 대신 계산값을 넣는다
 
     기존 장비 줄은 연한 회색 바탕(License도 모두 보유면 회색). dist=True(배포용)이면 License 수량 칸에
@@ -741,6 +742,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
     dist 엑셀은 PPT 엔진 입력으로 쓰지 않는다.
 
     rack_data: 랙 실장도 편집값(ReviewDiagram.data). None이 아니면 '랙 실장' 시트를 만든다 (2026-12-08)
+    res_data: '리소스 산정' 탭 값(노란 칸·VM 이름), sw_data·hw_data: SW·HW 아키텍처 편집값. None이 아니면 'SW 구성'·'HW 구성' 시트를 만든다
     projects: 과제가 2개 이상인 심의건의 과제 목록 [{id, name, product}] (2026-12-07)
       - 구역마다 줄을 과제 순서로 묶고, 서버 줄의 '업무'(A열)는 과제명 (PPT 변경 내용 표가 과제별로 묶임)
       - 줄마다 '과제' 칸(PROJECT_COL)에 과제명, '과제' 시트에 업무명과 과제 목록 (PPT 엔진이 과제별 추진 내용 쪽을 만듦)
@@ -976,13 +978,23 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
               labels=[proj(it) or case_title for it, _ in sw_rows])
     _resource_sheet(wb.create_sheet(RESOURCE_SHEET), case_title,
                     [(it, c, proj(it) or case_title) for it, c in sw_rows],
-                    [(it, calc_of[id(it)], proj(it) or case_title) for it in storages])
+                    [(it, calc_of[id(it)], proj(it) or case_title) for it in storages], res_data)
     if rack_data is not None:   # 랙 실장도 (구성도 편집값, 2026-12-08). PPT 엔진이 이 시트로 랙 실장도 쪽을 그림
         from . import rack
         lay = rack.layout(items, rack_data, product)
         if lay['devices']:
             rack.write_sheet(wb.create_sheet(rack.SHEET), lay,
                              lambda d: (p_name.get(d.get('project')) or product) if d['kind'] in ('server', 'gpu') else '')
+    if hw_data is not None:   # HW 아키텍처 (구성도 편집값, 2026-12-08). 엔진 fill_hw_config가 이 시트로 HW 구성도 TO-BE 줄을 그림
+        from . import hwarch
+        lay = hwarch.layout(items, hw_data, res_data, master)
+        if lay['boxes']:
+            hwarch.write_sheet(wb.create_sheet(hwarch.SHEET), lay)
+    if sw_data is not None:   # SW 아키텍처 (구성도 편집값, 2026-12-08). 엔진 fill_sw_config가 이 시트로 SW 구성도 쪽을 그림
+        from . import swarch
+        lay = swarch.layout(items, sw_data, res_data, case_title, product)
+        if lay['boxes']:
+            swarch.write_sheet(wb.create_sheet(swarch.SHEET), lay)
     if projects:
         _project_sheet(wb.create_sheet(PROJECT_SHEET), case_title, projects, hidden=dist)
     # 'CPU 호환 모델' 시트는 넣지 않는다 (K·L열에 클럭·코어 값을 넣으므로 PPT 엔진도 필요 없음)
@@ -1159,10 +1171,12 @@ def _disk_groups(new):
     return [_pair_label(names) for _, names in groups]
 
 
-def _resource_sheet(ws, case_title, servers, storages):
+def _resource_sheet(ws, case_title, servers, storages, res_data=None):
     """'리소스 산정' 시트. servers: [(구매 사양 서버 줄, 계산값, 업무 칸 글)], storages: [(스토리지 줄, 계산값, 업무)]
     신규 서버만 넣는다 (기존 장비는 제외). VM 호스트는 VM 수(Windows + Linux)만큼 VM GUEST 칸을 만든다."""
+    from . import resource
     new = [(it, c, lb) for it, c, lb in servers if c.get('origin') != 'existing']
+    saved_rows = (res_data or {}).get('rows') or {}   # 구성도 편집 '리소스 산정' 탭에서 채운 값 (2026-12-08)
     ws['B1'] = '리소스 산정 (ITAM이 틀을 만듦 · 노란 칸은 직접 입력)'
     ws['B1'].font = TITLE_FONT
     ws['B3'] = '1.  작성 Guide ※우측 메모 확인!'
@@ -1203,12 +1217,17 @@ def _resource_sheet(ws, case_title, servers, storages):
                 ws[f'{col}{r}'] = f'=IFERROR({a}{r}*{b}{r}/{cc}{r},"")'
         _box(ws, r, 'B', 'AP')
         _inputs(ws, r, RES_HOST_INPUT)
+        saved = saved_rows.get(str(it.get('id'))) or {}
+        resource.put_values(ws, r, saved.get('host'), resource.HOST_KIND)
         host_r = r
         r += 1
         if c['vm']:
             n = int(num(c.get('guest')) or 0)
+            guests = saved.get('guests') if isinstance(saved.get('guests'), list) else None
             rows = []
-            for _ in range(max(n, 1)):
+            for gi in range(max(len(guests) if guests is not None else n, 1)):
+                if guests is not None and gi < len(guests):
+                    resource.put_values(ws, r, guests[gi], resource.GUEST_KIND)
                 ws[f'F{r}'] = 'VM'    # 빈 VM 줄도 엔진이 표 끝으로 보지 않게
                 # vCore Spec = 호스트 CPU Spec ÷ 호스트 Thread × vCore, 예상 사용율 = 기준 Spec × 사용율 ÷ vCore Spec
                 ws[f'T{r}'] = f'=IFERROR($R${host_r}/$Q${host_r}*S{r},"")'
@@ -1217,7 +1236,7 @@ def _resource_sheet(ws, case_title, servers, storages):
                     ws[f'{col}{r}'] = f'=IFERROR({a}{r}*{b}{r}/{cc}{r},"")'
                 _box(ws, r, 'B', 'AP')
                 _inputs(ws, r, RES_GUEST_INPUT)
-                if n == 0:
+                if n == 0 and not guests:
                     ws[f'AP{r}'] = 'SW-수량산정 VM 수 미입력'
                 rows.append(r)
                 r += 1

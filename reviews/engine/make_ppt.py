@@ -42,7 +42,7 @@ from pptx.oxml.ns import qn
 # ===========================================================================
 # 설정 (필요하면 여기만 수정)
 # ===========================================================================
-SCRIPT_VERSION = "2026-12-08 (랙 실장도)"  # 완료 창 첫 줄에 표시. 어떤 버전이 실행됐는지 확인용
+SCRIPT_VERSION = "2026-12-08 (랙 실장도·SW·HW 구성)"  # 완료 창 첫 줄에 표시. 어떤 버전이 실행됐는지 확인용
 SRC_SHEET = "구매 사양"
 CPU_SHEET = "CPU 호환 모델"
 
@@ -2665,6 +2665,397 @@ def fill_rack(prs, wb, log, task=""):
         log.append(f"[완료] 랙 실장도: 랙 {rk['no']} 장비 {len(rk['devs'])}대 → 슬라이드 {idx}" + (" (새 쪽)" if new else ""))
 
 
+# ---------------------------------------------------------------------------
+# SW 아키텍처 (ITAM 구성도 편집 'SW 아키텍처' 탭 → 엑셀 'SW 구성' 시트, 2026-12-08)
+#   시트가 있으면 템플릿 박스를 늘리는 fill_sw_architecture 대신 이 함수가 그 쪽을 새로 그린다
+#   ('Private Network' 그룹 자리에 같은 크기로, 없으면 'SW Configuration' 쪽 본문, 그것도 없으면 새 쪽).
+#   결과도 'Private Network' 글이 든 그룹이라 바탕 PPT 합치기(ppt_merge.is_sw_arch)가 다음에도 같은 쪽으로 알아본다.
+# ---------------------------------------------------------------------------
+SW_SHEET = "SW 구성"
+SW_BLUE, SW_RED, SW_NAVY = "1F3FD0", "FF0000", "0000FF"
+
+
+def _no_style(sh):
+    """테마 도형 스타일(그림자·효과)을 떼어 냄 — 선·채우기는 직접 지정한 값만"""
+    st = sh._element.find(qn("p:style"))
+    if st is not None:
+        sh._element.remove(st)
+
+
+def read_sw_config(wb):
+    """{'title', 'boxes': [{title, os, public, private, programs, vms: [{name, programs}]}]} 또는 None"""
+    if SW_SHEET not in wb.sheetnames:
+        return None
+    ws = wb[SW_SHEET]
+    out, box, vm = {"title": "", "boxes": []}, None, None
+    for row in ws.iter_rows(min_row=1, max_col=5, values_only=True):
+        row = list(row) + [None] * (5 - len(row))
+        tag, val = str(row[0] or "").strip().upper(), str(row[1] or "").strip()
+        if tag == "TITLE":
+            out["title"] = val
+        elif tag == "BOX":
+            box = {"title": val, "public": str(row[2]) not in ("0", "None", ""),
+                   "private": str(row[3]) not in ("0", "None", ""), "os": str(row[4] or "").strip(),
+                   "programs": [], "vms": []}
+            vm = None
+            out["boxes"].append(box)
+        elif tag == "PRG" and box is not None and val:
+            box["programs"].append(val)
+            vm = None
+        elif tag == "VM" and box is not None and val:
+            vm = {"name": val, "programs": []}
+            box["vms"].append(vm)
+        elif tag == "VPRG" and vm is not None and val:
+            vm["programs"].append(val)
+    return out if out["boxes"] else None
+
+
+def _sw_target(prs):
+    """그릴 쪽과 영역 (쪽, 쪽 번호 0부터, (x, y, w, h), 새 쪽 여부)"""
+    W, H = prs.slide_width, prs.slide_height
+    for idx, sl in enumerate(prs.slides):
+        for sh in sl.shapes:
+            if sh.shape_type == 6 and "Private Network" in _el_text(sh._element):
+                area = (sh.left, sh.top, sh.width, sh.height)
+                sh._element.getparent().remove(sh._element)
+                return sl, idx, area, False
+    for idx, sl in enumerate(prs.slides):
+        if any(sh.has_text_frame and "SW Configuration" in sh.text_frame.text for sh in sl.shapes):
+            for sh in list(sl.shapes):   # 제목·안내 글(위쪽)만 남기고 본문 비움
+                if sh.top > H * 0.2:
+                    sh._element.getparent().remove(sh._element)
+            return sl, idx, (int(W * 0.08), int(H * 0.2), int(W * 0.86), int(H * 0.78)), False
+    sl, _ = _rack_target(prs, 10 ** 6)   # 새 쪽 (제목만)
+    return sl, len(prs.slides) - 1, (int(W * 0.05), int(H * 0.16), int(W * 0.9), int(H * 0.8)), True
+
+
+def fill_sw_config(prs, cfg, log, task=""):
+    from pptx.util import Pt, Emu
+    from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
+    slide, idx, (ax, ay, aw, ah), new = _sw_target(prs)
+    if new:
+        if slide.shapes.title is not None:
+            slide.shapes.title.text_frame.text = "Technical Architecture 변화 (SW Configuration)"
+            slide.shapes.title.text_frame.paragraphs[0].runs[0].font.size = Pt(20)
+    grp = slide.shapes.add_group_shape()
+    S = grp.shapes
+    boxes = cfg["boxes"]
+    n = len(boxes)
+    fs = 1.0 if n <= 4 else max(0.6, 4.5 / n)
+
+    def rect(x, y, w, h, line="000000", lw=1.0, fill=None):
+        sh = S.add_shape(1, int(x), int(y), max(1, int(w)), max(1, int(h)))
+        if fill:
+            sh.fill.solid()
+            sh.fill.fore_color.rgb = _rgb(fill)
+        else:
+            sh.fill.background()
+        if line:
+            sh.line.color.rgb = _rgb(line)
+            sh.line.width = Pt(lw)
+        else:
+            sh.line.fill.background()
+        _no_style(sh)
+        return sh
+
+    def write(sh, s, size, color="000000", bold=False, align="c"):
+        tf = sh.text_frame
+        tf.margin_left = tf.margin_right = Emu(20000)
+        tf.margin_top = tf.margin_bottom = 0
+        tf.word_wrap = True
+        tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+        tf.text = s
+        p = tf.paragraphs[0]
+        p.alignment = {"c": PP_ALIGN.CENTER, "l": PP_ALIGN.LEFT, "r": PP_ALIGN.RIGHT}[align]
+        for r in p.runs:
+            r.font.size = Pt(size)
+            r.font.bold = bold
+            r.font.color.rgb = _rgb(color)
+        return sh
+
+    def line(x1, y1, x2, y2, color, lw):
+        c = S.add_connector(1, int(x1), int(y1), int(x2), int(y2))
+        c.line.color.rgb = _rgb(color)
+        c.line.width = Pt(lw)
+        _no_style(c)
+        return c
+
+    def title_on_line(cx, y, s, size, color, maxw):
+        # 테두리 위에 흰 바탕 글 (한 줄). 자리가 모자라면 글자를 줄임 (최소 5pt)
+        per = 12700 * 0.6   # 1pt 글자 한 자 폭(대략, 영문·숫자 기준)
+        size = max(5.0, min(size, (maxw - 60000) / max(len(s), 1) / per))
+        w = min(maxw, len(s) * size * per + 80000)
+        sh = write(rect(cx - w / 2, y - Pt(size) * 0.75, w, Pt(size) * 1.5, line=None, fill="FFFFFF"), s, size, color)
+        sh.text_frame.word_wrap = False
+
+    def stack(x, y_bottom, w, progs, bh, gap, size):
+        """프로그램 막대를 아래에서 위로 쌓음 (목록은 위→아래 순서). 맨 위 막대의 위쪽 y를 돌려줌"""
+        y = y_bottom
+        for p in reversed(progs):
+            y -= bh
+            write(rect(x, y, w, bh), p, size, bold=True)
+            y -= gap
+        return y
+
+    # 망 선(아래), 바깥 틀
+    pub_y, priv_y = ay + ah * 0.885, ay + ah * 0.915
+    fx, fy, fw, fh = ax + aw * 0.025, ay + ah * 0.05, aw * 0.95, ah * 0.79
+    rect(fx, fy, fw, fh, lw=1.25)
+    title_on_line(fx + fw / 2, fy, cfg["title"] or task, 14, SW_BLUE, fw * 0.8)
+    line(ax + aw * 0.01, pub_y, ax + aw * 0.99, pub_y, SW_RED, 2.5)
+    line(ax + aw * 0.01, priv_y, ax + aw * 0.99, priv_y, SW_NAVY, 2.5)
+    write(rect(ax + aw * 0.01, pub_y - ah * 0.045, aw * 0.12, ah * 0.04, line=None), "Public", 11, SW_RED, align="l")
+    write(rect(ax + aw * 0.75, priv_y + ah * 0.005, aw * 0.24, ah * 0.04, line=None), "Private Network", 11, SW_NAVY, align="r")
+
+    # 서버 박스 (폭은 VM 수에 비례)
+    weights = [max(1, len(b["vms"])) for b in boxes]
+    inner_x, inner_w = fx + fw * 0.025, fw * 0.95
+    gap = min(inner_w * 0.03, inner_w * 0.2 / max(n - 1, 1))
+    unit = (inner_w - gap * (max(n, 1) - 1)) / max(sum(weights), 1)
+    top, bottom = fy + fh * 0.15, fy + fh * 0.96
+    rows = max([len(b["programs"]) + (1 if b["os"] else 0)
+                + ((max(len(v["programs"]) for v in b["vms"]) + 2) if b["vms"] else 0) for b in boxes] + [1])
+    bh = min(ah * 0.045, (bottom - top) * 0.8 / rows)
+    pg = bh * 0.25
+    psize = max(6.0, 9 * fs)
+    x = inner_x
+    for b, wt in zip(boxes, weights):
+        w = unit * wt
+        rect(x, top, w, bottom - top, lw=1.25)
+        title_on_line(x + w / 2, top, b["title"], max(7.0, 12 * fs), SW_BLUE, w + gap * 0.8)   # 이름은 박스 사이 틈까지 써도 됨
+        pad = min(w * 0.05, unit * 0.05)
+        progs = b["programs"] + ([b["os"]] if b["os"] else [])
+        y = stack(x + pad, bottom - pad, w - pad * 2, progs, bh, pg, psize)
+        if b["vms"]:
+            k = len(b["vms"])
+            vw = (w - pad * 2 - pad * (k - 1)) / k
+            vtop, vbot = top + (bottom - top) * 0.08, y - pg
+            for j, vm in enumerate(b["vms"]):
+                vx = x + pad + j * (vw + pad)
+                rect(vx, vtop, vw, vbot - vtop, lw=1.0)
+                title_on_line(vx + vw / 2, vtop, vm["name"], max(6.0, 8 * fs), "000000", vw * 0.95)
+                stack(vx + vw * 0.08, vbot - vw * 0.06, vw * 0.84, vm["programs"], bh * 0.85, pg, psize * 0.9)
+        cx = x + w / 2
+        if b["public"]:
+            line(cx - w * 0.06, bottom, cx - w * 0.06, pub_y, SW_RED, 2.5)
+        if b["private"]:
+            line(cx + w * 0.06, bottom, cx + w * 0.06, priv_y, SW_NAVY, 2.5)
+        x += w + gap
+    log.append(f"[완료] SW 구성도: 편집값 서버 박스 {n}개 → 슬라이드 {idx + 1}" + (" (새 쪽)" if new else ""))
+
+
+# ---------------------------------------------------------------------------
+# HW 아키텍처 (ITAM 구성도 편집 'HW 아키텍처' 탭 → 엑셀 'HW 구성' 시트, 2026-12-08)
+#   시트가 있으면 fill_hw_architecture 대신 '구분/구성' 표 쪽의 TO-BE 줄을 편집값으로 다시 그린다
+#   (서버 아이콘은 템플릿 그림을 그대로 씀). 표 쪽이 없으면 새 쪽에 범례와 함께 그림.
+# ---------------------------------------------------------------------------
+HW_SHEET = "HW 구성"
+HW_NETS = ["act", "stb", "mgmt", "san", "mir"]
+HW_NET_STYLE = {"act": ("FF0000", None, "서비스 Active NW"), "stb": ("FF0000", "dash", "서비스 Standby NW"),
+                "mgmt": ("595959", "dash", "관리용 NW"), "san": ("ED7D31", None, "스토리지 SAN"),
+                "mir": ("000000", None, "미래로 NW")}
+HW_STATUS_FILL = {"신규": "CFEEFD", "증설": "D9F2D0", "해지": "D9D9D9", "투자없음": "FFFFFF"}
+
+
+def read_hw_config(wb):
+    """{'servers': [{title, lines, qty, status, nets, vmhosts: [(host, [vm])]}], 'devices': [...]} 또는 None"""
+    if HW_SHEET not in wb.sheetnames:
+        return None
+    ws = wb[HW_SHEET]
+    out, cur, vmh = {"servers": [], "devices": []}, None, None
+    for row in ws.iter_rows(min_row=2, max_col=12, values_only=True):
+        row = list(row) + [None] * (12 - len(row))
+        tag = str(row[0] or "").strip().upper()
+        name = str(row[1] or "").strip()
+        if tag in ("SRV", "DEV"):
+            ent = {"title": name, "lines": [str(x).strip() for x in row[2:4] if x not in (None, "")],
+                   "qty": int(row[4] or 1), "status": str(row[5] or "신규").strip(),
+                   "nets": {k: str(row[6 + i]) not in ("0", "None", "") for i, k in enumerate(HW_NETS)},
+                   "kind": str(row[11] or "").strip(), "vmhosts": []}
+            (out["servers"] if tag == "SRV" else out["devices"]).append(ent)
+            cur, vmh = (ent if tag == "SRV" else None), None
+        elif tag == "VMH" and cur is not None and name:
+            vmh = (name, [])
+            cur["vmhosts"].append(vmh)
+        elif tag == "VM" and vmh is not None and name:
+            vmh[1].append(name)
+    return out if out["servers"] else None
+
+
+def _hw_target(prs):
+    """(쪽, 쪽 번호 0부터, 영역 (x, y, w, h), 서버 아이콘 견본 또는 None, 새 쪽 여부)
+    '구분/구성' 표가 있으면 마지막 줄(TO-BE)의 2번째 칸 범위를 비우고 그 자리를 씀"""
+    W, H = prs.slide_width, prs.slide_height
+    for idx, slide in enumerate(prs.slides):
+        tbl_shp = next((x for x in slide.shapes if x.has_table and _hdr(x.table) == ["구분", "구성"]), None)
+        if tbl_shp is None:
+            continue
+        trs = tbl_shp.table._tbl.findall(qn("a:tr"))
+        if len(trs) < 2:
+            continue
+        top = tbl_shp.top + sum(int(tr.get("h")) for tr in trs[:-1])
+        left = tbl_shp.left + tbl_shp.table.columns[0].width
+        bottom = tbl_shp.top + tbl_shp.height
+        tree = slide.shapes._spTree
+        inside = [e for e in list(tree) if e.tag in (qn("p:sp"), qn("p:grpSp"), qn("p:pic"), qn("p:cxnSp"))
+                  and e is not tbl_shp._element and _abs_box(e)[1] >= top - 50000 and _abs_box(e)[0] >= left - 50000]
+        cnt = {}
+        pics = [pc for e in inside for pc in ([e] if e.tag == qn("p:pic") else list(e.iter(qn("p:pic"))))]
+        for pc in pics:
+            cnt[_blip_rid(pc)] = cnt.get(_blip_rid(pc), 0) + 1
+        icon = None
+        if cnt:
+            rid = max(cnt, key=cnt.get)
+            icon = deepcopy(next(pc for pc in pics if _blip_rid(pc) == rid))
+        for e in inside:
+            if e.getparent() is not None:
+                e.getparent().remove(e)
+        return slide, idx, (left + 60000, top + 40000, tbl_shp.left + tbl_shp.width - left - 120000, bottom - top - 80000), icon, False
+    sl, _ = _rack_target(prs, 10 ** 6)
+    return sl, len(prs.slides) - 1, (int(W * 0.04), int(H * 0.2), int(W * 0.92), int(H * 0.77)), None, True
+
+
+def fill_hw_config(prs, cfg, log):
+    from pptx.util import Pt, Emu
+    from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
+    from pptx.enum.dml import MSO_LINE_DASH_STYLE
+    slide, idx, (ax, ay, aw, ah), icon, new = _hw_target(prs)
+    S = slide.shapes
+    tree = S._spTree
+    gen = _id_gen(slide)
+    servers, devices = cfg["servers"], cfg["devices"]
+    n = len(servers)
+    fs = 1.0 if n <= 6 else max(0.75, 7 / n)
+
+    def box(x, y, w, h, fill=None, line="7F7F7F", lw=0.75):
+        sh = S.add_shape(1, int(x), int(y), max(1, int(w)), max(1, int(h)))
+        if fill:
+            sh.fill.solid()
+            sh.fill.fore_color.rgb = _rgb(fill)
+        else:
+            sh.fill.background()
+        if line:
+            sh.line.color.rgb = _rgb(line)
+            sh.line.width = Pt(lw)
+        else:
+            sh.line.fill.background()
+        _no_style(sh)
+        return sh
+
+    def write(sh, lines, size, bold_first=True, color="000000"):
+        tf = sh.text_frame
+        tf.margin_left = tf.margin_right = Emu(15000)
+        tf.margin_top = tf.margin_bottom = 0
+        tf.word_wrap = True
+        tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+        for i, s in enumerate(lines):
+            p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+            p.alignment = PP_ALIGN.CENTER
+            r = p.add_run()
+            r.text = s
+            r.font.size = Pt(size)
+            r.font.bold = bold_first and i == 0
+            r.font.color.rgb = _rgb(color)
+        return sh
+
+    def line(x1, y1, x2, y2, net, lw=1.25):
+        color, dash, _ = HW_NET_STYLE[net]
+        c = S.add_connector(1, int(x1), int(y1), int(x2), int(y2))
+        c.line.color.rgb = _rgb(color)
+        c.line.width = Pt(lw)
+        if dash:
+            c.line.dash_style = MSO_LINE_DASH_STYLE.DASH
+        _no_style(c)
+        return c
+
+    used = {k for s in servers + devices for k, v in s["nets"].items() if v}
+    ys = {"act": ay + ah * 0.05, "stb": ay + ah * 0.09, "mgmt": ay + ah * 0.13,
+          "san": ay + ah * 0.47, "mir": ay + ah * 0.51}
+    x_l, x_r = ax + aw * 0.01, ax + aw * 0.99
+    for k in HW_NETS:
+        if k in used:
+            line(x_l, ys[k], x_r, ys[k], k, 1.25)
+    icon_y, icon_h = ay + ah * 0.19, ah * 0.07
+    lab_y, lab_h = icon_y + icon_h + ah * 0.005, ah * 0.12
+    slot = aw * 0.98 / max(n, 1)
+    lw_ = slot * 0.9
+    vm_top = ys["mir"] + ah * 0.04
+    for i, sv in enumerate(servers):
+        cx = ax + aw * 0.01 + slot * (i + 0.5)
+        k = max(1, min(sv["qty"], 6))
+        iw = min(icon_h * 0.9, lw_ / k)
+        x0 = cx - iw * k / 2
+        for j in range(k):
+            ix = x0 + j * iw
+            if icon is not None:
+                pic = _reid(deepcopy(icon), gen)
+                _set_xy(pic, x=ix, y=icon_y + icon_h - iw * 1.0, cx=iw, cy=iw)
+                tree.append(pic)
+            else:
+                ic = box(ix + iw * 0.1, icon_y + icon_h * 0.2, iw * 0.8, icon_h * 0.8, fill="D9D9D9", line="595959")
+                for z in range(3):
+                    box(ix + iw * 0.2, icon_y + icon_h * (0.32 + z * 0.18), iw * 0.6, 0, line="595959", lw=0.5)
+                _ = ic
+            # 위쪽 망: 아이콘마다 Active·Standby·관리용 세로선
+            for off, net in ((-0.25, "act"), (0.0, "stb"), (0.25, "mgmt")):
+                if sv["nets"].get(net):
+                    lx = ix + iw * (0.5 + off)
+                    line(lx, ys[net], lx, icon_y + icon_h - iw * 0.9, net)
+        lab = box(cx - lw_ / 2, lab_y, lw_, lab_h, fill=HW_STATUS_FILL.get(sv["status"], "CFEEFD"), line="7F7F7F")
+        write(lab, [sv["title"]] + sv["lines"], 8.5 * fs)
+        for off, net in ((-0.12, "san"), (0.12, "mir")):
+            if sv["nets"].get(net):
+                lx = cx + lw_ * off
+                line(lx, lab_y + lab_h, lx, ys[net], net)
+        # VM: 호스트(연한 주황) 안에 VM(진한 주황)
+        hosts = sv["vmhosts"]
+        if hosts:
+            hw = min(lw_ / len(hosts), lw_ * 0.75)
+            hx0 = cx - hw * len(hosts) / 2
+            for h_i, (host, vms) in enumerate(hosts):
+                gh = ah * 0.04
+                hh = gh * (len(vms) + 1) + ah * 0.012
+                hx = hx0 + h_i * hw
+                hb = box(hx + hw * 0.03, vm_top, hw * 0.94, hh, fill="FDE3D3", line=None)
+                tf = hb.text_frame
+                tf.vertical_anchor = MSO_ANCHOR.TOP
+                write(hb, [host.replace("P4M-", "")], 7 * fs, bold_first=False)
+                tf.vertical_anchor = MSO_ANCHOR.TOP
+                for v_i, vm in enumerate(vms):
+                    gb = box(hx + hw * 0.08, vm_top + gh * (v_i + 1), hw * 0.84, gh * 0.85, fill="F7C4A6", line=None)
+                    write(gb, [vm], 7 * fs, bold_first=True)
+    # 아래 줄 장비 (스토리지·SAN 스위치·스위치)
+    if devices:
+        dw = min(aw * 0.16, aw * 0.9 / len(devices))
+        dy, dh = ay + ah * 0.86, ah * 0.1
+        d0 = ax + aw / 2 - dw * len(devices) / 2
+        for i, d in enumerate(devices):
+            x = d0 + i * dw + dw * 0.08
+            w = dw * 0.84
+            b = box(x, dy, w, dh, fill=HW_STATUS_FILL.get(d["status"], "CFEEFD"), line="7F7F7F")
+            write(b, [d["title"]] + d["lines"] + ([f"x {d['qty']}"] if d["qty"] > 1 and d.get("kind") != "storage" else []), 8 * fs)
+            for off, net in ((-0.1, "san"), (0.1, "mir")):
+                if d["nets"].get(net):
+                    lx = x + w * (0.5 + off)
+                    line(lx, ys[net], lx, dy, net)
+    if new:   # 새 쪽: 제목과 범례
+        if slide.shapes.title is not None:
+            slide.shapes.title.text_frame.text = "Technical Architecture 변화 (HW Configuration)"
+            slide.shapes.title.text_frame.paragraphs[0].runs[0].font.size = Pt(20)
+        W, H = prs.slide_width, prs.slide_height
+        lx, ly = W * 0.6, H * 0.12
+        for i, k in enumerate(HW_NETS):
+            y = ly + i * H * 0.014
+            line(lx, y, lx + W * 0.05, y, k)
+            write(box(lx + W * 0.055, y - H * 0.007, W * 0.12, H * 0.014, line=None), [HW_NET_STYLE[k][2]], 6, bold_first=False,
+                  color=HW_NET_STYLE[k][0])
+        for i, (st, fill) in enumerate(HW_STATUS_FILL.items()):
+            write(box(W * 0.78 + i * W * 0.052, ly, W * 0.048, H * 0.03, fill=fill, line="7F7F7F"), [st], 7, bold_first=False)
+    vm_n = sum(len(v) for s in servers for _, v in s["vmhosts"])
+    log.append(f"[완료] HW 구성도: TO-BE 편집값 서버 {n}묶음·장비 {len(devices)}개·VM {vm_n}개 → 슬라이드 {idx + 1}"
+               + (" (새 쪽)" if new else ""))
+
+
 # ===========================================================================
 # 실행
 # ===========================================================================
@@ -2720,8 +3111,16 @@ def run(excel_path, template_path, out_path=None):
         out_path = excel_path.with_name(f"{excel_path.stem}_투자심의_{stamp}.pptx")
     try:
         servers, items = arch_servers(sh, cpu_db)
-        fill_sw_architecture(prs, servers, log)
-        fill_hw_architecture(prs, items, log, servers, read_vms(wb))
+        sw_cfg = read_sw_config(wb)
+        if sw_cfg:   # ITAM 구성도 편집 'SW 아키텍처' 값이 있으면 그 값으로 다시 그림
+            fill_sw_config(prs, sw_cfg, log, (projects[0] if projects else "") or task_name(sh))
+        else:
+            fill_sw_architecture(prs, servers, log)
+        hw_cfg = read_hw_config(wb)
+        if hw_cfg:   # ITAM 구성도 편집 'HW 아키텍처' 값이 있으면 TO-BE 줄을 그 값으로 다시 그림
+            fill_hw_config(prs, hw_cfg, log)
+        else:
+            fill_hw_architecture(prs, items, log, servers, read_vms(wb))
     except Exception as e:
         log.append(f"[오류] 구성도: {e!r}")
     try:

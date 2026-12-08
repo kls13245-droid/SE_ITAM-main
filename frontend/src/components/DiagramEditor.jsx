@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, Save, RotateCcw, Wand2, Eraser, Undo2, AlertTriangle, ChevronUp, ChevronDown, History } from 'lucide-react';
+import { X, Loader2, Save, Wand2, Eraser, Undo2, ChevronUp, ChevronDown, Server, Cpu, Boxes, Network } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
+import { Btn, Center, Warn, Versions } from './diagramUi';
+import { clone } from './diagramUtil';
+import ResourcePane from './ResourcePane';
+import SwPane from './SwPane';
+import HwPane from './HwPane';
 
 /**
  * 구성도 편집 · 랙 실장도 (전체 화면 창, 2026-12-08)
  *  - 구매 사양으로 서버가 자동 배치·자동값을 계산하고(reviews/rack.py), 사용자가 고친 값만 저장한다 (ReviewDiagram)
  *  - 랙 그림에서 장비를 끌면 자리 이동 (그때 모든 장비 위치를 고정), 표에서 숫자를 고치면 노란 칸, 비우면 자동값
  *  - 'PPT·엑셀 만들기'와 미리 보기는 저장한 값으로 '랙 실장' 시트·랙 실장도 쪽을 만든다
- *  - 다음 단계: HW 구성·SW 아키텍처 탭
+ *  - 탭: 랙 실장도 / 리소스 산정(ResourcePane, VM 이름) / HW 아키텍처(HwPane) / SW 아키텍처(SwPane)
  */
 const ROW = 20;   // U 한 칸 높이 (px)
 const COLS = '180px 36px 84px 200px 60px 44px 44px 44px 56px';
@@ -22,10 +27,68 @@ const KIND_STYLE = {
 };
 const VALUE_COLS = [['w', '전기'], ['lan', 'LAN'], ['pip', 'P.IP']];
 const FIELDS = [['w', '전기(W)'], ['lan', 'LAN'], ['pip', 'P.IP'], ['ha', 'V.IP HA'], ['vm', 'V.IP VM'], ['priv', 'Private']];
-const clone = (o) => JSON.parse(JSON.stringify(o || {}));
-const fmt = (v) => new Date(v).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Seoul' });
+
+const TABS = [['rack', '랙 실장도', Server], ['res', '리소스 산정', Cpu], ['hw', 'HW 아키텍처', Network], ['sw', 'SW 아키텍처', Boxes]];
 
 export default function DiagramEditor({ c, beforeLoad, onClose, showToast }) {
+  const [tab, setTab] = useState('rack');
+  const [dirty, setDirty] = useState({});
+  const [ready, setReady] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {   // 화면의 구매 사양을 먼저 저장 (한 번)
+    (async () => {
+      try { if (beforeLoad) await beforeLoad(); setReady(true); } catch (err) { setError(err.message); }
+    })();
+  }, [beforeLoad]);
+  const anyDirty = Object.values(dirty).some(Boolean);
+  const close = useCallback(() => {
+    if (anyDirty && !window.confirm('저장하지 않은 변경이 있습니다. 닫을까요?')) return;
+    onClose();
+  }, [anyDirty, onClose]);
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('keydown', onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prev; };
+  }, [close]);
+  const setD = useCallback((k) => (v) => setDirty(d => (d[k] === v ? d : { ...d, [k]: v })), []);
+  const onDirty = useMemo(() => ({ rack: setD('rack'), res: setD('res'), hw: setD('hw'), sw: setD('sw') }), [setD]);
+  // 리소스 산정(VM 이름)을 저장하면 HW·SW 아키텍처의 VM이 바뀌므로 두 탭을 다시 읽음
+  const [swKey, setSwKey] = useState(0);
+
+  return createPortal(
+    <div className="fixed inset-0 z-[100] bg-slate-900/40 flex" role="dialog" aria-modal="true" aria-label="구성도 편집">
+      <div className="m-3 flex-1 bg-white rounded-2xl shadow-2xl flex flex-col min-w-0 overflow-hidden">
+        <div className="flex flex-wrap items-center gap-2 px-5 pt-3 border-b border-slate-200">
+          <div className="text-base font-bold text-slate-800 truncate mr-4 pb-2">구성도 편집 · {c.title}</div>
+          <div className="flex gap-1 mr-auto" role="tablist">
+            {TABS.map(([k, label, Icon]) => (
+              <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
+                className={`inline-flex items-center gap-1.5 px-4 py-2 text-sm font-bold rounded-t-lg border-b-2 ${tab === k ? 'border-violet-600 text-violet-700 bg-violet-50' : 'border-transparent text-slate-500 hover:bg-slate-50'}`}>
+                <Icon size={14} /> {label}{dirty[k] && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" title="저장 안 함" />}
+              </button>
+            ))}
+          </div>
+          <button onClick={close} title="닫기 (Esc)" className="p-2 mb-1 rounded-lg text-slate-500 hover:bg-slate-100"><X size={18} /></button>
+        </div>
+        {error ? <Center><Warn>{error}</Warn></Center>
+          : !ready ? <Center><Loader2 className="animate-spin text-violet-500" /> 구매 사양을 저장하는 중입니다…</Center>
+            : (
+              <>
+                <div className={tab === 'rack' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><RackPane c={c} showToast={showToast} onDirty={onDirty.rack} /></div>
+                <div className={tab === 'res' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><ResourcePane c={c} showToast={showToast} onDirty={onDirty.res} onSaved={() => setSwKey(k => k + 1)} /></div>
+                <div className={tab === 'hw' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><HwPane key={swKey} c={c} showToast={showToast} onDirty={onDirty.hw} /></div>
+                <div className={tab === 'sw' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><SwPane key={swKey} c={c} showToast={showToast} onDirty={onDirty.sw} /></div>
+              </>
+            )}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+function RackPane({ c, showToast, onDirty }) {
   const [data, setData] = useState({});
   const [saved, setSaved] = useState('{}');
   const [lay, setLay] = useState(null);
@@ -41,25 +104,14 @@ export default function DiagramEditor({ c, beforeLoad, onClose, showToast }) {
   const load = useCallback(async () => {
     setBusy('load'); setError('');
     try {
-      if (beforeLoad) await beforeLoad();
       const d = await apiJson(url);
       setData(d.data || {}); setSaved(JSON.stringify(d.data || {})); setLay(d.layout); setVersions(d.versions || []);
     } catch (err) { setError(err.message); } finally { setBusy(''); }
-  }, [url, beforeLoad]);
+  }, [url]);
   useEffect(() => { (async () => { await load(); })(); }, [load]);
 
   const dirty = JSON.stringify(data) !== saved;
-  const close = useCallback(() => {
-    if (dirty && !window.confirm('저장하지 않은 변경이 있습니다. 닫을까요?')) return;
-    onClose();
-  }, [dirty, onClose]);
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') close(); };
-    window.addEventListener('keydown', onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prev; };
-  }, [close]);
+  useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
 
   // 편집값을 바꾸면 서버에서 다시 계산 (저장은 하지 않음). 늦게 온 응답은 버린다
   const apply = useCallback(async (next, push = true) => {
@@ -122,12 +174,10 @@ export default function DiagramEditor({ c, beforeLoad, onClose, showToast }) {
   const devs = useMemo(() => (lay?.devices || []).filter(d => d.rack === rackNo), [lay, rackNo]);
   const selDev = lay?.devices?.find(d => d.key === sel);
 
-  return createPortal(
-    <div className="fixed inset-0 z-[100] bg-slate-900/40 flex" role="dialog" aria-modal="true" aria-label="구성도 편집">
-      <div className="m-3 flex-1 bg-white rounded-2xl shadow-2xl flex flex-col min-w-0 overflow-hidden">
+  return (
+    <>
         <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-slate-200">
           <div className="min-w-0 mr-auto">
-            <div className="text-base font-bold text-slate-800 truncate">구성도 편집 · 랙 실장도 · {c.title}</div>
             <div className="text-xs text-slate-500">구매 사양으로 자동 배치합니다. 장비를 끌어 옮기고 숫자를 고친 뒤 저장하면 PPT·엑셀 만들기에 들어갑니다. 노란 칸 = 고친 값 (비우면 자동값)</div>
           </div>
           <Btn onClick={back} disabled={!undo.length}><Undo2 size={14} /> 한 단계 되돌리기</Btn>
@@ -136,7 +186,6 @@ export default function DiagramEditor({ c, beforeLoad, onClose, showToast }) {
           <button onClick={save} disabled={!dirty || busy === 'save'}
             className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-sm font-bold text-white ${dirty ? 'bg-violet-600 hover:bg-violet-700 ring-2 ring-amber-300' : 'bg-violet-300'}`}>
             {busy === 'save' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} {dirty ? '저장' : '저장됨'}</button>
-          <button onClick={close} title="닫기 (Esc)" className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"><X size={18} /></button>
         </div>
 
         {busy === 'load' ? <Center><Loader2 className="animate-spin text-violet-500" /> 구매 사양으로 랙을 배치하는 중입니다…</Center>
@@ -182,9 +231,7 @@ export default function DiagramEditor({ c, beforeLoad, onClose, showToast }) {
                   </div>
                 </div>
               )}
-      </div>
-    </div>,
-    document.body,
+    </>
   );
 }
 
@@ -344,33 +391,3 @@ function Summary({ lay }) {
   );
 }
 
-function Versions({ versions, cur, onPick }) {
-  return (
-    <div className="bg-white rounded-xl border border-slate-200 p-4">
-      <div className="text-sm font-bold text-slate-700 flex items-center gap-1.5"><History size={14} /> 저장한 버전</div>
-      <p className="text-xs text-slate-500 mb-2">'한 단계 되돌리기'는 편집 중 바로 전 동작만 취소합니다. 저장한 시점으로 돌아가려면 고르세요. 되돌린 뒤 '저장'해야 반영됩니다.</p>
-      {versions.length === 0 ? <div className="text-xs text-slate-400">아직 저장한 적이 없습니다.</div>
-        : versions.map(v => (
-          <div key={v.id} className="flex items-center gap-2 py-1.5 border-t border-slate-100 text-sm">
-            <div className="flex-1 min-w-0">{fmt(v.at)} · {v.by || '-'}<div className="text-xs text-slate-500">고친 값 {v.count}개</div></div>
-            {JSON.stringify(v.data) === cur ? <span className="text-xs text-emerald-600 font-bold">지금 화면</span>
-              : <Btn onClick={() => onPick(v)}><RotateCcw size={13} /> 이 버전으로</Btn>}
-          </div>
-        ))}
-    </div>
-  );
-}
-
-function Btn({ children, ...p }) {
-  return <button {...p} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40">{children}</button>;
-}
-function Center({ children }) {
-  return <div className="flex-1 flex items-center justify-center gap-2 p-10 text-sm text-slate-500 text-center">{children}</div>;
-}
-function Warn({ children }) {
-  return (
-    <div className="inline-flex items-start gap-2 text-left bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-3 py-2 text-sm">
-      <AlertTriangle size={15} className="shrink-0 mt-0.5" /><span className="whitespace-pre-line">{children}</span>
-    </div>
-  );
-}
