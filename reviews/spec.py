@@ -970,6 +970,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
 
     _autofit(ws, header_rows, last_col)
     ws.freeze_panes = 'C3'
+    ws.column_dimensions['AE'].width = max(ws.column_dimensions['AE'].width or 0, 36)   # 비고: 250px 이상 (2026-12-08)
     _hide_empty_groups(ws, header_rows)
     if dist:   # 배포용: 비고(AE) 오른쪽 칸(CIS 코드·기존/신규·보유 수량)부터 끝까지 숨김
         ws.column_dimensions.group(DIST_HIDE_FROM, 'XFD', hidden=True)
@@ -983,8 +984,21 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
         from . import rack
         lay = rack.layout(items, rack_data, product)
         if lay['devices']:
+            from . import resource
+            names = resource.guest_names(items, res_data)
+            units = {}
+            for d in lay['devices']:
+                units.setdefault(d['item_id'], []).append(d['key'])
+
+            def vms_of(d):   # 줄의 VM 이름을 대수만큼 앞에서부터 나눔 (예: ANZ-A/S 2대 → 앞 절반 A, 뒤 절반 S)
+                ns, ks = names.get(str(d['item_id']), []), units.get(d['item_id'], [])
+                if not ns or d['key'] not in ks:
+                    return []
+                q, i = len(ks), ks.index(d['key'])
+                start = sum(len(ns) // q + (1 if k < len(ns) % q else 0) for k in range(i))
+                return ns[start:start + len(ns) // q + (1 if i < len(ns) % q else 0)]
             rack.write_sheet(wb.create_sheet(rack.SHEET), lay,
-                             lambda d: (p_name.get(d.get('project')) or product) if d['kind'] in ('server', 'gpu') else '')
+                             lambda d: (p_name.get(d.get('project')) or product) if d['kind'] in ('server', 'gpu') else '', vms_of)
     if hw_data is not None:   # HW 아키텍처 (구성도 편집값, 2026-12-08). 엔진 fill_hw_config가 이 시트로 HW 구성도 TO-BE 줄을 그림
         from . import hwarch
         lay = hwarch.layout(items, hw_data, res_data, master)
@@ -992,7 +1006,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
             hwarch.write_sheet(wb.create_sheet(hwarch.SHEET), lay)
     if sw_data is not None:   # SW 아키텍처 (구성도 편집값, 2026-12-08). 엔진 fill_sw_config가 이 시트로 SW 구성도 쪽을 그림
         from . import swarch
-        lay = swarch.layout(items, sw_data, res_data, case_title, product)
+        lay = swarch.layout(items, sw_data, res_data, case_title, product, projects)
         if lay['boxes']:
             swarch.write_sheet(wb.create_sheet(swarch.SHEET), lay)
     if projects:
@@ -1246,6 +1260,13 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None):
                 ws[f'{col}{rr}'].number_format = '0.0%'
         _add_run(runs, label, first, r - 1)
     _merge_runs(ws, 'B', runs)
+    srv_last = r - 1
+    # 서버 리소스 줄은 한 줄로 (줄바꿈 없이, 행 높이 최소). 너비는 아래에서 내용에 맞춤 (2026-12-08)
+    for rr in range(RES_FIRST_ROW, r):
+        for cc in range(3, column_index_from_string('AP') + 1):
+            ws.cell(rr, cc).alignment = CENTER
+        ws.row_dimensions[rr].height = 17
+    has_vm = any(c['vm'] for _, c, _ in new)
     if not new:
         ws[f'B{r}'] = '신규 서버 없음'
         r += 1
@@ -1418,9 +1439,25 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None):
         _box(ws, r, 'B', 'H', bold=True)
 
     widths = {'A': 2, 'B': 16, 'C': 16, 'D': 20, 'E': 22, 'F': 10, 'G': 12, 'AP': 22}
+    fit = {}   # 서버 리소스 표 내용 너비 (수식 칸은 숫자 몇 자리로 봄)
+    for rr in range(RES_FIRST_ROW, srv_last + 1):
+        for cc in range(3, column_index_from_string('AP') + 1):
+            v = ws.cell(rr, cc).value
+            if v in (None, ''):
+                continue
+            w = 6 if isinstance(v, str) and v.startswith('=') else _text_width(v, ws.cell(rr, cc).number_format)
+            fit[cc] = max(fit.get(cc, 0), w)
     for cc in range(1, column_index_from_string('AP') + 1):
         col = get_column_letter(cc)
-        ws.column_dimensions[col].width = widths.get(col, 10)
+        if col in ('A', 'B'):
+            ws.column_dimensions[col].width = widths[col]
+        elif col in ('C', 'D', 'E', 'F', 'G', 'AP'):   # 아래 디스크·스토리지 표도 쓰는 열: 기본 너비 이상
+            ws.column_dimensions[col].width = max(widths[col], fit.get(cc, 0) * 1.1 + 2)
+        else:
+            ws.column_dimensions[col].width = max(7, fit.get(cc, 0) * 1.1 + 2)
+    if not has_vm:   # vCore·vCore Spec·VM 메모리는 VM이 있을 때만 쓰는 칸
+        for col in ('S', 'T', 'AA'):
+            ws.column_dimensions[col].hidden = True
     ws.freeze_panes = f'E{RES_FIRST_ROW}'
 
 
@@ -1484,6 +1521,31 @@ def _sw_sheet(ws, case_title, rows, totals, names=None, labels=None):
     for i, k in enumerate(SW_KEYS):
         if not totals.get(k):
             ws.column_dimensions[get_column_letter(SW_FIRST_COL + i)].hidden = True
+    _shift_left(ws, 21)   # 빈 A열 없이 '업무'가 A열부터 (2026-12-08). 읽을 때는 sw_offset으로 두 배치 모두 읽음
+
+
+def _shift_left(ws, last_col):
+    """A열을 지우고 B~last_col을 한 칸 왼쪽으로 (값·서식·병합·열 너비·숨김)"""
+    merges = [str(m) for m in ws.merged_cells.ranges]
+    for m in merges:
+        ws.unmerge_cells(m)
+    ws.move_range(f'B1:{get_column_letter(last_col)}{ws.max_row}', cols=-1)
+    for m in merges:
+        a, b = m.split(':')
+        sh = lambda ref: get_column_letter(column_index_from_string(re.match(r'[A-Z]+', ref).group()) - 1) + re.search(r'\d+', ref).group()  # noqa: E731
+        ws.merge_cells(f'{sh(a)}:{sh(b)}')
+    dims = {c: (ws.column_dimensions[get_column_letter(c)].width, ws.column_dimensions[get_column_letter(c)].hidden)
+            for c in range(2, last_col + 1)}
+    for c, (w, h) in dims.items():
+        d = ws.column_dimensions[get_column_letter(c - 1)]
+        d.width, d.hidden = w, h
+    last = ws.column_dimensions[get_column_letter(last_col)]
+    last.hidden = False
+
+
+def sw_offset(ws):
+    """SW-수량산정 열 위치 보정: ITAM 엑셀(2026-12-08부터)은 '업무'가 A열 → -1, 매크로 엑셀(B열) → 0"""
+    return -1 if text(ws['A1'].value) == '업무' else 0
 
 
 
@@ -1630,8 +1692,9 @@ def _sw_total_row(wb):
     if SW_SHEET not in wb.sheetnames:
         return None
     ws = wb[SW_SHEET]
+    off = sw_offset(ws)
     for r in range(5, ws.max_row + 1):
-        if '소계' in text(ws.cell(r, 2).value):
+        if '소계' in text(ws.cell(r, 2 + off).value):
             return r
     return None
 
@@ -1659,9 +1722,10 @@ def _read_sw_sheet(wb, items, warnings):
     for it in items:
         if it['block'] == 'server' and it['name']:
             servers.setdefault(it['name'].strip().upper(), it)
+    off = sw_offset(ws)
     for r in range(5, ws.max_row + 1):
-        host = text(ws.cell(r, 4).value)
-        if not host or '소계' in text(ws.cell(r, 2).value):
+        host = text(ws.cell(r, 4 + off).value)
+        if not host or '소계' in text(ws.cell(r, 2 + off).value):
             continue
         it = servers.get(host.upper())
         if it is None:
@@ -1669,9 +1733,9 @@ def _read_sw_sheet(wb, items, warnings):
             continue
         d = it['data']
         for key, col in (('vm_win', 7), ('vm_linux', 8), ('core', 9)):
-            d[key] = _cell_value(ws.cell(r, col).value)
+            d[key] = _cell_value(ws.cell(r, col + off).value)
         for i, p in enumerate(SW_PRODUCTS):
             if p['rule'] == 'manual':
-                n = num(ws.cell(r, SW_FIRST_COL + i).value)
+                n = num(ws.cell(r, SW_FIRST_COL + i + off).value)
                 if n:
                     d['sw'][p['key']] = clean_num(n)

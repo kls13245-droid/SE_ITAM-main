@@ -15,7 +15,7 @@ const FIELDS = ['title', 'os', 'programs', 'vms', 'public', 'private'];
 
 export default function SwPane({ c, showToast, onDirty }) {
   const [lay, setLay] = useState(null);
-  const [title, setTitle] = useState('');
+  const [titles, setTitles] = useState({});   // 바깥 틀(과제·제품) 제목 {틀 키: 제목}
   const [boxes, setBoxes] = useState([]);
   const [saved, setSaved] = useState('');
   const [suggest, setSuggest] = useState([]);
@@ -29,7 +29,8 @@ export default function SwPane({ c, showToast, onDirty }) {
 
   const take = useCallback((d) => {
     const L = d.layout;
-    setLay(L); setTitle(L.title); setBoxes(L.boxes); setSaved(snap(L.title, L.boxes));
+    const t = Object.fromEntries(L.frames.map(f => [f.key, f.title]));
+    setLay(L); setTitles(t); setBoxes(L.boxes); setSaved(snap(t, L.boxes));
     if (d.suggest) setSuggest(d.suggest);
     if (d.versions) setVersions(d.versions);
     setSel(s => s ?? L.boxes[0]?.key ?? null);
@@ -40,19 +41,31 @@ export default function SwPane({ c, showToast, onDirty }) {
     })();
   }, [url, take]);
 
-  const cur = snap(title, boxes);
+  const cur = snap(titles, boxes);
   const dirty = !!lay && cur !== saved;
   useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
 
-  const push = () => setUndo(u => [...u.slice(-49), JSON.stringify({ title, boxes })]);
+  const push = () => setUndo(u => [...u.slice(-49), JSON.stringify({ titles, boxes })]);
   const change = (key, fn) => { push(); setBoxes(bs => bs.map(b => (b.key === key ? fn(clone(b)) : b))); };
   const move = (key, d) => {
     push();
-    setBoxes(bs => { const i = bs.findIndex(b => b.key === key); const j = i + d; if (j < 0 || j >= bs.length) return bs; const n = [...bs]; [n[i], n[j]] = [n[j], n[i]]; return n; });
+    setBoxes(bs => {   // 같은 틀(과제) 안에서 옆 박스와 자리 바꿈
+      const i = bs.findIndex(b => b.key === key);
+      let j = i + d;
+      while (j >= 0 && j < bs.length && bs[j].group !== bs[i].group) j += d;
+      if (j < 0 || j >= bs.length) return bs;
+      const n = [...bs]; [n[i], n[j]] = [n[j], n[i]]; return n;
+    });
   };
-  const back = () => { if (!undo.length) return; const p = JSON.parse(undo[undo.length - 1]); setUndo(u => u.slice(0, -1)); setTitle(p.title); setBoxes(p.boxes); };
+  // 미리 보기에서 박스를 끌어 놓아 순서 바꾸기
+  const dropOn = (from, to) => {
+    if (!from || from === to || boxes.find(b => b.key === from)?.group !== boxes.find(b => b.key === to)?.group) return;
+    push();
+    setBoxes(bs => { const n = [...bs]; const i = n.findIndex(b => b.key === from); const j = n.findIndex(b => b.key === to); const [m] = n.splice(i, 1); n.splice(j, 0, m); return n; });
+  };
+  const back = () => { if (!undo.length) return; const p = JSON.parse(undo[undo.length - 1]); setUndo(u => u.slice(0, -1)); setTitles(p.titles); setBoxes(p.boxes); };
   const payload = () => ({
-    title, order: boxes.map(b => b.key),
+    title: titles[''], titles: Object.fromEntries(Object.entries(titles).filter(([k]) => k !== '')), order: boxes.map(b => b.key),
     boxes: Object.fromEntries(boxes.map(b => [b.key, Object.fromEntries(FIELDS.map(f => [f, b[f]]))])),
   });
   const save = async () => {
@@ -66,7 +79,7 @@ export default function SwPane({ c, showToast, onDirty }) {
   const loadData = async (data) => {   // 저장한 버전·모두 자동값 (저장은 하지 않음)
     try {
       const d = await apiJson(`${url}calc/`, jsonBody('POST', { data }));
-      push(); setTitle(d.layout.title); setBoxes(d.layout.boxes);
+      push(); setTitles(Object.fromEntries(d.layout.frames.map(f => [f.key, f.title]))); setBoxes(d.layout.boxes);
     } catch (err) { showToast?.(err.message, 'error'); }
   };
 
@@ -79,7 +92,7 @@ export default function SwPane({ c, showToast, onDirty }) {
     <>
       <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-slate-200">
         <div className="text-xs text-slate-500 mr-auto max-w-[720px]">
-          서버 박스는 구매 사양 서버를 역할별로 묶어 만듭니다. 그림에서 박스를 고르고 오른쪽에서 프로그램·VM·망 선을 고치세요.
+          서버 박스는 구매 사양 서버를 역할별로 묶어 만듭니다. 그림에서 박스를 고르고 오른쪽에서 프로그램·VM·망 선을 고치세요. 순서는 박스를 끌어 놓거나 오른쪽 ‹ › 버튼으로 바꿉니다.
           프로그램은 위→아래 순서로 쌓이고 OS는 맨 아래입니다. VM 이름은 '리소스 산정' 탭에서 가져옵니다.
         </div>
         <Btn onClick={back} disabled={!undo.length}><Undo2 size={14} /> 한 단계 되돌리기</Btn>
@@ -92,15 +105,17 @@ export default function SwPane({ c, showToast, onDirty }) {
         {lay.stale?.length > 0 && <div className="mx-5 mt-4"><Warn>구매 사양에서 사라진 서버 박스의 편집값 {lay.stale.length}개는 쓰지 않습니다. 저장하면 지워집니다.</Warn></div>}
         <div className="flex flex-wrap gap-5 p-5 items-start">
           <div className="flex-1 min-w-[620px] space-y-2">
-            <label className="flex items-center gap-2 text-sm">
-              <span className="text-slate-500 shrink-0">바깥 틀 제목</span>
-              <input value={title} onChange={e => { setTitle(e.target.value); }} placeholder={lay.auto_title}
-                className={`flex-1 border rounded-md px-2 py-1.5 ${title !== lay.auto_title ? 'bg-amber-50 border-amber-300' : 'border-slate-200'}`} />
-            </label>
-            <Preview title={title} boxes={boxes} sel={box.key} setSel={setSel} />
+            {lay.frames.map(f => (
+              <label key={f.key} className="flex items-center gap-2 text-sm">
+                <span className="text-slate-500 shrink-0">바깥 틀 제목{lay.frames.length > 1 ? ' (과제별)' : ''}</span>
+                <input value={titles[f.key] ?? ''} onChange={e => setTitles(t => ({ ...t, [f.key]: e.target.value }))} placeholder={f.auto_title}
+                  className={`flex-1 border rounded-md px-2 py-1.5 ${(titles[f.key] ?? '') !== f.auto_title ? 'bg-amber-50 border-amber-300' : 'border-slate-200'}`} />
+              </label>
+            ))}
+            <Preview frames={lay.frames} titles={titles} boxes={boxes} sel={box.key} setSel={setSel} dropOn={dropOn} />
           </div>
           <div className="w-[400px] shrink-0 space-y-4">
-            <BoxEditor box={box} idx={boxes.indexOf(box)} count={boxes.length} change={change} move={move} suggest={suggest} />
+            <BoxEditor box={box} idx={boxes.filter(b => b.group === box.group).indexOf(box)} count={boxes.filter(b => b.group === box.group).length} change={change} move={move} suggest={suggest} />
             <Versions versions={versions} cur={JSON.stringify(payload())} onPick={(v) => loadData(clone(v.data))} />
           </div>
         </div>
@@ -111,14 +126,22 @@ export default function SwPane({ c, showToast, onDirty }) {
 }
 
 // PPT 쪽과 같은 모양의 미리 보기 (박스 폭은 VM 수에 비례, 프로그램은 아래에서 위로)
-function Preview({ title, boxes, sel, setSel }) {
+function Preview({ frames, titles, boxes, sel, setSel, dropOn }) {
+  const [over, setOver] = useState(null);
   return (
     <div className="bg-white rounded-xl border border-slate-200 p-4 overflow-x-auto">
-      <div className="relative border border-slate-800 pt-6 pb-3 px-3 w-max min-w-full">
-        <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-white px-3 text-blue-700 text-base">{title}</div>
+      <div className="w-max min-w-full">
+      <div className="flex gap-3 items-stretch">
+      {frames.map(f => (
+      <div key={f.key} className="relative border border-slate-800 pt-6 pb-1 px-3 flex-1">
+        <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-white px-3 text-blue-700 text-base whitespace-nowrap">{titles[f.key]}</div>
         <div className="flex gap-3 items-stretch">
-          {boxes.map(b => (
-            <div key={b.key} style={{ flex: Math.max(1, b.vms.length), minWidth: 96 * Math.max(1, b.vms.length) }} className="flex flex-col items-center" title={b.title}>
+          {boxes.filter(b => b.group === f.key).map(b => (
+            <div key={b.key} style={{ flex: Math.max(1, b.vms.length), minWidth: 96 * Math.max(1, b.vms.length) }} title={b.title}
+              draggable onDragStart={e => { e.dataTransfer.setData('text/plain', b.key); e.dataTransfer.effectAllowed = 'move'; setSel(b.key); }}
+              onDragOver={e => { e.preventDefault(); setOver(b.key); }} onDragLeave={() => setOver(o => (o === b.key ? null : o))}
+              onDrop={e => { e.preventDefault(); setOver(null); dropOn(e.dataTransfer.getData('text/plain'), b.key); }}
+              className={`flex flex-col items-center cursor-grab ${over === b.key ? 'outline-2 outline-dashed outline-violet-400' : ''}`}>
               <button onClick={() => setSel(b.key)}
                 className={`relative w-full border border-slate-800 mt-3 pt-5 px-1.5 pb-1.5 min-h-[300px] flex flex-col justify-end gap-1 text-left ${sel === b.key ? 'outline outline-3 outline-amber-400' : 'hover:bg-violet-50/40'}`}>
                 <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 bg-white px-1 text-[11px] text-blue-700 whitespace-nowrap max-w-full truncate">{b.title}</span>
@@ -143,6 +166,9 @@ function Preview({ title, boxes, sel, setSel }) {
             </div>
           ))}
         </div>
+      </div>
+      ))}
+      </div>
         <div className="mt-0 h-0.5 bg-red-500" /><div className="text-[11px] text-red-600 -mt-0.5">Public</div>
         <div className="mt-0.5 h-0.5 bg-blue-600" /><div className="text-[11px] text-blue-700 text-right">Private Network</div>
       </div>

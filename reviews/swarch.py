@@ -5,7 +5,8 @@
   - 박스 안 프로그램(위→아래 순서, OS는 맨 아래 고정): 기본값은 SW-수량산정에서 그 서버에 잡힌 제품 (Rose HA·Oracle·vSphere 등)
   - VM 박스: '리소스 산정' 탭의 VM 이름을 같은 규칙으로 묶음 (예: AGS-WEB-01·02 → AGS-WEB-01/02), 안에 프로그램
   - Public(빨강)·Private(파랑) 선: Public은 랙 실장도 LAN이 있는 서버만 기본으로 켬
-  - 저장 형식(ReviewDiagram kind='sw'): {'title': 글, 'order': [박스 키], 'boxes': {박스 키: {고친 칸만}}}
+  - 저장 형식(ReviewDiagram kind='sw'): {'title': 글, 'titles': {과제 id: 틀 제목}, 'order': [박스 키], 'boxes': {박스 키: {고친 칸만}}}
+  - 과제(제품)가 둘 이상이면 과제마다 바깥 틀을 따로 그림 (시트 FRAME 줄)
     박스 키 = 자동 박스 이름. 사양이 바뀌어 키가 사라지면 그 편집값은 쓰지 않는다.
   - 엑셀 'SW 구성' 시트(A열 꼬리표)를 엔진 fill_sw_config가 읽어 그 쪽을 다시 그림
 """
@@ -79,7 +80,7 @@ def auto_boxes(items, res_data=None):
             'key': key, 'title': g['host'], 'os': (f'VMware {os_}' if hyper and 'vmware' not in os_.lower() else os_) if hyper else os_label(os_),
             'programs': progs, 'vms': [{'name': n, 'programs': []} for n, _ in _group(names)] if names else [],
             'public': any(lan.get(it.get('id'), 0) > 0 for it in its), 'private': True,
-            'origin': g.get('origin', '신규'), 'members': g['members'],
+            'origin': g.get('origin', '신규'), 'members': g['members'], 'group': str(its[0].get('project') or '') if its else '',
             'vm_host': any(calc_of[id(it)].get('vm') for it in its),
         })
     return out
@@ -111,7 +112,7 @@ def default_title(case_title, product):
     return ' - '.join(x for x in (text(case_title), text(product)) if x)
 
 
-def clean_data(data, items=None, res_data=None, case_title='', product=''):
+def clean_data(data, items=None, res_data=None, case_title='', product='', projects=None):
     """편집값 검사. 자동값과 같은 칸은 버린다 (저장은 고친 값만)"""
     if not isinstance(data, dict):
         raise ValueError('SW 아키텍처 편집값 형식이 잘못되었습니다.')
@@ -140,13 +141,29 @@ def clean_data(data, items=None, res_data=None, case_title='', product=''):
     title = text(data.get('title'))[:120] if isinstance(data.get('title'), str) else ''
     if title and title != default_title(case_title, product):
         out['title'] = title
+    defaults = {f['key']: f['auto_title'] for f in frames_of(projects, case_title, product)}
+    titles = {}
+    for k, v in (data.get('titles') or {}).items():
+        k, v = text(k)[:20], text(v)[:120] if isinstance(v, str) else ''
+        if k in defaults and v and v != defaults[k]:
+            titles[k] = v
+    if titles:
+        out['titles'] = titles
     if boxes:
         out['boxes'] = boxes
     return out
 
 
-def layout(items, data=None, res_data=None, case_title='', product=''):
-    """화면·엑셀용: 자동값에 편집값을 얹은 박스 목록"""
+def frames_of(projects, case_title='', product=''):
+    """바깥 틀 목록 [{key, auto_title}]. 과제(제품)가 둘 이상이면 과제마다 틀 하나 (예: AMADEUS 가상화 - AMD_가상화 | AMADEUS LLM - LLM)"""
+    if projects and len(projects) >= 2:
+        return [{'key': str(p['id']), 'auto_title': ' - '.join(x for x in (text(p.get('name')), text(p.get('product'))) if x)}
+                for p in projects]
+    return [{'key': '', 'auto_title': default_title(case_title, product)}]
+
+
+def layout(items, data=None, res_data=None, case_title='', product='', projects=None):
+    """화면·엑셀용: 자동값에 편집값을 얹은 박스 목록 + 바깥 틀(과제·제품별)"""
     data = data or {}
     auto = auto_boxes(items, res_data)
     by_key = {b['key']: b for b in auto}
@@ -162,14 +179,24 @@ def layout(items, data=None, res_data=None, case_title='', product=''):
         b['auto'] = {f: a[f] for f in BOX_FIELDS}
         boxes.append(b)
     stale = [k for k in edits if k not in by_key]
-    return {'title': data.get('title') or default_title(case_title, product),
-            'auto_title': default_title(case_title, product), 'boxes': boxes, 'stale': stale,
+    frames = frames_of(projects, case_title, product)
+    keys = [f['key'] for f in frames]
+    for b in boxes:   # 과제가 하나면 모두 한 틀, 과제를 모르는 박스는 첫 틀
+        b['group'] = b['group'] if b['group'] in keys and len(keys) > 1 else keys[0]
+    boxes.sort(key=lambda b: keys.index(b['group']))   # 틀 순서대로 (틀 안 순서는 그대로)
+    titles = data.get('titles') or {}
+    for f in frames:
+        f['title'] = titles.get(f['key']) or (data.get('title') if f['key'] == '' and data.get('title') else f['auto_title'])
+        f['boxes'] = [b['key'] for b in boxes if b['group'] == f['key']]
+    frames = [f for f in frames if f['boxes']]
+    return {'title': frames[0]['title'] if frames else default_title(case_title, product),
+            'auto_title': default_title(case_title, product), 'boxes': boxes, 'frames': frames, 'stale': stale,
             'moved': bool(data.get('order'))}
 
 
 def edited_count(data):
     return sum(len(v) for v in ((data or {}).get('boxes') or {}).values()) + (1 if (data or {}).get('order') else 0) \
-        + (1 if (data or {}).get('title') else 0)
+        + (1 if (data or {}).get('title') else 0) + len((data or {}).get('titles') or {})
 
 
 def write_sheet(ws, lay):
@@ -183,7 +210,15 @@ def write_sheet(ws, lay):
         ws[f'{c}2'].fill = head
         ws[f'{c}2'].font = Font(bold=True)
     r = 3
+    frame_of = {k: f for f in lay.get('frames') or [] for k in f['boxes']}
+    cur = None
     for b in lay['boxes']:
+        f = frame_of.get(b['key'])
+        if f is not None and f is not cur:   # 바깥 틀(과제·제품) 시작
+            ws[f'A{r}'], ws[f'B{r}'] = 'FRAME', f['title']
+            ws[f'B{r}'].font = Font(bold=True, color='1F3FD0')
+            cur = f
+            r += 1
         ws[f'A{r}'], ws[f'B{r}'] = 'BOX', b['title']
         ws[f'C{r}'], ws[f'D{r}'], ws[f'E{r}'] = 1 if b['public'] else 0, 1 if b['private'] else 0, b['os'] or None
         ws[f'B{r}'].font = Font(bold=True)
