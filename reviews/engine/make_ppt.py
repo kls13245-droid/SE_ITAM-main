@@ -2453,6 +2453,23 @@ def _cell(cell, text, size=6, bold=False, fill=None, color="000000"):
         cell.fill.fore_color.rgb = _rgb(fill)
     else:
         cell.fill.background()
+    _borders(cell)
+
+
+def _borders(cell, color="A6A6A6", width=6350):
+    """칸 테두리를 모두 같은 얇은 선으로 (표 스타일의 굵은 선·없는 선이 섞이지 않게)"""
+    from lxml import etree
+    tcPr = cell._tc.get_or_add_tcPr()
+    for tag in ("a:lnL", "a:lnR", "a:lnT", "a:lnB"):
+        for old in tcPr.findall(qn(tag)):
+            tcPr.remove(old)
+    for i, tag in enumerate(("a:lnL", "a:lnR", "a:lnT", "a:lnB")):
+        ln = etree.SubElement(tcPr, qn(tag), w=str(width), cap="flat", cmpd="sng", algn="ctr")
+        fill = etree.SubElement(ln, qn("a:solidFill"))
+        etree.SubElement(fill, qn("a:srgbClr"), val=color)
+        etree.SubElement(ln, qn("a:prstDash"), val="solid")
+        tcPr.remove(ln)
+        tcPr.insert(i, ln)   # 테두리는 채우기보다 앞에 와야 함 (스키마 순서)
 
 
 def _table(slide, rows, cols, x, y, w, h, col_w=None):
@@ -2469,6 +2486,45 @@ def _table(slide, rows, cols, x, y, w, h, col_w=None):
     # 표 스타일 없이 얇은 테두리만: 기본 스타일 대신 'No Style, Table Grid'
     tbl._tbl.tblPr.find(qn("a:tableStyleId")).text = "{5940675A-B579-460E-94D1-54222C63F5DA}"
     return tbl
+
+
+THIN, THICK = (0.5, "A6A6A6"), (1.5, "404040")   # 표 안쪽 선 / 바깥·머리글 아래 선 (pt, 색)
+
+
+def _edges(cell, l, r, t, b):
+    """칸 테두리를 직접 지정 (None = 선 없음). 표 스타일마다 굵기가 제각각인 것을 막는다"""
+    from pptx.oxml.xmlchemy import OxmlElement
+    tcPr = cell._tc.get_or_add_tcPr()
+    for tag in ("a:lnL", "a:lnR", "a:lnT", "a:lnB"):
+        for old in tcPr.findall(qn(tag)):
+            tcPr.remove(old)
+    for i, (tag, spec) in enumerate((("a:lnL", l), ("a:lnR", r), ("a:lnT", t), ("a:lnB", b))):
+        ln = OxmlElement(tag)
+        if spec is None:
+            ln.set("w", "0")
+            ln.append(OxmlElement("a:noFill"))
+        else:
+            ln.set("w", str(int(spec[0] * 12700)))
+            fill = OxmlElement("a:solidFill")
+            clr = OxmlElement("a:srgbClr")
+            clr.set("val", spec[1])
+            fill.append(clr)
+            ln.append(fill)
+        tcPr.insert(i, ln)   # 선(lnL~lnB)은 채우기보다 앞에 와야 함
+
+
+def _grid(tbl, body_last, total_free=False, total_line=False):
+    """바깥·머리글 아래는 굵게, 안쪽은 얇게. total_free: 마지막 줄(합계)은 칸 없이 글만,
+    total_line: 마지막 줄 위를 굵게 (요약표 '총 합계')"""
+    rows, cols = len(tbl.rows), len(tbl.columns)
+    for r in range(rows):
+        for c in range(cols):
+            if total_free and r == rows - 1:
+                _edges(tbl.cell(r, c), None, None, THICK, None)
+                continue
+            _edges(tbl.cell(r, c), THICK if c == 0 else THIN, THICK if c == cols - 1 else THIN,
+                     THICK if r == 0 or (total_line and r == rows - 1) else THIN,
+                     THICK if r in (0, body_last) else THIN)
 
 
 def _rack_target(prs, no):
@@ -2512,11 +2568,12 @@ def fill_rack(prs, wb, log, task=""):
             tb.text_frame.text = title
             tb.text_frame.paragraphs[0].runs[0].font.size = Pt(20)
             tb.text_frame.paragraphs[0].runs[0].font.bold = True
-        top, bottom = int(H * 0.15), int(H * 0.96)
+        top, bottom = int(H * 0.155), int(H * 0.97)
         n = rk["u"]
         row_h = (bottom - top) / (n + 2)              # 머리글 + U n줄 + 합계
         # 1) 랙 그림
-        rx, rw = int(W * 0.03), int(W * 0.15)
+        rw, tw, sw0 = int(W * 0.115), int(W * 0.32), int(W * 0.36)
+        rx = (W - (rw + tw + sw0 + int(W * 0.027))) // 2   # 그림·표·요약을 한 덩어리로 가운데 정렬
         frame = slide.shapes.add_shape(1, rx - Emu(30000), int(top + row_h) - Emu(30000), rw + Emu(60000), int(row_h * n) + Emu(60000))
         frame.fill.solid(); frame.fill.fore_color.rgb = _rgb("F4F5F8")
         frame.line.color.rgb = _rgb("3B3F4A"); frame.line.width = Pt(2)
@@ -2531,8 +2588,8 @@ def fill_rack(prs, wb, log, task=""):
             r = tf.paragraphs[0].runs[0]
             r.font.size = Pt(5.5); r.font.bold = True; r.font.color.rgb = _rgb("FFFFFF")
         # 2) 실장 표 (No·Product·HOST·전기·LAN·P.IP·V.IP·Private)
-        tx, tw = int(W * 0.195), int(W * 0.42)
-        tbl = _table(slide, n + 2, 8, tx, top, tw, bottom - top, [4, 9, 20, 6, 5, 5, 5, 6])
+        tx = rx + rw + int(W * 0.012)
+        tbl = _table(slide, n + 2, 8, tx, top, tw, bottom - top, [3, 6, 13, 5, 4, 4, 4, 5])
         for c, h in enumerate(("No", "Product", "HOST", "전기", "LAN", "P.IP", "V.IP", "Private")):
             _cell(tbl.cell(0, c), h, bold=True, fill="DDEBF7")
         by_top = {d["top"]: d for d in rk["devs"]}
@@ -2574,13 +2631,15 @@ def fill_rack(prs, wb, log, task=""):
             _cell(tbl.cell(last, c), f"{tot[k]}W" if k == "w" else tot[k], bold=True)
         for c in (0, 1):
             _cell(tbl.cell(last, c), "")
+        _grid(tbl, n, total_free=True)
         # 3) 요약표 + SPEC (랙이 하나일 때는 전체 요약, 여럿이면 첫 쪽에만)
-        sx, sw = int(W * 0.64), int(W * 0.33)
+        sx = tx + tw + int(W * 0.015)
+        sw = sw0
         y = top
         if rk["no"] == 1:
             for name, t in sums:
                 rows = len(t["rows"]) + 2
-                h = int(row_h * 1.25 * rows)
+                h = int(row_h * 1.05 * rows)
                 st = _table(slide, rows, 4, sx, y, sw, h, [14, 5, 4, 5])
                 for c, v in enumerate((name, t["unit"] == "W" and "전력" or "수량", "서버수", "합계")):
                     _cell(st.cell(0, c), v, size=7, bold=True, fill="1F3F99", color="FFFFFF")
@@ -2590,11 +2649,13 @@ def fill_rack(prs, wb, log, task=""):
                 st.cell(rows - 1, 0).merge(st.cell(rows - 1, 2))
                 _cell(st.cell(rows - 1, 0), "총 합계", size=6.5, bold=True, fill="EEF2FF")
                 _cell(st.cell(rows - 1, 3), f"{t['total']}{t['unit']}", size=6.5, bold=True, fill="EEF2FF")
-                y += h + int(row_h * 0.6)
-        spec = _table(slide, 2, 2, sx, max(y, int(bottom - row_h * 3)), sw, int(row_h * 2.6), [5, 20])
+                _grid(st, rows - 1, total_line=True)
+                y += h + int(row_h * 0.5)
+        spec = _table(slide, 2, 2, sx, y, sw, int(row_h * 2.2), [5, 20])   # 요약표 바로 아래 (빈 공간 없이)
         for i, (k, v) in enumerate((("Rack Size", rk["size_text"]), ("PDU", rk["pdu_text"]))):
             _cell(spec.cell(i, 0), k, size=6.5, bold=True, fill="1F3F99", color="FFFFFF")
             _cell(spec.cell(i, 1), v, size=6.5)
+        _grid(spec, 1)
         idx = list(prs.slides).index(slide) + 1
         log.append(f"[완료] 랙 실장도: 랙 {rk['no']} 장비 {len(rk['devs'])}대 → 슬라이드 {idx}" + (" (새 쪽)" if new else ""))
 
