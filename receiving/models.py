@@ -81,6 +81,9 @@ class SourceItem(models.Model):
     doc = models.ForeignKey(SourceDoc, on_delete=models.CASCADE, related_name='items', verbose_name="비교 자료")
     order = models.PositiveIntegerField(default=0, verbose_name="순서")
     block = models.CharField(max_length=10, blank=True, verbose_name="구역 (server·storage·etc·nw·license)")
+    name = models.CharField(max_length=100, blank=True, verbose_name="장비명·역할 (예: DB 서버)")
+    summary = models.CharField(max_length=300, blank=True, verbose_name="요약 줄 (납품확인서)")
+    parts = models.JSONField(default=list, blank=True, verbose_name="부품 목록 (품번·이름·수량·S/N)")
     maker = models.CharField(max_length=50, blank=True, verbose_name="제조사")
     model = models.CharField(max_length=150, blank=True, verbose_name="모델·제품명")
     part_no = models.CharField(max_length=100, blank=True, verbose_name="품번")
@@ -126,7 +129,7 @@ class CheckLine(models.Model):
     LEVEL_CHOICES = [('PRODUCT', '제품'), ('ITEM', '항목')]
     RESULT_CHOICES = [
         ('same', '일치'), ('product', '다른 제품'), ('qty', '수량 차이'), ('missing', '누락'),
-        ('added', '추가'), ('changed', '변경'),
+        ('added', '추가'), ('changed', '변경'), ('unsure', '확인 필요'),
     ]
 
     round = models.ForeignKey(CheckRound, on_delete=models.CASCADE, related_name='lines', verbose_name="비교 회차")

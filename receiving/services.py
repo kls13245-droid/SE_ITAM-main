@@ -14,6 +14,7 @@ from assets.services import ValidationError
 from reviews import spec as spec_mod
 
 from .models import CheckLine, CheckRound, ReceivingUnit, SourceDoc, SourceItem
+from .spec_keys import same_by_key
 
 UNIT_BLOCKS = ('server', 'storage', 'nw')   # 입고 장비(1대 = 1줄)를 만드는 구역
 FIELD_ORDER = ('CPU', '메모리', '디스크', 'HBA', 'NIC', 'GPU', '전원', 'OS')
@@ -85,7 +86,7 @@ def make_po(project, user=None, doc_no='', vendor=''):
         doc = SourceDoc.objects.create(project=project, kind='PO', doc_no=doc_no, vendor=vendor,
                                        review_snapshot_at=timezone.now(), created_by=user)
         SourceItem.objects.bulk_create([
-            SourceItem(doc=doc, order=i, block=it.block, maker=it.maker, model=it.model or it.name,
+            SourceItem(doc=doc, order=i, block=it.block, name=it.name or '', maker=it.maker, model=it.model or it.name,
                        part_no=(it.part_code.cis_code if it.part_code_id else ''), qty=it.qty,
                        specs=spec_fields(it.block, it.data), spec_item=it)
             for i, it in enumerate(items)
@@ -125,7 +126,12 @@ def add_doc(project, kind, items, user=None, **meta):
             if not isinstance(specs, dict):
                 raise ValidationError(f'{i + 1}번째 줄: 사양 항목 형식이 올바르지 않습니다.')
             qty = r.get('qty')
+            parts = r.get('parts') or []
+            if not isinstance(parts, list) or not all(isinstance(p, dict) for p in parts):
+                raise ValidationError(f'{i + 1}번째 줄: 부품 목록 형식이 올바르지 않습니다.')
             rows.append(SourceItem(doc=doc, order=i, block=str(r.get('block') or '').strip(),
+                                   name=str(r.get('name') or '').strip()[:100],
+                                   summary=str(r.get('summary') or '').strip()[:300], parts=parts[:200],
                                    maker=str(r.get('maker') or '').strip(), model=str(r.get('model') or '').strip(),
                                    part_no=str(r.get('part_no') or '').strip(),
                                    qty=float(qty) if qty not in (None, '') else None,
@@ -138,18 +144,23 @@ def add_doc(project, kind, items, user=None, **meta):
 # ---------------------------------------------------------------------------
 # 자동 대조
 # ---------------------------------------------------------------------------
+_MODEL_NOISE = re.compile(r'\b(HPE|HP|PROLIANT|COMPUTE|DELL|EMC|POWEREDGE|LENOVO|THINKSYSTEM|SUPERMICRO)\b')
+
+
 def norm_model(v):
-    return re.sub(r'[\s_\-]+', '', str(v or '').upper())
+    """모델 비교용: 제조사·시리즈 낱말, 공백·기호를 뺀다 ('HPE ProLiant DL20 Gen11' = 'DL20gen11')"""
+    return re.sub(r'[\s_\-]+', '', _MODEL_NOISE.sub(' ', str(v or '').upper()))
 
 
-def _same_value(a, b):
-    squash = lambda s: re.sub(r'\s+', '', str(s or '')).upper().replace('×', 'X')  # noqa: E731
-    return squash(a) == squash(b)
+def norm_name(v):
+    """장비명(역할) 비교용: 'DB 서버' = 'DB', 'Control 서버' = 'control'"""
+    return re.sub(r'\s+|서버|SERVER', '', str(v or '').upper())
 
 
 def pair_items(base, target):
     """기준 줄과 비교 줄을 짝짓는다 → [(기준, 비교)] (한쪽이 None이면 누락·추가)
-    1) 품번이 같으면 2) 모델이 같으면 3) 남은 줄은 같은 구역 안에서 순서대로 (= 다른 제품)"""
+    1) 장비명(역할)과 모델이 같으면 2) 품번이 같으면 3) 모델이 같으면 4) 남은 줄은 같은 구역 안에서 순서대로
+    (같은 모델이 DB·Service처럼 역할로 나뉘어도 엇갈리지 않게 장비명을 먼저 본다)"""
     pairs, left = [], list(target)
 
     def take(pred):
@@ -161,7 +172,9 @@ def pair_items(base, target):
 
     rest = []
     for b in base:
-        t = (take(lambda t: b.part_no and t.part_no and b.part_no.upper() == t.part_no.upper())
+        t = (take(lambda t: norm_name(b.name) and norm_name(b.name) == norm_name(t.name)
+                  and norm_model(b.model) == norm_model(t.model))
+             or take(lambda t: b.part_no and t.part_no and b.part_no.upper() == t.part_no.upper())
              or take(lambda t: norm_model(b.model) and norm_model(b.model) == norm_model(t.model)))
         if t:
             pairs.append((b, t))
@@ -188,16 +201,6 @@ def product_result(b, t):
     return 'same'
 
 
-def item_result(a, b):
-    if _same_value(a, b):
-        return 'same'
-    if not b:
-        return 'missing'
-    if not a:
-        return 'added'
-    return 'changed'
-
-
 def compare(project, base_doc, target_doc, user=None):
     """자동 대조 → 비교 회차 하나 (제품 줄 + 항목 줄)"""
     if base_doc.project_id != project.project_code or target_doc.project_id != project.project_code:
@@ -217,14 +220,15 @@ def compare(project, base_doc, target_doc, user=None):
             if b is None or t is None:
                 continue
             bs, ts = b.specs or {}, t.specs or {}
-            keys = [k for k in FIELD_ORDER if k in bs or k in ts] + sorted(set(bs) | set(ts) - set(FIELD_ORDER))
+            # 기준(발주서)에 있는 항목만 대조한다 (심의에 없는 전원 등으로 사유가 쏟아지지 않게)
+            keys = [k for k in FIELD_ORDER if k in bs] + sorted(set(bs) - set(FIELD_ORDER))
             for k in keys:
-                # 비교 자료에 그 항목이 아예 없으면(예: PDF에 CPU 칸이 없음) 대조하지 않는다
-                if k not in ts and k in bs and not ts:
+                # 비교 자료에 사양이 아예 없거나, 납품확인서에 적히지 않는 OS가 없으면 대조하지 않는다
+                if not ts or (k == 'OS' and k not in ts):
                     continue
                 CheckLine.objects.create(round=rnd, parent=parent, order=order, level='ITEM', field=k,
                                          base_item=b, target_item=t, base_value=bs.get(k, ''),
-                                         target_value=ts.get(k, ''), result=item_result(bs.get(k, ''), ts.get(k, '')))
+                                         target_value=ts.get(k, ''), result=same_by_key(k, bs.get(k, ''), ts.get(k, '')))
                 order += 1
     return rnd
 

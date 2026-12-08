@@ -393,3 +393,67 @@ class DeliveryQtyColumnTest(SimpleTestCase):
                 [ch(c, 430 + i * 6) for i, c in enumerate('ry')]
         text, qty = _line_with_qty(chars, (403, 432))
         self.assertEqual((text.replace(' ', ''), qty), ('Memory', '1'))
+
+
+class DeliveryCompareTest(TestCase):
+    """심의(발주서) ↔ 읽은 납품확인서 대조 (입고 1-1)"""
+
+    def setUp(self):
+        self.user = User.objects.create_user('kms2', password='pw')
+        self.case = ReviewCase.objects.create(title='천안 S-PKG DM25')
+        srv = dict(case=self.case, block='server', maker='HPE')
+        base = {'cpu': 'Xeon 6511P', 'cpu_qty': 1, 'disks': [{'type': 'NVMe', 'size': 3.84, 'unit': 'TB', 'qty': 2}],
+                'nics': [{'model': '10/25G 2p', 'qty': 2}], 'hbas': [{'model': '32G 2p', 'qty': 1}], 'os': 'Rocky 9'}
+        SpecItem.objects.create(order=0, name='DB 서버', model='DL320 Gen12', qty=2,
+                                data={**base, 'mem': '64GB', 'mem_qty': 2}, **srv)
+        SpecItem.objects.create(order=1, name='Service 서버', model='DL320 Gen12', qty=3,
+                                data={**base, 'mem': '96GB', 'mem_qty': 1}, **srv)
+        SpecItem.objects.create(order=2, name='Control', model='HPE ProLiant DL20 Gen11', qty=1,
+                                data={'cpu': 'Xeon 6349P', 'cpu_qty': 1, 'mem': 'DDR5 32', 'mem_qty': 1,
+                                      'disks': [{'type': 'HDD', 'size': 1.2, 'unit': 'TB', 'qty': 2}],
+                                      'nics': [{'model': '25G 2Port', 'qty': 2}]}, **srv)
+        SpecItem.objects.create(case=self.case, block='storage', order=3, maker='NetApp', model='A30', qty=1,
+                                data={'disks': [{'type': 'NVMe', 'size': 1.92, 'unit': 'TB', 'qty': 20}]})
+        self.project = Project.objects.create(project_code='DM25', case=self.case, name='천안')
+        self.po = services.make_po(self.project, self.user)
+
+    def delivery(self, edit=None):
+        from .delivery_pdf import parse_lines, to_items
+        items = to_items(parse_lines((TESTDATA / 'tobedone_sample.txt').read_text(encoding='utf-8').splitlines()))
+        if edit:
+            edit(items)
+        return services.add_doc(self.project, 'DELIVERY', items, self.user)
+
+    def lines(self, rnd):
+        prod = {(ln.base_item.name if ln.base_item else ln.target_item.name): ln.result
+                for ln in rnd.lines.filter(level='PRODUCT') if (ln.base_item and ln.base_item.block != 'etc')}
+        items = {(ln.base_item.name, ln.field): ln.result for ln in rnd.lines.filter(level='ITEM')}
+        return prod, items
+
+    def test_names_and_parts_saved(self):
+        doc = self.delivery()
+        db = doc.items.get(order=0)
+        self.assertEqual((db.name, db.summary[:10], len(db.parts)), ('DB 서버', 'DL320gen12', 23))
+        self.assertEqual(self.po.items.get(order=0).name, 'DB 서버')
+
+    def test_sample_matches_review(self):
+        prod, items = self.lines(services.compare(self.project, self.po, self.delivery()))
+        self.assertEqual(prod['DB 서버'], 'same')
+        self.assertEqual(prod['Service 서버'], 'same')
+        self.assertEqual(prod['Control'], 'same')                 # 'Control' ↔ 'Control 서버', 모델 표기 달라도
+        self.assertEqual(items[('Service 서버', '메모리')], 'same')   # DB·Service 엇갈리지 않음
+        self.assertNotIn(('DB 서버', 'OS'), items)                 # 납품확인서엔 OS 없음
+        self.assertNotIn(('Control', '전원'), items)               # 심의에 없는 항목은 대조 안 함
+        self.assertNotIn(('Control', 'HBA'), items)
+        self.assertTrue(all(r == 'same' for r in items.values()), items)
+
+    def test_memory_layout_change_and_unsure(self):
+        def edit(items):
+            items[0]['specs']['메모리'] = '32GB × 4'               # 총용량 같아도 구성이 다름
+        SpecItem.objects.filter(name='Service 서버').update(data={'cpu': '고객 지정', 'mem': '96GB', 'mem_qty': 1})
+        self.po = services.make_po(self.project, self.user)
+        prod, items = self.lines(services.compare(self.project, self.po, self.delivery(edit)))
+        self.assertEqual(items[('DB 서버', '메모리')], 'changed')
+        self.assertEqual(items[('Service 서버', 'CPU')], 'unsure')
+        rnd = self.project.rounds.order_by('-id').first()
+        self.assertTrue(rnd.lines.get(level='ITEM', base_item__name='Service 서버', field='CPU').needs_reason)
