@@ -14,7 +14,7 @@ from .models import PptTemplate, ReviewCase, ReviewOutput
 from catalog.models import CpuSpec, MasterList, ModelSpecLink, PartCode, ServerSlotSpec
 from . import cis_sync, master_check, master_edit, model_specs, slots, spec
 from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, add_list_values, alias_dict, save_aliases, attach_ppt, attach_source, build_spec_excel, calc_items,
-                       case_items, case_projects, check_upload, clean_items, generate, preview_excel, preview_pdf, preview_tables, import_items, import_master, import_ppt_items, is_ppt,
+                       case_items, case_projects, check_upload, clean_rack_data, rack_payload, save_rack, clean_items, generate, preview_excel, preview_pdf, preview_tables, import_items, import_master, import_ppt_items, is_ppt,
                        list_dict, missing_codes, read_ppt, safe_stem, save_items, save_projects)
 
 CASE_FIELDS = ('title', 'line', 'product', 'year', 'status', 'note', 'input_mode')
@@ -280,6 +280,27 @@ def case_preview_pdf(request, case_id):
     res = HttpResponse(data, content_type='application/pdf')
     res['Content-Disposition'] = 'inline; filename="preview.pdf"'
     return res
+
+
+# ---------------------------------------------------------------------------
+# 구성도 편집: 랙 실장도 (2026-12-08)
+# ---------------------------------------------------------------------------
+@api('GET', 'PUT')
+def case_rack(request, case_id):
+    """GET: 자동 배치 + 저장한 편집값 + 저장한 버전, PUT {data}: 편집값 저장 (고친 값만)"""
+    case = ReviewCase.objects.get(id=case_id)
+    if request.method == 'PUT':
+        return JsonResponse(save_rack(case, body(request).get('data') or {}, request.user))
+    return JsonResponse(rack_payload(case))
+
+
+@api('POST')
+def case_rack_calc(request, case_id):
+    """저장하지 않고 편집값으로 다시 계산 (편집 화면에서 끌거나 값을 바꿀 때)"""
+    case = ReviewCase.objects.get(id=case_id)
+    data = clean_rack_data(case, body(request).get('data') or {})
+    from .services import rack_layout
+    return JsonResponse({'data': data, 'layout': rack_layout(case, data)})
 
 
 # ---------------------------------------------------------------------------

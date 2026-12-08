@@ -1,7 +1,7 @@
 from django.contrib import admin
 from simple_history.admin import SimpleHistoryAdmin
 
-from .models import PptTemplate, ReviewCase, ReviewOutput, SpecItem
+from .models import PptTemplate, ReviewCase, ReviewDiagram, ReviewOutput, SpecItem
 from catalog.models import CpuSpec, MasterList, ModelSpecLink, PartCode, ServerSlotSpec, ValueAlias
 
 
@@ -24,6 +24,12 @@ class ReviewCaseAdmin(SimpleHistoryAdmin):
     list_filter = ('status', 'year', 'input_mode')
     search_fields = ('title', 'line', 'product')
     inlines = [SpecItemInline, ReviewOutputInline]
+
+
+@admin.register(ReviewDiagram)
+class ReviewDiagramAdmin(SimpleHistoryAdmin):
+    list_display = ('case', 'kind', 'updated_by', 'updated_at')
+    list_filter = ('kind',)
 
 
 @admin.register(PptTemplate)
