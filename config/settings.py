@@ -114,6 +114,9 @@ WSGI_APPLICATION = 'config.wsgi.application'
 #   1) 환경변수 ITAM_DB_ENGINE=postgresql, ITAM_DB_NAME, ITAM_DB_USER, ITAM_DB_PASSWORD, ITAM_DB_HOST, ITAM_DB_PORT
 #   2) 없으면 /etc/itam/db.env 파일의 같은 이름 줄 (KEY=VALUE). systemd 밖에서 manage.py를 돌려도 같은 DB를 쓰게 하려고.
 #   비밀번호가 든 파일이므로 root만 읽게 둔다 (chmod 600).
+PG_MOVED_MARKER = 'MOVED_TO_POSTGRESQL'  # 데이터 폴더(db.sqlite3 옆)에 있으면 이 서버는 PostgreSQL 필수
+
+
 def _db_settings():
     conf = {}
     try:
@@ -125,7 +128,17 @@ def _db_settings():
     except OSError:
         pass
     get = lambda k, d='': os.environ.get(k, conf.get(k, d)).strip()  # noqa: E731
-    engine = get('ITAM_DB_ENGINE', 'sqlite').lower()
+    engine = get('ITAM_DB_ENGINE').lower()
+    # PostgreSQL로 옮긴 서버(옮기기 스크립트가 SQLite 옆에 표시 파일을 남김)에서 DB 설정이 빠지면
+    # 옛 SQLite로 조용히 뜨지 않고 멈춘다. 일부러 SQLite를 쓰려면 ITAM_DB_ENGINE=sqlite 를 적는다.
+    moved = (DATA_DIR or BASE_DIR) / PG_MOVED_MARKER
+    if not engine and moved.exists():
+        from django.core.exceptions import ImproperlyConfigured
+        raise ImproperlyConfigured(
+            f'이 서버의 DB는 PostgreSQL로 옮겨졌습니다 (표시 파일: {moved}). '
+            '그런데 DB 설정(ITAM_DB_ENGINE)을 찾지 못해 옛 SQLite로 시작하지 않고 멈춥니다. '
+            '/etc/itam/db.env 파일이 있는지, ITAM_DB_ENGINE=postgresql 줄이 있는지 확인하세요. '
+            '일부러 옛 SQLite를 쓰려면 ITAM_DB_ENGINE=sqlite 를 적어 주세요.')
     if engine in ('postgres', 'postgresql', 'pg'):
         return {
             'ENGINE': 'django.db.backends.postgresql',
@@ -135,6 +148,8 @@ def _db_settings():
             'HOST': get('ITAM_DB_HOST', '127.0.0.1'),
             'PORT': get('ITAM_DB_PORT', '5432'),
             'CONN_MAX_AGE': 60,
+            # 접속을 60초씩 다시 쓰므로, PostgreSQL 재시작 등으로 끊긴 접속은 쓰기 전에 확인해 새로 연다
+            'CONN_HEALTH_CHECKS': True,
         }
     return {
         'ENGINE': 'django.db.backends.sqlite3',

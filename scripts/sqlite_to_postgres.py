@@ -143,7 +143,18 @@ def main():
             print(f'  - {k}: SQLite {a} / PostgreSQL {b}')
         sys.exit(1)
     print(f'옮기기 완료: 표 {len(after)}개 행 수가 모두 같습니다 ({sum(after.values())}행).')
+    write_marker(src, pg)
     print('다음: /etc/itam/db.env 에 ITAM_DB_ENGINE=postgresql 을 넣고 ITAM을 다시 시작하세요.')
+
+
+def write_marker(src, pg):
+    """SQLite 옆에 '옮겨졌음' 표시를 남긴다 → 이후 DB 설정이 빠지면 ITAM이 옛 SQLite로 뜨지 않고 멈춤"""
+    from datetime import datetime
+    marker = Path(src).with_name(conf.PG_MOVED_MARKER)
+    marker.write_text(f"{datetime.now():%Y-%m-%d %H:%M} PostgreSQL {pg['USER']}@{pg['HOST']}:{pg['PORT']}/{pg['NAME']} 로 옮김\n"
+                      '이 파일이 있으면 ITAM_DB_ENGINE 설정 없이는 시작하지 않습니다 (옛 SQLite로 뜨는 것 방지).\n',
+                      encoding='utf-8')
+    print(f'표시 파일 남김: {marker}')
 
 
 def call_command_capture(*a, **kw):

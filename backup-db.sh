@@ -19,6 +19,12 @@ if [ -f /etc/itam/db.env ]; then
     case "$k" in ITAM_DB_*) [ -z "${!k:-}" ] && export "$k=$(echo "$v" | tr -d "\"'" | xargs)";; esac
   done < <(grep -E '^ITAM_DB_[A-Z_]+=' /etc/itam/db.env)
 fi
+# PostgreSQL로 옮긴 서버(데이터 폴더에 MOVED_TO_POSTGRESQL 표시)에서 DB 설정이 빠지면 옛 SQLite를 백업하지 않고 멈춤
+if [ -z "${ITAM_DB_ENGINE:-}" ] && [ -f "$DATA_DIR/MOVED_TO_POSTGRESQL" ]; then
+  echo "이 서버의 DB는 PostgreSQL로 옮겨졌는데 DB 설정(ITAM_DB_ENGINE)이 없습니다. /etc/itam/db.env 를 확인하세요." >&2
+  echo "옛 SQLite를 일부러 백업하려면: ITAM_DB_ENGINE=sqlite $0" >&2
+  exit 1
+fi
 case "$(echo "${ITAM_DB_ENGINE:-sqlite}" | tr '[:upper:]' '[:lower:]')" in
   postgres|postgresql|pg)
     mkdir -p "$BACKUP_DIR"
