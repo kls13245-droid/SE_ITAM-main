@@ -646,3 +646,82 @@ class SerialIpColumnTest(BaseTest):
         s2 = ServerAsset.objects.create(rack=self.rack, hostname='d', model_name='R660', start_u=4,
                                         specs={'field_asset_id': 99999})
         self.assertIsNone(s2.field_asset_id)
+
+
+class BadFileGuardTest(FieldAssetTest):
+    """엑셀(.xlsx) 같은 바이너리 파일이나 깨진 글자가 장비로 들어가지 않게 막는다 (2026-10-28 쓰레기 장비 43대 재발 방지)."""
+
+    def xlsx_bytes(self):
+        import io
+        import openpyxl
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(['hostname', 'model_name', 'start_u'])
+        ws.append(['web01', 'R660', 1])
+        b = io.BytesIO()
+        wb.save(b)
+        return b.getvalue()
+
+    def post_file(self, url, raw, name='a.csv', **extra):
+        f = SimpleUploadedFile(name, raw, content_type='text/csv')
+        return self.c.post(url, {'file': f, 'mode': 'commit', **extra}, HTTP_X_CSRFTOKEN=self.token)
+
+    def test_xlsx_rejected_with_clear_message(self):
+        for url, extra in (('/api/server/import/', {'rack_id': self.rack.id}), ('/api/field-assets/import/', {})):
+            r = self.post_file(url, self.xlsx_bytes(), name='list.xlsx', **extra)
+            self.assertEqual(r.status_code, 400, url)
+            self.assertIn('CSV', r.json()['error'])
+            self.assertIn('엑셀', r.json()['error'])
+        self.assertEqual(ServerAsset.objects.count(), 0)
+        self.assertEqual(FieldAsset.objects.count(), 0)
+
+    def test_other_binary_and_nul_rejected(self):
+        for raw in (b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1' + b'\x00' * 50,   # 옛 엑셀 .xls
+                    b'%PDF-1.7\n...',
+                    b'hostname,start_u\nab\x00cd,1\n'):
+            r = self.post_file('/api/server/import/', raw, rack_id=self.rack.id)
+            self.assertEqual(r.status_code, 400, raw[:10])
+        self.assertEqual(ServerAsset.objects.count(), 0)
+
+    def test_utf16_csv_from_excel_is_read(self):
+        text = 'hostname\tmodel_name\tstart_u\r\nu16\tR660\t1\r\n'
+        r = self.post_file('/api/server/import/', text.encode('utf-16'), rack_id=self.rack.id)
+        self.assertEqual(r.json().get('created'), 1, r.json())
+        self.assertTrue(ServerAsset.objects.filter(hostname='u16').exists())
+
+    def test_import_row_too_long_or_control_chars(self):
+        csv = ('hostname,model_name,start_u\n'
+               + 'h' * 101 + ',R660,1\n'
+               + 'ok,' + 'M' * 101 + ',3\n'
+               + 'bad\x07name,R660,5\n'
+               + 'broken�,R660,7\n'
+               + 'good,R660,9\n')
+        r = self.upload(csv, 'commit').json()
+        self.assertEqual((r['created'], r['invalid']), (1, 4), r)
+        self.assertEqual(list(ServerAsset.objects.values_list('hostname', flat=True)), ['good'])
+
+    def test_field_import_row_too_long(self):
+        r = self.upload_field('Hostname,단지\n' + 'H' * 151 + ',A\nfine,' + 'C' * 51 + '\nok,B\n').json()
+        self.assertEqual((r['created'], len(r['errors'])), (1, 2), r)
+
+    def test_screen_save_rejects_long_or_broken_hostname(self):
+        self.assertEqual(self.add('x' * 101, 1).status_code, 400)
+        self.assertEqual(self.add('a\x00b', 1).status_code, 400)
+        self.assertEqual(self.add('fine', 1).status_code, 200)
+
+    def test_admin_import_rejects_broken_text(self):
+        from import_export.formats.base_formats import CSV
+        from .admin import ServerAssetResource, RackAdmin
+        import tablib
+        ds = tablib.Dataset(headers=['hostname', 'model_name'])
+        ds.append(['ok-host', 'R660'])
+        ds.append(['0\\]F\x00\x00docProps/app.xml', ''])
+        result = ServerAssetResource().import_data(ds, dry_run=False)
+        self.assertTrue(result.has_errors() or result.has_validation_errors())
+        self.assertEqual(ServerAsset.objects.count(), 0)  # 오류가 있으면 한 줄도 넣지 않음
+        # 랙·건물·캠퍼스 가져오기도 같은 검사를 쓴다
+        rack_res = RackAdmin(Rack, None).get_import_resource_classes(None)[0]()
+        ds2 = tablib.Dataset(headers=['name', 'building'])
+        ds2.append(['R\x00X', self.building.id])
+        self.assertTrue(rack_res.import_data(ds2, dry_run=True).has_errors()
+                        or rack_res.import_data(ds2, dry_run=True).has_validation_errors())
