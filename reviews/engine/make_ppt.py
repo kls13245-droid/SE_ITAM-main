@@ -1673,9 +1673,14 @@ def group_servers_by_role(servers):
         if len(items) == 1:
             out.append(dict(items[0], members=[items[0]["host"]]))
             continue
-        base, kind, _, sep = g["rk"]
-        tags = [_role_key(x["host"])[2] for x in items]
-        host = f"{base}{sep}{'/'.join(tags)}"
+        if g["rk"] is None:
+            # 꼬리표(A/S·번호) 없이 같은 이름이 여러 줄 (예: HA-Proxy 1대씩 두 줄) → 이름 그대로 한 항목으로, 수량은 합계
+            #   (예전에는 여기서 g["rk"](None)을 풀다가 TypeError가 나 구성도 전체가 빠졌음, 2026-12-08)
+            host = items[0]["host"]
+        else:
+            base, kind, _, sep = g["rk"]
+            tags = [_role_key(x["host"])[2] for x in items]
+            host = f"{base}{sep}{'/'.join(tags)}"
         merged = dict(items[0], host=host, qty=sum(x["qty"] for x in items), members=[x["host"] for x in items])
         for f in ("manuf", "model", "os", "speed", "core", "cpu_qty", "mem"):
             vals = [x.get(f, "") for x in items if x.get(f, "") not in ("", "-")]

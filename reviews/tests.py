@@ -2828,3 +2828,15 @@ class ResourceSheetTest(TestCase):
         """매크로 엑셀 V2.1과 ITAM 시트 모두 같은 머리글(E열 VM GUEST)이라 엔진이 같은 방식으로 읽음"""
         from .engine.make_ppt import RESOURCE_SHEET
         self.assertEqual(RESOURCE_SHEET, spec.RESOURCE_SHEET)
+
+
+class ArchSameHostTest(TestCase):
+    """구성도: 꼬리표 없이 같은 장비명이 두 줄(HA-Proxy 1대 × 2줄)이면 TypeError로 구성도 전체가 빠지던 문제 (2026-12-08)"""
+
+    def test_same_name_without_tag_merges(self):
+        from .engine.make_ppt import group_servers_by_role
+        sv = lambda h: {'host': h, 'qty': 1, 'manuf': 'HPE', 'model': 'DL320 Gen12', 'os': 'Windows 2025',  # noqa: E731
+                        'speed': '2.2', 'core': '12', 'cpu_qty': '1', 'mem': '32GB'}
+        out = group_servers_by_role([sv('Denodo1'), sv('Denodo2'), sv('HA-Proxy'), sv('HA-Proxy'), sv('LLM')])
+        self.assertEqual([(o['host'], o['qty']) for o in out], [('Denodo1/2', 2), ('HA-Proxy', 2), ('LLM', 1)])
+        self.assertEqual(out[1]['members'], ['HA-Proxy', 'HA-Proxy'])
