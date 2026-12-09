@@ -1,7 +1,11 @@
-from django.http import JsonResponse
+import json
+from urllib.parse import quote
+
+from django.http import HttpResponse, JsonResponse
 
 from assets.views import api, error
-from .models import CustomerCode, MondaySync, PjtCode
+from .models import CustomerCode, MondaySync, PjtCode, SiteOffice
+from .fileimport import KINDS, import_file, template_xlsx
 from .monday import customer_board_id, is_configured, pjt_board_id, pjt_groups, site_map, sync_all
 
 
@@ -9,14 +13,25 @@ def _dt(v):
     return v.isoformat() if v else None
 
 
-def pjt_dict(p, sites_by_code):
-    """sites_by_code: 고객사+라인 → 사이트 목록 (고객사 코드 표에서). 하나면 그 사이트, 여러 개면 모두 보여 준다."""
+def office_map():
+    """사이트 코드(대문자) → [{name, description}] (사업장 표에서)."""
+    m = {}
+    for name, site, desc in SiteOffice.objects.filter(is_active=True).exclude(site='').values_list('code', 'site', 'description'):
+        m.setdefault(site.upper(), []).append({'name': name, 'description': desc})
+    return m
+
+
+def pjt_dict(p, sites_by_code, offices=None):
+    """sites_by_code: 고객사+라인 → 사이트 목록 (고객사 코드 표에서). 하나면 그 사이트, 여러 개면 모두 보여 준다.
+    offices: 사이트 코드 → 사업장 목록 (사업장 표에서). 찾은 사이트의 사업장 이름·설명을 붙인다."""
     sites = sites_by_code.get(p.customer_line.upper(), []) if p.customer else []
+    offices = offices or {}
     return {
         'id': p.id, 'monday_item_id': p.monday_item_id, 'code': p.code, 'raw_name': p.raw_name,
         'sales_year': p.sales_year, 'customer': p.customer, 'line': p.line, 'customer_line': p.customer_line,
         'site': sites[0] if len(sites) == 1 else '', 'sites': sites,
         'site_status': 'none' if not sites else ('ok' if len(sites) == 1 else 'multi'),
+        'site_offices': [o for s in sites for o in offices.get(s.upper(), [])],
         'product': p.product, 'version': p.version, 'suffix': p.suffix,
         'monday_group': p.monday_group, 'code_type': p.code_type, 'monday_status': p.monday_status,
         'monday_year': p.monday_year, 'monday_updated_at': _dt(p.monday_updated_at),
@@ -59,11 +74,11 @@ def _active(request, qs):
 @api('GET')
 def pjt_codes(request):
     """PJT 코드 목록 (사이트는 고객사 코드 표에서 찾아 붙임) + 보드별 마지막 가져오기 기록."""
-    sites = site_map()
+    sites, offices = site_map(), office_map()
     return JsonResponse({
-        'codes': [pjt_dict(p, sites) for p in _active(request, PjtCode.objects.all())],
-        'last_sync': {'pjt': _last('pjt'), 'cust': _last('cust')},
-        'last_ok_sync': {'pjt': _last('pjt', ok=True), 'cust': _last('cust', ok=True)},
+        'codes': [pjt_dict(p, sites, offices) for p in _active(request, PjtCode.objects.all())],
+        'last_sync': {k: _last(k) for k in ('pjt', 'cust', 'site')},
+        'last_ok_sync': {k: _last(k, ok=True) for k in ('pjt', 'cust', 'site')},
         'board_id': pjt_board_id(), 'customer_board_id': customer_board_id(), 'groups': pjt_groups(),
         'configured': is_configured(), 'can_sync': _is_admin(request.user),
     })
@@ -78,6 +93,21 @@ def customer_codes(request):
     return JsonResponse({'codes': [customer_dict(c, used) for c in _active(request, CustomerCode.objects.all())]})
 
 
+@api('GET')
+def site_offices(request):
+    """사업장 목록 (monday '사업장' 보드) + 그 사이트를 쓰는 PJT 코드 수."""
+    sites = site_map()
+    per_site = {}
+    for p in PjtCode.objects.filter(is_active=True).exclude(customer=''):
+        for s in sites.get(p.customer_line.upper(), []):
+            per_site[s.upper()] = per_site.get(s.upper(), 0) + 1
+    return JsonResponse({'offices': [{
+        'id': o.id, 'monday_item_id': o.monday_item_id, 'name': o.code, 'site': o.site, 'description': o.description,
+        'issues': o.issues, 'is_active': o.is_active, 'pjt_count': per_site.get(o.site.upper(), 0) if o.site else 0,
+        'synced_at': _dt(o.synced_at),
+    } for o in sorted(_active(request, SiteOffice.objects.all()), key=lambda o: (not o.site, o.site, o.code))]})
+
+
 @api('POST')
 def pjt_codes_sync(request):
     """관리자만: monday '고객사 코드'·'프로젝트 코드' 보드에서 지금 가져온다."""
@@ -89,3 +119,35 @@ def pjt_codes_sync(request):
     if len(failed) == len(logs):
         return error(failed[0].message, 502, sync=result)
     return JsonResponse({'sync': result})
+
+
+@api('POST')
+def import_codes(request, kind):
+    """관리자만: monday에서 내보낸 엑셀(또는 CSV)로 PJT 코드·고객사 코드 넣기.
+
+    form: file, apply(0/1, 0이면 검사 결과만), groups(JSON 목록, PJT만), deactivate(0/1: 파일에 없는 코드 사라짐 처리)
+    """
+    if not _is_admin(request.user):
+        return error('관리자만 엑셀로 넣을 수 있습니다.', 403)
+    if kind not in KINDS:
+        return error('대상이 올바르지 않습니다.', 404)
+    upload = request.FILES.get('file')
+    if not upload:
+        return error('파일을 골라 주세요.')
+    groups = request.POST.get('groups')
+    groups = json.loads(groups) if groups else None
+    if groups is not None and not (isinstance(groups, list) and all(isinstance(g, str) for g in groups)):
+        return error('그룹 목록 형식이 올바르지 않습니다.')
+    result = import_file(kind, upload.read(), upload.name, user=request.user, groups=groups,
+                         deactivate_missing=request.POST.get('deactivate') == '1', apply=request.POST.get('apply') == '1')
+    return JsonResponse(result)
+
+
+@api('GET')
+def import_template(request, kind):
+    """직접 작성용 엑셀 양식."""
+    if kind not in KINDS:
+        return error('대상이 올바르지 않습니다.', 404)
+    res = HttpResponse(template_xlsx(kind), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    res['Content-Disposition'] = f"attachment; filename*=UTF-8''{quote(KINDS[kind]['label'] + '_양식.xlsx')}"
+    return res
