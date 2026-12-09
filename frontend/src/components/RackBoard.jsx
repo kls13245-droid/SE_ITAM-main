@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Plus, Edit, Trash2, Loader2, ArrowRight, CheckCircle2, AlertTriangle, MapPin } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 
@@ -34,7 +35,8 @@ export function MoveDialog({ move, onClose, onMoved, showToast, onOpenFieldAsset
       .finally(() => setSaving(false));
   };
   const ok = check && check.problems.length === 0;
-  return (
+  // 본문(main)은 z-0 쌓임 맥락이라 그 안의 창은 상단 바 아래에 깔린다 → body에 직접 그린다
+  return createPortal(
     <div className="fixed inset-0 bg-slate-900/45 z-[70] flex items-center justify-center p-4" onMouseDown={onClose}>
       <div role="dialog" aria-label="서버 옮기기 확인" className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden" onMouseDown={(e) => e.stopPropagation()}>
         <div className="p-5">
@@ -65,7 +67,8 @@ export function MoveDialog({ move, onClose, onMoved, showToast, onOpenFieldAsset
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
