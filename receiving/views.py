@@ -10,10 +10,21 @@ from . import delivery_forms, delivery_pdf, services
 from .models import CheckLine, CheckRound, Project, ReceivingUnit, SourceDoc
 
 
+def pjt_status(p):
+    if not p.pjt_id:
+        return 'none'
+    if not p.pjt.is_active:
+        return 'inactive'
+    return 'ok' if p.pjt.suffix == services.PJT_SUFFIX else 'suffix'
+
+
 def project_dict(p, detail=False):
     out = {'project_code': p.project_code, 'name': p.name, 'customer': p.customer, 'line': p.line,
            'status': p.status, 'case_id': p.case_id, 'case_title': p.case.title if p.case_id else '',
-           'review_project_id': p.review_project_id, 'updated_at': p.updated_at.isoformat()}
+           'review_project_id': p.review_project_id, 'updated_at': p.updated_at.isoformat(),
+           # 기준정보 PJT 코드 연결: 'ok' 연결됨 · 'inactive' monday에서 빠짐 · 'none' PJT 코드 표에 없는 예전 프로젝트
+           # · 'suffix' 끝자리가 01이 아닌 PJT 코드 (예전 프로젝트)
+           'pjt_id': p.pjt_id, 'pjt_status': pjt_status(p)}
     if detail:
         docs = list(p.docs.all())
         out['docs'] = [doc_dict(d) for d in docs]
@@ -66,26 +77,20 @@ def unit_dict(u):
 @api('GET', 'POST')
 def projects(request):
     if request.method == 'GET':
-        return JsonResponse({'projects': [project_dict(p) for p in Project.objects.select_related('case')]})
+        return JsonResponse({'projects': [project_dict(p) for p in Project.objects.select_related('case', 'pjt')]})
     data = body(request)
-    code = str(data.get('project_code') or '').strip()
-    if not code:
-        raise ValidationError('프로젝트 코드를 입력해 주세요.')
-    # 프로젝트 코드는 기준정보 PJT 코드(monday)에서 고른다 (2026-12-09). 표기는 기준정보 그대로.
-    from core.models import PjtCode
-    pjt = PjtCode.objects.filter(is_active=True, code__iexact=code).first()
-    if not pjt:
-        raise ValidationError(f'{code}은(는) 기준정보 PJT 코드에 없습니다. 목록에서 고르거나, '
-                              f'기준정보 › PJT 코드에서 monday 자료를 먼저 가져와 주세요.')
+    # 프로젝트 코드는 기준정보 PJT 코드(core.PjtCode)에서, 끝자리 01만 (2026-12-09). 표기는 기준정보 그대로.
+    pjt = services.find_pjt(data.get('project_code'), data.get('pjt_id'))
     code = pjt.code
-    if len(code) > Project._meta.get_field('project_code').max_length:
-        raise ValidationError(f'PJT 코드 {code}가 너무 깁니다.')
     if Project.objects.filter(project_code__iexact=code).exists():
         raise ValidationError(f'프로젝트 코드 {code}가 이미 있습니다.')
     case = ReviewCase.objects.get(id=data['case_id']) if data.get('case_id') else None
     rp = case.projects.get(id=data['review_project_id']) if case and data.get('review_project_id') else None
-    p = Project.objects.create(project_code=code, case=case, review_project=rp, created_by=request.user,
-                               **{k: str(data.get(k) or '').strip() for k in ('name', 'customer', 'line')})
+    vals = {k: str(data.get(k) or '').strip() for k in ('name', 'customer', 'line')}
+    # 고객사·라인을 비워 두면 PJT 코드 구간 값으로 채움 (예: SEC / 15L)
+    vals['customer'] = vals['customer'] or pjt.customer
+    vals['line'] = vals['line'] or pjt.line
+    p = Project.objects.create(project_code=code, pjt=pjt, case=case, review_project=rp, created_by=request.user, **vals)
     return JsonResponse(project_dict(p, detail=True))
 
 

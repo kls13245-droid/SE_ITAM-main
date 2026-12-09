@@ -13,10 +13,45 @@ from django.utils import timezone
 from assets.services import ValidationError
 from reviews import spec as spec_mod
 
-from .models import CheckLine, CheckRound, ReceivingUnit, SourceDoc, SourceItem
+from .models import CheckLine, CheckRound, Project, ReceivingUnit, SourceDoc, SourceItem
 from .spec_keys import same_by_key
 
 UNIT_BLOCKS = ('server', 'storage', 'nw')   # 입고 장비(1대 = 1줄)를 만드는 구역
+
+
+# ---------------------------------------------------------------------------
+# 프로젝트 코드 = 기준정보 PJT 코드 (core.PjtCode가 원본, 2026-12-09)
+# ---------------------------------------------------------------------------
+PJT_SUFFIX = '01'   # 입고 프로젝트에 쓰는 PJT 코드는 끝자리(내부 구분)가 01인 것만 (2026-12-09)
+
+
+def find_pjt(code='', pjt_id=None):
+    """새 프로젝트에 쓸 PJT 코드 줄. monday에 있고(is_active) 끝자리가 01인 줄만 쓴다.
+
+    pjt_id가 있으면 그 줄, 없으면 코드 글자(앞뒤 공백·대소문자 무시)로 찾는다.
+    monday에 같은 코드가 여러 건이면 가장 최근에 고친 줄 (코드 글자는 같으므로 project_code는 같음).
+    """
+    from core.models import PjtCode
+    qs = PjtCode.objects.filter(is_active=True)
+    if pjt_id:
+        pjt = qs.filter(id=pjt_id).first()
+        if not pjt:
+            raise ValidationError('고른 PJT 코드가 기준정보에 없거나 monday에서 빠졌습니다. 목록을 새로 고쳐 주세요.')
+    else:
+        code = str(code or '').strip()
+        if not code:
+            raise ValidationError('PJT 코드를 골라 주세요.')
+        same = qs.filter(code__iexact=code).order_by('-monday_updated_at', '-id')
+        pjt = same.filter(suffix=PJT_SUFFIX).first() or same.first()
+        if not pjt:
+            raise ValidationError(f'{code}는 기준정보 PJT 코드에 없습니다. '
+                                  '기준정보 › PJT 코드에 있는 코드만 쓸 수 있습니다 (monday에 먼저 등록한 뒤 가져오기).')
+    if pjt.suffix != PJT_SUFFIX:
+        raise ValidationError(f'{pjt.code}는 끝자리가 {pjt.suffix or "없는"} 코드입니다. '
+                              f'입고 프로젝트에는 끝자리가 {PJT_SUFFIX}인 PJT 코드만 쓸 수 있습니다.')
+    if len(pjt.code) > Project._meta.get_field('project_code').max_length:
+        raise ValidationError(f'PJT 코드 {pjt.code}가 너무 깁니다 (30자까지). 관리자에게 알려 주세요.')
+    return pjt
 FIELD_ORDER = ('CPU', '메모리', '디스크', 'HBA', 'NIC', 'GPU', '전원', 'OS')
 
 

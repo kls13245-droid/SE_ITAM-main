@@ -7,6 +7,7 @@
 
 연결 키
   Project.project_code (회사 프로젝트 코드, PK) ← 비교 자료·비교 회차·입고 장비가 모두 가리킴
+  Project.pjt → 기준정보 PJT 코드 (core.PjtCode, 원본). project_code는 이 코드 그대로 (2026-12-09)
   Project.case → 심의건 (심의 1건 : 프로젝트 N개)
   SourceItem.spec_item → 심의 자료 줄이 나온 구매 사양 줄
   ReceivingUnit.server_asset / field_asset → 랙 장비 / 서버 현황 (셋업 뒤)
@@ -20,6 +21,11 @@ class Project(models.Model):
     STATUS_CHOICES = [('OPEN', '진행'), ('DONE', '완료')]
 
     project_code = models.CharField(max_length=30, primary_key=True, verbose_name="프로젝트 코드")
+    # 원본은 기준정보 PJT 코드(core.PjtCode, monday). 새 프로젝트는 그 표에 있는 코드로만 만든다 (2026-12-09).
+    # project_code = pjt.code 그대로. 비어 있으면 PJT 코드 표에 없는 예전 프로젝트 (화면에 '확인 필요').
+    # PROTECT: 입고 프로젝트가 쓰는 PJT 코드 줄은 지울 수 없음 (monday에서 빠지면 is_active=False로만 바뀜)
+    pjt = models.ForeignKey('core.PjtCode', on_delete=models.PROTECT, null=True, blank=True,
+                            related_name='receiving_projects', verbose_name="PJT 코드 (기준정보)")
     # 심의 1건에 프로젝트 여러 개 (2026-12-07 확정)
     case = models.ForeignKey('reviews.ReviewCase', on_delete=models.SET_NULL, null=True, blank=True,
                              related_name='receiving_projects', verbose_name="심의건")
@@ -43,6 +49,12 @@ class Project(models.Model):
 
     def __str__(self):
         return f"{self.project_code} {self.name}".strip()
+
+    def clean(self):
+        # 관리자 화면 등에서 고칠 때: 연결한 PJT 코드와 프로젝트 코드 글자가 같아야 함
+        from django.core.exceptions import ValidationError
+        if self.pjt_id and self.pjt.code.strip().lower() != (self.project_code or '').strip().lower():
+            raise ValidationError({'pjt': f'PJT 코드({self.pjt.code})와 프로젝트 코드({self.project_code})가 다릅니다.'})
 
 
 class SourceDoc(models.Model):

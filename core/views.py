@@ -87,12 +87,18 @@ def pjt_codes(request):
 @api('GET')
 def pjt_search(request):
     """PJT 코드 자동 완성 (2026-12-09, 발주·납품 비교 새 프로젝트): ?q= 가 들어간 코드 20개.
-    monday에서 지워진 것은 빼고, 같은 코드는 한 번만. 앞부분이 맞는 것 → 최근 연도 순."""
+    monday에서 지워진 것은 빼고, 같은 코드는 한 번만. 앞부분이 맞는 것 → 최근 연도 순.
+    ?suffix=01 이면 끝자리(내부 구분)가 01인 코드만 (입고 프로젝트용). 빠진 다른 끝자리 코드 수는 excluded."""
     q = (request.GET.get('q') or '').strip()
     if not q:
         return JsonResponse({'codes': []})
     from django.db.models import Q
     qs = PjtCode.objects.filter(is_active=True).filter(Q(code__icontains=q) | Q(raw_name__icontains=q))
+    suffix = (request.GET.get('suffix') or '').strip()
+    excluded = 0
+    if suffix:
+        excluded = qs.exclude(suffix=suffix).values('code').distinct().count()
+        qs = qs.filter(suffix=suffix)
     sites, seen, out = site_map(), set(), []
     for p in sorted(qs[:500], key=lambda p: (not p.code.upper().startswith(q.upper()), -int(p.sales_year or 0), p.code)):
         key = p.code.upper()
@@ -105,7 +111,7 @@ def pjt_search(request):
                     'monday_group': p.monday_group})
         if len(out) >= 20:
             break
-    return JsonResponse({'codes': out})
+    return JsonResponse({'codes': out, 'excluded': excluded})
 
 
 @api('GET')
