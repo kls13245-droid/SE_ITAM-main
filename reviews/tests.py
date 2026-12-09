@@ -3789,3 +3789,52 @@ class Expand1209Test(TestCase):
         self.assertIn(('DAE (증설)', 'DAE 25SFF'), [(c[3], c[4]) for c in cost if c[1] == 'ADMS-Unity'])
         plan = [r['cells'][1] for b in make_ppt.build_추진내용(sh)[0] for r in b]
         self.assertIn('Server 증설', plan)
+
+
+class PreviewTextOutline1209Test(TestCase):
+    """미리 보기 PDF: 투명 글자 윤곽선(alpha 0)을 지워 서버 LibreOffice에서 글이 사라지지 않게 (2026-12-09)"""
+
+    def test_strip_clear_outline(self):
+        import tempfile
+        from pptx import Presentation
+        from pptx.util import Inches
+        from lxml import etree
+        from .services import strip_clear_text_outline, _A
+        prs = Presentation()
+        sl = prs.slides.add_slide(prs.slide_layouts[6])
+        tb = sl.shapes.add_textbox(Inches(1), Inches(1), Inches(3), Inches(1))
+        tb.text_frame.text = 'ADMS'
+        tb2 = sl.shapes.add_textbox(Inches(1), Inches(3), Inches(3), Inches(1))
+        tb2.text_frame.text = 'keep'
+        ns = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+        clear = etree.fromstring(f'<a:ln {ns}><a:solidFill><a:srgbClr val="5B9BD5"><a:alpha val="0"/></a:srgbClr></a:solidFill></a:ln>')
+        solid = etree.fromstring(f'<a:ln {ns}><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>')
+        tb.text_frame.paragraphs[0].runs[0].font._rPr.append(clear)
+        tb2.text_frame.paragraphs[0].runs[0].font._rPr.append(solid)
+        with tempfile.TemporaryDirectory() as d:
+            p = f'{d}/t.pptx'
+            prs.save(p)
+            self.assertEqual(strip_clear_text_outline(p), 1)
+            s = Presentation(p).slides[0]
+            runs = [sh.text_frame.paragraphs[0].runs[0] for sh in s.shapes]
+            self.assertEqual([r.text for r in runs], ['ADMS', 'keep'])
+            self.assertIsNone(runs[0]._r.find(_A + 'rPr/' + _A + 'ln'))
+            self.assertIsNotNone(runs[1]._r.find(_A + 'rPr/' + _A + 'ln'))   # 보이는 윤곽선은 그대로
+
+
+class SofficePath1209Test(TestCase):
+    """공식 RPM 최신판(/opt/libreoffice<버전>)을 dnf 판보다 먼저 쓴다"""
+
+    def test_prefers_newest_opt(self):
+        from unittest import mock
+        from . import services
+        files = ['/opt/libreoffice7.6/program/soffice', '/opt/libreoffice26.2/program/soffice',
+                 '/opt/libreoffice25.8/program/soffice']
+        with mock.patch.dict('os.environ', {'ITAM_SOFFICE': ''}), \
+                mock.patch('glob.glob', return_value=files), mock.patch('os.path.isfile', return_value=True):
+            self.assertEqual(services.soffice_path(), '/opt/libreoffice26.2/program/soffice')
+        with mock.patch.dict('os.environ', {'ITAM_SOFFICE': '/x/soffice'}), mock.patch('os.path.isfile', return_value=True):
+            self.assertEqual(services.soffice_path(), '/x/soffice')
+        with mock.patch.dict('os.environ', {'ITAM_SOFFICE': ''}), mock.patch('glob.glob', return_value=[]), \
+                mock.patch('shutil.which', side_effect=lambda n: '/usr/bin/soffice' if n == 'soffice' else None):
+            self.assertEqual(services.soffice_path(), '/usr/bin/soffice')
