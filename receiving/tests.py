@@ -397,7 +397,7 @@ class DeliveryQtyColumnTest(SimpleTestCase):
 
 
 class DeliveryCompareTest(TestCase):
-    """심의(발주서) ↔ 읽은 납품확인서 대조 (입고 1-1)"""
+    """심의(심의 자료) ↔ 읽은 납품확인서 대조 (입고 1-1)"""
 
     def setUp(self):
         self.user = User.objects.create_user('kms2', password='pw')
@@ -626,7 +626,7 @@ class DeleteTest(Base):
         plan = services.delete_plan(self.project)
         self.assertEqual(plan['blockers'], [])
         joined = ' '.join(plan['along'])
-        for w in ('발주서 1건', '납품확인서 1건', '비교표 1개', '입고 장비 9대'):
+        for w in ('심의 자료 1건', '납품확인서 1건', '비교표 1개', '입고 장비 9대'):
             self.assertIn(w, joined)
         services.delete_target(self.project)
         self.assertFalse(Project.objects.exists())

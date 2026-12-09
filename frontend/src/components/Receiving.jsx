@@ -7,10 +7,10 @@ import { btnGhost, btnPrimary, input, fmtDate, BLOCK_LABEL } from './receivingUi
 
 /*
  * 입고·셋업 › 발주·납품 비교 (입고 1-2)
- *  프로젝트 → 발주서(ADB 심의 최종본을 그 시각 그대로 고정) → 납품확인서(PDF 읽기·확인·저장)
+ *  프로젝트 → 심의 자료(ADB 심의 최종본을 그 시각 그대로 고정) → 납품확인서(PDF 읽기·확인·저장)
  *  → 비교표(사유·같음 확인) → 확정 (대수만큼 입고 장비가 생겨 사내 셋업으로 넘어감)
- *  발주서 = 심의 최종본 = 최종 견적서 (이름은 '발주서'로 통일)
- *  지우기 (2026-12-09): 프로젝트·발주서·납품확인서·비교표. 먼저 delete-check 로 막는 이유와 함께 지워질 것을 보고,
+ *  ADB 심의 최종본(= 최종 견적서)을 '심의 자료'로 부른다 (2026-12-09 '발주서'에서 이름 바꿈)
+ *  지우기 (2026-12-09): 프로젝트·심의 자료·납품확인서·비교표. 먼저 delete-check 로 막는 이유와 함께 지워질 것을 보고,
  *  막히면 이유를 보여 주고, 아니면 관리자 확인 삭제 창(askDelete)으로 지운다.
  */
 
@@ -67,7 +67,7 @@ function NewProject({ onClose, onCreated, showToast }) {
               <option value="">— 고르세요 —</option>
               {cases.map((c) => <option key={c.id} value={c.id}>#{c.id} {c.title}</option>)}
             </select>
-            <span className="text-xs text-slate-500">발주서는 이 심의건의 최신 구매 사양으로 만듭니다.</span>
+            <span className="text-xs text-slate-500">심의 자료는 이 심의건의 최신 구매 사양으로 만듭니다.</span>
           </label>
           {kase?.projects?.length > 0 && (
             <label className="block">
@@ -101,7 +101,7 @@ function PoCard({ project, po, onChanged, showToast, onDelete }) {
   const make = () => {
     setBusy(true);
     apiJson(`/api/receiving/projects/${encodeURIComponent(project.project_code)}/po/`, jsonBody('POST', {}))
-      .then(() => { showToast('ADB 심의 최신 구매 사양으로 발주서를 만들었습니다.'); onChanged(); })
+      .then(() => { showToast('ADB 심의 최신 구매 사양으로 심의 자료를 만들었습니다.'); onChanged(); })
       .catch((e) => showToast(e.message, 'error'))
       .finally(() => setBusy(false));
   };
@@ -110,7 +110,7 @@ function PoCard({ project, po, onChanged, showToast, onDelete }) {
       <div className="flex items-start justify-between gap-3">
         <div>
           <div className="text-xs font-semibold text-slate-500">① 기준</div>
-          <h3 className="font-bold text-slate-800">발주서 <span className="font-normal text-slate-500 text-sm">(= ADB 심의 최종본)</span></h3>
+          <h3 className="font-bold text-slate-800">심의 자료 <span className="font-normal text-slate-500 text-sm">(= ADB 심의 최종본)</span></h3>
           {po ? (
             <p className="text-sm text-slate-600 mt-1">심의 사양 기준 {fmtDate(po.review_snapshot_at)} · {po.items.length}줄</p>
           ) : (
@@ -119,14 +119,14 @@ function PoCard({ project, po, onChanged, showToast, onDelete }) {
         </div>
         <div className="flex items-center gap-1 shrink-0">
           <button className={po ? btnGhost : btnPrimary} onClick={make} disabled={busy || !project.case_id}>
-            {busy ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} {po ? '최신 심의로 다시 만들기' : '발주서 만들기'}
+            {busy ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} {po ? '최신 심의로 다시 만들기' : '심의 자료 만들기'}
           </button>
-          {po && <button className="p-2 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50" title="발주서 삭제" onClick={() => onDelete('doc', po.id, '발주서')}><Trash2 size={15} /></button>}
+          {po && <button className="p-2 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50" title="심의 자료 삭제" onClick={() => onDelete('doc', po.id, '심의 자료')}><Trash2 size={15} /></button>}
         </div>
       </div>
       {po?.stale && (
         <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-          <div className="font-semibold flex items-center gap-1.5"><AlertTriangle size={15} /> 발주서를 만든 뒤 ADB 심의가 수정되었습니다</div>
+          <div className="font-semibold flex items-center gap-1.5"><AlertTriangle size={15} /> 심의 자료를 만든 뒤 ADB 심의가 수정되었습니다</div>
           <ul className="mt-1 list-disc pl-5 text-amber-900/90">
             {po.review_changes.slice(0, 5).map((c, i) => <li key={i}>{fmtDate(c.at)} {c.by} · {c.what}</li>)}
           </ul>
@@ -232,7 +232,7 @@ export default function Receiving({ showToast, askDelete }) {
                 <span><FileText size={13} className="inline mr-1" />심의건 {detail.case_id ? `#${detail.case_id} ${detail.case_title}` : '연결 안 됨'}</span>
                 {detail.customer && <span>고객사 {detail.customer}</span>}
               </div>
-              <p className="text-xs text-slate-500 mt-2">심의 최종본 = 최종 견적서 = 발주서는 같은 문서로 보고 <b>발주서</b>로 부릅니다. 납품확인서를 발주서와 맞춰 봅니다.</p>
+              <p className="text-xs text-slate-500 mt-2">ADB 심의 최종본을 <b>심의 자료</b>로 부릅니다. 납품확인서(PDF·엑셀)를 심의 자료와 맞춰 봅니다.</p>
             </header>
             <PoCard project={detail} po={po} onChanged={refresh} showToast={showToast} onDelete={startDelete} />
             <ReceivingDelivery project={detail} po={po} deliveries={deliveries} onSaved={refresh} showToast={showToast} onDelete={startDelete} />
