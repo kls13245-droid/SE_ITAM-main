@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Folder, FolderOpen, Server, ChevronRight, Activity, AlertTriangle, 
   Moon, HardDrive, Cpu, Database, MapPin, RefreshCw, Home, Save, 
-  X, Edit, Plus, Search, CheckCircle, Info, Clock, ArrowRight, Trash2, 
+  X, Edit, Search, CheckCircle, Info, Clock, ArrowRight, Trash2, 
   Zap, Network, Key, List, Copy, Monitor, AlignJustify, Building, ChevronLeft,
   LogOut, Lock, User as UserIcon
 } from 'lucide-react';
@@ -10,6 +10,8 @@ import RackDiagram from './components/RackDiagram';
 import Login from './components/Login';
 import TopNav from './components/TopNav';
 import SiteTabs from './components/SiteTabs';
+import RackBoard from './components/RackBoard';
+import MoveElsewhere from './components/MoveElsewhere';
 import Dashboard from './components/Dashboard';
 import ServerForm from './components/ServerForm';
 import { apiFetch, apiJson, jsonBody, loadCsrfToken, setCsrfToken } from './api/client';
@@ -32,6 +34,7 @@ export default function App() {
   const [expandedCampus, setExpandedCampus] = useState(null);
   const [selectedBuilding, setSelectedBuilding] = useState(null);
   const [selectedRack, setSelectedRack] = useState(null);
+  const [movingElsewhere, setMovingElsewhere] = useState(false); // 서버 상세의 「다른 곳으로 옮기기」 창
   const [selectedServer, setSelectedServer] = useState(null);
 
   const [isEditing, setIsEditing] = useState(false);
@@ -267,6 +270,9 @@ export default function App() {
       handleGlobalSearchSelect({ campus, building, rack, server: server || null });
     }).catch(err => showToast(err.message, 'error'));
   };
+
+  // 서버 현황(현장 장비) 기록으로 이동 (옮기기 안내의 바로가기)
+  const openFieldAsset = (id) => { setMovingElsewhere(false); setSearchTerm(''); setFieldFocusId(id); setView('field'); };
 
   const handleFieldSearchSelect = (asset) => {
     setView('field'); setFieldFocusId(asset.id); setSearchTerm('');
@@ -870,6 +876,12 @@ export default function App() {
       <datalist id="ram-list">{existingSpecs.rams.map((r,i) => <option key={i} value={r}/>)}</datalist>
       <datalist id="gpu-list">{existingSpecs.gpus.map((g,i) => <option key={i} value={g}/>)}</datalist>
 
+      {movingElsewhere && selectedServer && selectedRack && (
+        <MoveElsewhere server={selectedServer} rack={selectedRack} siteData={siteData} showToast={showToast}
+          onClose={() => setMovingElsewhere(false)} onOpenFieldAsset={openFieldAsset}
+          onMoved={(link) => { setMovingElsewhere(false); openRackFromField(link); }} />
+      )}
+
       {/* UX Toast Component */}
       {toast && (
         <div className={`fixed bottom-6 right-6 px-5 py-3.5 rounded-lg shadow-xl font-medium text-sm flex items-center animate-in slide-in-from-bottom-5 z-[100] border ${toast.type === 'error' ? 'bg-red-50 text-red-700 border-red-200' : 'bg-slate-800 text-white border-slate-700'}`}>
@@ -983,23 +995,17 @@ export default function App() {
           ) : !selectedBuilding ? (
             <Dashboard stats={dashboardStats} onOpenStatus={openStatusDrillDown} />
           ) : !selectedRack ? (
-            <div className="flex-1 animate-in fade-in duration-300">
-              <div className="flex justify-between items-center mb-6"><h2 className="text-2xl font-bold text-slate-800 flex items-center"><MapPin className="mr-2 text-blue-500" /> {selectedBuilding.name} 랙(Rack) 구성도</h2></div>
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-                {selectedBuilding.racks && selectedBuilding.racks.map(rack => (
-                  <div key={rack.id} onClick={() => handleRackClick(rack)} className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm hover:shadow-lg hover:border-blue-400 transition-all cursor-pointer group">
-                    <div className="flex justify-between items-start mb-4"><div className="p-3 bg-blue-50 rounded-xl group-hover:bg-blue-100 transition-colors"><Server size={24} className="text-blue-600" /></div><span className="bg-slate-100 text-slate-600 text-xs px-2.5 py-1 rounded-full font-bold shadow-sm">{rack.total_u_space}U</span></div>
-                    <div className="flex items-center justify-between"><h3 className="text-lg font-bold text-slate-800">{rack.name}</h3><span className="flex gap-1"><button onClick={(e) => { e.stopPropagation(); handleRenameRack(rack); }} className="text-slate-400 hover:text-blue-600"><Edit size={14}/></button><button onClick={(e) => { e.stopPropagation(); handleDeleteRack(rack); }} className="text-slate-400 hover:text-red-600"><Trash2 size={14}/></button></span></div>
-                    <p className="text-sm text-slate-500 mt-1 flex items-center"><MapPin size={14} className="mr-1 opacity-70"/> {rack.location || '위치 미지정'}</p>
-                    <div className="mt-5 pt-4 border-t border-slate-100 flex justify-between items-center text-sm"><span className="text-slate-500 font-medium">실장 장비</span><span className="font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded">{rack.servers ? rack.servers.length : 0}대</span></div>
-                  </div>
-                ))}
-                <div onClick={handleAddRackClick} className="bg-slate-50 p-5 rounded-2xl border-2 border-dashed border-slate-300 shadow-sm hover:border-blue-400 hover:bg-blue-50 transition-all cursor-pointer flex flex-col items-center justify-center min-h-[160px] text-slate-500 group">
-                  <div className="p-3 bg-white rounded-full mb-3 shadow-sm group-hover:bg-blue-100 transition-colors"><Plus size={24} className="text-slate-400 group-hover:text-blue-600" /></div>
-                  <span className="font-bold">새 랙(Rack) 추가</span>
-                </div>
-              </div>
-            </div>
+            <RackBoard
+              building={selectedBuilding}
+              onOpenRack={handleRackClick}
+              onOpenServer={(rack, srv) => { handleRackClick(rack); setSelectedServer(srv); }}
+              onRenameRack={handleRenameRack}
+              onDeleteRack={handleDeleteRack}
+              onAddRack={handleAddRackClick}
+              onMoved={() => fetchSiteData(true)}
+              onOpenFieldAsset={openFieldAsset}
+              showToast={showToast}
+            />
           ) : (
             <div className="flex-1 flex flex-col lg:flex-row gap-6 h-full overflow-hidden animate-in fade-in duration-300">
               
@@ -1302,6 +1308,7 @@ export default function App() {
                       <div className="flex gap-3">
                         <button onClick={handleEditClick} className="px-6 py-2.5 flex items-center bg-blue-600 text-white font-bold rounded-lg hover:bg-blue-700 transition-colors shadow-md hover:shadow-lg"><Edit size={16} className="mr-2"/> 정보 수정</button>
                         <button onClick={() => fetchServerHistory(selectedServer.id)} className="px-6 py-2.5 flex items-center bg-white text-slate-700 font-bold rounded-lg border border-slate-300 hover:bg-slate-50 transition-colors shadow-sm"><Clock size={16} className="mr-2 text-slate-500" /> 상세 이력 조회</button>
+                        <button onClick={() => setMovingElsewhere(true)} className="px-6 py-2.5 flex items-center bg-white text-slate-700 font-bold rounded-lg border border-slate-300 hover:bg-slate-50 transition-colors shadow-sm"><MapPin size={16} className="mr-2 text-slate-500" /> 다른 곳으로 옮기기</button>
                       </div>
                       <button onClick={handleDelete} className="px-4 py-2.5 flex items-center text-red-500 hover:text-white font-bold rounded-lg hover:bg-red-500 transition-colors"><Trash2 size={16} className="mr-2" /> 자산 폐기</button>
                     </div>
