@@ -1010,7 +1010,8 @@ export default function App() {
             <FieldAssets showToast={showToast} focusId={fieldFocusId} onFocusHandled={() => setFieldFocusId(null)} askDelete={askDelete}
               onPlaced={() => fetchSiteData(true)} onOpenRack={openRackFromField} />
           ) : view === 'dashboard' ? (
-            <Dashboard stats={dashboardStats} onOpenStatus={openStatusDrillDown} onOpenReviews={openReviews} />
+            <Dashboard stats={dashboardStats} onOpenStatus={openStatusDrillDown} onOpenReviews={openReviews}
+              onOpenIncidents={() => { setView('incidents'); setSearchTerm(''); }} showToast={showToast} />
           ) : !selectedBuilding ? (
             <div className="flex-1 flex items-center justify-center text-slate-500 text-sm">
               {loading ? '불러오는 중...' : siteData.some(c => c.buildings?.length) ? '위에서 캠퍼스와 건물을 고르세요.' : '건물이 없습니다. 위의 「+ 캠퍼스」·「+ 건물」로 만드세요.'}

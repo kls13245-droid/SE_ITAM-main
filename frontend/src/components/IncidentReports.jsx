@@ -9,6 +9,7 @@ import { apiJson, jsonBody } from '../api/client';
  * 장애·유지보수 보고
  *  - 장애 / PM(후속 조치) / 유지 보수 건을 입력하고 날짜별 진행 기록을 쌓는다.
  *  - '주간보고 글'은 주간보고의 [장애 및 유지보수] 섹션에 붙여 넣을 글을 만들어 준다 (복사해서 붙여 넣기).
+ *  - 올해 건수 표(IncidentCountsTable)는 2026-12-09부터 대시보드에 있다 ('표 수정'도 거기서).
  */
 
 const KINDS = [['FAULT', '장애'], ['PM', 'PM (후속 조치)'], ['MAINT', '유지 보수']];
@@ -59,8 +60,8 @@ function Modal({ title, onClose, children, wide }) {
 
 const COUNT_COLS = [['in_progress', '진행 중'], ['done', '완료'], ['waiting', '보류 및 대기']];
 
-// 건수 표. '표 수정'을 누르면 칸을 직접 고칠 수 있다 (총 건수 = 세 칸의 합)
-function CountsTable({ counts, year, onSaved, showToast }) {
+// 건수 표 (대시보드에 둔다). '표 수정'을 누르면 칸을 직접 고칠 수 있다 (총 건수 = 세 칸의 합)
+export function IncidentCountsTable({ counts, year, onSaved, showToast }) {
   const [edit, setEdit] = useState(null); // {FAULT: {in_progress, done, waiting}, ...}
   const [saving, setSaving] = useState(false);
   const start = () => setEdit(Object.fromEntries(counts.map((r) => [r.kind, { in_progress: r.in_progress, done: r.done, waiting: r.waiting }])));
@@ -343,10 +344,6 @@ export default function IncidentReports({ showToast, askDelete }) {
         <h2 className="text-xl font-bold text-slate-800 mr-auto flex items-center gap-2"><AlertTriangle className="text-red-500" size={22} /> 장애·유지보수 보고</h2>
         <button className={btnGhost} onClick={() => setPanel('report')}><FileText size={14} /> 주간보고 글</button>
         <button className={btnPrimary} onClick={() => setForm({ ...EMPTY })}><Plus size={14} /> 새 건</button>
-      </div>
-
-      <div className="bg-white rounded-xl border border-slate-200 p-4 mb-4">
-        <CountsTable counts={data.counts} year={data.year} onSaved={load} showToast={showToast} />
       </div>
 
       <div className="flex flex-wrap gap-2 mb-3">
