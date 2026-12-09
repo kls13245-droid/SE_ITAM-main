@@ -71,6 +71,15 @@ def projects(request):
     code = str(data.get('project_code') or '').strip()
     if not code:
         raise ValidationError('프로젝트 코드를 입력해 주세요.')
+    # 프로젝트 코드는 기준정보 PJT 코드(monday)에서 고른다 (2026-12-09). 표기는 기준정보 그대로.
+    from core.models import PjtCode
+    pjt = PjtCode.objects.filter(is_active=True, code__iexact=code).first()
+    if not pjt:
+        raise ValidationError(f'{code}은(는) 기준정보 PJT 코드에 없습니다. 목록에서 고르거나, '
+                              f'기준정보 › PJT 코드에서 monday 자료를 먼저 가져와 주세요.')
+    code = pjt.code
+    if len(code) > Project._meta.get_field('project_code').max_length:
+        raise ValidationError(f'PJT 코드 {code}가 너무 깁니다.')
     if Project.objects.filter(project_code__iexact=code).exists():
         raise ValidationError(f'프로젝트 코드 {code}가 이미 있습니다.')
     case = ReviewCase.objects.get(id=data['case_id']) if data.get('case_id') else None

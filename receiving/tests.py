@@ -147,6 +147,10 @@ class ApiTest(TestCase):
         self.token = r.json()['csrf_token']
         self.case = ReviewCase.objects.create(title='T')
         SpecItem.objects.create(case=self.case, block='server', model=R760, qty=2)
+        # 새 프로젝트 코드는 기준정보 PJT 코드에서 고른다 (2026-12-09)
+        from core.models import PjtCode
+        for i, code in enumerate(('P-1', 'P-9', 'D-1')):
+            PjtCode.objects.create(monday_item_id=f't{i}', code=code)
 
     def call(self, method, url, data=None):
         if method == 'get':
@@ -892,3 +896,38 @@ class DeliveryParseFileApiTest(DeliveryApiTest):
         r = self.c.post('/api/receiving/projects/P-9/delivery/parse/', {'file': up}, HTTP_X_CSRFTOKEN=self.token)
         self.assertEqual(r.status_code, 400)
         self.assertIn('xlsx', r.json()['error'])
+
+
+class PjtPickTest(ApiTest):
+    """새 프로젝트 코드 = 기준정보 PJT 코드 (2026-12-09)"""
+
+    def setUp(self):
+        super().setUp()
+        from core.models import CustomerCode, PjtCode
+        PjtCode.objects.create(monday_item_id='a', code='H26-SEC15L-IRS40-01', sales_year='2026', customer='SEC',
+                               line='15L', product='IRS', monday_status='사용 중')
+        PjtCode.objects.create(monday_item_id='b', code='H26-SEC15L-IRS40-01', sales_year='2026', customer='SEC', line='15L')
+        PjtCode.objects.create(monday_item_id='c', code='H25-SKH M16-DMS10-01', sales_year='2025', customer='SKH')
+        PjtCode.objects.create(monday_item_id='d', code='H26-OLD999-XXX10-01', is_active=False)
+        CustomerCode.objects.create(monday_item_id='x', code='SEC15L', customer='SEC', line='15L', site='P1')
+
+    def test_search(self):
+        r = self.call('get', '/api/core/pjt-codes/search/?q=sec15').json()
+        self.assertEqual([x['code'] for x in r['codes']], ['H26-SEC15L-IRS40-01'])   # 같은 코드는 한 번만
+        self.assertEqual(r['codes'][0]['site'], 'P1')
+        self.assertEqual(self.call('get', '/api/core/pjt-codes/search/?q=old999').json()['codes'], [])  # monday에서 지워진 것 빼고
+        self.assertEqual(len(self.call('get', '/api/core/pjt-codes/search/?q=').json()['codes']), 0)
+        # 앞부분이 맞는 것이 먼저
+        r = self.call('get', '/api/core/pjt-codes/search/?q=h2').json()
+        self.assertEqual(r['codes'][0]['code'], 'H26-SEC15L-IRS40-01')
+
+    def test_create_needs_pjt_code(self):
+        r = self.call('post', '/api/receiving/projects/', {'project_code': 'P-2026-0412', 'case_id': self.case.id})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('기준정보', r.json()['error'])
+        # 대소문자가 달라도 기준정보 표기로 저장
+        r = self.call('post', '/api/receiving/projects/', {'project_code': 'h26-sec15l-irs40-01', 'case_id': self.case.id})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['project_code'], 'H26-SEC15L-IRS40-01')
+        r = self.call('post', '/api/receiving/projects/', {'project_code': 'H26-OLD999-XXX10-01'})
+        self.assertEqual(r.status_code, 400)

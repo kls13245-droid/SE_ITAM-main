@@ -85,6 +85,30 @@ def pjt_codes(request):
 
 
 @api('GET')
+def pjt_search(request):
+    """PJT 코드 자동 완성 (2026-12-09, 발주·납품 비교 새 프로젝트): ?q= 가 들어간 코드 20개.
+    monday에서 지워진 것은 빼고, 같은 코드는 한 번만. 앞부분이 맞는 것 → 최근 연도 순."""
+    q = (request.GET.get('q') or '').strip()
+    if not q:
+        return JsonResponse({'codes': []})
+    from django.db.models import Q
+    qs = PjtCode.objects.filter(is_active=True).filter(Q(code__icontains=q) | Q(raw_name__icontains=q))
+    sites, seen, out = site_map(), set(), []
+    for p in sorted(qs[:500], key=lambda p: (not p.code.upper().startswith(q.upper()), -int(p.sales_year or 0), p.code)):
+        key = p.code.upper()
+        if key in seen:
+            continue
+        seen.add(key)
+        found = sites.get(p.customer_line.upper(), []) if p.customer else []
+        out.append({'code': p.code, 'sales_year': p.sales_year, 'customer': p.customer, 'line': p.line,
+                    'product': p.product, 'site': ', '.join(found), 'monday_status': p.monday_status,
+                    'monday_group': p.monday_group})
+        if len(out) >= 20:
+            break
+    return JsonResponse({'codes': out})
+
+
+@api('GET')
 def customer_codes(request):
     """고객사 코드 목록 (monday '고객사 코드' 보드) + 이 코드를 쓰는 PJT 코드 수."""
     used = {}
