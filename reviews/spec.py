@@ -531,6 +531,18 @@ def _compute_one(items, master):
             'license_needs': license_needs(items, sw_total)}
 
 
+def purchase_kind(items):
+    """구매 구분 문구: HW 신규만 = HW 신규 납품, 기존+신규 HW = HW 증설, HW 없이 S/W = S/W 신규 도입, 구매 없음 = 변경 사항 없음"""
+    hw = [it for it in items if it.get('block') in HW_BLOCKS]
+    hw_new = any(origin_of(it) != 'existing' for it in hw)
+    hw_old = any(origin_of(it) == 'existing' for it in hw)
+    if hw_new:
+        return 'HW 증설' if hw_old else 'HW 신규 납품'
+    rows = compute(items)['rows'] if items else []
+    sw_new = any(it.get('block') == 'license' and (c.get('qty') or c.get('qty_blank_ok')) for it, c in zip(items, rows))
+    return 'S/W 신규 도입' if sw_new else '변경 사항 없음'
+
+
 def is_own_sw(item):
     return text(item.get('kind')).replace(' ', '').upper() == OWN_SW_KIND.upper()
 
@@ -745,7 +757,7 @@ def _hide_empty_groups(ws, header_rows):
                 ws.column_dimensions[get_column_letter(c)].hidden = True
 
 
-def build_workbook(case_title, items, master=None, cpus=None, dist=False, projects=None, rack_data=None, product='',
+def build_workbook(case_title, items, master=None, cpus=None, dist=False, projects=None, rack_data=None, product='', line='',
                    res_data=None, sw_data=None, hw_data=None):
     """화면 입력값 → 엑셀(openpyxl Workbook). 수식 대신 계산값을 넣는다
 
@@ -782,7 +794,10 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
 
     wb = openpyxl.Workbook()
     wb.properties.title = case_title or None
-    wb.properties.subject = product or None   # 과제 상세 소제목 '▣ 제품 – 업무명' (엔진 retitle_head)   # 서버 줄이 없는 심의건(S/W만 구매)도 엔진이 업무명을 알 수 있게 (2026-12-09)
+    wb.properties.subject = product or None   # 과제 상세 소제목 '▣ 제품 – 업무명' (엔진 retitle_head)
+    # 과제 상세 '추진 배경' 문구용: 라인·구매 구분 (엔진 fill_summary, 2026-12-09)
+    wb.properties.category = line or None
+    wb.properties.description = purchase_kind(items)   # 서버 줄이 없는 심의건(S/W만 구매)도 엔진이 업무명을 알 수 있게 (2026-12-09)
     ws = wb.active
     ws.title = SRC_SHEET
     last_col = column_index_from_string(PROJECT_COL if projects else PPT_USE_COL)

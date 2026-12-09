@@ -1325,6 +1325,36 @@ def retitle_head(prs, product, name, log, slides=None):
     log.append(f"[완료] 과제 소제목 → '{product or ''}' – '{name}' ({cnt}곳)")   # 0곳이어도 남김 (바탕 PPT 바꿔 끼우기가 씀)
 
 
+# 과제 상세 쪽 '추진 배경 : …'과 '2. 추진 내용' 아래 '- …' 노란 칸 (2026-12-09)
+#   추진 배경 = '{라인} {업무명} {구매 구분}' (구매 구분: HW 신규 납품 / HW 증설 / S/W 신규 도입 / 변경 사항 없음)
+#   추진 내용 = '{업무명} 1Set Setup'. 이전 문서 글(예: 화성·평택 Data 가상화 HW 신규 납품)이 남던 것
+BG_RULE = re.compile(r"^(?P<lead>\s*-\s*추진\s*배경\s*:\s*)(?P<v>.+?)\s*$")
+CONTENT_HEAD = re.compile(r"^\s*\d+\.\s*추진\s*내용\s*$")
+ITEM_RULE = re.compile(r"^(?P<lead>\s*-\s*)(?P<v>.+?)\s*$")
+SUMMARY_DONE = re.compile(r"^\[완료\] 과제 상세 추진 배경 → '(.*)' · 추진 내용 → '(.*)' \(\d+곳\)$")
+
+
+def fill_summary(prs, background, content, log, slides=None):
+    cnt = 0
+    for slide in (prs.slides if slides is None else slides):
+        for shp in _iter_text_shapes(slide.shapes):
+            paras = shp.text_frame.paragraphs
+            for i, para in enumerate(paras):
+                text = "".join(r.text for r in para.runs)
+                m = BG_RULE.match(text)
+                if m and background and m.group("v") != background:
+                    _replace_span(para, m.start("v"), m.end("v"), background)
+                    cnt += 1
+                if CONTENT_HEAD.match(text) and content and i + 1 < len(paras):
+                    nxt = paras[i + 1]
+                    t2 = "".join(r.text for r in nxt.runs)
+                    m2 = ITEM_RULE.match(t2)
+                    if m2 and m2.group("v") != content:
+                        _replace_span(nxt, m2.start("v"), m2.end("v"), content)
+                        cnt += 1
+    log.append(f"[완료] 과제 상세 추진 배경 → '{background}' · 추진 내용 → '{content}' ({cnt}곳)")
+
+
 # NOWRAP_TEXTS에 해당하는 문구만 있는 도형은 자동 줄바꿈 해제
 def fix_nowrap(prs):
     for slide in prs.slides:
@@ -3748,13 +3778,88 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
 
 
 # ===========================================================================
+# 사람이 직접 고칠 곳 노란색 표시 (2026-12-09)
+#   ITAM이 값을 모르는 칸: 비용 내역 단가·금액·CIS('확인필요'·빈칸)·표준 여부·예가확인 방식, SW 자원 현황 빈 구매·최종 수량(자사SW),
+#   HW 자원 현황 빈 용도 → 칸 바탕 노란색 / 과제 상세 '- 추진 사유'처럼 내용 없이 제목만 있는 줄 → 글자 노란 형광
+# ===========================================================================
+TODO_YELLOW = "FFFF00"
+TODO_EMPTY = {"", "확인필요", "-확인필요"}
+TODO_COLS = {"비용": ("단가", "금액", "CISCODE", "장비표준", "예가확인"), "SW": ("구매수량", "최종수량"), "HW": ("용도",)}
+TODO_KEY_COL = {"비용": "제품명", "SW": "제품명", "HW": "제품명"}
+TODO_LINE = re.compile(r"^\s*-\s*추진\s*사유\s*:?\s*$")
+
+
+def _head_cols(tbl, hr):
+    """열마다 머리글 글자를 이어 붙인 것 (공백 없이)"""
+    return [_norm("".join(tbl.cell(r, c).text for r in range(hr))) for c in range(len(tbl.columns))]
+
+
+def _highlight(run):
+    from pptx.oxml.xmlchemy import OxmlElement
+    rpr = run._r.get_or_add_rPr()
+    old = rpr.find(qn("a:highlight"))
+    if old is not None:
+        rpr.remove(old)
+    hl = OxmlElement("a:highlight")
+    clr = OxmlElement("a:srgbClr")
+    clr.set("val", TODO_YELLOW)
+    hl.append(clr)
+    after = [qn(t) for t in ("a:uLnTx", "a:uLn", "a:uFillTx", "a:uFill", "a:latin", "a:ea", "a:cs", "a:sym",
+                             "a:hlinkClick", "a:hlinkMouseOver", "a:rtl", "a:extLst")]
+    nxt = next((ch for ch in rpr if ch.tag in after), None)
+    if nxt is not None:
+        nxt.addprevious(hl)
+    else:
+        rpr.append(hl)
+
+
+def mark_todo(prs, log, sigs=None):
+    from pptx.dml.color import RGBColor
+    sigs = sigs or {k: SIGNATURES[k] for k in TODO_COLS}
+    cells = lines = 0
+    for slide in prs.slides:
+        for shp in slide.shapes:
+            if shp.has_table:
+                kind = next((k for k, f in sigs.items() if k in TODO_COLS and f(_hdr(shp.table))), None)
+                if not kind:
+                    continue
+                tbl = shp.table
+                hr = header_row_count(tbl)
+                heads = _head_cols(tbl, hr)
+                key = next((i for i, h in enumerate(heads) if h.startswith(TODO_KEY_COL[kind])), None)
+                cols = [i for i, h in enumerate(heads) if any(h.startswith(w) or w in h for w in TODO_COLS[kind])]
+                if key is None or not cols:
+                    continue
+                for r in range(hr, len(tbl.rows)):
+                    if not _norm(tbl.cell(r, key).text) or tbl.cell(r, key).is_spanned:
+                        continue   # 소계·합계 등 제목 줄
+                    for c in cols:
+                        cell = tbl.cell(r, c)
+                        if cell.is_spanned or _norm(cell.text) not in TODO_EMPTY:
+                            continue
+                        cell.fill.solid()
+                        cell.fill.fore_color.rgb = RGBColor.from_string(TODO_YELLOW)
+                        cells += 1
+        for shp in _iter_text_shapes(slide.shapes):
+            for para in shp.text_frame.paragraphs:
+                if para.runs and TODO_LINE.match("".join(r.text for r in para.runs)):
+                    for run in para.runs:
+                        if run.text.strip():
+                            _highlight(run)
+                    lines += 1
+    log.append(f"[표시] 직접 고칠 곳 노란색: 표 칸 {cells}개, 글 {lines}줄")
+    return cells + lines
+
+
+# ===========================================================================
 # 실행
 # ===========================================================================
 # 전체 실행 순서:
 #   1) 엑셀을 값 모드(data_only)로 읽음 → 2) 템플릿 PPT 열기 → 3) 제목 업무명 교체
 #   4) 표 5종 작성 → 5) 구성도 작성 → 6) PPT 저장 → 7) 배포용 엑셀 저장 (MAKE_DIST_EXCEL)
 #   반환: (저장한 PPT 경로, 처리 로그 목록)
-def run(excel_path, template_path, out_path=None):
+def run(excel_path, template_path, out_path=None, mark=True):
+    # mark: 직접 고칠 곳 노란색 표시. 바탕 PPT에 바꿔 끼울 때는 바꿔 끼운 뒤(원본 값을 살린 뒤) ppt_merge에서 표시
     excel_path, template_path = Path(excel_path), Path(template_path)
     wb = openpyxl.load_workbook(excel_path, data_only=True)
     if SRC_SHEET not in wb.sheetnames:
@@ -3784,6 +3889,10 @@ def run(excel_path, template_path, out_path=None):
                    slides=[sl for sl in prs.slides if sl.slide_id not in {x.slide_id for x in project_slides}] if projects else None)
     if not projects:   # 과제가 여럿이면 과제 쪽마다 과제명 (place_projects)
         retitle_head(prs, str(wb.properties.subject or "").strip(), task, log)
+        kind = str(wb.properties.description or "").strip()
+        if kind:   # ITAM이 만든 엑셀만 (구매 구분이 있을 때)
+            line_ = str(wb.properties.category or "").strip()
+            fill_summary(prs, " ".join(x for x in (line_, task, kind) if x), f"{task} 1Set Setup" if task else "", log)
     fix_nowrap(prs)
     # (표 이름, 표 데이터를 만드는 함수). 표 이름은 SIGNATURES·설정 값의 키와 같음
     builders = [] if projects else [("추진내용", lambda: build_추진내용(sh))]
@@ -3829,6 +3938,11 @@ def run(excel_path, template_path, out_path=None):
         fill_lanip(prs, wb, log, task)
     except Exception as e:
         log.append(f"[오류] LAN/IP 필요 사항: {e!r}")
+    try:
+        if mark:
+            mark_todo(prs, log)
+    except Exception as e:
+        log.append(f"[오류] 노란색 표시: {e!r}")
     # 슬라이드 복제·삭제 후 내부 파일 이름(slideN.xml)을 현재 순서대로 다시 매김
     prs.part.rename_slide_parts([sid.rId for sid in prs.slides._sldIdLst])
     fix_row_ids(prs)
