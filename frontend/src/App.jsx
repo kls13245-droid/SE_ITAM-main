@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Folder, FolderOpen, Server, ChevronRight, Activity, AlertTriangle, 
   Moon, HardDrive, Cpu, Database, MapPin, RefreshCw, Home, Save, 
@@ -59,7 +59,7 @@ export default function App() {
 
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showImport, setShowImport] = useState(false);
-  const [view, setView] = useState('topology'); // 'topology' | 'field' (현장 장비) | 'reviews' (ADB 심의) | 'master' (기준정보) | 'incidents' (장애·유지보수 보고) | 'receiving' (발주·납품 비교)
+  const [view, setView] = useState('dashboard'); // 'dashboard' (대시보드, 첫 화면) | 'topology' (사이트 현황) | 'field' (현장 장비) | 'reviews' (ADB 심의) | 'master' (기준정보) | 'incidents' (장애·유지보수 보고) | 'receiving' (발주·납품 비교)
   const [fieldAssets, setFieldAssets] = useState([]); // 전체 검색용 현장 장비 목록
   const [fieldFocusId, setFieldFocusId] = useState(null); // 검색에서 고른 현장 장비
   const [currentUser, setCurrentUser] = useState({ username: '', isAdmin: false });
@@ -359,8 +359,24 @@ export default function App() {
     return rows;
   }, [selectedRack]);
 
-  const goHome = () => { setView('topology'); setSelectedBuilding(null); setSelectedRack(null); setSelectedServer(null); setIsEditing(false); setSearchTerm(''); setActivePort(null); };
-  const handleBuildingClick = (building, campus) => { setView('topology'); setSelectedBuilding({ ...building, campusName: campus.name }); setSelectedRack(null); setSelectedServer(null); setIsEditing(false); setActivePort(null); };
+  // 대시보드 (2026-12-09 사이트 현황에서 분리). 로고와 「대시보드」 버튼
+  const goHome = () => { setView('dashboard'); setSelectedRack(null); setSelectedServer(null); setIsEditing(false); setSearchTerm(''); setActivePort(null); };
+  // 건물을 지운 뒤 등: 사이트 현황에 남되 건물 선택만 비운다
+  const clearSite = () => { setView('topology'); setSelectedBuilding(null); setSelectedRack(null); setSelectedServer(null); setIsEditing(false); setActivePort(null); };
+  // 「사이트 현황」: 마지막으로 보던 건물, 없으면 첫 캠퍼스의 첫 건물 랙 현황판
+  const lastBuildingId = useRef(null);
+  const openSite = () => {
+    setSearchTerm('');
+    const all = siteData.flatMap(c => (c.buildings || []).map(b => ({ b, c })));
+    const hit = all.find(x => x.b.id === lastBuildingId.current) || all[0];
+    if (!hit) { clearSite(); return; }
+    setExpandedCampus(hit.c.id);
+    handleBuildingClick(hit.b, hit.c);
+  };
+  // 대시보드 심의 현황표에서 누른 칸 → ADB 심의 탭에서 그 칸의 심의건만
+  const [reviewPick, setReviewPick] = useState(null);
+  const openReviews = (pick) => { setReviewPick(pick); setView('reviews'); setSearchTerm(''); };
+  const handleBuildingClick = (building, campus) => { lastBuildingId.current = building.id; setView('topology'); setSelectedBuilding({ ...building, campusName: campus.name }); setSelectedRack(null); setSelectedServer(null); setIsEditing(false); setActivePort(null); };
   const handleRackClick = (rack) => { setSelectedRack(rack); setSelectedServer(null); setIsEditing(false); setActivePort(null); };
   const handleRackNameClick = () => { setSelectedServer(null); setIsEditing(false); setActivePort(null); };
   const handleServerClick = (server) => { setSelectedServer(server); setIsEditing(false); setActivePort(null); };
@@ -432,7 +448,7 @@ export default function App() {
     askDelete({
       title: '캠퍼스 삭제', target: campus.name, url: `/api/campus/delete/${campus.id}/`,
       warnings: [`건물 ${buildings.length}개, 랙 ${racks}개, 장비 ${servers}대가 함께 삭제됩니다.`],
-      onDone: (r) => { goHome(); fetchSiteData(true); showToast(`캠퍼스를 삭제했습니다. (장비 ${r.deleted_servers}대 포함, 승인: ${r.approved_by})`); },
+      onDone: (r) => { clearSite(); fetchSiteData(true); showToast(`캠퍼스를 삭제했습니다. (장비 ${r.deleted_servers}대 포함, 승인: ${r.approved_by})`); },
     });
   };
   const handleRenameBuilding = (building) => {
@@ -452,7 +468,7 @@ export default function App() {
       title: '건물 삭제', target: building.name, url: `/api/building/delete/${building.id}/`,
       warnings: [`랙 ${racks}개, 장비 ${servers}대가 함께 삭제됩니다.`],
       onDone: (r) => {
-        if (selectedBuilding?.id === building.id) goHome();
+        if (selectedBuilding?.id === building.id) clearSite();
         fetchSiteData(true); showToast(`건물을 삭제했습니다. (장비 ${r.deleted_servers}대 포함, 승인: ${r.approved_by})`);
       },
     });
@@ -894,9 +910,10 @@ export default function App() {
         <TopNav
           activeView={view}
           onGoHome={goHome}
+          onOpenSite={openSite}
           onLogout={handleLogout}
           showToast={showToast}
-          onOpen={(key) => { setView(key); setSearchTerm(''); }}
+          onOpen={(key) => { setView(key); setSearchTerm(''); if (key === 'reviews') setReviewPick(null); }}
           search={(<>
             <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none"><Search size={16} className={searchTerm ? 'text-blue-500' : 'text-slate-400'} /></div>
             <input type="text" placeholder="전체 자산 검색 (Hostname, IP, 모델명, S/N)" title="랙 장비와 서버 현황을 함께 찾습니다" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full bg-slate-100 border border-slate-200 rounded-full py-2 pl-11 pr-4 text-sm focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-inner" />
@@ -986,14 +1003,18 @@ export default function App() {
           ) : view === 'receiving' ? (
             <Receiving showToast={showToast} />
           ) : view === 'reviews' ? (
-            <ReviewDocs showToast={showToast} askDelete={askDelete} />
+            <ReviewDocs showToast={showToast} askDelete={askDelete} pick={reviewPick} onPick={setReviewPick} />
           ) : view === 'master' ? (
             <MasterData showToast={showToast} askDelete={askDelete} />
           ) : view === 'field' ? (
             <FieldAssets showToast={showToast} focusId={fieldFocusId} onFocusHandled={() => setFieldFocusId(null)} askDelete={askDelete}
               onPlaced={() => fetchSiteData(true)} onOpenRack={openRackFromField} />
+          ) : view === 'dashboard' ? (
+            <Dashboard stats={dashboardStats} onOpenStatus={openStatusDrillDown} onOpenReviews={openReviews} />
           ) : !selectedBuilding ? (
-            <Dashboard stats={dashboardStats} onOpenStatus={openStatusDrillDown} />
+            <div className="flex-1 flex items-center justify-center text-slate-500 text-sm">
+              {loading ? '불러오는 중...' : siteData.some(c => c.buildings?.length) ? '위에서 캠퍼스와 건물을 고르세요.' : '건물이 없습니다. 위의 「+ 캠퍼스」·「+ 건물」로 만드세요.'}
+            </div>
           ) : !selectedRack ? (
             <RackBoard
               building={selectedBuilding}

@@ -1,8 +1,20 @@
-import React from 'react';
+import { useEffect, useState } from 'react';
 import { primaryIp } from '../utils/server';
-import { Server, CheckCircle, Clock, AlertTriangle, Info, MapPin } from 'lucide-react';
+import { apiJson } from '../api/client';
+import { ReviewStatusBoard } from './ReviewDocs';
+import { Server, CheckCircle, Clock, AlertTriangle, Info, MapPin, FileText } from 'lucide-react';
 
-export default function Dashboard({ stats, onOpenStatus }) {
+/*
+ * 대시보드 탭 (2026-12-09 사이트 현황에서 분리): 랙 실장 서버 현황 + ADB 심의 전체 현황.
+ * 심의 현황표의 숫자를 누르면 onOpenReviews(pick) → ADB 심의 탭에서 그 칸의 심의건만 보인다.
+ */
+
+export default function Dashboard({ stats, onOpenStatus, onOpenReviews }) {
+  const [board, setBoard] = useState(null);
+  const [boardError, setBoardError] = useState('');
+  useEffect(() => {
+    apiJson('/api/reviews/').then(d => setBoard(d.board)).catch(err => setBoardError(err.message));
+  }, []);
   return (
     <div className="flex-1 flex flex-col gap-6 max-w-7xl mx-auto w-full">
       <div>
@@ -61,6 +73,13 @@ export default function Dashboard({ stats, onOpenStatus }) {
             ))}
           </div>
         </div>
+      </div>
+      <div>
+        <h3 className="text-lg font-bold mb-3 flex items-center text-slate-800"><FileText size={18} className="mr-2 text-violet-500" /> ADB 심의 전체 현황</h3>
+        {boardError ? <p className="text-sm text-red-600">심의 현황을 불러오지 못했습니다: {boardError}</p>
+          : !board ? <p className="text-sm text-slate-400">불러오는 중...</p>
+          : <ReviewStatusBoard board={board} onPick={(pick) => pick && onOpenReviews(pick)}
+              hint="숫자를 누르면 ADB 심의 화면에서 그 심의건만 보이고, 마우스를 올리면 상태별 건수가 보입니다." />}
       </div>
     </div>
   );
