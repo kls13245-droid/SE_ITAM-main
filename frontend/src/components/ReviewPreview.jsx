@@ -169,7 +169,7 @@ export default function ReviewPreview({ c, beforeLoad, onClose }) {
           // 서버에 LibreOffice가 없을 때: 슬라이드 대신 PPT 안의 표
           <div className="flex-1 flex flex-col min-h-0">
             <div className="px-5 py-2 text-xs text-amber-800 bg-amber-50 border-b border-amber-200">
-              서버에 LibreOffice가 없어 슬라이드 그림 대신 PPT 안의 표만 보여 드립니다. (관리자: sudo apt install libreoffice-impress fonts-nanum)</div>
+              서버에 LibreOffice가 없어 슬라이드 그림 대신 PPT 안의 표만 보여 드립니다. (관리자, RHEL 서버: sudo dnf install libreoffice-impress google-noto-sans-cjk-ttc-fonts 뒤 systemctl restart itam)</div>
             {data.slides.length === 0 ? <Center>PPT에 표가 없습니다. 템플릿에 표가 있는지 확인해 주세요.</Center>
               : (
                 <div className="flex-1 flex min-h-0">

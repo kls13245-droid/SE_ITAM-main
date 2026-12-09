@@ -1019,7 +1019,7 @@ def preview_pdf(case):
     exe = soffice_path()
     if not exe:
         raise ValidationError('서버에 LibreOffice가 없어 슬라이드 미리 보기를 만들 수 없습니다. '
-                              '관리자에게 설치를 요청해 주세요 (Ubuntu: sudo apt install libreoffice-impress).')
+                              '관리자에게 설치를 요청해 주세요 (RHEL: sudo dnf install libreoffice-impress google-noto-sans-cjk-ttc-fonts).')
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         ppt_path, _ = _preview_ppt(case, tmp)

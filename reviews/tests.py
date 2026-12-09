@@ -3606,3 +3606,14 @@ class EmbedCopy1209Test(ReviewBase):
         self.assertEqual(ppt_embed.add_existing(items, hidden, {'OLDA', 'MISS'}), 2)
         self.assertEqual([(it['block'], it['name'], it['model']) for it in items], [('server', 'OLD-A', 'R660'), ('server', 'MISS', 'R760')])
         self.assertEqual(items[0]['data']['nics'], [{'model': 'N', 'qty': 2}])
+
+    def test_extra_original_arch_page_removed(self):
+        """원본(바탕 PPT)에 SW 구성도 쪽이 더 있으면 이전 문서 견본으로 보고 지움"""
+        from . import ppt_merge
+        orig = Presentation(io.BytesIO(_arch_template()))
+        make_ppt.duplicate_slide(orig, orig.slides[0], 0)
+        gen = Presentation(io.BytesIO(_arch_template()))
+        log = []
+        ppt_merge.merge_arch(orig, gen, 'SW구성도', {1}, log)
+        self.assertEqual(sum(1 for s in orig.slides if ppt_merge.is_sw_arch(s)), 1)
+        self.assertTrue(any(l.startswith('[뺌] SW 구성도') for l in log), log)
