@@ -1,3 +1,5 @@
+import os
+from datetime import date
 from unittest import mock
 
 from django.contrib.auth.models import User
@@ -79,10 +81,29 @@ class PjtSyncTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user('admin', password='pw', is_staff=True)
 
-    def test_default_group_is_2026_sales(self):
-        with mock.patch.dict('os.environ', {}, clear=False):
-            with mock.patch.object(monday, 'CONF_FILE', monday.Path('/nonexistent/monday.env')):
-                self.assertEqual(monday.pjt_groups(), [G26])
+    @mock.patch.object(monday, 'CONF_FILE', monday.Path('/nonexistent/monday.env'))
+    def test_default_group_is_this_years_sales(self):
+        with mock.patch.dict('os.environ'):
+            os.environ.pop('MONDAY_PJT_GROUPS', None)
+            self.assertEqual(monday.pjt_groups(date(2026, 12, 9)), [G26])
+            self.assertEqual(monday.pjt_groups(date(2027, 1, 2)), ['2027년 매출'])
+
+    def test_year_template_with_fixed_group(self):
+        with mock.patch.dict('os.environ', {'MONDAY_PJT_GROUPS': '{year}년 매출, 2025년 매출'}):
+            self.assertEqual(monday.pjt_groups(date(2027, 3, 1)), ['2027년 매출', '2025년 매출'])
+        with mock.patch.dict('os.environ', {'MONDAY_PJT_GROUPS': ''}):
+            self.assertEqual(monday.pjt_groups(date(2027, 3, 1)), [])
+
+    def test_new_year_keeps_last_years_codes(self):
+        """2026년에 '2026년 매출'을 가져온 뒤, 2027년에 '2027년 매출'만 가져와도 2026년 코드는 그대로 남는다."""
+        sync_pjt_codes(self.user, fetch=lambda b: SAMPLE, groups=[G26])
+        board_2027 = SAMPLE[1:] + [item(20, 'H27-SEC15L-IRS40-01', group='2027년 매출')]   # 1번은 monday에서 지움
+        log = sync_pjt_codes(self.user, fetch=lambda b: board_2027, groups=['2027년 매출'])
+        self.assertEqual((log.total, log.created, log.updated, log.deactivated), (1, 1, 0, 1))
+        self.assertTrue(PjtCode.objects.get(monday_item_id='2').is_active)       # 지난해 코드는 그대로
+        self.assertEqual(PjtCode.objects.get(monday_item_id='2').monday_group, G26)
+        self.assertFalse(PjtCode.objects.get(monday_item_id='1').is_active)      # 보드에서 지운 것만 사라짐
+        self.assertEqual(PjtCode.objects.filter(is_active=True).count(), 6 - 1 + 1)
 
     def test_only_selected_group(self):
         log = sync_pjt_codes(self.user, fetch=lambda b: SAMPLE, groups=[G26])
@@ -214,7 +235,7 @@ class ApiTests(TestCase):
         self.assertEqual((multi['site'], multi['sites'], multi['site_status']), ('', ['FOU', 'MEM'], 'multi'))
         none = by_code['H25-SECSPK-ADC25-01']
         self.assertEqual((none['sites'], none['site_status']), ([], 'none'))
-        self.assertEqual(d['groups'], [G26])
+        self.assertEqual(d['groups'], monday.pjt_groups())
 
     def test_customer_list_counts_pjt(self):
         self._load()

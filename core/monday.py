@@ -5,7 +5,9 @@
   토큰은 코드·저장소에 넣지 않는다.
 - 보드·그룹 (환경변수 또는 /etc/itam/monday.env 로 바꿀 수 있음):
     MONDAY_PJT_BOARD_ID        '프로젝트 코드' 보드 (기본 5143996341)
-    MONDAY_PJT_GROUPS          가져올 그룹 이름, 쉼표로 여러 개 (기본 '2026년 매출'). 비우면 전체
+    MONDAY_PJT_GROUPS          가져올 그룹 이름, 쉼표로 여러 개 (기본 '{year}년 매출' = 올해 매출 그룹).
+                               {year}는 가져오는 날의 연도(한국 시간)로 바뀐다. 예: '{year}년 매출, 2025년 매출'.
+                               비우면 전체
     MONDAY_CUSTOMER_BOARD_ID   '고객사 코드' 보드 (기본 5560608175)
 - 서버가 api.monday.com 에 접속할 수 있어야 한다. monday에는 읽기만 한다.
 """
@@ -26,7 +28,7 @@ from .models import CustomerCode, MondaySync, PjtCode
 API_URL = 'https://api.monday.com/v2'
 API_VERSION = '2024-10'
 DEFAULT_PJT_BOARD_ID = '5143996341'
-DEFAULT_PJT_GROUPS = '2026년 매출'
+DEFAULT_PJT_GROUPS = '{year}년 매출'
 DEFAULT_CUSTOMER_BOARD_ID = '5560608175'
 CONF_FILE = Path('/etc/itam/monday.env')
 PAGE_SIZE = 500
@@ -71,9 +73,11 @@ def pjt_board_id():
     return get_setting('MONDAY_PJT_BOARD_ID', DEFAULT_PJT_BOARD_ID)
 
 
-def pjt_groups():
-    """가져올 그룹 이름 목록. 빈 목록 = 전체."""
-    return [g.strip() for g in get_setting('MONDAY_PJT_GROUPS', DEFAULT_PJT_GROUPS).split(',') if g.strip()]
+def pjt_groups(today=None):
+    """가져올 그룹 이름 목록. 빈 목록 = 전체. '{year}'는 오늘(settings.TIME_ZONE, 한국 시간)의 연도로 바꾼다."""
+    year = (today or timezone.localdate()).year
+    return [g.strip().replace('{year}', str(year))
+            for g in get_setting('MONDAY_PJT_GROUPS', DEFAULT_PJT_GROUPS).split(',') if g.strip()]
 
 
 def customer_board_id():
@@ -174,8 +178,13 @@ def _cols(item, mapping, limit=50):
             for col, field in mapping.items()}
 
 
-def _upsert(model, rows, fields, now):
-    """rows: {monday_item_id: {칸: 값}} → (추가, 바뀜, 사라짐). rows에 없는 항목은 is_active=False."""
+def _upsert(model, rows, fields, now, board_ids=None):
+    """rows: {monday_item_id: {칸: 값}} → (추가, 바뀜, 사라짐).
+
+    board_ids: 이번에 monday 보드에 있던 항목 ID 전체 (가져오지 않은 그룹 포함). 여기에 없는 항목만
+    is_active=False로 바꾼다. 그래서 해가 바뀌어 올해 그룹만 가져와도 지난해 코드는 그대로 남는다.
+    비우면 rows를 기준으로 한다.
+    """
     for r in rows.values():
         r['is_active'] = True
     fields = list(fields) + ['is_active']
@@ -195,7 +204,8 @@ def _upsert(model, rows, fields, now):
             seen.append(o)
         model.objects.bulk_create(new_objs, batch_size=500)
         model.objects.bulk_update(seen, fields + ['synced_at'], batch_size=500)
-        gone = model.objects.filter(is_active=True).exclude(monday_item_id__in=rows.keys()).update(is_active=False)
+        keep = set(rows) | set(board_ids or ())
+        gone = model.objects.filter(is_active=True).exclude(monday_item_id__in=keep).update(is_active=False)
     return len(new_objs), changed, gone
 
 
@@ -216,7 +226,8 @@ def _run(kind, board_id, user, fetch, build, model, fields, note=''):
         return log
     rows = build(items)
     _mark_dups(rows)
-    log.created, log.updated, log.deactivated = _upsert(model, rows, fields, timezone.now())
+    board_ids = {str(it['id']) for it in items}
+    log.created, log.updated, log.deactivated = _upsert(model, rows, fields, timezone.now(), board_ids)
     log.ok = True
     log.total = len(rows)
     log.with_issues = sum(1 for r in rows.values() if r['issues'])
@@ -234,7 +245,8 @@ CUSTOMER_FIELDS = ('code', 'raw_name', 'customer', 'line', 'site', 'customer_gro
 def sync_pjt_codes(user=None, fetch=None, groups=None):
     """'프로젝트 코드' 보드 → PjtCode. groups(그룹 이름 목록)에 든 항목만 가져온다 (빈 목록 = 전체).
 
-    가져오지 않은 그룹의 코드는 is_active=False가 된다. fetch는 테스트용.
+    기본 그룹은 올해 매출 그룹('{year}년 매출'). 가져오지 않은 그룹의 코드는 건드리지 않고,
+    monday 보드에서 지워진 코드만 is_active=False가 된다. fetch는 테스트용.
     """
     groups = pjt_groups() if groups is None else groups
 
