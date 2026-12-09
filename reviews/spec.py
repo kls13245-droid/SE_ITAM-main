@@ -1220,7 +1220,7 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None):
     from . import resource
     new = [(it, c, lb) for it, c, lb in servers if c.get('origin') != 'existing']
     saved_rows = (res_data or {}).get('rows') or {}   # 구성도 편집 '리소스 산정' 탭에서 채운 값 (2026-12-08)
-    ws['B1'] = '리소스 산정 (ITAM이 틀을 만듦 · 노란 칸은 직접 입력)'
+    ws['B1'] = '리소스 산정'
     ws['B1'].font = TITLE_FONT
     ws['B3'] = '1.  작성 Guide ※우측 메모 확인!'
     ws['B3'].font = TITLE_FONT
