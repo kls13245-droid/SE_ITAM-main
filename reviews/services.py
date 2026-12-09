@@ -805,7 +805,21 @@ def generate(case, user=None):
 # 미리 보기: '만든 자료'에 남기지 않고 지금 입력값으로 PPT를 만들어 표·슬라이드(PDF)로 보여 준다
 # ---------------------------------------------------------------------------
 def soffice_path():
-    """PPT → PDF 변환에 쓰는 LibreOffice 실행 파일 (없으면 None)"""
+    """PPT → PDF 변환에 쓰는 LibreOffice 실행 파일 (없으면 None)
+    순서: 환경 변수 ITAM_SOFFICE → 공식 RPM 최신판 /opt/libreoffice<버전>/program/soffice → PATH의 soffice
+    (RHEL dnf 7.1은 PowerPoint와 다르게 그리는 곳이 많아 공식 최신판을 먼저 쓴다, 2026-12-09)"""
+    env = os.environ.get('ITAM_SOFFICE', '').strip()
+    if env and os.path.isfile(env):
+        return env
+    import glob
+    import re as _re
+
+    def ver(p):
+        m = _re.search(r'/opt/libreoffice(\d+(?:\.\d+)*)/', p)
+        return tuple(int(x) for x in m.group(1).split('.')) if m else ()
+    opt = sorted((p for p in glob.glob('/opt/libreoffice*/program/soffice') if os.path.isfile(p)), key=ver)
+    if opt:
+        return opt[-1]
     return shutil.which('soffice') or shutil.which('libreoffice')
 
 

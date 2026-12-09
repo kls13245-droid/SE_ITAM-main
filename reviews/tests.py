@@ -3820,3 +3820,21 @@ class PreviewTextOutline1209Test(TestCase):
             self.assertEqual([r.text for r in runs], ['ADMS', 'keep'])
             self.assertIsNone(runs[0]._r.find(_A + 'rPr/' + _A + 'ln'))
             self.assertIsNotNone(runs[1]._r.find(_A + 'rPr/' + _A + 'ln'))   # 보이는 윤곽선은 그대로
+
+
+class SofficePath1209Test(TestCase):
+    """공식 RPM 최신판(/opt/libreoffice<버전>)을 dnf 판보다 먼저 쓴다"""
+
+    def test_prefers_newest_opt(self):
+        from unittest import mock
+        from . import services
+        files = ['/opt/libreoffice7.6/program/soffice', '/opt/libreoffice26.2/program/soffice',
+                 '/opt/libreoffice25.8/program/soffice']
+        with mock.patch.dict('os.environ', {'ITAM_SOFFICE': ''}), \
+                mock.patch('glob.glob', return_value=files), mock.patch('os.path.isfile', return_value=True):
+            self.assertEqual(services.soffice_path(), '/opt/libreoffice26.2/program/soffice')
+        with mock.patch.dict('os.environ', {'ITAM_SOFFICE': '/x/soffice'}), mock.patch('os.path.isfile', return_value=True):
+            self.assertEqual(services.soffice_path(), '/x/soffice')
+        with mock.patch.dict('os.environ', {'ITAM_SOFFICE': ''}), mock.patch('glob.glob', return_value=[]), \
+                mock.patch('shutil.which', side_effect=lambda n: '/usr/bin/soffice' if n == 'soffice' else None):
+            self.assertEqual(services.soffice_path(), '/usr/bin/soffice')
