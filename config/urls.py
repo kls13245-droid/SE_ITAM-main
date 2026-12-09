@@ -15,4 +15,5 @@ urlpatterns = [
     path('', include('incidents.urls')),
     path('', include('receiving.urls')),
     path('', include('workboard.urls')),
+    path('', include('core.urls')),
 ]
