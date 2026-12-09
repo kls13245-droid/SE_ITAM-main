@@ -116,6 +116,10 @@ def check():
 
     # 4. CPU 호환 목록의 CPU ↔ CPU 사양
     cpu_names = {c.name.upper(): c.name for c in cpus}
+    # 모델 번호(예 5515) → CPU 이름들. 값마다 모든 CPU를 다시 훑지 않도록 한 번만 만든다.
+    cpu_by_no = defaultdict(list)
+    for n in cpu_names.values():
+        cpu_by_no[spec.Master.model_no(n)].append(n)
     reported = set()
     for name, m in lists.items():
         if not name.startswith('List_'):
@@ -126,7 +130,7 @@ def check():
                 continue
             reported.add(v)
             spec_hit = master.cpu(v)
-            similar = [n for n in cpu_names.values() if spec.Master.model_no(n) == spec.Master.model_no(v)]
+            similar = cpu_by_no.get(spec.Master.model_no(v), [])
             if spec_hit and similar:
                 _issue(out, 'ask', 'CPU 이름', v, f"CPU 사양·품목에는 '{similar[0]}'(으)로 되어 있어 표기가 다름 "
                        '(클럭·코어는 번호로 찾지만 CIS 코드는 못 찾음)', f"목록 값을 '{similar[0]}'(으)로 통일")
@@ -165,8 +169,7 @@ def check():
     need(get('MEMORY'), '메모리')
     # CPU는 CPU 사양의 이름으로 (E-2224 → Xeon E-2224처럼 표기가 다르면 위 'CPU 이름'에서 따로 알림)
     cpu_values = {_clean(v) for n, m in lists.items() if n.startswith('List_') for v in m.values if _clean(v)}
-    need(sorted({cpu_names.get(v.upper()) or next((n for n in cpu_names.values()
-                                                  if spec.Master.model_no(n) == spec.Master.model_no(v)), v)
+    need(sorted({cpu_names.get(v.upper()) or (cpu_by_no.get(spec.Master.model_no(v)) or [v])[0]
                  for v in cpu_values}), 'CPU')
     # 스토리지 워런티
     for name, m in lists.items():
@@ -179,14 +182,22 @@ def check():
     all_values = {_norm(v) for m in lists.values() for v in m.values}
     all_values |= {_norm(c.name) for c in cpus}
     disk_types = tuple(_norm(t) for t in (get('DiskType') or []) + ['SSD'])
+    # 품목마다 모든 목록 값을 다시 훑지 않도록 한 번만 만든다 (결과·순서는 예전과 같음)
+    sw_prefixes = tuple({_norm(prod) for m in lists.values() if m.name.startswith('SW_') for prod in m.values})
+    value_by_no = defaultdict(list)  # 모델 번호 → 그 번호를 가진 목록 값 (목록 순서대로)
+    for m in lists.values():
+        for v in m.values:
+            if _clean(v):
+                no = spec.Master.model_no(v)
+                if no:
+                    value_by_no[no].append(v)
     for p in codes:
         n = _norm(p.name)
         if n.endswith('WAR') or n.startswith(disk_types) or n in all_values:
             continue
-        if any(n.startswith(_norm(prod)) for m in lists.values() if m.name.startswith('SW_') for prod in m.values):
+        if n.startswith(sw_prefixes):
             continue  # 라이선스 품목 (제품 + 버전 + 에디션)
-        similar = [v for m in lists.values() for v in m.values if _clean(v) and spec.Master.model_no(v)
-                   and spec.Master.model_no(v) == spec.Master.model_no(p.name)]
+        similar = value_by_no.get(spec.Master.model_no(p.name), [])
         _issue(out, 'ask', '품목 CIS', p.name, '품목은 있는데 어느 선택 목록에도 없음',
                f"목록 값 '{similar[0]}'과(와) 같은 것인지 확인" if similar else '목록에 추가하거나 품목 삭제')
     # 서버 워런티

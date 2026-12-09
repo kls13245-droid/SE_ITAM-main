@@ -281,6 +281,23 @@ def _changes(model, h, prev):
     return out
 
 
+def _prev_records(model, page):
+    """이력 줄마다 바로 앞 이력 (history_id → 이력). `h.prev_record`를 줄마다 부르면 줄 수만큼 쿼리가 나가므로
+    화면에 나온 품목들의 이력을 한 번에 읽어 짝짓는다. 앞 이력 = 같은 품목에서 시각이 더 이른 것 중 가장 늦은 것."""
+    if not page:
+        return {}
+    newest = max(h.history_date for h in page)
+    by_obj = {}
+    for h in (model.history.filter(id__in={h.id for h in page}, history_date__lt=newest)
+              .order_by('history_date', 'history_id')):
+        by_obj.setdefault(h.id, []).append(h)
+    out = {}
+    for h in page:
+        earlier = [p for p in by_obj.get(h.id, ()) if p.history_date < h.history_date]
+        out[h.history_id] = earlier[-1] if earlier else None
+    return out
+
+
 def history_rows(kind, obj_id=None, limit=200):
     model = HISTORY_MODELS.get(kind)
     if model is None:
@@ -288,9 +305,11 @@ def history_rows(kind, obj_id=None, limit=200):
     qs = model.history.select_related('history_user').order_by('-history_date', '-history_id')
     if obj_id:
         qs = qs.filter(id=obj_id)
+    page = list(qs[:limit])
+    prev_of = _prev_records(model, page)
     rows = []
-    for h in qs[:limit]:
-        changes = _changes(model, h, h.prev_record)
+    for h in page:
+        changes = _changes(model, h, prev_of.get(h.history_id))
         if h.history_type == '~' and not changes:
             continue
         rows.append({

@@ -613,9 +613,12 @@ def get_server_history(request, server_id):
         
         # 1. DB 마이그레이션이 꼬여있으면 여기서 잡힙니다.
         try:
-            histories = list(server.history.all().order_by('-history_date'))
+            histories = list(server.history.select_related('history_user').order_by('-history_date'))
         except Exception as db_err:
             return JsonResponse({'error': f"DB 구조 오류(마이그레이션 필요): {str(db_err)}"}, status=500)
+        # 랙 이름은 이력에 나온 랙을 한 번에 읽어 둔다 (랙이 바뀐 줄마다 조회하지 않도록)
+        rack_names = {r.id: rack_label(r) for r in Rack.objects.select_related('building__campus')
+                      .filter(id__in={h.rack_id for h in histories if h.rack_id})}
 
         history_data = []
         for i in range(len(histories)):
@@ -629,10 +632,8 @@ def get_server_history(request, server_id):
                     delta = h.diff_against(prev_h)
                     for change in delta.changes:
                         if change.field == 'rack':
-                            names = {r.id: rack_label(r) for r in Rack.objects.select_related('building__campus')
-                                     .filter(id__in=[change.old, change.new])}
-                            changes.append({'field': '랙', 'old': names.get(change.old, str(change.old or '')),
-                                            'new': names.get(change.new, str(change.new or ''))})
+                            changes.append({'field': '랙', 'old': rack_names.get(change.old, str(change.old or '')),
+                                            'new': rack_names.get(change.new, str(change.new or ''))})
                             continue
                         changes.append({
                             'field': change.field,
