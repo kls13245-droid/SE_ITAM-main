@@ -49,12 +49,12 @@ function ShowMore({ total, limit, onMore }) {
   );
 }
 
-export default function PjtCodes({ showToast }) {
-  const [view, setView] = useState('pjt');
+export default function PjtCodes({ showToast, initialView = 'pjt', initialQ = '' }) {
+  const [view, setView] = useState(initialView);
   const [data, setData] = useState(null);
   const [customers, setCustomers] = useState(null);
   const [offices, setOffices] = useState(null);
-  const [q, setQ] = useState('');
+  const [q, setQ] = useState(initialQ);
   const [type, setType] = useState('all');
   const [siteFilter, setSiteFilter] = useState('all');
   const [onlyIssues, setOnlyIssues] = useState(false);

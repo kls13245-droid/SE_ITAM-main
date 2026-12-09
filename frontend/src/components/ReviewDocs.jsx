@@ -41,13 +41,13 @@ const fmtDateTime = (v) => (v ? new Date(v).toLocaleString('ko-KR', { dateStyle:
 
 
 
-export default function ReviewDocs({ showToast, askDelete, pick = null, onPick = () => {} }) {
+export default function ReviewDocs({ showToast, askDelete, pick = null, onPick = () => {}, focusId = null }) {
   return (
     <div className="flex-1 flex flex-col min-w-0 animate-in fade-in duration-300">
       <div className="flex items-center justify-between mb-5">
         <h2 className="text-2xl font-bold text-slate-800 flex items-center"><FileText className="mr-2 text-violet-500" /> ADB 심의</h2>
       </div>
-      <Cases showToast={showToast} askDelete={askDelete} pick={pick} onPick={onPick} />
+      <Cases showToast={showToast} askDelete={askDelete} pick={pick} onPick={onPick} focusId={focusId} />
     </div>
   );
 }
@@ -55,7 +55,7 @@ export default function ReviewDocs({ showToast, askDelete, pick = null, onPick =
 // ---------------------------------------------------------------------------
 // 심의건
 // ---------------------------------------------------------------------------
-function Cases({ showToast, askDelete, pick, onPick }) {
+function Cases({ showToast, askDelete, pick, onPick, focusId }) {
   const [items, setItems] = useState([]);
   const [template, setTemplate] = useState('');
   const [loading, setLoading] = useState(true);
@@ -70,13 +70,13 @@ function Cases({ showToast, askDelete, pick, onPick }) {
     .then(d => { setItems(d.items); setTemplate(d.template); setBoard(d.board); return d; })
     .catch(err => showToast(err.message, 'error'))
     .finally(() => setLoading(false));
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { load(); }, []);
 
   const select = (id) => {
     setSelectedId(id); setCreating(false); setDetail(null);
     if (id) apiJson(`/api/reviews/${id}/`).then(setDetail).catch(err => showToast(err.message, 'error'));
   };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { load().then(() => { if (focusId) select(focusId); }); }, []); // 전체 검색에서 고른 심의건이면 바로 연다
 
   const onChanged = (c) => { setDetail(c); load(); };
   const filtered = items.filter(c => (!q || [c.title, c.line, c.product, c.year].join(' ').toLowerCase().includes(q.toLowerCase()))

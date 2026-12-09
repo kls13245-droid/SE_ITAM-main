@@ -85,6 +85,13 @@ def pjt_codes(request):
 
 
 @api('GET')
+def global_search(request):
+    """상단 전체 검색 (2026-12-09): 장애·유지보수 · ADB 심의 · 발주·납품 · 기준정보. 랙 장비·서버 현황은 화면에서 찾는다."""
+    from .search import search
+    return JsonResponse({'groups': search(request.GET.get('q'))})
+
+
+@api('GET')
 def pjt_search(request):
     """PJT 코드 자동 완성 (2026-12-09, 발주·납품 비교 새 프로젝트): ?q= 가 들어간 코드 20개.
     끝이 01 인 코드만 (51 등 내부 구분 빼고), monday에서 지워진 것도 빼고, 같은 코드는 한 번만.

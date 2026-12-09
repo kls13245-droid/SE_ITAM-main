@@ -493,3 +493,61 @@ class SiteOfficeTests(TestCase):
         offices = self.client.get('/api/core/site-offices/').json()['offices']
         mem = next(o for o in offices if o['site'] == 'MEM')
         self.assertEqual(mem['pjt_count'], 2)   # SEC15L 두 코드
+
+
+class GlobalSearchTests(TestCase):
+    """상단 전체 검색 (2026-12-09): 장애·유지보수 · ADB 심의 · 발주·납품 · 기준정보"""
+
+    def setUp(self):
+        import datetime
+        from django.contrib.auth.models import User
+        from catalog.models import PartCode
+        from incidents.models import Incident, IncidentLog
+        from receiving.models import Project, ReceivingUnit
+        from reviews.models import ReviewCase, ReviewProject, SpecItem
+        User.objects.create_user('kms', password='pw')
+        self.client.login(username='kms', password='pw')
+        inc = Incident.objects.create(title='P2 DB 서버 PSU 불량', occurred_on=datetime.date(2026, 12, 1), asset_name='KR-P2-DB01')
+        IncidentLog.objects.create(incident=inc, text='벤더 RMA 접수 (케이스 7788)')
+        Incident.objects.create(title='스위치 점검', kind='MAINT', status='DONE', occurred_on=datetime.date(2026, 11, 1))
+        case = ReviewCase.objects.create(title='P2F MMS 서버 교체', line='P2', product='MMS', year='2026')
+        ReviewProject.objects.create(case=case, name='AMADEUS 가상화')
+        SpecItem.objects.create(case=case, block='server', model='PowerEdge R760', qty=2)
+        p = Project.objects.create(project_code='H26-SEC15L-IRS40-01', name='P1 IRS 증설', customer='SEC P1')
+        ReceivingUnit.objects.create(project=p, block='server', model='R760', serial_number='3C8QCF4')
+        PjtCode.objects.create(monday_item_id='1', code='H26-SEC15L-IRS40-01', customer='SEC', line='15L', suffix='01')
+        CustomerCode.objects.create(monday_item_id='2', code='SEC15L', customer='SEC', line='15L', site='P1')
+        PartCode.objects.create(name='PowerEdge R760', cis_code='CIS-R760-01')
+
+    def find(self, q):
+        r = self.client.get('/api/search/', {'q': q})
+        self.assertEqual(r.status_code, 200, r.content)
+        return {g['key']: g for g in r.json()['groups']}
+
+    def test_each_area(self):
+        g = self.find('psu')
+        self.assertEqual([i['title'] for i in g['incidents']['items']], ['P2 DB 서버 PSU 불량'])
+        self.assertEqual(g['incidents']['items'][0]['open'], {'view': 'incidents', 'id': g['incidents']['items'][0]['id']})
+        g = self.find('7788')                       # 진행 기록 글에서도
+        self.assertIn('7788', g['incidents']['items'][0]['hint'])
+        g = self.find('amadeus')                    # 심의 과제명
+        self.assertEqual(g['reviews']['items'][0]['title'], 'P2F MMS 서버 교체')
+        g = self.find('3c8qcf4')                    # 입고 장비 S/N
+        self.assertEqual(g['receiving']['items'][0]['open'], {'view': 'receiving', 'code': 'H26-SEC15L-IRS40-01'})
+        self.assertIn('3C8QCF4', g['receiving']['items'][0]['hint'])
+        g = self.find('sec15l')                     # 기준정보 PJT·고객사 코드 + 발주·납품 프로젝트
+        kinds = [i['open'].get('sub') for i in g['master']['items']]
+        self.assertIn('pjt', kinds)
+        self.assertIn('cust', kinds)
+        self.assertIn('receiving', g)
+        g = self.find('r760')                       # 심의 구매 사양 모델 + 부품 코드
+        self.assertIn('reviews', g)
+        self.assertEqual([i['open'] for i in g['master']['items']], [{'view': 'master', 'tab': 'codes', 'q': 'PowerEdge R760'}])
+
+    def test_short_or_empty(self):
+        self.assertEqual(self.find('p'), {})
+        self.assertEqual(self.find(''), {})
+
+    def test_login_required(self):
+        from django.test import Client
+        self.assertEqual(Client().get('/api/search/', {'q': 'psu'}).status_code, 401)

@@ -3,6 +3,7 @@ from django.urls import path
 from . import views
 
 urlpatterns = [
+    path('api/search/', views.global_search, name='global_search'),
     path('api/core/pjt-codes/', views.pjt_codes, name='pjt_codes'),
     path('api/core/pjt-codes/search/', views.pjt_search, name='pjt_search'),
     path('api/core/pjt-codes/sync/', views.pjt_codes_sync, name='pjt_codes_sync'),

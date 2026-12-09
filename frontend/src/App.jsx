@@ -4,7 +4,7 @@ import {
   Moon, HardDrive, Cpu, Database, MapPin, RefreshCw, Home, Save, 
   X, Edit, Search, CheckCircle, Info, Clock, ArrowRight, Trash2, 
   Zap, Network, Key, List, Copy, Monitor, AlignJustify, Building, ChevronLeft,
-  LogOut, Lock, User as UserIcon
+  LogOut, Lock, User as UserIcon, Loader2
 } from 'lucide-react';
 import RackDiagram from './components/RackDiagram';
 import Login from './components/Login';
@@ -25,6 +25,14 @@ import WorkBoard from './components/WorkBoard';
 import DeleteConfirmModal from './components/DeleteConfirmModal';
 import { matchesSearch, primaryIp, matchesFieldSearch, fieldIp } from './utils/server';
 import { STATUS_STYLE as FIELD_STATUS_STYLE } from './components/fieldAssetConstants';
+
+// 전체 검색 결과 묶음 색 (2026-12-09)
+const SEARCH_GROUP_STYLE = {
+  incidents: { head: 'text-red-500', hover: 'hover:bg-red-50', go: 'text-red-600' },
+  reviews: { head: 'text-violet-500', hover: 'hover:bg-violet-50', go: 'text-violet-600' },
+  receiving: { head: 'text-emerald-600', hover: 'hover:bg-emerald-50', go: 'text-emerald-700' },
+  master: { head: 'text-teal-600', hover: 'hover:bg-teal-50', go: 'text-teal-700' },
+};
 
 export default function App() {
   const [siteData, setSiteData] = useState([]);
@@ -252,6 +260,28 @@ export default function App() {
     if (!isSearching || !isAuthenticated) return;
     apiJson('/api/field-assets/').then(d => setFieldAssets(d.items)).catch(() => {});
   }, [isSearching, isAuthenticated]);
+
+  // 전체 검색 (2026-12-09): 장애·유지보수 · ADB 심의 · 발주·납품 · 기준정보는 서버에서 찾는다 (두 글자부터)
+  const [otherHits, setOtherHits] = useState({ q: '', groups: [] });
+  const [searchFocus, setSearchFocus] = useState(null); // 결과를 눌러 연 항목 { view, id | code | tab, sub, q, n }
+  useEffect(() => {
+    const q = searchTerm.trim();
+    if (q.length < 2 || !isAuthenticated) return undefined;
+    const t = setTimeout(() => {
+      apiJson(`/api/search/?q=${encodeURIComponent(q)}`)
+        .then(d => setOtherHits({ q, groups: d.groups || [] }))
+        .catch(() => setOtherHits({ q, groups: [] }));
+    }, 250);
+    return () => clearTimeout(t);
+  }, [searchTerm, isAuthenticated]);
+  const otherGroups = otherHits.q === searchTerm.trim() ? otherHits.groups : [];
+  const otherLoading = searchTerm.trim().length >= 2 && otherHits.q !== searchTerm.trim();
+  const openSearchHit = (hit) => {
+    setSearchTerm('');
+    if (hit.open.view === 'reviews') setReviewPick(null);
+    setSearchFocus((f) => ({ ...hit.open, n: (f?.n || 0) + 1 })); // n: 같은 화면을 다시 골라도 새로 열리게
+    setView(hit.open.view);
+  };
 
   const fieldSearchResults = useMemo(() => {
     if (!isSearching) return { items: [], total: 0 };
@@ -917,10 +947,10 @@ export default function App() {
           onOpen={(key) => { setView(key); setSearchTerm(''); if (key === 'reviews') setReviewPick(null); }}
           search={(<>
             <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none"><Search size={16} className={searchTerm ? 'text-blue-500' : 'text-slate-400'} /></div>
-            <input type="text" placeholder="전체 자산 검색 (Hostname, IP, 모델명, S/N)" title="랙 장비와 서버 현황을 함께 찾습니다" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full bg-slate-100 border border-slate-200 rounded-full py-2 pl-11 pr-4 text-sm focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-inner" />
+            <input type="text" placeholder="전체 검색 (장비·S/N·IP · 장애 · 심의 · 납품 · PJT 코드)" title="랙 장비·서버 현황·장애·유지보수·ADB 심의·발주·납품 비교·기준정보를 함께 찾습니다" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full bg-slate-100 border border-slate-200 rounded-full py-2 pl-11 pr-4 text-sm focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-inner" />
             {searchTerm && (
               <div className="absolute top-full left-0 right-0 mt-2 bg-white rounded-xl shadow-2xl border border-slate-200 overflow-hidden max-h-[400px] overflow-y-auto animate-in fade-in">
-                {globalSearchResults.total + fieldSearchResults.total > 0 ? (
+                {globalSearchResults.total + fieldSearchResults.total + otherGroups.length > 0 ? (
                   <div className="py-1">
                     {globalSearchResults.total > 0 && (
                       <div className="px-4 pt-2 pb-1 text-[10px] font-bold text-slate-400 uppercase flex justify-between">
@@ -959,8 +989,27 @@ export default function App() {
                         <span className="text-[10px] font-bold text-orange-600 shrink-0">이동</span>
                       </div>
                     ))}
+                    {otherGroups.map(g => (
+                      <div key={g.key}>
+                        <div className={`px-4 pt-3 pb-1 text-[10px] font-bold uppercase flex justify-between ${SEARCH_GROUP_STYLE[g.key]?.head || 'text-slate-400'}`}>
+                          <span>{g.label}</span><span>{g.total > g.items.length ? `${g.total}건 중 ${g.items.length}건` : `${g.total}건`}</span>
+                        </div>
+                        {g.items.map(it => (
+                          <div key={`${g.key}${it.id}`} onClick={() => openSearchHit(it)} className={`px-4 py-2.5 cursor-pointer border-b border-slate-50 flex items-center justify-between gap-2 ${SEARCH_GROUP_STYLE[g.key]?.hover || 'hover:bg-slate-50'}`}>
+                            <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+                              <span className="font-semibold text-slate-800 text-sm truncate">{it.title}</span>
+                              <span className="text-xs text-slate-500 truncate">{it.sub}</span>
+                              {it.hint && <span className="text-[11px] text-slate-400 truncate">{it.hint}</span>}
+                            </div>
+                            <span className={`text-[10px] font-bold shrink-0 ${SEARCH_GROUP_STYLE[g.key]?.go || 'text-slate-500'}`}>열기</span>
+                          </div>
+                        ))}
+                      </div>
+                    ))}
+                    {otherLoading && <div className="px-4 py-2 text-xs text-slate-400 flex items-center gap-1.5"><Loader2 size={12} className="animate-spin" /> 장애·심의·납품·기준정보에서 찾는 중…</div>}
                   </div>
-                ) : <div className="p-6 text-center text-slate-500 flex flex-col items-center"><AlertTriangle size={24} className="text-slate-300 mb-2" /><p className="text-sm">검색 결과가 없습니다.</p></div>}
+                ) : otherLoading ? <div className="p-6 text-center text-slate-400 text-sm flex items-center justify-center gap-2"><Loader2 size={16} className="animate-spin" /> 찾는 중…</div>
+                  : <div className="p-6 text-center text-slate-500 flex flex-col items-center"><AlertTriangle size={24} className="text-slate-300 mb-2" /><p className="text-sm">검색 결과가 없습니다.</p></div>}
               </div>
             )}
           </>)}
@@ -1000,9 +1049,11 @@ export default function App() {
         <main className="flex-1 overflow-y-auto bg-slate-50 p-6 flex relative z-0">
           
           {view === 'incidents' ? (
-            <IncidentReports showToast={showToast} askDelete={askDelete} />
+            <IncidentReports key={searchFocus?.view === 'incidents' ? searchFocus.n : 'inc'} showToast={showToast} askDelete={askDelete}
+              focusId={searchFocus?.view === 'incidents' ? searchFocus.id : null} />
           ) : view === 'receiving' ? (
-            <Receiving showToast={showToast} askDelete={askDelete} />
+            <Receiving key={searchFocus?.view === 'receiving' ? searchFocus.n : 'recv'} showToast={showToast} askDelete={askDelete}
+              focusCode={searchFocus?.view === 'receiving' ? searchFocus.code : null} />
           ) : view === 'workboard' ? (
             <WorkBoard onOpen={(o) => {
               if (o.view === 'reviews') openReviews(o.year != null ? { year: o.year, stage: o.stage } : null);
@@ -1010,9 +1061,11 @@ export default function App() {
               else { setView(o.view); setSearchTerm(''); }
             }} />
           ) : view === 'reviews' ? (
-            <ReviewDocs showToast={showToast} askDelete={askDelete} pick={reviewPick} onPick={setReviewPick} />
+            <ReviewDocs key={searchFocus?.view === 'reviews' ? searchFocus.n : 'rev'} showToast={showToast} askDelete={askDelete} pick={reviewPick} onPick={setReviewPick}
+              focusId={searchFocus?.view === 'reviews' ? searchFocus.id : null} />
           ) : view === 'master' ? (
-            <MasterData showToast={showToast} askDelete={askDelete} />
+            <MasterData key={searchFocus?.view === 'master' ? searchFocus.n : 'master'} showToast={showToast} askDelete={askDelete}
+              {...(searchFocus?.view === 'master' ? { initialTab: searchFocus.tab, initialSub: searchFocus.sub || 'pjt', initialQ: searchFocus.q } : {})} />
           ) : view === 'field' ? (
             <FieldAssets showToast={showToast} focusId={fieldFocusId} onFocusHandled={() => setFieldFocusId(null)} askDelete={askDelete}
               onPlaced={() => fetchSiteData(true)} onOpenRack={openRackFromField} />
