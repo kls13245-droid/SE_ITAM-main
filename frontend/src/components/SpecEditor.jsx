@@ -1109,7 +1109,9 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                   </td>
                   <td className={td}>{cc.basis_used
                     ? <Auto>{cc.qty == null && !cc.qty_existing ? '-' : fmt(Math.round(((Number(cc.qty) || 0) + (Number(cc.qty_existing) || 0)) * 1e6) / 1e6)}</Auto>
-                    : <span className="inline-flex items-center gap-1"><Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-14" />
+                    : <span className="inline-flex items-center gap-1"><Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-14" ph={cc.qty_blank_ok ? '영업' : undefined} />
+                      {cc.qty_blank_ok && <span className="text-[10px] text-slate-500 whitespace-nowrap" title="자사SW는 수량을 비워도 PPT·엑셀 표에 줄이 들어가고 수량 칸만 빈칸으로 나갑니다 (영업에서 작성)">수량 빈칸으로 넣음</span>}
+                      {cc.qty_missing && !d.basis && <span className="text-[10px] text-red-600 font-medium whitespace-nowrap" title="수량이 비어 있거나 0이면 SW 자원 현황·비용 내역·과제 개요에서 빠집니다">수량 없음 · PPT에서 빠짐</span>}
                       {d.basis && (cc.basis_ignored
                         ? <span className="text-[10px] text-amber-700 whitespace-nowrap" title="이 제품에 맞지 않는 수량 기준이라 입력한 수량을 씁니다. 수량 기준을 '직접 입력'으로 바꿔 주세요.">기준 안 맞음</span>
                         : <span className="text-[10px] text-amber-700 whitespace-nowrap" title="고른 수량 기준의 SW 수량 산정 합계가 0이라 입력한 수량을 씁니다. SW 수량 산정 표에 값을 넣으면 자동 계산으로 바뀝니다.">산정값 없음</span>)}</span>}</td>

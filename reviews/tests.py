@@ -3617,3 +3617,23 @@ class EmbedCopy1209Test(ReviewBase):
         ppt_merge.merge_arch(orig, gen, 'SW구성도', {1}, log)
         self.assertEqual(sum(1 for s in orig.slides if ppt_merge.is_sw_arch(s)), 1)
         self.assertTrue(any(l.startswith('[뺌] SW 구성도') for l in log), log)
+
+    def test_own_sw_blank_qty_kept(self):
+        """자사SW 줄은 수량을 비워도 SW 자원 현황·비용·과제 개요에 들어가고 수량 칸만 빈칸 (영업에서 작성).
+        다른 License는 수량이 없으면 '수량 없음' 표시"""
+        items = [{'block': 'license', 'kind': '자사SW', 'maker': '미래로시스템', 'model': 'BATCH+', 'qty': None, 'data': {}},
+                 {'block': 'license', 'kind': 'OS', 'maker': 'MicroSoft', 'model': 'Windows Server Volume', 'qty': None, 'data': {}}]
+        rows = spec.compute(items)['rows']
+        self.assertEqual((rows[0]['qty'], rows[0]['qty_blank_ok'], rows[0]['qty_missing']), (None, True, False))
+        self.assertEqual((rows[1]['qty'], rows[1]['qty_missing']), (None, True))
+        wb = spec.build_workbook('BATCH+', items, spec.Master())
+        sh = make_ppt.Sheet(wb[make_ppt.SRC_SHEET])
+        sw = [r['cells'] for b in make_ppt.build_SW(sh)[0] for r in b]
+        self.assertEqual([(c[2], c[10], c[11]) for c in sw], [('BATCH+', '', '')])
+        cost = [r['cells'] for b in make_ppt.build_비용(sh, make_ppt.CpuDB(wb))[0] for r in b if len(r['cells']) > 3]
+        self.assertIn(('BATCH+', ''), [(c[3], c[5]) for c in cost])
+        self.assertIn(['S/W', 'BATCH+', ''], [r['cells'] for b in make_ppt.build_추진내용(sh)[0] for r in b])
+        # 수량을 넣으면 그대로
+        items[0]['qty'] = 3
+        sh = make_ppt.Sheet(spec.build_workbook('BATCH+', items, spec.Master())[make_ppt.SRC_SHEET])
+        self.assertEqual([r['cells'][10] for b in make_ppt.build_SW(sh)[0] for r in b], ['3'])
