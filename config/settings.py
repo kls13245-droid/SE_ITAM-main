@@ -72,6 +72,7 @@ INSTALLED_APPS = [
     'reviews',
     'incidents',
     'receiving',
+    'workboard',
 ]
 
 MIDDLEWARE = [
