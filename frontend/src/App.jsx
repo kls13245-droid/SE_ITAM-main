@@ -1004,7 +1004,11 @@ export default function App() {
           ) : view === 'receiving' ? (
             <Receiving showToast={showToast} />
           ) : view === 'workboard' ? (
-            <WorkBoard />
+            <WorkBoard onOpen={(o) => {
+              if (o.view === 'reviews') openReviews(o.year != null ? { year: o.year, stage: o.stage } : null);
+              else if (o.view === 'rack') { setView('topology'); setSearchTerm(''); openRackFromField(o); }
+              else { setView(o.view); setSearchTerm(''); }
+            }} />
           ) : view === 'reviews' ? (
             <ReviewDocs showToast={showToast} askDelete={askDelete} pick={reviewPick} onPick={setReviewPick} />
           ) : view === 'master' ? (

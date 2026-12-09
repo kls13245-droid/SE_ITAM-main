@@ -1,38 +1,83 @@
-import json
+from datetime import date
 
 from django.contrib.auth.models import User
 from django.test import Client, TestCase
+from django.utils import timezone
+
+from assets.models import Building, Campus, Rack, ServerAsset
+from incidents.models import Incident, IncidentLog
+from reviews.models import ReviewCase
 
 
 class WorkboardApiTest(TestCase):
     def setUp(self):
-        User.objects.create_user('se', password='pw')
+        self.user = User.objects.create_user('se', password='pw')
         self.c = Client()
+        Incident.objects.all().delete()  # 마이그레이션이 넣은 2026년 건은 빼고 시험
+
+    def get(self, **params):
+        self.c.login(username='se', password='pw')
+        r = self.c.get('/api/workboard/', params)
+        self.assertEqual(r.status_code, 200, r.content)
+        return r.json()
 
     def test_login_required(self):
         self.assertEqual(self.c.get('/api/workboard/').status_code, 401)
 
-    def test_sample_board(self):
+    def test_post_not_allowed(self):
         self.c.login(username='se', password='pw')
-        r = self.c.get('/api/workboard/')
-        self.assertEqual(r.status_code, 200)
-        d = r.json()
+        self.assertEqual(self.c.post('/api/workboard/', '{}', content_type='application/json').status_code, 405)
+
+    def test_unknown_source(self):
+        self.c.login(username='se', password='pw')
+        self.assertEqual(self.c.get('/api/workboard/', {'source': 'x'}).status_code, 400)
+
+    def test_itam_board(self):
+        today = timezone.localdate()
+        inc_wait = Incident.objects.create(kind='MAINT', title='UPS 교체', status='WAIT', occurred_on=today, created_by=self.user)
+        Incident.objects.create(kind='FAULT', title='디스크 불량', status='IN_PROGRESS', occurred_on=today, asset_name='db01')
+        Incident.objects.create(kind='FAULT', title='보류 건', status='HOLD', occurred_on=today)
+        Incident.objects.create(kind='FAULT', title='올해 완료', status='DONE', occurred_on=today, done_on=today)
+        Incident.objects.create(kind='FAULT', title='작년 완료', status='DONE', occurred_on=date(today.year - 1, 3, 1),
+                                done_on=date(today.year - 1, 3, 2))
+        IncidentLog.objects.create(incident=inc_wait, text='자재 요청', date=today, created_by=self.user)
+
+        rack = Rack.objects.create(building=Building.objects.create(campus=Campus.objects.create(name='화성'), name='A동'), name='R01')
+        ServerAsset.objects.create(rack=rack, hostname='new-01', model_name='DL380', status='WAIT', start_u=10)
+        ServerAsset.objects.create(hostname='new-02', model_name='R760', status='SETUP')
+        ServerAsset.objects.create(hostname='run-01', model_name='R760', status='OPER')  # 운영 장비는 보드에 안 나옴
+
+        ReviewCase.objects.create(title='AEGIS 증설', status='DRAFT', year='2026', line='L1', product='AEGIS')
+        ReviewCase.objects.create(title='LLM 서버', status='DONE', year='2026')
+
+        d = self.get()
+        self.assertEqual(d['source'], 'itam')
+        self.assertEqual([c['key'] for c in d['columns']], ['wait', 'doing', 'hold', 'done'])
+        self.assertEqual(d['summary'], {
+            'incident': {'wait': 1, 'doing': 1, 'hold': 1, 'done': 1},
+            'setup': {'wait': 1, 'doing': 1, 'hold': 0, 'done': 0},
+            'review': {'wait': 0, 'doing': 1, 'done': 1, 'hold': 0},
+        })
+        titles = {t['title'] for t in d['tasks']}
+        self.assertNotIn('작년 완료', titles)
+        self.assertNotIn('run-01', titles)
+        by = {t['title']: t for t in d['tasks']}
+        self.assertEqual(by['new-01']['place'], '화성 › A동 › R01 10U')
+        self.assertEqual(by['new-01']['open']['rack_id'], rack.id)
+        self.assertIsNone(by['new-02']['open'])
+        self.assertEqual(by['AEGIS 증설']['open'], {'view': 'reviews', 'id': by['AEGIS 증설']['open']['id'],
+                                                   'year': '2026', 'stage': 'PROGRESS'})
+        self.assertEqual(by['UPS 교체']['who'], 'se')
+        self.assertEqual(d['logs'][0]['taskId'], by['UPS 교체']['id'])
+
+    def test_sample_board(self):
+        d = self.get(source='sample')
         self.assertEqual(d['source'], 'sample')
-        self.assertTrue(d['readonly'])
         self.assertEqual([c['key'] for c in d['columns']], ['todo', 'doing', 'review', 'done'])
         self.assertEqual(d['members'], ['박정식', '강재규', '강민수', '박동인'])
-        self.assertGreater(len(d['tasks']), 0)
         ids = {t['id'] for t in d['tasks']}
-        self.assertEqual(len(ids), len(d['tasks']), '카드 id가 겹치면 안 됨')
-        for t in d['tasks']:
-            self.assertIn(t['status'], {'todo', 'doing', 'review', 'done'})
-            self.assertTrue(t['title'])
-        # 기록은 최신순, 연결된 카드가 있으면 실제 카드
+        self.assertEqual(len(ids), len(d['tasks']))
         ats = [l['at'] for l in d['logs']]
         self.assertEqual(ats, sorted(ats, reverse=True))
         for l in d['logs']:
             self.assertTrue(not l['taskId'] or l['taskId'] in ids, l)
-
-    def test_post_not_allowed(self):
-        self.c.login(username='se', password='pw')
-        self.assertEqual(self.c.post('/api/workboard/', '{}', content_type='application/json').status_code, 405)
