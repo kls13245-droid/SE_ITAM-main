@@ -3749,3 +3749,43 @@ class Expand1209Test(TestCase):
         from .services import _clean_data as clean_data
         d = clean_data('storage', {'disks': [{'type': 'SATA', 'add': True}, {'type': 'SSD', 'add': 'yes'}]})
         self.assertEqual([x.get('add') for x in d['disks']], [True, None])
+
+    def test_server_growth_and_dae(self):
+        """기존 서버 부품 증설(메모리·디스크·NIC·HBA·GPU), 스토리지 줄 안 DAE 증설"""
+        srv = server('DB-A')
+        srv['origin'] = 'existing'
+        srv['data']['mem_add'] = 4
+        srv['data']['disks'] = [{'type': 'NVMe', 'size': 3.2, 'unit': 'TB', 'qty': 2},
+                                {'type': 'NVMe', 'size': 3.2, 'unit': 'TB', 'qty': 2, 'add': True}]
+        srv['data']['hbas'] = [{'model': '16Gb FC 2Port', 'qty': 1, 'add': True}]
+        sto = self.items()[0]
+        sto['data']['disks'].append({'type': 'DAE 25SFF', 'count': 1, 'dae': True, 'add': True})
+        items = [srv, sto]
+        from .services import _clean_data
+        cleaned = _clean_data('server', srv['data'])
+        self.assertEqual([p.get('add') for p in cleaned['disks']], [None, True])
+        self.assertEqual((cleaned['mem_add'], cleaned['hbas'][0].get('add')), (4, True))
+        self.assertTrue(_clean_data('storage', sto['data'])['disks'][-1]['dae'])
+        rows = spec.compute(items)['rows']
+        self.assertEqual((rows[0]['origin'], rows[1]['origin']), ('mixed', 'mixed'))
+        self.assertIsNone(spec.server_grow(dict(srv, origin='new')))
+        wb = spec.build_workbook('X', items, spec.Master())
+        sh = make_ppt.Sheet(wb[make_ppt.SRC_SHEET])
+        hw = {r['cells'][3]: r for b in make_ppt.build_HW(sh, make_ppt.CpuDB(wb))[0] for r in b}
+        db = hw['DB-A']
+        self.assertEqual(db['cells'][0], '변경(증설)')
+        self.assertIn('\n증설: ', db['cells'][4])
+        grown = db['cells'][4].split('\n')[1]
+        self.assertIn('NVMe 3.2TB * 2', grown)
+        self.assertIn('16Gb FC 2Port * 1', grown)
+        self.assertIn('* 4', grown)   # 메모리 4개
+        self.assertEqual(db['red_lines'], {4: {1}})
+        self.assertIn('DAE 25SFF * 1 (증설)', hw['ADMS-Unity']['cells'][4])
+        cost = [r['cells'] for b in make_ppt.build_비용(sh, make_ppt.CpuDB(wb))[0] for r in b if len(r['cells']) > 3]
+        dbc = [c[3] for c in cost if c[1] == 'DB-A']
+        self.assertTrue(dbc and all(x.endswith('(증설)') for x in dbc), dbc)
+        self.assertFalse(any('Mainboard' in x or 'Service' in x or 'CPU' in x for x in dbc))
+        self.assertIn('R660 - HBA (증설)', dbc)
+        self.assertIn(('DAE (증설)', 'DAE 25SFF'), [(c[3], c[4]) for c in cost if c[1] == 'ADMS-Unity'])
+        plan = [r['cells'][1] for b in make_ppt.build_추진내용(sh)[0] for r in b]
+        self.assertIn('Server 증설', plan)

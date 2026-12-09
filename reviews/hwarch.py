@@ -82,7 +82,8 @@ def auto_items(items, res_data=None, master=None):
         boxes.append({
             'key': key, 'title': g['host'], 'qty': int(g['qty']),
             'lines': [f"({g.get('manuf', '')}/{g.get('model', '')}" + ('' if spec_ else ')')] + ([', '.join(spec_) + ')'] if spec_ else []),
-            'status': '투자없음' if g.get('origin') == '기존' else '신규',
+            # 기존 서버 부품 증설 = 증설 (2026-12-09)
+            'status': '증설' if any(spec.server_grow(it) for it in its) else '투자없음' if g.get('origin') == '기존' else '신규',
             'nets': {'act': ln >= 1, 'stb': ln >= 2, 'mgmt': True, 'san': bool(hba), 'mir': True},
             'vmhosts': vmh, 'row': 'asis' if g.get('origin') == '기존' else 'tobe',
         })

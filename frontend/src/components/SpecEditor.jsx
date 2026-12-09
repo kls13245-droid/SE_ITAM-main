@@ -344,13 +344,15 @@ function replaceValues(items, lists, changes) {
   }, it));
 }
 // 서버 한 줄 안의 부품 목록 (줄마다 삭제, 아래 '＋'로 추가)
-function PartList({ parts, onChange, blank, label, children }) {
+// grow: 기존 서버면 부품마다 '기존/증설' (증설 부품은 PPT·엑셀에 빨간 글씨, 비용 내역엔 증설 부품만, 2026-12-09)
+function PartList({ parts, onChange, blank, label, children, grow }) {
   const list = Array.isArray(parts) ? parts : [];
   const set = (i) => (f, v) => onChange(list.map((p, j) => (j === i ? { ...p, [f]: v } : p)));
   return (
     <div className="flex flex-col gap-1">
       {list.map((p, i) => (
-        <div key={i} className="flex items-center gap-1">
+        <div key={i} className={`flex items-center gap-1 ${grow && p.add ? 'text-red-600' : ''}`}>
+          {grow && <AddSel v={p.add} on={v => set(i)('add', v)} />}
           {children(p, set(i))}
           <button title={`${label} 빼기`} onClick={() => onChange(list.filter((_, j) => j !== i))}
             className="p-0.5 text-slate-300 hover:text-red-600"><X size={12} /></button>
@@ -359,6 +361,13 @@ function PartList({ parts, onChange, blank, label, children }) {
       <button onClick={() => onChange([...list, blank()])}
         className="text-[11px] text-blue-600 hover:text-blue-800 text-left whitespace-nowrap">＋ {label} 추가</button>
     </div>
+  );
+}
+function AddSel({ v, on }) {
+  return (
+    <select title="기존 장비에 이번에 더하는 부품이면 '증설'" value={v ? 'add' : 'old'} onChange={e => on(e.target.value === 'add')}
+      className={`${cellCls} w-14 ${v ? 'border-red-300 bg-red-50 text-red-600 font-bold' : ''}`}>
+      <option value="old">기존</option><option value="add">증설</option></select>
   );
 }
 function Auto({ children, title }) {
@@ -845,7 +854,8 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
               return (
                 <tr key={k} {...dropOf(it)} className={`border-b border-slate-50 ${oldRow(it)} ${dropLine(it)}`}>
                   {projCell(it)}<GripCell drag={dragOf(it)} />
-                  <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
+                  <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} />
+                    {cc.origin === 'mixed' && <div className="text-[10px] font-bold text-red-600 whitespace-nowrap">변경(증설)</div>}</td>
                   <td className={td}><Inp v={it.name} on={v => setField(k, 'name', v)} w="w-28" ph="호스트명" /></td>
                   <td className={td}>{sel(it.maker, v => setField(k, 'maker', v), ['제조사_서버'], 'w-24')}</td>
                   <td className={td}>{sel(it.model, v => setField(k, 'model', v), it.maker ? [`서버모델_${it.maker}`] : null, 'w-32', '제조사 먼저')}
@@ -857,10 +867,13 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                   <td className={td}><Auto>{d.cpu ? `${fmt(cc.clock)}GHz / ${fmt(cc.cores)}core` : '-'}</Auto></td>
                   <td className={td}><Inp v={d.cpu_qty} on={v => setData(k, 'cpu_qty', v)} w="w-12" /></td>
                   <td className={td}>{sel(d.mem, v => setData(k, 'mem', v), ['MEMORY'], 'w-28')}</td>
-                  <td className={td}><Inp v={d.mem_qty} on={v => setData(k, 'mem_qty', v)} w="w-12" /></td>
+                  <td className={td}><Inp v={d.mem_qty} on={v => setData(k, 'mem_qty', v)} w="w-12" />
+                    {isOld(it) && <div className="mt-1 flex items-center gap-1" title="기존 서버에 같은 메모리를 더 꽂는 개수 (증설)">
+                      <span className={`text-[10px] whitespace-nowrap ${d.mem_add ? 'text-red-600 font-bold' : 'text-slate-400'}`}>증설</span>
+                      <Inp v={d.mem_add} on={v => setData(k, 'mem_add', v)} w="w-12" /></div>}</td>
                   <td className={td}><Auto>{cc.mem_total != null ? `${cc.mem_total}GB` : '-'}</Auto></td>
                   <td className={tdTop}>
-                    <PartList parts={d.disks} onChange={v => setData(k, 'disks', v)} blank={blankPart.disks} label="Disk">
+                    <PartList parts={d.disks} onChange={v => setData(k, 'disks', v)} blank={blankPart.disks} label="Disk" grow={isOld(it)}>
                       {(p, set) => <>
                         {sel(p.type, v => set('type', v), ['DiskType'], 'w-24')}
                         <Inp v={p.size} on={v => set('size', v)} w="w-14" ph="크기" />
@@ -871,15 +884,15 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                       </>}
                     </PartList></td>
                   <td className={tdTop}>
-                    <PartList parts={d.hbas} onChange={v => setData(k, 'hbas', v)} blank={blankPart.hbas} label="HBA">
+                    <PartList parts={d.hbas} onChange={v => setData(k, 'hbas', v)} blank={blankPart.hbas} label="HBA" grow={isOld(it)}>
                       {(p, set) => <>{sel(p.model, v => set('model', v), ['HBA'], 'w-28')}<Inp v={p.qty} on={v => set('qty', v)} w="w-12" ph="수" /></>}
                     </PartList></td>
                   <td className={tdTop}>
-                    <PartList parts={d.nics} onChange={v => setData(k, 'nics', v)} blank={blankPart.nics} label="NIC">
+                    <PartList parts={d.nics} onChange={v => setData(k, 'nics', v)} blank={blankPart.nics} label="NIC" grow={isOld(it)}>
                       {(p, set) => <>{sel(p.model, v => set('model', v), ['NIC'], 'w-28')}<Inp v={p.qty} on={v => set('qty', v)} w="w-12" ph="수" /></>}
                     </PartList></td>
                   <td className={tdTop}>
-                    <PartList parts={d.gpus} onChange={v => setData(k, 'gpus', v)} blank={blankPart.gpus} label="GPU">
+                    <PartList parts={d.gpus} onChange={v => setData(k, 'gpus', v)} blank={blankPart.gpus} label="GPU" grow={isOld(it)}>
                       {(p, set) => <>{sel(p.model, v => set('model', v), it.model ? [`GPU_${us(it.model)}`] : null, 'w-28', '모델 먼저')}<Inp v={p.qty} on={v => set('qty', v)} w="w-12" ph="수" /></>}
                     </PartList></td>
                   <td className={tdTop}><SlotBadge r={cc.slots} /></td>
@@ -984,24 +997,35 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                   {i === 0 ? <>
                     <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} />
                       {cc.origin === 'mixed' && <div className="text-[10px] font-bold text-red-600 whitespace-nowrap">변경(증설)</div>}</td>
-                    <td className={td}><Inp v={it.name} on={v => setField(k, 'name', v)} w="w-28" /></td>
+                    <td className={td}><Inp v={it.name} on={v => setField(k, 'name', v)} w="w-28" />
+                      {/DAE|SHELF/i.test(`${it.name || ''} ${it.model || ''}`) && <div className="text-[10px] text-red-600 max-w-[7rem]" title="DAE는 스토리지 줄 하나로 넣지 말고, 증설할 스토리지 줄의 '디스크 구분'에서 'DAE 증설'로 넣어 주세요.">DAE는 기존 스토리지 줄의 'DAE 증설'로</div>}</td>
                     <td className={td}><Inp v={it.usage} on={v => setField(k, 'usage', v)} w="w-32" /></td>
                     <td className={td}>{sel(it.maker, v => setField(k, 'maker', v), ['제조사_스토리지'], 'w-28')}</td>
                     <td className={td}>{sel(it.model, v => setField(k, 'model', v), it.maker ? [`스토리지모델_${it.maker}`] : null, 'w-28', '제조사 먼저')}<Code v={cc.codes?.sto} /></td>
                     <td className={td}><Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-12" /></td>
                   </> : <td colSpan={6} />}
-                  <td className={td}>{isOld(it)
-                    ? <select title="기존 스토리지에 이번에 더하는 디스크면 '증설' (PPT·엑셀에 빨간 글씨, 비용 내역엔 증설 디스크만)"
-                        className={`${cellCls} ${dk.add ? 'border-red-300 bg-red-50 text-red-600 font-bold' : ''}`}
-                        value={dk.add ? 'add' : 'old'} onChange={e => setDisk(k, i, 'add', e.target.value === 'add')}>
-                        <option value="old">기존</option><option value="add">증설</option></select>
-                    : <span className="text-slate-300">-</span>}</td>
+                  <td className={td}>
+                    {/* 디스크 구분: 기존 스토리지 = 기존 디스크 / 증설 디스크 / DAE 증설, 신규 스토리지 = 디스크 / DAE (DAE는 스토리지 줄 안에서, 2026-12-09) */}
+                    <select title="기존 스토리지에 이번에 더하는 디스크·DAE면 '증설' (PPT·엑셀에 빨간 글씨, 비용 내역엔 증설분만)"
+                      className={`${cellCls} ${dk.add && isOld(it) ? 'border-red-300 bg-red-50 text-red-600 font-bold' : ''}`}
+                      value={dk.dae ? 'dae' : (dk.add && isOld(it)) ? 'add' : 'old'}
+                      onChange={e => { const v = e.target.value; setDisk(k, i, 'dae', v === 'dae'); setDisk(k, i, 'add', v !== 'old' && isOld(it)); }}>
+                      <option value="old">{isOld(it) ? '기존 디스크' : '디스크'}</option>
+                      {isOld(it) && <option value="add">증설 디스크</option>}
+                      <option value="dae">{isOld(it) ? 'DAE 증설' : 'DAE'}</option></select></td>
+                  {dk.dae ? <>
+                    <td className={`${td} ${isOld(it) ? 'text-red-600' : ''}`}><Inp v={dk.type} on={v => setDisk(k, i, 'type', v)} w="w-24" ph="DAE 모델" /></td>
+                    <td className={td} colSpan={2}><span className="text-[10px] text-slate-400">DAE (디스크 선반)</span></td>
+                    <td className={td}><Inp v={dk.count} on={v => setDisk(k, i, 'count', v)} w="w-12" ph="수" /></td>
+                    <td className={td} />
+                  </> : <>
                   <td className={`${td} ${dk.add && isOld(it) ? 'text-red-600' : ''}`}>{sel(dk.type, v => setDisk(k, i, 'type', v), ['DiskType'], 'w-24')}</td>
                   <td className={td}><Inp v={dk.size} on={v => setDisk(k, i, 'size', v)} w="w-16" /></td>
                   <td className={td}><select className={cellCls} value={dk.unit || ''} onChange={e => setDisk(k, i, 'unit', e.target.value)}>
                     <option value="TB">TB</option><option value="GB">GB</option><option value="">-</option></select></td>
                   <td className={td}><Inp v={dk.count} on={v => setDisk(k, i, 'count', v)} w="w-12" /></td>
                   <td className={td}><Inp v={dk.ratio} on={v => setDisk(k, i, 'ratio', v)} w="w-14" ph="0.8" /></td>
+                  </>}
                   <td className={td}><span title="Usable = 크기 × (개수 - 2) × 가용율" className={`text-xs whitespace-nowrap ${cc.disks?.[i]?.add ? 'text-red-600 font-bold' : 'text-slate-500'}`}>{fmt(cc.disks?.[i]?.total)} / {fmt(cc.disks?.[i]?.usable)} {dk.unit}{cc.disks?.[i]?.add ? ' 증설' : ''}</span></td>
                   <td className={`${td} whitespace-nowrap`}>
                     {i === disks.length - 1 && <button title="디스크 줄 추가" onClick={() => addDisk(k)} className="p-1 text-slate-400 hover:text-blue-600"><Plus size={13} /></button>}

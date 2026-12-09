@@ -247,7 +247,7 @@ def _mul(a, b):
 PART_FIELDS = {'disks': ('type', 'size', 'unit', 'qty'), 'hbas': ('model', 'qty'), 'nics': ('model', 'qty'),
                'gpus': ('model', 'qty')}
 _OLD_PART = {'hbas': 'hba', 'nics': 'nic', 'gpus': 'gpu'}
-SERVER_KEYS = ('os', 'cpu', 'cpu_qty', 'mem', 'mem_qty', 'vm_win', 'vm_linux', 'core')
+SERVER_KEYS = ('os', 'cpu', 'cpu_qty', 'mem', 'mem_qty', 'vm_win', 'vm_linux', 'core', 'mem_add')   # mem_add: 기존 서버 메모리 증설 개수
 MAX_PARTS = 20
 
 
@@ -261,14 +261,16 @@ def server_parts(d):
     out = {}
     for key, fields in PART_FIELDS.items():
         if isinstance(d.get(key), list):
-            parts = [{f: p.get(f, '') for f in fields} for p in d[key] if isinstance(p, dict)]
+            # add: 기존 서버에 이번에 더하는 부품 (증설, 2026-12-09)
+            parts = [{**{f: p.get(f, '') for f in fields}, **({'add': True} if p.get('add') is True else {})}
+                     for p in d[key] if isinstance(p, dict)]
         elif key == 'disks':
             parts = [{'type': d.get(f'disk{n}_type') or '', 'size': d.get(f'disk{n}', ''),
                       'unit': d.get(f'disk{n}_unit') or '', 'qty': d.get(f'disk{n}_qty', '')} for n in (1, 2)]
         else:
             old = _OLD_PART[key]
             parts = [{'model': d.get(old) or '', 'qty': d.get(f'{old}_qty', '')}]
-        out[key] = [p for p in parts if _filled({k: v for k, v in p.items() if k != 'unit'})][:MAX_PARTS]
+        out[key] = [p for p in parts if _filled({k: v for k, v in p.items() if k not in ('unit', 'add')})][:MAX_PARTS]
     return out
 
 
@@ -359,6 +361,23 @@ def _disk_name(dtype, size):
     return f"{text(dtype)} {text(size).upper().replace('GB', '').replace('TB', '')}".strip()
 
 
+def server_grow(item):
+    """기존 서버의 증설 부품 {'mem': 증설 메모리 개수, 'disks': [...], 'hbas': [...], 'nics': [...], 'gpus': [...]}.
+    신규 서버나 증설이 없으면 None"""
+    if origin_of(item) != 'existing':
+        return None
+    d = item.get('data') or {}
+    parts = server_parts(d)
+    out = {k: [p for p in v if p.get('add')] for k, v in parts.items()}
+    out['mem'] = clean_num(num(d.get('mem_add'))) if num(d.get('mem_add')) else None
+    return out if out['mem'] or any(out[k] for k in PART_FIELDS) else None
+
+
+def is_dae(dk):
+    """스토리지 줄 안의 DAE(디스크 선반) 줄"""
+    return isinstance(dk, dict) and dk.get('dae') is True
+
+
 def disk_add(item, dk):
     """기존 스토리지에 이번에 더하는 디스크인지 (용량 증설). 신규 스토리지는 모두 구매라 증설 표시 없음"""
     return origin_of(item) == 'existing' and isinstance(dk, dict) and dk.get('add') is True
@@ -369,6 +388,9 @@ def storage_calc(item, master):
     disks = []
     for dk in (item.get('data') or {}).get('disks') or []:
         size, count, ratio = num(dk.get('size')), num(dk.get('count')), num(dk.get('ratio'))
+        if is_dae(dk):   # DAE(디스크 선반): 용량 없음
+            disks.append({'total': None, 'usable': None, 'code': '', 'add': disk_add(item, dk), 'dae': True})
+            continue
         disks.append({
             'total': clean_num(size * count) if size is not None and count is not None else None,
             'usable': clean_num(size * (count - 2) * ratio) if None not in (size, count, ratio) else None,
@@ -478,7 +500,9 @@ def _compute_one(items, master):
                 c['codes'] = {'etc': master.code(_code_key((it.get('model') or '').strip(), ' .-('), (it.get('model') or '').strip())}
         c['origin'] = origin_of(it)
         if it['block'] == 'storage' and any(d.get('add') for d in c.get('disks') or []):
-            c['origin'] = 'mixed'   # 기존 스토리지 + 디스크 증설 = 변경(증설)
+            c['origin'] = 'mixed'   # 기존 스토리지 + 디스크·DAE 증설 = 변경(증설)
+        if it['block'] == 'server' and server_grow(it):
+            c['origin'] = 'mixed'   # 기존 서버 + 메모리·디스크·NIC·HBA·GPU 증설 = 변경(증설)
         rows.append(c)
     sw_total = {k: clean_num(v) for k, v in sw_total.items()}
     sw_existing = {k: clean_num(v) for k, v in sw_existing.items()}
@@ -818,8 +842,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
     ws = wb.active
     ws.title = SRC_SHEET
     last_col = column_index_from_string(PROJECT_COL if projects else PPT_USE_COL)
-    has_add = any(it.get('block') == 'storage' and any(disk_add(it, d) for d in (it.get('data') or {}).get('disks') or [])
-                  for it in items)
+    has_add = any((it.get('block') == 'storage' and any(disk_add(it, d) for d in (it.get('data') or {}).get('disks') or []))
+                  or (it.get('block') == 'server' and server_grow(it)) for it in items)
     if has_add:   # 증설 디스크 칸 (과제 칸 뒤)
         last_col = column_index_from_string(DISK_ADD_COL)
 
@@ -881,29 +905,61 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
         _put(ws, f'N{r}', c['mem_total'], 'GB')
         # 부품이 칸(Disk 2개, HBA·NIC·GPU 1개)보다 많으면 아래 행(유형 칸 비움)에 이어서 적는다
         #   PPT 엔진은 유형이 빈 아래 행을 같은 서버의 추가 부품으로 읽는다
-        n_rows = max(1, math.ceil(len(parts['disks']) / 2), len(parts['hbas']), len(parts['nics']), len(parts['gpus']))
-        for j in range(n_rows):
-            rr = r + j
-            for slot, (tot, typ, size, qty, code) in enumerate((('Q', 'R', 'S', 'T', 'AI'), ('U', 'V', 'W', 'X', 'AJ'))):
-                i = 2 * j + slot
-                if i >= len(parts['disks']):
-                    continue
-                p, pc = parts['disks'][i], c['disks'][i]
-                unit = p.get('unit') or ''
-                _put(ws, f'{tot}{rr}', pc['total'], unit)
-                _put(ws, f'{typ}{rr}', p.get('type'))
-                _put(ws, f'{size}{rr}', clean_num(num(p.get('size'))), unit)
-                _put(ws, f'{qty}{rr}', clean_num(num(p.get('qty'))))
-                _put(ws, f'{code}{rr}', pc['code'])
-            for key, col, qcol in (('hbas', 'Y', 'Z'), ('nics', 'AA', 'AB'), ('gpus', 'AC', 'AD')):
-                if j < len(parts[key]):
-                    _put(ws, f'{col}{rr}', text(parts[key][j].get('model')) or None)
-                    _put(ws, f'{qcol}{rr}', clean_num(num(parts[key][j].get('qty'))))
-            if j < len(parts['gpus']):
-                _put(ws, f'AK{rr}', c['gpus'][j]['code'])
-            _style_row(ws, rr, last_col)
-        if c['origin'] == 'existing':
+        #   기존 서버 증설(2026-12-09): 보유 부품 뒤에 증설 부품만 따로 행을 두고 '증설' 칸 표시·빨간 글씨 (메모리는 첫 증설 행 O·P)
+        grow = server_grow(it) if c['origin'] == 'mixed' else None
+        idx = {k: [i for i, p in enumerate(parts[k]) if not (grow and p.get('add'))] for k in PART_FIELDS}
+        add_idx = {k: [i for i, p in enumerate(parts[k]) if grow and p.get('add')] for k in PART_FIELDS}
+
+        def write_parts(r0, sel, n):
+            for j in range(n):
+                rr = r0 + j
+                for slot, (tot, typ, size, qty, code) in enumerate((('Q', 'R', 'S', 'T', 'AI'), ('U', 'V', 'W', 'X', 'AJ'))):
+                    k = 2 * j + slot
+                    if k >= len(sel['disks']):
+                        continue
+                    i = sel['disks'][k]
+                    p, pc = parts['disks'][i], c['disks'][i]
+                    unit = p.get('unit') or ''
+                    _put(ws, f'{tot}{rr}', pc['total'], unit)
+                    _put(ws, f'{typ}{rr}', p.get('type'))
+                    _put(ws, f'{size}{rr}', clean_num(num(p.get('size'))), unit)
+                    _put(ws, f'{qty}{rr}', clean_num(num(p.get('qty'))))
+                    _put(ws, f'{code}{rr}', pc['code'])
+                for key, col, qcol in (('hbas', 'Y', 'Z'), ('nics', 'AA', 'AB'), ('gpus', 'AC', 'AD')):
+                    if j < len(sel[key]):
+                        i = sel[key][j]
+                        _put(ws, f'{col}{rr}', text(parts[key][i].get('model')) or None)
+                        _put(ws, f'{qcol}{rr}', clean_num(num(parts[key][i].get('qty'))))
+                        if key == 'gpus':
+                            _put(ws, f'AK{rr}', c['gpus'][i]['code'])
+                _style_row(ws, rr, last_col)
+
+        n_old = max(1, math.ceil(len(idx['disks']) / 2), len(idx['hbas']), len(idx['nics']), len(idx['gpus']))
+        write_parts(r, idx, n_old)
+        n_add = 0
+        if grow:
+            n_add = max(1 if grow['mem'] else 0, math.ceil(len(add_idx['disks']) / 2), len(add_idx['hbas']),
+                        len(add_idx['nics']), len(add_idx['gpus']))
+            n_add = max(n_add, 1)
+            write_parts(r + n_old, add_idx, n_add)
+            if grow['mem']:
+                ra = r + n_old
+                _put(ws, f'O{ra}', d.get('mem'))
+                _put(ws, f'P{ra}', grow['mem'])
+                _put(ws, f'AH{ra}', c['codes']['ram'])
+                gb = _mem_gb(d.get('mem'))
+                _put(ws, f'N{ra}', clean_num(gb * grow['mem']) if gb is not None else None, 'GB')
+        n_rows = n_old + n_add
+        if c['origin'] in ('existing', 'mixed'):
             _gray(ws, r, r + n_rows - 1, 2, last_col)
+        for j in range(n_old, n_rows):   # 증설 부품 행: '증설' 표시·비고·빨간 글씨
+            rr = r + j
+            ws[f'{DISK_ADD_COL}{rr}'] = DISK_ADD_HEADER
+            _put(ws, f'AE{rr}', '증설 부품')
+            for col in ['N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AE', DISK_ADD_COL]:
+                _red_font(ws[f'{col}{rr}'])
+        if grow:
+            _red_font(ws[f'{ORIGIN_COL}{r}'])
         mark(it, r, r + n_rows - 1)
         runs.append((proj(it) or case_title, r, r + n_rows - 1))
         sw_rows.append((it, c))
@@ -941,9 +997,17 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
                                    ORIGIN_COL: ORIGIN_LABEL[c['origin']],
                                    PPT_USE_COL: use_of(it)}.items():
                         _put(ws, f'{col}{r}', v)
-                for col, v in {'H': dk.get('type'), 'K': clean_num(num(dk.get('count'))),
+                for col, v in {'H': 'DAE' if is_dae(dk) else dk.get('type'), 'K': clean_num(num(dk.get('count'))),
                                'AI': dc.get('code'), 'AL': c['codes']['war'], 'AM': c['codes']['sto']}.items():
                     _put(ws, f'{col}{r}', v)
+                if is_dae(dk):   # DAE 줄: J칸 = DAE 모델, 용량 칸 없음
+                    _put(ws, f'J{r}', text(dk.get('type')) or 'DAE')
+                    _style_row(ws, r, last_col)
+                    if dc.get('add'):
+                        ws[f'{DISK_ADD_COL}{r}'] = DISK_ADD_HEADER
+                        _put(ws, f'AE{r}', '증설 DAE')
+                    r += 1
+                    continue
                 unit = dk.get('unit') or ''
                 _put(ws, f'I{r}', dc.get('total'), unit, whole=True)
                 _put(ws, f'J{r}', clean_num(num(dk.get('size'))), unit)

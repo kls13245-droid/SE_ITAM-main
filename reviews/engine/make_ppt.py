@@ -440,7 +440,8 @@ def build_추진내용(sh, project=None):
         # 유형(B열)·장비명(C열) 문구로 서버/스토리지/스위치/소프트웨어를 구분해 수량을 더함
         is_switch = any(k in t_type or k in t_name for k in ("스위치", "SWITCH")) or t_type == "SAN"
         if t_type in ("서버", "SERVER"):
-            hw["Server"] += qty
+            grow = origin_at(sh, r, oc) == "변경(증설)"   # 기존 서버 부품 증설은 따로 한 줄 (빨강)
+            hw["Server 증설" if grow else "Server"] = hw.get("Server 증설" if grow else "Server", 0.0) + qty
         elif t_type in ("스토리지", "STORAGE"):
             grow = origin_at(sh, r, oc) == "변경(증설)"   # 기존 스토리지 디스크 증설은 따로 한 줄 (빨강)
             hw["Storage 증설" if grow else "Storage"] = hw.get("Storage 증설" if grow else "Storage", 0.0) + qty
@@ -551,8 +552,15 @@ def hw_items(sh, cpu_db, group=None, nic=True):
             spec_cols = [c for c in range(15, last_col + 1)
                          if h1.get(c, "").upper() != "HBA" and h2.get(c) in ("구매 사양", "종류", "제품")
                          and (nic or not h1.get(c, "").upper().startswith("NIC"))]
-            for rr in [r] + server_extra_rows(sh, r, spec_cols):
-                for c in spec_cols:
+            # 기존 서버 증설(2026-12-09): '증설' 칸이 찍힌 아래 행은 증설 부품 → 사양 둘째 줄 '증설: …' (빨강). NIC·HBA도 넣음
+            all_cols = [c for c in range(15, last_col + 1) if h2.get(c) in ("구매 사양", "종류", "제품")]
+            ac = disk_add_col(sh)
+            rows_ = [r] + server_extra_rows(sh, r, all_cols)
+            add_rows = [rr for rr in rows_ if ac and rr != r and sh.txt(rr, ac)]
+
+            def part_text(rr, cols):
+                out_ = []
+                for c in cols:
                     spec = sh.txt(rr, c)
                     if not spec or spec == "-":
                         continue
@@ -563,8 +571,16 @@ def hw_items(sh, cpu_db, group=None, nic=True):
                     if "MEMORY" in h1.get(c, "").upper():
                         spec = mem_gb(spec)
                     q = sh.txt(rr, c + 1) if h2.get(c + 1) == "수량" else ""
-                    parts.append(f"{spec} * {q}" if q not in ("", "0", "-") else spec)
+                    out_.append(f"{spec} * {q}" if q not in ("", "0", "-") else spec)
+                return out_
+            for rr in rows_:
+                if rr not in add_rows:
+                    parts += part_text(rr, spec_cols)
             spec_str = ", ".join(parts)
+            if add_rows:
+                grown = [x for rr in add_rows for x in part_text(rr, all_cols)]
+                spec_str += "\n증설: " + ", ".join(grown)
+                extra["add_lines"] = {1}
 
         elif ("스토리지" in t_type or "STORAGE" in t_type) and "SWITCH" not in t_type and "스위치" not in t_type:
             def disk_line(rr):
@@ -754,18 +770,25 @@ def build_비용(sh, cpu_db):
         buf = []
         red_rows = origin_at(sh, r, oc) == "변경(증설)"   # 증설(License 기존+신규 등) 줄은 빨간 글씨
         if "서버" in t_type or "SERVER" in t_type:
-            buf.append(item("HW", eq, manuf, f"{model} - Mainboard", model, "1", code(r, "svr")))
-            speed, core = cpu_speed_core(sh, cpu_db, r)
-            buf.append(item("HW", eq, manuf, f"{model} - CPU",
-                            f"{sh.txt(r, 10)} ({core}Core {speed}Ghz)" if sh.txt(r, 10) else "-",
-                            sh.txt(r, 13), code(r, "cpu")))
+            grow_s = red_rows   # 기존 서버 부품 증설: 본체·CPU·워런티 없이 증설 부품 행만 (2026-12-09)
+            if not grow_s:
+                buf.append(item("HW", eq, manuf, f"{model} - Mainboard", model, "1", code(r, "svr")))
+                speed, core = cpu_speed_core(sh, cpu_db, r)
+                buf.append(item("HW", eq, manuf, f"{model} - CPU",
+                                f"{sh.txt(r, 10)} ({core}Core {speed}Ghz)" if sh.txt(r, 10) else "-",
+                                sh.txt(r, 13), code(r, "cpu")))
             # O열부터 첫 CIS 열 앞까지 부품 사양 열을 읽어 1행 대분류(MEMORY/DISK/GPU)에 따라 줄 추가
             #   행마다 두 번째 디스크 열은 DISK2 CIS, 나머지는 DISK1 CIS 사용
             #   아래 행(유형 칸 빈칸)에 이어서 적힌 추가 부품도 같은 서버의 줄로 추가
             part_cols = [c for c in range(15, first_cis)
-                         if (COST_NIC_HBA or h1.get(c, "").upper() != "HBA") and h2.get(c) in ("구매 사양", "종류", "제품")]
+                         if (COST_NIC_HBA or grow_s or h1.get(c, "").upper() != "HBA") and h2.get(c) in ("구매 사양", "종류", "제품")]
             extra_rows = server_extra_rows(sh, r, part_cols)
+            ac = disk_add_col(sh)
             for rr in [r] + extra_rows:
+                is_add = bool(ac and rr != r and sh.txt(rr, ac))
+                if grow_s and not is_add:
+                    continue
+                n0 = len(buf)
                 disk_idx = 0
                 for c in part_cols:
                     g = h1.get(c, "").upper()
@@ -786,11 +809,15 @@ def build_비용(sh, cpu_db):
                                         code(rr, "disk2" if disk_idx == 2 else "disk1")))
                     elif "GPU" in g:
                         buf.append(item("HW", eq, manuf, f"{model} - GPU", f"NVIDIA {spec}", q, code(rr, "gpu")))
-                    elif COST_NIC_HBA and ("NIC" in g or "HBA" in g):
+                    elif (COST_NIC_HBA or grow_s) and ("NIC" in g or "HBA" in g):
                         buf.append(item("HW", eq, manuf, f"{model} - {'NIC' if 'NIC' in g else 'HBA'}", spec, q, ""))
+                if is_add:   # 증설 부품: 제품명 끝 '(증설)'
+                    for x in buf[n0:]:
+                        x[3] += " (증설)"
             if extra_rows:
                 jump = extra_rows[-1]
-            buf.append(item("HW", eq, manuf, f"{model} - Service", "WARRANTY 5yr", "1", code(r, "war")))
+            if not grow_s:
+                buf.append(item("HW", eq, manuf, f"{model} - Service", "WARRANTY 5yr", "1", code(r, "war")))
 
         elif ("스토리지" in t_type or "STORAGE" in t_type) and "SWITCH" not in t_type:
             # 기존 스토리지에 디스크 증설(변경(증설)): 본체·워런티 없이 증설 디스크 줄만, 빨간 글씨 (2026-12-09)
@@ -800,8 +827,11 @@ def build_비용(sh, cpu_db):
             nr = r
             while nr == r or (not str(sh.val(nr, 2) or "").strip() and sh.txt(nr, 10)):
                 if not grow or (ac and sh.txt(nr, ac)):
-                    buf.append(item("HW", eq, manuf, "Disk (증설)" if grow else "Disk",
-                                    f"{sh.txt(nr, 8)} {sh.txt(nr, 10)}".strip(), sh.txt(nr, 11), code(nr, "disk1")))
+                    dae = sh.txt(nr, 8).upper() == "DAE"   # 스토리지 줄 안 DAE(디스크 선반)
+                    name_ = ("DAE" if dae else "Disk") + (" (증설)" if grow else "")
+                    buf.append(item("HW", eq, manuf, name_,
+                                    sh.txt(nr, 10) if dae else f"{sh.txt(nr, 8)} {sh.txt(nr, 10)}".strip(),
+                                    sh.txt(nr, 11), "" if dae else code(nr, "disk1")))
                 nr += 1
             if not grow:
                 buf.append(item("HW", eq, manuf, "Service", "WARRANTY 5yr", "1", code(r, "war")))
