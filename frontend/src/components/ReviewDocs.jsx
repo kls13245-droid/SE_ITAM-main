@@ -518,6 +518,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
             <div key={o.id} className="px-6 py-3 border-b border-slate-50">
               <div className="flex flex-wrap items-center gap-2">
                 {o.ok ? <CheckCircle size={16} className="text-emerald-500" /> : <AlertTriangle size={16} className="text-amber-500" />}
+                {o.version && <span className="text-xs font-bold text-violet-700 bg-violet-50 border border-violet-200 rounded px-1.5 py-0.5">v{o.version}</span>}
                 <span className="text-sm text-slate-700">{fmtDateTime(o.created_at)}</span>
                 <span className="text-xs text-slate-400">{o.created_by}</span>
                 <div className="ml-auto flex gap-2">

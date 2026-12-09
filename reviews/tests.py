@@ -3005,15 +3005,26 @@ class RackMergeTest(TestCase):
     def test_replace_existing_rack_slide(self):
         log, tables, titles = self.run_merge(['표지', '[별첨] AEGIS Rack 실장도', '끝'])
         self.assertIn('[바꿈] 랙 실장도: 슬라이드 [2] 쪽 전체', log)
-        self.assertEqual(len(titles), 3)
+        self.assertEqual(len(titles), 4)               # LAN/IP 필요 사항 쪽이 맨 뒤에 붙음
         self.assertTrue(any(tables[1]))
         self.assertEqual(titles[2], '끝')
 
     def test_append_when_missing(self):
         log, tables, titles = self.run_merge(['표지', '끝'])
         self.assertTrue(any(line.startswith('[추가] 랙 실장도') for line in log), log)
-        self.assertEqual(len(titles), 3)
+        self.assertTrue(any(line.startswith('[추가] LAN/IP 필요 사항') for line in log), log)
+        self.assertEqual(len(titles), 4)                 # 랙 실장도 + LAN/IP 필요 사항
         self.assertTrue(any(tables[2]))
+        self.assertIn('LAN/IP', titles[3])
+
+    def test_replace_existing_lanip_slide(self):
+        """바탕 PPT의 견본 'LAN/IP 필요 사항' 쪽(예: AEGIS 표)이 새 표로 바뀜"""
+        log, tables, titles = self.run_merge(['표지', '[별첨] AEGIS Rack 실장도', '[별첨] AEGIS LAN/IP 필요 사항', '끝'])
+        self.assertIn('[바꿈] LAN/IP 필요 사항: 슬라이드 3 쪽 전체', log)
+        self.assertEqual(len(titles), 4)
+        self.assertIn('LAN/IP 필요 사항', titles[2])
+        self.assertTrue(any(tables[2]))
+        self.assertEqual(titles[3], '끝')
 
 
 class ResourceTabTest(TestCase):
@@ -3278,3 +3289,66 @@ class OutputDeleteTest(ReviewBase):
         self.assertFalse(ReviewOutput.objects.filter(id=o.id).exists())
         self.assertFalse(any(p.exists() for p in paths))
         self.assertEqual(self.c.delete(f'/api/reviews/outputs/{o.id}/', HTTP_X_CSRFTOKEN=self.token).status_code, 404)
+
+
+class OutputNameTest(ReviewBase):
+    def test_download_name_has_no_random_suffix(self):
+        from django.core.files.base import ContentFile
+        case = ReviewCase.objects.create(title='AMADEUS', line='P4M', product='AMD_가상화')
+        a = ReviewOutput.objects.create(case=case)
+        a.pptx.save('P4M_AMD_가상화_20261208.pptx', ContentFile(b'1'))
+        b = ReviewOutput.objects.create(case=case)
+        b.pptx.save('P4M_AMD_가상화_20261208.pptx', ContentFile(b'2'))     # 저장소가 임의 글자를 붙임
+        self.assertNotEqual(a.pptx.name, b.pptx.name)
+        r = self.c.get(f'/api/reviews/outputs/{b.id}/pptx/')
+        self.assertEqual(r.status_code, 200)
+        from urllib.parse import quote
+        from django.utils import timezone
+        day = timezone.localtime(b.created_at).strftime('%Y%m%d')
+        self.assertIn(quote(f'P4M_AMD_가상화_{day}.pptx'), r['Content-Disposition'])
+
+
+class QtyBasisTest(TestCase):
+    """수량 산정 근거 쪽 (2026-12-08)"""
+
+    def test_lines_and_slide_after_resource_page(self):
+        from pptx import Presentation
+        from .engine import make_ppt
+        P = [{'id': 1, 'name': 'AMADEUS_가상화', 'product': 'AMD_가상화'}, {'id': 2, 'name': 'AMADEUS_LLM', 'product': 'LLM'}]
+        items = [dict(server(n), id=i, project=1) for i, n in enumerate(['Denodo1', 'Denodo2', '설정', 'HA-Proxy1', 'HA-Proxy2'], 1)]
+        items.append(dict(server('LLM', os_name='RHEL 9.5'), id=6, project=2))
+        wb = spec.build_workbook('AMADEUS', items, spec.Master(), projects=P)
+        sh = make_ppt.Sheet(wb[make_ppt.SRC_SHEET]) if hasattr(make_ppt, 'Sheet') else None
+        prs = Presentation()
+        for t in ('표지', 'Ⅱ. 추진 계획 – 3. 자원 현황 (HW, NW)', '끝'):
+            prs.slides.add_slide(prs.slide_layouts[5]).shapes.title.text = t
+        import tempfile as tf
+        with tf.TemporaryDirectory() as d:
+            wb.save(f'{d}/a.xlsx')
+            prs.save(f'{d}/t.pptx')
+            _, log = make_ppt.run(f'{d}/a.xlsx', f'{d}/t.pptx', f'{d}/o.pptx')
+            out = Presentation(f'{d}/o.pptx')
+        self.assertTrue(any(line.startswith('[완료] 수량 산정 근거: 서버 6대 → 슬라이드 3') for line in log), log)
+        text = '\n'.join(s.text_frame.text for s in out.slides[2].shapes if s.has_text_frame)
+        self.assertIn('자원 현황', out.slides[2].shapes.title.text_frame.text)
+        self.assertIn('■ 수량 산정 근거 (AMD 가상화+ LLM)', text)
+        self.assertIn('가상화 서버 : 5ea = Denodo 2ea + 설정 1ea + HA-Proxy 2ea', text)
+        self.assertIn('LLM 서버 : 1ea', text)
+        self.assertNotIn('LLM 서버 : 1ea =', text)
+        self.assertIn('EOS, EOSL 미정', text)
+        _ = sh
+
+
+class OutputVersionTest(TestCase):
+    def test_next_version_and_name(self):
+        from .services import next_version, doc_name, output_name
+        case = ReviewCase.objects.create(title='AMADEUS', line='P4M', product='AMD')
+        self.assertEqual(next_version(case), '0.1')
+        for v in ('0.1', '0.2', '0.9'):
+            ReviewOutput.objects.create(case=case, version=v)
+        self.assertEqual(next_version(case), '1.0')                 # 지운 번호가 있어도 가장 큰 버전 다음
+        ReviewOutput.objects.create(case=case, version='1.9')
+        self.assertEqual(next_version(case), '2.0')
+        self.assertEqual(doc_name(case, '20261208', '0.3'), 'P4M_AMD_v0.3_20261208')
+        o = ReviewOutput.objects.create(case=case, version='2.0')
+        self.assertTrue(output_name(o, 'pptx').startswith('P4M_AMD_v2.0_'))

@@ -179,6 +179,8 @@ class ReviewOutput(models.Model):
     created_by = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True,
                                    related_name='review_outputs', verbose_name="실행자")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="만든 시각")
+    # 심의건마다 만든 순서 버전 0.1, 0.2, … 1.0 … (파일 이름 '라인_제품_v0.3_날짜'에 씀, 2026-12-08)
+    version = models.CharField(max_length=10, blank=True, verbose_name="버전")
 
     class Meta:
         ordering = ['-created_at']

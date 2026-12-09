@@ -18,6 +18,7 @@
 주의: 엑셀은 Excel에서 한 번 저장된 파일이어야 합니다(수식 결과값을 읽음).
 ---------------------------------------------------------------------------
 """
+import os
 import re
 import sys
 import datetime
@@ -42,7 +43,7 @@ from pptx.oxml.ns import qn
 # ===========================================================================
 # 설정 (필요하면 여기만 수정)
 # ===========================================================================
-SCRIPT_VERSION = "2026-12-08 (랙 실장도·LAN/IP·SW·HW 구성)"  # 완료 창 첫 줄에 표시. 어떤 버전이 실행됐는지 확인용
+SCRIPT_VERSION = "2026-12-08 (랙 실장도·LAN/IP·수량 산정·SW·HW 구성)"  # 완료 창 첫 줄에 표시. 어떤 버전이 실행됐는지 확인용
 SRC_SHEET = "구매 사양"
 CPU_SHEET = "CPU 호환 모델"
 
@@ -2566,6 +2567,133 @@ def _rack_target(prs, no):
     return sl, True
 
 
+QTY_TITLE = re.compile(r"수량\s*산정\s*근거")
+
+
+def _qty_lines(wb, sh, cpu_db, task):
+    """수량 산정 근거 글: (머리글, [(이름, 합계, [(역할, 수)])], 모델 목록). 신규 서버만"""
+    servers = [o for o in hw_items(sh, cpu_db, group=False) if o.get("kind") == "server" and o.get("origin") != "기존"]
+    if not servers:
+        return None
+    products = {}
+    if PROJECT_SHEET in wb.sheetnames:
+        ws = wb[PROJECT_SHEET]
+        for r in range(3, ws.max_row + 1):
+            nm, pd = str(ws.cell(r, 2).value or "").strip(), str(ws.cell(r, 3).value or "").strip()
+            if nm:
+                products[nm] = pd
+    projects = read_projects(wb)
+    names = projects[1] if projects else []
+    groups, order = {}, []
+    for o in servers:
+        g = o.get("project") if names and o.get("project") in names else ""
+        if g not in groups:
+            groups[g] = []
+            order.append(g)
+        groups[g].append(o)
+    if names:
+        order.sort(key=lambda g: names.index(g) if g in names else len(names))
+        # 과제 이름의 공통 앞부분(예: 'AMADEUS_')은 빼고 짧게 (AMADEUS_가상화 → 가상화)
+        pre = os.path.commonprefix([g for g in order if g])
+        pre = pre[:max(pre.rfind("_"), pre.rfind(" "), pre.rfind("-")) + 1] if pre else ""
+        short = {g: (g[len(pre):] or g) if g else task for g in order}
+        head = "+ ".join((products.get(g) or short[g]).replace("_", " ") for g in order)
+    else:
+        short = {"": "서버"}
+        head = task
+    rows = []
+    for g in order:
+        roles, ro = {}, []
+        for o in groups[g]:
+            rk = _role_key(o["host"])
+            base = rk[0].rstrip("-_ ") if rk else o["host"]
+            if base not in roles:
+                roles[base] = 0
+                ro.append(base)
+            roles[base] += int(o["qty"] or 0)
+        label = f"{short[g]} 서버" if g else "서버"
+        rows.append((label, sum(roles.values()), [(b, roles[b]) for b in ro]))
+    models = []
+    for o in servers:
+        if o["model"] and o["model"] not in models:
+            models.append(o["model"])
+    return head, rows, models
+
+
+def fill_qty_basis(prs, wb, sh, cpu_db, log, task=""):
+    """'수량 산정 근거' 쪽 (자원 현황 HW 다음): 서버 역할별 수량 (2026-12-08). 스토리지 산정 근거는 다음 단계"""
+    from pptx.util import Pt, Emu
+    data = _qty_lines(wb, sh, cpu_db, task)
+    if not data:
+        return
+    head, rows, models = data
+    W, H = prs.slide_width, prs.slide_height
+    slide, tgt, new = None, None, False
+    for sl in prs.slides:
+        tgt = next((s for s in sl.shapes if s.has_text_frame and QTY_TITLE.search(s.text_frame.text)), None)
+        if tgt is not None:
+            slide = sl
+            break
+    if slide is None:   # 새 쪽: 마지막 '자원 현황' 쪽 뒤에, 같은 레이아웃·제목으로
+        anchor = None
+        for sl in prs.slides:
+            t = sl.shapes.title.text_frame.text if sl.shapes.title is not None else ""
+            if "자원 현황" in t or "자원현황" in t:
+                anchor = sl
+        if anchor is None:   # 템플릿에 자원 현황 쪽이 없으면 넣을 자리를 모름
+            log.append("[건너뜀] 수량 산정 근거: 템플릿에 '수량 산정 근거'·'자원 현황' 쪽이 없음")
+            return
+        base = anchor
+        layout = base.slide_layout
+        slide = prs.slides.add_slide(layout)
+        for ph in list(slide.placeholders):
+            if ph.placeholder_format.type not in (1, 3):
+                ph._element.getparent().remove(ph._element)
+        if slide.shapes.title is not None:
+            if base is not None and base.shapes.title is not None:
+                slide.shapes.title.text_frame.text = base.shapes.title.text_frame.text
+            else:
+                slide.shapes.title.text_frame.text = "자원 현황 (HW, NW)"
+                slide.shapes.title.text_frame.paragraphs[0].runs[0].font.size = Pt(20)
+        if base is not None:   # 자원 현황 쪽 바로 뒤로 옮김
+            lst = prs.slides._sldIdLst
+            el = lst[-1]
+            lst.remove(el)
+            lst.insert(list(prs.slides).index(base) + 1, el)
+        new = True
+        tgt = slide.shapes.add_textbox(int(W * 0.05), int(H * 0.16), int(W * 0.9), int(H * 0.5))
+    tf = tgt.text_frame
+    tf.clear()
+    tf.word_wrap = True
+    blue = _rgb("0000FF")
+
+    def para(parts, size, bold=False, first=False, indent=0):
+        p = tf.paragraphs[0] if first else tf.add_paragraph()
+        p.space_before = Pt(2)
+        for txt, color in parts:
+            r = p.add_run()
+            r.text = txt
+            r.font.size = Pt(size)
+            r.font.bold = bold
+            if color is not None:
+                r.font.color.rgb = color
+        if indent:
+            p.level = indent
+        return p
+    para([(f"■ 수량 산정 근거 ({head})", None)], 18, bold=True, first=True)
+    for label, total, roles in rows:
+        parts = [(f"  - {label} : ", None), (str(total), blue), ("ea", None)]
+        if len(roles) > 1:
+            parts.append((" = ", None))
+            for i, (b, q) in enumerate(roles):
+                parts += [((" + " if i else "") + f"{b} ", None), (str(q), blue), ("ea", None)]
+        para(parts, 14)
+    para([("", None)], 10)
+    para([(f"      ※ {' / '.join(models)} : EOS, EOSL 미정", None)], 12, bold=True)
+    idx = list(prs.slides).index(slide) + 1
+    log.append(f"[완료] 수량 산정 근거: 서버 {sum(t for _, t, _ in rows)}대 → 슬라이드 {idx}" + (" (새 쪽)" if new else ""))
+
+
 LANIP_TITLE = re.compile(r"LAN\s*/\s*IP\s*필요")
 
 
@@ -3108,8 +3236,22 @@ def _hw_target(prs):
         left = tbl_shp.left + tbl_shp.table.columns[0].width
         bottom = tbl_shp.top + tbl_shp.height
         tree = slide.shapes._spTree
-        inside = [e for e in list(tree) if e.tag in (qn("p:sp"), qn("p:grpSp"), qn("p:pic"), qn("p:cxnSp"))
-                  and e is not tbl_shp._element and _abs_box(e)[1] >= top - 50000 and _abs_box(e)[0] >= left - 50000]
+        right = tbl_shp.left + tbl_shp.width
+        kinds = (qn("p:sp"), qn("p:grpSp"), qn("p:pic"), qn("p:cxnSp"))
+        inside = []
+
+        def collect(container):
+            # TO-BE 칸 안에 들어오는 도형. 칸을 넘는 그룹(템플릿 견본이 그룹으로 묶인 경우)은 안을 다시 봄 (2026-12-08)
+            for e in list(container):
+                if e.tag not in kinds or e is tbl_shp._element:
+                    continue
+                x, y, w, h = _abs_box(e)
+                fits = y >= top - 50000 and y + h <= bottom + 50000 and x >= left - 50000 and x + w <= right + 50000
+                if fits:
+                    inside.append(e)
+                elif e.tag == qn("p:grpSp") and y + h > top and y < bottom:
+                    collect(e)
+        collect(tree)
         cnt = {}
         pics = [pc for e in inside for pc in ([e] if e.tag == qn("p:pic") else list(e.iter(qn("p:pic"))))]
         for pc in pics:
@@ -3169,53 +3311,74 @@ def fill_hw_config(prs, cfg, log):
             r.font.color.rgb = _rgb(color)
         return sh
 
-    def line(x1, y1, x2, y2, net, lw=1.25):
+    def line(x1, y1, x2, y2, net, lw=0.5, ends=False):
+        """망 선 (1/2pt). ends: 가로 망 선 양쪽 끝 마름모 꼬리표"""
         color, dash, _ = HW_NET_STYLE[net]
         c = S.add_connector(1, int(x1), int(y1), int(x2), int(y2))
         c.line.color.rgb = _rgb(color)
         c.line.width = Pt(lw)
         if dash:
             c.line.dash_style = MSO_LINE_DASH_STYLE.DASH
+        if ends:
+            from pptx.oxml.xmlchemy import OxmlElement
+            ln = c.line._get_or_add_ln()
+            for tag in ("a:headEnd", "a:tailEnd"):
+                end = OxmlElement(tag)
+                end.set("type", "diamond")
+                end.set("w", "med")
+                end.set("len", "med")
+                ln.append(end)
         _no_style(c)
         return c
 
     used = {k for s in servers + devices for k, v in s["nets"].items() if v}
-    ys = {"act": ay + ah * 0.05, "stb": ay + ah * 0.09, "mgmt": ay + ah * 0.13,
-          "san": ay + ah * 0.47, "mir": ay + ah * 0.51}
+    # 글자 크기는 고정(8pt, 서버가 많으면 조금 작게) → 라벨 높이 = 줄 수에 맞춤 (칸 높이에 따라 글이 넘치던 것)
+    lab_pt = 8 * fs
+    max_lines = max([1 + len(sv["lines"]) for sv in servers] + [1])
+    lab_h = Pt(lab_pt) * 1.3 * max_lines + Emu(70000)
+    # 서버 그림: 템플릿 그림 크기 그대로(칸이 좁으면 줄임), 라벨 뒤로 조금 가려짐
+    if icon is not None:
+        ext = _xfrm(icon).find(qn("a:ext"))
+        ic_w0, ic_h0 = int(ext.get("cx")), int(ext.get("cy"))
+    else:
+        ic_w0 = ic_h0 = int(Pt(28))
+    ys = {"act": ay + ah * 0.04, "stb": ay + ah * 0.075, "mgmt": ay + ah * 0.11}
+    icon_bot = ys["mgmt"] + ah * 0.06 + ic_h0
+    lab_y = icon_bot - ic_h0 * 0.12
+    ys["san"] = lab_y + lab_h + ah * 0.05
+    ys["mir"] = ys["san"] + ah * 0.035
     x_l, x_r = ax + aw * 0.01, ax + aw * 0.99
     for k in HW_NETS:
         if k in used:
-            line(x_l, ys[k], x_r, ys[k], k, 1.25)
-    icon_y, icon_h = ay + ah * 0.19, ah * 0.07
-    lab_y, lab_h = icon_y + icon_h + ah * 0.005, ah * 0.12
+            line(x_l, ys[k], x_r, ys[k], k, ends=True)
     slot = aw * 0.98 / max(n, 1)
-    lw_ = slot * 0.9
+    lw_ = slot * 0.92
     vm_top = ys["mir"] + ah * 0.04
     for i, sv in enumerate(servers):
         cx = ax + aw * 0.01 + slot * (i + 0.5)
         k = max(1, min(sv["qty"], 6))
-        iw = min(icon_h * 0.9, lw_ / k)
+        sc = min(1.0, lw_ / k / ic_w0)
+        iw, ih = ic_w0 * sc, ic_h0 * sc
         x0 = cx - iw * k / 2
         for j in range(k):
             ix = x0 + j * iw
             if icon is not None:
                 pic = _reid(deepcopy(icon), gen)
-                _set_xy(pic, x=ix, y=icon_y + icon_h - iw * 1.0, cx=iw, cy=iw)
+                _set_xy(pic, x=ix, y=icon_bot - ih, cx=iw, cy=ih)
                 tree.append(pic)
             else:
-                ic = box(ix + iw * 0.1, icon_y + icon_h * 0.2, iw * 0.8, icon_h * 0.8, fill="D9D9D9", line="595959")
+                box(ix + iw * 0.1, icon_bot - ih, iw * 0.8, ih, fill="D9D9D9", line="595959")
                 for z in range(3):
-                    box(ix + iw * 0.2, icon_y + icon_h * (0.32 + z * 0.18), iw * 0.6, 0, line="595959", lw=0.5)
-                _ = ic
+                    box(ix + iw * 0.2, icon_bot - ih * (0.8 - z * 0.2), iw * 0.6, 0, line="595959", lw=0.5)
             # 위쪽 망: 아이콘마다 Active·Standby·관리용 세로선
             for off, net in ((-0.25, "act"), (0.0, "stb"), (0.25, "mgmt")):
                 if sv["nets"].get(net):
                     lx = ix + iw * (0.5 + off)
-                    line(lx, ys[net], lx, icon_y + icon_h - iw * 0.9, net)
-        need = max(_text_em_fine(x) for x in [sv["title"]] + sv["lines"]) * 8.5 * fs * 12700 + 120000
-        wl = min(max(need, iw * k + iw * 0.4), lw_)   # 글 길이에 맞춤 (좌우 여백 줄임)
+                    line(lx, ys[net], lx, icon_bot - ih * 0.95, net)
+        need = max(_text_em_fine(x) for x in [sv["title"]] + sv["lines"]) * lab_pt * 12700 + 140000
+        wl = min(max(need, iw * k + iw * 0.3), lw_)   # 글 길이에 맞춤 (좌우 여백 줄임)
         lab = box(cx - wl / 2, lab_y, wl, lab_h, fill=HW_STATUS_FILL.get(sv["status"], "CFEEFD"), line="7F7F7F")
-        write(lab, [sv["title"]] + sv["lines"], 8.5 * fs)
+        write(lab, [sv["title"]] + sv["lines"], lab_pt)
         for off, net in ((-0.12, "san"), (0.12, "mir")):
             if sv["nets"].get(net):
                 lx = cx + wl * off
@@ -3240,7 +3403,8 @@ def fill_hw_config(prs, cfg, log):
     # 아래 줄 장비 (스토리지·SAN 스위치·스위치)
     if devices:
         dw = min(aw * 0.16, aw * 0.9 / len(devices))
-        dy, dh = ay + ah * 0.86, ah * 0.1
+        dh = Pt(8 * fs) * 1.3 * 3 + Emu(70000)
+        dy = ay + ah - dh - ah * 0.01
         d0 = ax + aw / 2 - dw * len(devices) / 2
         for i, d in enumerate(devices):
             txt = [d["title"]] + d["lines"] + ([f"x {d['qty']}"] if d["qty"] > 1 and d.get("kind") != "storage" else [])
@@ -3266,6 +3430,20 @@ def fill_hw_config(prs, cfg, log):
                   color=HW_NET_STYLE[k][0])
         for i, (st, fill) in enumerate(HW_STATUS_FILL.items()):
             write(box(W * 0.78 + i * W * 0.052, ly, W * 0.048, H * 0.03, fill=fill, line="7F7F7F"), [st], 7, bold_first=False)
+    if not new:   # 소제목 '■ 업무명 : …'을 구매 내용에 맞게 (신규만 = 신규 구축, 기존과 함께 = 증설, 구매 없음 = 변경사항 없음)
+        sts = [sv["status"] for sv in servers + devices]
+        buy = any(x in ("신규", "증설") for x in sts)
+        summary = ("증설" if any(x in ("투자없음", "증설", "해지") for x in sts) else "신규 구축") if buy else "변경사항 없음"
+        for sh in slide.shapes:
+            if sh.has_text_frame and sh.text_frame.text.strip().startswith("■") and sh.top < ay:
+                para = sh.text_frame.paragraphs[0]
+                txt = para.text
+                head = txt.split(":")[0].rstrip() if ":" in txt else txt.rstrip()
+                if para.runs:
+                    para.runs[0].text = f"{head} : {summary}"
+                    for r in para.runs[1:]:
+                        r._r.getparent().remove(r._r)
+                break
     vm_n = sum(len(v) for s in servers for _, v in s["vmhosts"])
     log.append(f"[완료] HW 구성도: TO-BE 편집값 서버 {n}묶음·장비 {len(devices)}개·VM {vm_n}개 → 슬라이드 {idx + 1}"
                + (" (새 쪽)" if new else ""))
@@ -3321,6 +3499,10 @@ def run(excel_path, template_path, out_path=None):
         except Exception as e:  # 한 표가 실패해도 나머지는 계속
             log.append(f"[오류] {key}: {e!r}")
 
+    try:
+        fill_qty_basis(prs, wb, sh, cpu_db, log, (projects[0] if projects else "") or task_name(sh))
+    except Exception as e:
+        log.append(f"[오류] 수량 산정 근거: {e!r}")
     if out_path is None:
         stamp = _now_kst().strftime("%Y%m%d_%H%M")
         out_path = excel_path.with_name(f"{excel_path.stem}_투자심의_{stamp}.pptx")
