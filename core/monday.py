@@ -242,6 +242,31 @@ CUSTOMER_FIELDS = ('code', 'raw_name', 'customer', 'line', 'site', 'customer_gro
                    'monday_updated_at', 'issues')
 
 
+def build_pjt_rows(items, groups):
+    """monday 항목 목록 → {항목 ID: PjtCode 칸}. groups에 든 그룹만 (빈 목록 = 전체)."""
+    rows = {}
+    for it in items:
+        group = ((it.get('group') or {}).get('title') or '')
+        if groups and group not in groups:
+            continue
+        code, parts, issues = parse_code(it.get('name'))
+        rows[str(it['id'])] = dict(code=code, raw_name=it.get('name') or '', **parts, monday_group=group[:100],
+                                   **_cols(it, PJT_COLUMNS), monday_updated_at=_dt(it.get('updated_at')), issues=issues)
+    return rows
+
+
+def build_customer_rows(items):
+    """monday 항목 목록 → {항목 ID: CustomerCode 칸}."""
+    rows = {}
+    for it in items:
+        code, issues = clean_name(it.get('name'))
+        if len(code) != 6:
+            issues.append('고객사3+라인3 (6자리)이 아님')
+        rows[str(it['id'])] = dict(code=code, raw_name=it.get('name') or '', **_cols(it, CUSTOMER_COLUMNS),
+                                   monday_updated_at=_dt(it.get('updated_at')), issues=issues)
+    return rows
+
+
 def sync_pjt_codes(user=None, fetch=None, groups=None):
     """'프로젝트 코드' 보드 → PjtCode. groups(그룹 이름 목록)에 든 항목만 가져온다 (빈 목록 = 전체).
 
@@ -249,33 +274,15 @@ def sync_pjt_codes(user=None, fetch=None, groups=None):
     monday 보드에서 지워진 코드만 is_active=False가 된다. fetch는 테스트용.
     """
     groups = pjt_groups() if groups is None else groups
-
-    def build(items):
-        rows = {}
-        for it in items:
-            group = ((it.get('group') or {}).get('title') or '')
-            if groups and group not in groups:
-                continue
-            code, parts, issues = parse_code(it.get('name'))
-            rows[str(it['id'])] = dict(code=code, raw_name=it.get('name') or '', **parts, monday_group=group[:100],
-                                       **_cols(it, PJT_COLUMNS), monday_updated_at=_dt(it.get('updated_at')), issues=issues)
-        return rows
     note = f' (그룹: {", ".join(groups)})' if groups else ''
-    return _run('pjt', pjt_board_id(), user, fetch or fetch_pjt_items, build, PjtCode, PJT_FIELDS, note)
+    return _run('pjt', pjt_board_id(), user, fetch or fetch_pjt_items, lambda items: build_pjt_rows(items, groups),
+                PjtCode, PJT_FIELDS, note)
 
 
 def sync_customer_codes(user=None, fetch=None):
     """'고객사 코드' 보드 → CustomerCode (전체)."""
-    def build(items):
-        rows = {}
-        for it in items:
-            code, issues = clean_name(it.get('name'))
-            if len(code) != 6:
-                issues.append('고객사3+라인3 (6자리)이 아님')
-            rows[str(it['id'])] = dict(code=code, raw_name=it.get('name') or '', **_cols(it, CUSTOMER_COLUMNS),
-                                       monday_updated_at=_dt(it.get('updated_at')), issues=issues)
-        return rows
-    return _run('cust', customer_board_id(), user, fetch or fetch_customer_items, build, CustomerCode, CUSTOMER_FIELDS)
+    return _run('cust', customer_board_id(), user, fetch or fetch_customer_items, build_customer_rows,
+                CustomerCode, CUSTOMER_FIELDS)
 
 
 def sync_all(user=None, fetch_pjt=None, fetch_customer=None):

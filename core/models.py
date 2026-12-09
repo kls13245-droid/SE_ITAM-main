@@ -13,7 +13,7 @@ class PjtCode(models.Model):
     - 같은 코드가 monday에 여러 건 있을 수 있어 code는 고유가 아니다. 고유값은 monday 항목 ID.
     - monday에서 지워진 항목은 지우지 않고 is_active=False로 남긴다 (다른 표가 참조할 수 있음).
     """
-    monday_item_id = models.CharField(max_length=30, unique=True, verbose_name="monday 항목 ID")
+    monday_item_id = models.CharField(max_length=80, unique=True, verbose_name="monday 항목 ID")
     code = models.CharField(max_length=60, db_index=True, verbose_name="PJT 코드")
     raw_name = models.CharField(max_length=255, blank=True, verbose_name="monday 원래 이름 (그대로)")
 
@@ -57,7 +57,7 @@ class CustomerCode(models.Model):
       (PJT 표에 사이트를 복사해 두지 않으므로, 이 표만 고치면 PJT 화면에 바로 반영된다)
     - monday에 같은 code가 여러 건일 수 있다 (예: SECALL → 사이트 4개). 고유값은 monday 항목 ID.
     """
-    monday_item_id = models.CharField(max_length=30, unique=True, verbose_name="monday 항목 ID")
+    monday_item_id = models.CharField(max_length=60, unique=True, verbose_name="monday 항목 ID")
     code = models.CharField(max_length=30, db_index=True, verbose_name="고객사+라인 코드")
     raw_name = models.CharField(max_length=255, blank=True, verbose_name="monday 원래 이름 (그대로)")
     customer = models.CharField(max_length=50, blank=True, verbose_name="고객사")
@@ -79,9 +79,36 @@ class CustomerCode(models.Model):
         return self.code
 
 
+class SiteOffice(models.Model):
+    """monday '사업장' 보드: 사업장 이름 → 사이트(사업부) 코드.
+
+    - 예: 삼성전자 Foundry 8인치 → FOU, 삼성전자 Memory → MEM. 한 사이트에 사업장이 여러 개일 수 있다.
+    - PJT 코드와 직접 이어지는 열은 없다. 화면에서는 PJT → 고객사 코드 표(고객사+라인 → 사이트 코드)
+      → 이 표(사이트 코드 → 사업장 이름·설명) 순서로 이어서 보여 준다.
+    - code = 사업장 이름 (monday 항목 이름). 고유값은 monday 항목 ID (엑셀로 넣으면 'file:이름#번호').
+    """
+    monday_item_id = models.CharField(max_length=130, unique=True, verbose_name="monday 항목 ID")
+    code = models.CharField(max_length=100, db_index=True, verbose_name="사업장 이름")
+    raw_name = models.CharField(max_length=255, blank=True, verbose_name="monday 원래 이름 (그대로)")
+    site = models.CharField(max_length=50, blank=True, db_index=True, verbose_name="사이트 (사업부) 코드")
+    description = models.TextField(blank=True, verbose_name="설명")
+    monday_updated_at = models.DateTimeField(null=True, blank=True, verbose_name="monday 수정 시각")
+    issues = models.JSONField(default=list, blank=True, verbose_name="확인할 점")
+    is_active = models.BooleanField(default=True, verbose_name="monday에 있음")
+    synced_at = models.DateTimeField(null=True, blank=True, verbose_name="마지막으로 가져온 시각")
+
+    class Meta:
+        verbose_name = "사업장"
+        verbose_name_plural = "사업장 (monday)"
+        ordering = ['site', 'code']
+
+    def __str__(self):
+        return self.code
+
+
 class MondaySync(models.Model):
     """monday에서 가져오기를 한 번 할 때마다 보드별로 한 줄 (누가·언제·몇 건)."""
-    KIND_CHOICES = [('pjt', 'PJT 코드'), ('cust', '고객사 코드')]
+    KIND_CHOICES = [('pjt', 'PJT 코드'), ('cust', '고객사 코드'), ('site', '사업장')]
 
     kind = models.CharField(max_length=10, choices=KIND_CHOICES, default='pjt', verbose_name="대상")
     board_id = models.CharField(max_length=30, blank=True, verbose_name="monday 보드 ID")

@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import CustomerCode, MondaySync, PjtCode
+from .models import CustomerCode, MondaySync, PjtCode, SiteOffice
 
 
 @admin.register(PjtCode)
@@ -24,6 +24,20 @@ class CustomerCodeAdmin(admin.ModelAdmin):
     list_display = ('code', 'customer', 'line', 'site', 'customer_group', 'is_active', 'synced_at')
     list_filter = ('is_active', 'site', 'customer')
     search_fields = ('code', 'raw_name', 'monday_item_id')
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(SiteOffice)
+class SiteOfficeAdmin(admin.ModelAdmin):
+    """monday가 원본이라 보기만 한다."""
+    list_display = ('code', 'site', 'description', 'is_active', 'synced_at')
+    list_filter = ('is_active', 'site')
+    search_fields = ('code', 'site', 'description')
 
     def has_add_permission(self, request):
         return False

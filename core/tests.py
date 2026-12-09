@@ -6,7 +6,7 @@ from django.contrib.auth.models import User
 from django.test import TestCase
 
 from . import monday
-from .models import CustomerCode, MondaySync, PjtCode
+from .models import CustomerCode, MondaySync, PjtCode, SiteOffice
 from .monday import (DUP_ISSUE, MondayError, parse_code, site_map, sync_all, sync_customer_codes,
                      sync_pjt_codes)
 
@@ -277,3 +277,219 @@ class ApiTests(TestCase):
         self.client.force_login(self.member)
         self.assertEqual(len(self.client.get('/api/core/pjt-codes/').json()['codes']), 5)
         self.assertEqual(len(self.client.get('/api/core/pjt-codes/?active=0').json()['codes']), 7)
+
+
+# ---------------------------------------------------------------------------
+# 엑셀·CSV로 넣기
+# ---------------------------------------------------------------------------
+import io  # noqa: E402
+
+import openpyxl  # noqa: E402
+from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
+
+from . import fileimport  # noqa: E402
+from assets.services import ValidationError  # noqa: E402
+
+PJT_HEADER = ['Name', '하위 아이템', '설명', '영업 담당자', '코드 구분', '상태', '매출 년도', '라인']
+
+
+def xlsx(rows):
+    wb = openpyxl.Workbook()
+    for r in rows:
+        wb.active.append(r)
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def monday_pjt_export():
+    """monday '엑셀로 내보내기' 모양: 보드 이름 → (그룹 제목 → 머리글 → 항목들 → 빈 줄) 반복, 하위 아이템 포함."""
+    return xlsx([
+        ['프로젝트 코드'], [],
+        ['2026년 매출'], PJT_HEADER,
+        ['H26-SEC15L-IRS40-01', '', '', '홍길동', '매출', '사용 중', '', '15L'],
+        [None, 'Subitems', 'Owner', 'Status', 'Date'],
+        [None, '하위 작업', '김', 'Done', '2026-01-01'],
+        ['H26-SEC15L-IRS40-51', '', '', '', '매출', '사용 중', '', ''],
+        ['H26-EPSAll-DMM60-01', '', '', '', '매출', '사용 중', '', ''],
+        [],
+        ['2025년 매출'], PJT_HEADER,
+        ['H25-SECS5L-DAQ25-01', '', '', '', '매출', '사용 중', '2025', ''],
+        [],
+        ['2026년 관리코드'], PJT_HEADER,
+        ['H26-MATATT-MGT99-TL', '', '', '', '관리', '사용 중', '', ''],
+    ])
+
+
+def monday_customer_export():
+    header = ['Name', '하위 아이템', '고객사 그룹', '고객사', '라인', '사이트', 'Area', '설명']
+    return xlsx([
+        ['고객사 코드'], [], ['고객사'], header,
+        ['SEC15L', '', 'SSE', 'SEC', '15L', 'MEM', 'SEC_MEM', ''],
+        ['EPSALL', '', 'ETC', 'EPS', 'ALL', 'ETC', 'EPS_ETC', ''],
+        ['SECALL', '', 'SSE', 'SEC', 'ALL', 'FOU', '', ''],
+        ['SECALL', '', 'SSE', 'SEC', 'ALL', 'MEM', '', ''],
+        ['BOE', '', 'ETC', 'BOE', 'ALL', 'BOE', '', ''],
+    ])
+
+
+class FileParseTests(TestCase):
+    def test_monday_export_groups_and_subitems(self):
+        items, info = fileimport.parse_rows(fileimport.read_rows(monday_pjt_export(), 'a.xlsx'), 'pjt')
+        self.assertEqual([i['name'] for i in items],
+                         ['H26-SEC15L-IRS40-01', 'H26-SEC15L-IRS40-51', 'H26-EPSAll-DMM60-01', 'H25-SECS5L-DAQ25-01', 'H26-MATATT-MGT99-TL'])
+        self.assertEqual([i['group']['title'] for i in items],
+                         [G26, G26, G26, '2025년 매출', '2026년 관리코드'])
+        first = {c['id']: c['text'] for c in items[0]['column_values']}
+        self.assertEqual((first['label'], first['status']), ('매출', '사용 중'))
+        self.assertEqual(info['missing_columns'], [])
+        self.assertFalse(info['has_item_id'])
+
+    def test_plain_csv_with_group_column(self):
+        csv_bytes = 'PJT 코드,코드 구분,상태,그룹\nH26-SEC15L-IRS40-01,매출,사용 중,2026년 매출\n'.encode('utf-8-sig')
+        items, info = fileimport.parse_rows(fileimport.read_rows(csv_bytes, 'a.csv'), 'pjt')
+        self.assertEqual((items[0]['name'], items[0]['group']['title']), ('H26-SEC15L-IRS40-01', G26))
+        self.assertEqual(info['missing_columns'], ['매출 년도'])
+
+    def test_no_header(self):
+        with self.assertRaises(ValidationError):
+            fileimport.parse_rows([['그냥', '표'], ['a', 'b']], 'pjt')
+
+    def test_xls_rejected(self):
+        with self.assertRaises(ValidationError):
+            fileimport.read_rows(b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1' + b'0' * 10, 'a.xls')
+
+
+class FileImportTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user('admin', password='pw', is_staff=True)
+
+    def test_preview_does_not_save(self):
+        r = fileimport.import_file('pjt', monday_pjt_export(), 'a.xlsx', groups=[G26])
+        self.assertFalse(r['applied'])
+        self.assertEqual((r['read'], r['importing'], r['created']), (5, 3, 3))
+        self.assertEqual(PjtCode.objects.count(), 0)
+        self.assertEqual([g['name'] for g in r['groups']], [G26, '2025년 매출', '2026년 관리코드'])
+
+    def test_default_group_this_year_if_in_file(self):
+        with mock.patch.object(fileimport, 'pjt_groups', return_value=[G26]):
+            r = fileimport.import_file('pjt', monday_pjt_export(), 'a.xlsx')
+        self.assertEqual((r['selected_groups'], r['importing']), ([G26], 3))
+        with mock.patch.object(fileimport, 'pjt_groups', return_value=['2030년 매출']):
+            r = fileimport.import_file('pjt', monday_pjt_export(), 'a.xlsx')
+        self.assertEqual((r['selected_groups'], r['importing']), ([], 5))   # 파일에 없으면 전체
+
+    def test_apply_and_reapply(self):
+        r = fileimport.import_file('pjt', monday_pjt_export(), 'a.xlsx', user=self.admin, groups=[G26], apply=True)
+        self.assertTrue(r['applied'])
+        self.assertEqual(PjtCode.objects.count(), 3)
+        p = PjtCode.objects.get(code='H26-SEC15L-IRS40-01')
+        self.assertEqual((p.customer, p.line, p.code_type, p.monday_group), ('SEC', '15L', '매출', G26))
+        self.assertTrue(p.monday_item_id.startswith('file:'))
+        log = MondaySync.objects.get()
+        self.assertEqual((log.board_id, log.total, log.created, log.started_by), ('file', 3, 3, self.admin))
+        r2 = fileimport.import_file('pjt', monday_pjt_export(), 'a.xlsx', groups=[G26], apply=True)
+        self.assertEqual((r2['created'], r2['updated']), (0, 0))
+        self.assertEqual(PjtCode.objects.count(), 3)
+
+    def test_file_continues_rows_from_api_snapshot(self):
+        """스냅샷·API로 들어온 줄(진짜 monday ID)과 같은 코드면 그 줄을 갱신한다 (중복으로 쌓이지 않음)."""
+        sync_pjt_codes(self.admin, fetch=lambda b: SAMPLE[:2], groups=[])
+        r = fileimport.import_file('pjt', monday_pjt_export(), 'a.xlsx', groups=[G26], apply=True)
+        self.assertEqual((r['created'], r['updated'], r['unchanged']), (1, 0, 2))
+        self.assertEqual(PjtCode.objects.count(), 3)
+        self.assertTrue(PjtCode.objects.filter(monday_item_id='1', code='H26-SEC15L-IRS40-01').exists())
+
+    def test_missing_rows_kept_unless_asked(self):
+        sync_pjt_codes(self.admin, fetch=lambda b: [item(99, 'H26-SKSALL-PCC30-01')], groups=[])
+        fileimport.import_file('pjt', monday_pjt_export(), 'a.xlsx', groups=[G26], apply=True)
+        self.assertTrue(PjtCode.objects.get(monday_item_id='99').is_active)
+        r = fileimport.import_file('pjt', monday_pjt_export(), 'a.xlsx', groups=[G26], deactivate_missing=True, apply=True)
+        self.assertEqual(r['deactivated'], 1)
+        self.assertFalse(PjtCode.objects.get(monday_item_id='99').is_active)
+
+    def test_customer_codes_with_duplicates(self):
+        r = fileimport.import_file('cust', monday_customer_export(), 'c.xlsx', apply=True)
+        self.assertEqual((r['importing'], r['created']), (5, 5))
+        self.assertEqual(sorted(CustomerCode.objects.filter(code='SECALL').values_list('site', flat=True)), ['FOU', 'MEM'])
+        self.assertEqual(site_map()['SEC15L'], ['MEM'])
+        r2 = fileimport.import_file('cust', monday_customer_export(), 'c.xlsx', apply=True)
+        self.assertEqual((r2['created'], r2['updated']), (0, 0))   # 같은 코드 2줄도 순서대로 이어받음
+
+    def test_template_roundtrip(self):
+        for kind in ('pjt', 'cust'):
+            r = fileimport.import_file(kind, fileimport.template_xlsx(kind), 't.xlsx', groups=[])
+            self.assertEqual(r['importing'], 1, kind)
+            self.assertEqual(r['missing_columns'], [], kind)
+
+
+class FileImportApiTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user('admin', password='pw', is_staff=True)
+        self.member = User.objects.create_user('member', password='pw')
+
+    def _post(self, kind, data, name='a.xlsx', **fields):
+        return self.client.post(f'/api/core/import/{kind}/', {'file': SimpleUploadedFile(name, data), **fields})
+
+    def test_member_forbidden(self):
+        self.client.force_login(self.member)
+        self.assertEqual(self._post('pjt', monday_pjt_export()).status_code, 403)
+
+    def test_preview_then_apply(self):
+        self.client.force_login(self.admin)
+        res = self._post('pjt', monday_pjt_export(), groups='["2026년 매출"]')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual((res.json()['importing'], res.json()['applied']), (3, False))
+        res = self._post('pjt', monday_pjt_export(), groups='["2026년 매출"]', apply='1')
+        self.assertTrue(res.json()['applied'])
+        self.assertEqual(PjtCode.objects.count(), 3)
+
+    def test_bad_file_message(self):
+        self.client.force_login(self.admin)
+        res = self._post('cust', b'not,a\nreal,file\n', name='a.csv')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('머리글', res.json()['error'])
+
+    def test_template_download(self):
+        self.client.force_login(self.member)
+        res = self.client.get('/api/core/import/cust/template/')
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.content.startswith(b'PK'))
+
+
+def monday_site_export():
+    """monday '사업장' 보드 내보내기 모양."""
+    return xlsx([
+        ['사업장'], ['전체 사업장'], ['Name', '사이트 (사업부)', '설명'],
+        ['삼성전자 Memory', 'MEM', '메모리'],
+        ['삼성전자 Foundry 12인치', 'FOU', 'S라인'],
+        ['삼성전자 Foundry 8인치', 'FOU', '6L, 7L'],
+        ['나노솔텍', None, None],
+    ])
+
+
+class SiteOfficeTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user('admin', password='pw', is_staff=True)
+
+    def test_import_site_offices(self):
+        r = fileimport.import_file('site', monday_site_export(), '사업장.xlsx', apply=True)
+        self.assertEqual((r['read'], r['created'], r['with_issues']), (4, 4, 1))
+        self.assertEqual(sorted(SiteOffice.objects.filter(site='FOU').values_list('code', flat=True)),
+                         ['삼성전자 Foundry 12인치', '삼성전자 Foundry 8인치'])
+        self.assertIn('사이트 코드 없음', SiteOffice.objects.get(code='나노솔텍').issues)
+        r2 = fileimport.import_file('site', monday_site_export(), '사업장.xlsx', apply=True)
+        self.assertEqual((r2['created'], r2['updated']), (0, 0))
+
+    def test_pjt_list_joins_customer_code_and_site_office(self):
+        fileimport.import_file('pjt', monday_pjt_export(), 'p.xlsx', groups=[G26], apply=True)
+        fileimport.import_file('cust', monday_customer_export(), 'c.xlsx', apply=True)
+        fileimport.import_file('site', monday_site_export(), 's.xlsx', apply=True)
+        self.client.force_login(self.admin)
+        codes = {c['code']: c for c in self.client.get('/api/core/pjt-codes/').json()['codes']}
+        one = codes['H26-SEC15L-IRS40-01']
+        self.assertEqual((one['customer'], one['site'], one['line']), ('SEC', 'MEM', '15L'))
+        self.assertEqual(one['site_offices'], [{'name': '삼성전자 Memory', 'description': '메모리'}])
+        offices = self.client.get('/api/core/site-offices/').json()['offices']
+        mem = next(o for o in offices if o['site'] == 'MEM')
+        self.assertEqual(mem['pjt_count'], 2)   # SEC15L 두 코드
