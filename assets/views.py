@@ -365,10 +365,12 @@ def move_server(request, server_id):
     data = body(request)
     rack = Rack.objects.select_related('building__campus').get(id=data.get('rack_id'))
     start_u = to_int(data.get('start_u'), '시작 U', required=True, minimum=1)
+    new_hostname = data.get('new_hostname')   # 중복이면 화면에서 새 이름을 받아 옮긴다 (랙 장비·서버 현황 이름 함께)
+    new_hostname = None if new_hostname is None else str(new_hostname)
     if data.get('dry_run'):
-        return JsonResponse(move_check(server, rack, start_u))
-    server, before, after, changed = move_server_to(server, rack, start_u)
-    return JsonResponse({'server': server_dict(server), 'from': before, 'to': after,
+        return JsonResponse(move_check(server, rack, start_u, new_hostname))
+    server, before, after, changed, renamed = move_server_to(server, rack, start_u, new_hostname)
+    return JsonResponse({'server': server_dict(server), 'from': before, 'to': after, 'renamed': renamed,
                          'field_asset_changed': changed, 'message': f'{server.hostname}을(를) 옮겼습니다.'})
 
 

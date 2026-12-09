@@ -844,34 +844,47 @@ def field_location_after(asset, rack):
     return rack.building.campus.name, f"{rack.building.name} {product}".strip()
 
 
-def move_check(server, rack, start_u):
-    """옮기기 전 검사. 문제 문구 목록, 건물이 바뀌는지, 연결된 서버 현황 기록의 지금·바뀔 단지·현장.
+def move_check(server, rack, start_u, new_hostname=None):
+    """옮기기 전 검사. 문제 문구 목록, 건물이 바뀌는지, 호스트명 중복인지(→ 화면이 「새 호스트명」 칸을 띄움),
+    연결된 서버 현황 기록의 지금·바뀔 단지·현장. new_hostname을 주면 그 이름으로 검사한다.
     다른 건물로 옮기면 서버 현황의 단지·현장도 바뀐다 (2026-12-09 사용자 결정)."""
-    from .models import FieldAsset
-    problems = []
+    from .models import FieldAsset, ServerAsset
+    problems, clash = [], False
+    renaming = new_hostname is not None
+    name = (new_hostname if renaming else server.hostname or "").strip()
+    if renaming:
+        if not name:
+            problems.append("새 호스트명을 입력해 주세요.")
+        else:
+            problems += text_problems(ServerAsset, {"hostname": name})
     err = placement_error(rack, start_u, server.size_u or 1, exclude_id=server.id)
     if err:
         problems.append(err)
     cross = rack.building_id != server.rack.building_id
-    if cross and hostname_taken(server.hostname or "", exclude_id=server.id, building=rack.building):
-        problems.append(f"옮길 건물({rack.building.name})에 같은 호스트명의 장비가 이미 있습니다: {server.hostname}")
+    if name and (cross or renaming) and hostname_taken(name, exclude_id=server.id, building=rack.building):
+        clash = True
+        problems.append(f"옮길 건물({rack.building.name})에 같은 호스트명의 장비가 이미 있습니다: {name}")
     fa = None
     if server.field_asset_id:
         f = server.field_asset
         new_complex = new_site = None
         if cross:
             new_complex, new_site = field_location_after(f, rack)
-            norm = re.sub(r"\s+", " ", new_site).lower()
-            clash = [o for o in FieldAsset.objects.filter(hostname__iexact=f.hostname).exclude(id=f.id)
-                     if re.sub(r"\s+", " ", (o.site_group or "").strip()).lower() == norm]
-            if clash:
-                problems.append(f"서버 현황에 같은 호스트명·현장({f.hostname} · {new_site})이 이미 있어 옮길 수 없습니다.")
+        site = new_site if cross else f.site_group
+        if name and (cross or renaming):
+            norm = re.sub(r"\s+", " ", (site or "").strip()).lower()
+            dup = [o for o in FieldAsset.objects.filter(hostname__iexact=name).exclude(id=f.id)
+                   if re.sub(r"\s+", " ", (o.site_group or "").strip()).lower() == norm]
+            if dup:
+                clash = True
+                problems.append(f"서버 현황에 같은 호스트명·현장({name} · {site})이 이미 있습니다.")
         fa = {"id": f.id, "complex": f.complex, "site_group": f.site_group,
               "new_complex": new_complex, "new_site_group": new_site}
-    return {"problems": problems, "cross_building": cross, "field_asset": fa}
+    return {"problems": problems, "cross_building": cross, "hostname_clash": clash, "hostname": name,
+            "field_asset": fa}
 
 
-def move_server(server, rack, start_u):
+def move_server(server, rack, start_u, new_hostname=None):
     """서버를 rack의 start_u로 옮긴다. 두 랙을 잠그고 다시 검사한 뒤 저장, 변경 이력에 출발→도착을 남긴다.
     다른 건물로 옮기면 연결된 서버 현황 기록의 단지·현장도 같은 트랜잭션에서 바꾼다."""
     from django.db import transaction
@@ -879,22 +892,30 @@ def move_server(server, rack, start_u):
     with transaction.atomic():
         list(Rack.objects.select_for_update().filter(id__in={server.rack_id, rack.id}).order_by("id"))
         server = type(server).objects.select_related("rack__building__campus").get(id=server.id)
-        check = move_check(server, rack, start_u)
+        check = move_check(server, rack, start_u, new_hostname)
         if check["problems"]:
             raise ValidationError(check["problems"][0])
+        old_name, name = server.hostname, check["hostname"]
+        renamed = f"{old_name} → {name}" if name != old_name else ""
         before = f"{rack_label(server.rack)} · {server.start_u}U"
-        server.rack, server.start_u = rack, start_u
+        server.rack, server.start_u, server.hostname = rack, start_u, name
         after = f"{rack_label(rack)} · {start_u}U"
-        server._change_reason = f"이동: {before} → {after}"
+        server._change_reason = f"이동: {before} → {after}" + (f" · 이름 {renamed}" if renamed else "")
         server.save()
         changed = ""
         fa = check["field_asset"]
-        if fa and fa["new_complex"] is not None and (fa["new_complex"], fa["new_site_group"]) != (fa["complex"], fa["site_group"]):
+        moved_site = fa and fa["new_complex"] is not None and (fa["new_complex"], fa["new_site_group"]) != (fa["complex"], fa["site_group"])
+        if fa and (moved_site or renamed):
             asset = server.field_asset
-            asset.complex, asset.site_group = fa["new_complex"], fa["new_site_group"]
-            asset._change_reason = (f"랙 이동에 따라 위치 변경: {fa['complex']} › {fa['site_group']} → "
-                                    f"{fa['new_complex']} › {fa['new_site_group']}")
+            notes = []
+            if moved_site:
+                asset.complex, asset.site_group = fa["new_complex"], fa["new_site_group"]
+                notes.append(f"{fa['complex']} › {fa['site_group']} → {fa['new_complex']} › {fa['new_site_group']}")
+                changed = (f"단지 {fa['complex']} → {fa['new_complex']} · "
+                           f"현장 {fa['site_group']} → {fa['new_site_group']}")
+            if renamed:
+                notes.append(f"이름 {asset.hostname} → {name}")
+                asset.hostname = name
+            asset._change_reason = "랙 이동에 따라 위치 변경: " + " · ".join(notes)
             asset.save()
-            changed = (f"단지 {fa['complex']} → {fa['new_complex']} · "
-                       f"현장 {fa['site_group']} → {fa['new_site_group']}")
-    return server, before, after, changed
+    return server, before, after, changed, renamed

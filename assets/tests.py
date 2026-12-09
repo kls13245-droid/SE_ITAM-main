@@ -762,8 +762,44 @@ class MoveServerTest(BaseTest):
         r = self.move(self.r3, 18)
         self.assertEqual(r.status_code, 400)
         self.assertIn('같은 호스트명', r.json()['error'])
+        dry = self.move(self.r3, 18, dry_run=True).json()
+        self.assertTrue(dry['hostname_clash'])                       # 화면이 「새 호스트명」 칸을 띄우는 신호
+        self.assertFalse(self.move(self.r2, 12, dry_run=True).json()['hostname_clash'])
         ServerAsset.objects.filter(rack=self.r3).delete()
         self.assertEqual(self.move(self.r3, 18).status_code, 200)
+
+    def move_as(self, rack, start_u, new_hostname, dry_run=False):
+        return self.post(f'/api/server/{self.svc.id}/move/', {'rack_id': rack.id, 'start_u': start_u,
+                                                             'new_hostname': new_hostname, 'dry_run': dry_run})
+
+    def test_rename_on_clash(self):
+        """중복이면 막는 대신 새 호스트명으로 옮긴다 — 랙 장비와 연결된 서버 현황 기록의 이름을 함께 바꿈"""
+        ServerAsset.objects.create(rack=self.r3, hostname='SVC01', start_u=1, size_u=1)
+        ServerAsset.objects.create(rack=self.r3, hostname='SVC01-P2', start_u=3, size_u=1)
+        fa = FieldAsset.objects.create(hostname='SVC01', complex='기흥', site_group='S1 MMS')
+        ServerAsset.objects.filter(id=self.svc.id).update(field_asset=fa)
+        dry = self.move_as(self.r3, 18, 'svc01-p2', dry_run=True).json()    # 새 이름도 겹침
+        self.assertTrue(dry['hostname_clash'])
+        self.assertIn('SVC01-P2'.lower(), dry['problems'][0].lower())
+        self.assertEqual(self.move_as(self.r3, 18, '  ').status_code, 400)   # 빈 이름
+        self.assertEqual(self.move_as(self.r3, 18, 'x' * 101).status_code, 400)
+        self.assertEqual(self.move_as(self.r3, 18, 'SVC01-P2F', dry_run=True).json()['problems'], [])
+        r = self.move_as(self.r3, 18, 'SVC01-P2F')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.svc.refresh_from_db(); fa.refresh_from_db()
+        self.assertEqual((self.svc.hostname, self.svc.rack_id), ('SVC01-P2F', self.r3.id))
+        self.assertEqual((fa.hostname, fa.complex, fa.site_group), ('SVC01-P2F', '평택', 'P2 F동 MMS'))
+        self.assertIn('SVC01 → SVC01-P2F', r.json()['renamed'])
+        self.assertIn('이름 SVC01 → SVC01-P2F', self.svc.history.first().history_change_reason)
+
+    def test_rename_resolves_field_asset_clash(self):
+        fa = FieldAsset.objects.create(hostname='SVC01', complex='기흥', site_group='S1')
+        ServerAsset.objects.filter(id=self.svc.id).update(field_asset=fa)
+        FieldAsset.objects.create(hostname='SVC01', complex='평택', site_group='P2 F동')
+        self.assertTrue(self.move(self.r3, 18, dry_run=True).json()['hostname_clash'])
+        self.assertEqual(self.move_as(self.r3, 18, 'SVC01B').status_code, 200)
+        fa.refresh_from_db()
+        self.assertEqual((fa.hostname, fa.site_group), ('SVC01B', 'P2 F동'))
 
     def test_dry_run_reports_without_saving(self):
         fa = FieldAsset.objects.create(hostname='SVC01', complex='기흥', site_group='S1 MMS')

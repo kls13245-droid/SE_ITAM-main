@@ -6,6 +6,7 @@ import { FieldChange } from './RackBoard';
 /*
  * 서버 상세의 「다른 곳으로 옮기기」 (2026-12-09): 캠퍼스 → 건물 → 랙 → 시작 U.
  * 검사는 서버가 한다(POST …/move/ dry_run): U 겹침·랙 높이·옮길 건물의 같은 호스트명.
+ * 호스트명이 겹치면 막지 않고 「새 호스트명」 칸을 띄워 새 이름으로 옮긴다(랙 장비·서버 현황 이름 함께 변경).
  * 다른 건물로 옮기면 서버 현황(현장 장비)의 단지·현장도 바뀐다: 단지 = 캠퍼스, 현장 = 건물 + 원래 제품 (사용자 결정).
  */
 const PX = 8;
@@ -35,6 +36,7 @@ export default function MoveElsewhere({ server, rack, siteData, onClose, onMoved
   const [start, setStart] = useState('');
   const [check, setCheck] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [rename, setRename] = useState(null); // 호스트명이 겹치면 받는 새 이름 (null = 이름 그대로)
 
   const campus = siteData.find((c) => c.id === Number(campusId));
   const buildings = campus?.buildings || [];
@@ -44,34 +46,38 @@ export default function MoveElsewhere({ server, rack, siteData, onClose, onMoved
   const startU = Number(start);
 
   const pickCampus = (id) => { setCampusId(id); setBuildingId(''); setRackId(null); setStart(''); };
-  const pickBuilding = (id) => { setBuildingId(id); setRackId(null); setStart(''); };
+  const pickBuilding = (id) => { setBuildingId(id); setRackId(null); setStart(''); setRename(null); };
   const pickRack = (id) => {
+    setRename(null);
     setRackId(id);
     const r = racks.find((x) => x.id === Number(id));
     setStart(r ? String(firstFree(r, size, server.id)) : '');
   };
 
+  const key = `${target?.id}:${startU}:${rename ?? ''}`;
   useEffect(() => {
     if (!target || !startU) return undefined;
     let live = true;
+    const body = { rack_id: target.id, start_u: startU, dry_run: true, ...(rename !== null ? { new_hostname: rename } : {}) };
     const t = setTimeout(() => {
-      apiJson(`/api/server/${server.id}/move/`, jsonBody('POST', { rack_id: target.id, start_u: startU, dry_run: true }))
-        .then((r) => { if (live) setCheck({ key: `${target.id}:${startU}`, ...r }); })
-        .catch((e) => { if (live) setCheck({ key: `${target.id}:${startU}`, problems: [e.message] }); });
+      apiJson(`/api/server/${server.id}/move/`, jsonBody('POST', body))
+        .then((r) => { if (live) setCheck({ key, ...r }); })
+        .catch((e) => { if (live) setCheck({ key, problems: [e.message] }); });
     }, 250);
     return () => { live = false; clearTimeout(t); };
-  }, [server.id, target, startU]);
+  }, [server.id, target, startU, rename, key]);
 
-  const current = check && target && check.key === `${target.id}:${startU}` ? check : null;
+  const current = check && target && check.key === key ? check : null;
+  const askName = rename !== null || !!current?.hostname_clash;
   const sameSpot = target?.id === rack.id && startU === server.start_u;
   const ok = current && current.problems.length === 0 && !sameSpot;
   const total = target?.total_u_space || 42;
 
   const go = () => {
     setSaving(true);
-    apiJson(`/api/server/${server.id}/move/`, jsonBody('POST', { rack_id: target.id, start_u: startU }))
+    apiJson(`/api/server/${server.id}/move/`, jsonBody('POST', { rack_id: target.id, start_u: startU, ...(rename !== null ? { new_hostname: rename } : {}) }))
       .then((r) => {
-        showToast(`${server.hostname}: ${r.from} → ${r.to}${r.field_asset_changed ? ` (서버 현황: ${r.field_asset_changed})` : ''}`);
+        showToast(`${r.renamed ? `이름 ${r.renamed} · ` : `${server.hostname}: `}${r.from} → ${r.to}${r.field_asset_changed ? ` (서버 현황: ${r.field_asset_changed})` : ''}`);
         onMoved({ campus_id: campus.id, building_id: building.id, rack_id: target.id, server_id: server.id });
       })
       .catch((e) => showToast(e.message, 'error'))
@@ -109,12 +115,20 @@ export default function MoveElsewhere({ server, rack, siteData, onClose, onMoved
               </select></label>
             <label className="flex flex-col gap-1 text-slate-600">시작 U
               <input type="number" min="1" className={sel} value={start} onChange={(e) => setStart(e.target.value)} disabled={!target} /></label>
+            {askName && (
+              <label className="col-span-2 flex flex-col gap-1 text-slate-600">
+                <span>새 호스트명 <span className="text-xs text-slate-500">— 같은 이름이 있어 바꿔서 옮깁니다 (랙 장비·서버 현황 이름 함께)</span></span>
+                <input className={`${sel} font-mono ${current?.hostname_clash ? 'border-red-400 bg-red-50/40' : ''}`} value={rename ?? ''}
+                  placeholder={`예: ${server.hostname}-${(building?.name || '').replace(/\s+/g, '')}`} autoFocus
+                  onChange={(e) => setRename(e.target.value)} aria-label="새 호스트명" />
+              </label>
+            )}
             <div className="col-span-2 min-h-[24px]">
               {!target ? <span className="text-slate-400">옮길 랙을 고르세요.</span>
                 : sameSpot ? <span className="text-slate-500">지금 자리와 같습니다.</span>
                   : !current ? <span className="text-slate-400 inline-flex items-center gap-1"><Loader2 size={14} className="animate-spin" /> 확인 중…</span>
                     : current.problems.length === 0
-                      ? <span className="text-emerald-700 inline-flex items-center gap-1"><CheckCircle2 size={15} /> {target.name} {startU}–{startU + size - 1}U 빈 자리{current.cross_building ? ` · ${building.name}에 같은 호스트명 없음` : ''}</span>
+                      ? <span className="text-emerald-700 inline-flex items-center gap-1"><CheckCircle2 size={15} /> {target.name} {startU}–{startU + size - 1}U 빈 자리{current.cross_building || rename !== null ? ` · ${building.name}에 ${current.hostname} 없음` : ''}</span>
                       : current.problems.map((p, i) => <div key={i} className="text-red-600 flex items-start gap-1"><AlertTriangle size={14} className="mt-0.5 shrink-0" />{p}</div>)}
             </div>
             {ok && current.cross_building && current.field_asset?.new_complex && (
@@ -130,7 +144,7 @@ export default function MoveElsewhere({ server, rack, siteData, onClose, onMoved
               ))}
               {target && startU > 0 && (
                 <div className={`absolute left-1 right-1 border-2 border-dashed rounded-[2px] text-[10px] leading-none px-1 overflow-hidden ${ok ? 'border-blue-400 text-blue-200' : 'border-red-400 text-red-300'}`}
-                  style={{ top: Math.max(0, (total - (startU + size - 1)) * PX + 1), height: Math.max(PX, size * PX - 2) }}>{server.hostname}</div>
+                  style={{ top: Math.max(0, (total - (startU + size - 1)) * PX + 1), height: Math.max(PX, size * PX - 2) }}>{rename?.trim() || server.hostname}</div>
               )}
             </div>
           </div>
@@ -138,7 +152,7 @@ export default function MoveElsewhere({ server, rack, siteData, onClose, onMoved
         <div className="flex justify-end gap-2 px-6 py-3 bg-slate-50 border-t">
           <button onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium">취소</button>
           <button onClick={go} disabled={!ok || saving} className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-bold disabled:opacity-50 inline-flex items-center gap-1.5">
-            {saving && <Loader2 size={14} className="animate-spin" />} {target ? `${building?.name} ${target.name}로 옮기기` : '옮기기'}
+            {saving && <Loader2 size={14} className="animate-spin" />} {target ? `${rename !== null && rename.trim() ? `${rename.trim()}(으)로 이름 바꿔 ` : ''}${building?.name} ${target.name}로 옮기기` : '옮기기'}
           </button>
         </div>
       </div>
