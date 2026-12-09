@@ -580,6 +580,12 @@ def retitle(orig, engine_log, log):
     make_ppt.replace_titles(orig, name, sub, rules=rules)
     if sub:
         log.append(sub[-1].replace('[완료] 제목 업무명', '[바꿈] 원본 쪽 제목 업무명'))
+    head = next((m for m in map(make_ppt.HEAD_DONE.match, engine_log) if m), None)
+    if head and not projects:   # 과제 상세 소제목 '▣ 제품 – 업무명기능'
+        sub = []
+        make_ppt.retitle_head(orig, head.group(1), head.group(2), sub)
+        if sub:
+            log.append(sub[-1].replace('[완료]', '[바꿈] 원본 쪽'))
 
 
 def merge(original_path, generated_path, out_path, engine_log, skip=()):

@@ -781,7 +781,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
         return (it.get('data') or {}).get('ppt_use') or (proj(it) or None)
 
     wb = openpyxl.Workbook()
-    wb.properties.title = case_title or None   # 서버 줄이 없는 심의건(S/W만 구매)도 엔진이 업무명을 알 수 있게 (2026-12-09)
+    wb.properties.title = case_title or None
+    wb.properties.subject = product or None   # 과제 상세 소제목 '▣ 제품 – 업무명' (엔진 retitle_head)   # 서버 줄이 없는 심의건(S/W만 구매)도 엔진이 업무명을 알 수 있게 (2026-12-09)
     ws = wb.active
     ws.title = SRC_SHEET
     last_col = column_index_from_string(PROJECT_COL if projects else PPT_USE_COL)

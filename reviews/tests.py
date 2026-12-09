@@ -3637,3 +3637,26 @@ class EmbedCopy1209Test(ReviewBase):
         items[0]['qty'] = 3
         sh = make_ppt.Sheet(spec.build_workbook('BATCH+', items, spec.Master())[make_ppt.SRC_SHEET])
         self.assertEqual([r['cells'][10] for b in make_ppt.build_SW(sh)[0] for r in b], ['3'])
+
+
+class Page1Title1209Test(TestCase):
+    def test_head_title_and_no_duplicate_sw_row(self):
+        """1쪽 소제목 '▣ 제품 – 업무명기능'을 바꾸고, 업무명과 같은 S/W 줄이 있으면 업무명 줄은 넣지 않음"""
+        from pptx.util import Inches
+        prs = Presentation()
+        tb = prs.slides.add_slide(prs.slide_layouts[6]).shapes.add_textbox(Inches(0.3), Inches(0.3), Inches(6), Inches(0.4))
+        p = tb.text_frame.paragraphs[0]
+        for t in ['▣ ', 'AMADEUS', ' ', '– ', 'AMADEUS 가상화', '기능']:
+            p.add_run().text = t
+        tb2 = prs.slides[0].shapes.add_textbox(Inches(0.3), Inches(1), Inches(6), Inches(0.4))
+        tb2.text_frame.text = '▣ 과제 내용'
+        log = []
+        make_ppt.retitle_head(prs, 'BATCH', 'BATCH+', log)
+        self.assertEqual(tb.text_frame.text, '▣ BATCH – BATCH+기능')
+        self.assertEqual(tb2.text_frame.text, '▣ 과제 내용')
+        self.assertEqual(log, ["[완료] 과제 소제목 → 'BATCH' – 'BATCH+' (1곳)"])
+        items = [{'block': 'license', 'kind': '자사SW', 'maker': '미래로시스템', 'model': 'BATCH+', 'qty': None, 'data': {}}]
+        wb = spec.build_workbook('BATCH+', items, spec.Master(), product='BATCH')
+        self.assertEqual(wb.properties.subject, 'BATCH')
+        rows = [r['cells'] for b in make_ppt.build_추진내용(make_ppt.Sheet(wb[make_ppt.SRC_SHEET]))[0] for r in b]
+        self.assertEqual(rows, [['S/W', 'BATCH+', '']])

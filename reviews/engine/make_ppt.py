@@ -428,7 +428,8 @@ def build_추진내용(sh, project=None):
 
     rows = [R(["H/W", k, qty_str(v) + "ea"], group="H/W") for k, v in hw.items() if v > 0]
     sw_rows = []
-    if task_name:
+    # 업무명 줄: 같은 이름의 S/W 줄(예: 자사SW 'BATCH+')이 있으면 넣지 않음 (같은 이름이 두 줄로 나오던 것, 2026-12-09)
+    if task_name and _norm(task_name) not in {_norm(n.split(" ")[0]) for n in sw} | {_norm(n) for n in sw}:
         sw_rows.append(R(["S/W", task_name, ""], group="S/W"))
     # Oracle 제품은 S/W 목록 맨 뒤에 배치
     names = [n for n in sw if "ORACLE" not in n.upper()] + [n for n in sw if "ORACLE" in n.upper()]
@@ -1297,6 +1298,31 @@ def replace_titles(prs, name, log, slides=None, rules=None):
                     break
     if slides is None or cnt:
         log.append(f"[완료] 제목 업무명 → '{name}' ({cnt}곳)")
+
+
+# 과제 상세 쪽 소제목 '▣ 제품 – 업무명기능' (예: ▣ AMADEUS – AMADEUS 가상화기능)의 제품·업무명 바꾸기 (2026-12-09)
+#   TITLE_RULES 첫 규칙은 '▣ 이름' 한 단어만 바꿔, 가운데 '–'가 있는 이 소제목은 이전 문서 이름이 그대로 남았다
+HEAD_RULE = re.compile(r"^(?P<lead>\s*▣\s*)(?P<p>[^–\s][^–]*?)\s*[–-]\s*(?P<n>.+?)(?P<suf>\s*기능)?\s*$")
+HEAD_DONE = re.compile(r"^\[완료\] 과제 소제목 → '(.*)' – '(.*)' \(\d+곳\)$")
+
+
+def retitle_head(prs, product, name, log, slides=None):
+    if not name:
+        return
+    cnt = 0
+    for slide in (prs.slides if slides is None else slides):
+        for shp in _iter_text_shapes(slide.shapes):
+            for para in shp.text_frame.paragraphs:
+                text = "".join(r.text for r in para.runs)
+                m = HEAD_RULE.match(text)
+                if not m or m.group("n").strip() in ("과제 내용",):
+                    continue
+                if m.group("n").strip() != name:
+                    _replace_span(para, m.start("n"), m.end("n"), name)
+                if product and m.group("p").strip() != product:
+                    _replace_span(para, m.start("p"), m.end("p"), product)
+                cnt += 1
+    log.append(f"[완료] 과제 소제목 → '{product or ''}' – '{name}' ({cnt}곳)")   # 0곳이어도 남김 (바탕 PPT 바꿔 끼우기가 씀)
 
 
 # NOWRAP_TEXTS에 해당하는 문구만 있는 도형은 자동 줄바꿈 해제
@@ -3756,6 +3782,8 @@ def run(excel_path, template_path, out_path=None):
     task = (projects[0] if projects else "") or task_name(sh) or str(wb.properties.title or "").strip()
     replace_titles(prs, task, log,
                    slides=[sl for sl in prs.slides if sl.slide_id not in {x.slide_id for x in project_slides}] if projects else None)
+    if not projects:   # 과제가 여럿이면 과제 쪽마다 과제명 (place_projects)
+        retitle_head(prs, str(wb.properties.subject or "").strip(), task, log)
     fix_nowrap(prs)
     # (표 이름, 표 데이터를 만드는 함수). 표 이름은 SIGNATURES·설정 값의 키와 같음
     builders = [] if projects else [("추진내용", lambda: build_추진내용(sh))]
