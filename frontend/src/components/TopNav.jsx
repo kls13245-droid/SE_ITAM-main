@@ -10,9 +10,8 @@ export default function TopNav({ activeView, onGoHome, onOpen, onLogout, showToa
   return (
     <header className="bg-slate-900 text-slate-300 shadow-md z-40 shrink-0">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 lg:px-6 py-2 min-h-[56px]">
-        <button onClick={onGoHome} className="flex items-baseline gap-1.5 mr-2 shrink-0" title="처음 화면 (사이트 현황)">
-          <span className="text-orange-500 font-black text-lg tracking-wide">MIRERO</span>
-          <span className="text-white font-black text-lg">ITAM</span>
+        <button onClick={onGoHome} className="flex items-center mr-2 shrink-0" title="처음 화면 (사이트 현황)">
+          <img src="/mirero-itam-logo.png" alt="MIRERO ITAM" className="h-11 w-auto" />
         </button>
         <nav aria-label="메뉴" className="flex flex-wrap items-center gap-0.5 min-w-0 flex-1">
           <button onClick={onGoHome}
