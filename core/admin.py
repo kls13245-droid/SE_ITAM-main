@@ -1,0 +1,42 @@
+from django.contrib import admin
+
+from .models import CustomerCode, MondaySync, PjtCode
+
+
+@admin.register(PjtCode)
+class PjtCodeAdmin(admin.ModelAdmin):
+    """monday가 원본이라 관리자 화면에서도 보기만 한다 (가져오기는 화면의 기준정보 → PJT 코드)."""
+    list_display = ('code', 'sales_year', 'customer', 'line', 'product', 'version', 'suffix',
+                    'code_type', 'monday_status', 'monday_group', 'is_active', 'synced_at')
+    list_filter = ('is_active', 'code_type', 'sales_year', 'customer')
+    search_fields = ('code', 'raw_name', 'monday_item_id')
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(CustomerCode)
+class CustomerCodeAdmin(admin.ModelAdmin):
+    """monday가 원본이라 보기만 한다."""
+    list_display = ('code', 'customer', 'line', 'site', 'customer_group', 'is_active', 'synced_at')
+    list_filter = ('is_active', 'site', 'customer')
+    search_fields = ('code', 'raw_name', 'monday_item_id')
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(MondaySync)
+class MondaySyncAdmin(admin.ModelAdmin):
+    list_display = ('started_at', 'kind', 'started_by', 'ok', 'total', 'created', 'updated', 'deactivated', 'with_issues')
+    list_filter = ('kind', 'ok')
+    readonly_fields = [f.name for f in MondaySync._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
