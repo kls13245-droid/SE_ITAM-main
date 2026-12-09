@@ -22,16 +22,18 @@ export default function HwPane({ c, showToast, onDirty }) {
   const [lay, setLay] = useState(null);
   const [rows, setRows] = useState([]);       // 서버 묶음 (순서 포함)
   const [devs, setDevs] = useState([]);
+  const [split, setSplit] = useState('auto');   // AS-IS·TO-BE 쪽 나누기 (2026-12-09)
   const [saved, setSaved] = useState('');
   const [versions, setVersions] = useState([]);
   const [undo, setUndo] = useState([]);
   const [busy, setBusy] = useState('load');
   const [error, setError] = useState('');
   const url = `/api/reviews/${c.id}/diagrams/hw/`;
-  const snap = (r, d) => JSON.stringify([r.map(x => [x.key, x.status, x.nets]), d.map(x => [x.key, x.status, x.nets])]);
+  const snap = (r, d, sp) => JSON.stringify([r.map(x => [x.key, x.status, x.nets, x.row]), d.map(x => [x.key, x.status, x.nets, x.row]), sp]);
 
   const take = useCallback((d) => {
-    setLay(d.layout); setRows(d.layout.boxes); setDevs(d.layout.devices); setSaved(snap(d.layout.boxes, d.layout.devices));
+    setLay(d.layout); setRows(d.layout.boxes); setDevs(d.layout.devices); setSplit(d.layout.split || 'auto');
+    setSaved(snap(d.layout.boxes, d.layout.devices, d.layout.split || 'auto'));
     if (d.versions) setVersions(d.versions);
   }, []);
   useEffect(() => {
@@ -40,20 +42,36 @@ export default function HwPane({ c, showToast, onDirty }) {
     })();
   }, [url, take]);
 
-  const cur = snap(rows, devs);
+  const cur = snap(rows, devs, split);
   const dirty = !!lay && cur !== saved;
   useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
 
-  const push = () => setUndo(u => [...u.slice(-49), JSON.stringify({ rows, devs })]);
+  const push = () => setUndo(u => [...u.slice(-49), JSON.stringify({ rows, devs, split })]);
   const edit = (isDev, key, fn) => { push(); (isDev ? setDevs : setRows)(l => l.map(x => (x.key === key ? fn(clone(x)) : x))); };
   const move = (key, d) => {
     push();
     setRows(l => { const i = l.findIndex(x => x.key === key); const j = i + d; if (j < 0 || j >= l.length) return l; const n = [...l]; [n[i], n[j]] = [n[j], n[i]]; return n; });
   };
-  const back = () => { if (!undo.length) return; const p = JSON.parse(undo[undo.length - 1]); setUndo(u => u.slice(0, -1)); setRows(p.rows); setDevs(p.devs); };
+  // 미리 보기에서 끌어 놓기: 같은 종류(서버·장비)끼리 순서를 바꾸고, 다른 줄(AS-IS/TO-BE)에 놓으면 구역도 바뀜 (2026-12-09)
+  const dropTo = (fromKey, toKey, row) => {
+    const isDev = fromKey.startsWith('dev:');
+    const list = isDev ? devs : rows;
+    const i = list.findIndex(x => x.key === fromKey);
+    if (i < 0) return;
+    if (toKey && toKey.startsWith('dev:') !== isDev) toKey = null;
+    push();
+    const n = [...list];
+    const [m] = n.splice(i, 1);
+    const moved = { ...m, row: row || m.row };
+    let j = toKey ? n.findIndex(x => x.key === toKey) : -1;
+    if (j < 0) { const last = n.map(x => x.row).lastIndexOf(moved.row); j = last + 1; }
+    n.splice(j, 0, moved);
+    (isDev ? setDevs : setRows)(n);
+  };
+  const back = () => { if (!undo.length) return; const p = JSON.parse(undo[undo.length - 1]); setUndo(u => u.slice(0, -1)); setRows(p.rows); setDevs(p.devs); setSplit(p.split || 'auto'); };
   const payload = () => ({
-    order: rows.map(x => x.key),
-    boxes: Object.fromEntries([...rows, ...devs].map(x => [x.key, { status: x.status, nets: x.nets }])),
+    order: rows.map(x => x.key), dorder: devs.map(x => x.key), ...(split !== 'auto' ? { split } : {}),
+    boxes: Object.fromEntries([...rows, ...devs].map(x => [x.key, { status: x.status, nets: x.nets, row: x.row }])),
   });
   const save = async () => {
     setBusy('save');
@@ -63,7 +81,7 @@ export default function HwPane({ c, showToast, onDirty }) {
       showToast?.('HW 아키텍처를 저장했습니다. PPT·엑셀 만들기에 반영됩니다.');
     } catch (err) { showToast?.(err.message, 'error'); } finally { setBusy(''); }
   };
-  const reset = () => { push(); setRows(rows.map(x => ({ ...x, ...clone(x.auto) }))); setDevs(devs.map(x => ({ ...x, ...clone(x.auto) }))); };
+  const reset = () => { push(); setSplit('auto'); setRows(rows.map(x => ({ ...x, ...clone(x.auto) }))); setDevs(devs.map(x => ({ ...x, ...clone(x.auto) }))); };
   const pickVersion = (v) => {   // 저장한 버전: 서버 계산 없이 화면에서 바로 얹음
     push();
     const e = v.data?.boxes || {};
@@ -71,21 +89,28 @@ export default function HwPane({ c, showToast, onDirty }) {
     const order = v.data?.order || [];
     const byKey = Object.fromEntries(rows.map(x => [x.key, x]));
     const sorted = [...order.filter(k => byKey[k]).map(k => byKey[k]), ...rows.filter(x => !order.includes(x.key))];
-    setRows(sorted.map(apply)); setDevs(devs.map(apply));
+    const dorder = v.data?.dorder || [];
+    const dKey = Object.fromEntries(devs.map(x => [x.key, x]));
+    const dsorted = [...dorder.filter(k => dKey[k]).map(k => dKey[k]), ...devs.filter(x => !dorder.includes(x.key))];
+    setRows(sorted.map(apply)); setDevs(dsorted.map(apply)); setSplit(v.data?.split || 'auto');
   };
 
   if (busy === 'load') return <Center><Loader2 className="animate-spin text-violet-500" /> HW 구성을 만드는 중입니다…</Center>;
   if (error) return <Center><Warn>{error}</Warn></Center>;
-  if (!rows.length) return <Center>구매 사양에 서버가 없습니다.</Center>;
+  if (!rows.length && !devs.length) return <Center>구매 사양에 서버·스토리지·스위치가 없습니다. (S/W만 구매하면 PPT HW 구성도는 'N/A'로 나갑니다)</Center>;
   const nets = lay.nets;
 
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-slate-200">
         <div className="text-xs text-slate-500 mr-auto max-w-[760px]">
-          서버 묶음·모델·사양은 구매 사양에서 자동입니다. 상태(박스 색)와 망 연결(세로선), 순서를 고치세요.
-          VM은 '리소스 산정' 탭의 VM 이름으로 그립니다. 저장하면 PPT HW 구성도의 TO-BE 줄을 이 값으로 다시 그립니다.
+          서버 묶음·모델·사양은 구매 사양에서 자동입니다. 기존 장비는 AS-IS 줄, 신규는 TO-BE 줄에 놓입니다.
+          그림에서 장비를 끌어 순서·줄을 바꾸고, 표에서 상태(박스 색)와 망 연결(세로선)을 고치세요. 저장하면 PPT HW 구성도를 이 값으로 다시 그립니다.
         </div>
+        <label className="inline-flex items-center gap-1 text-xs text-slate-600" title="서버가 많아 한 쪽에 넣기 어려우면 AS-IS·TO-BE를 한 쪽씩 그립니다">AS-IS·TO-BE
+          <select value={split} onChange={e => { push(); setSplit(e.target.value); }} className="border border-slate-200 rounded-md px-1.5 py-1 text-xs">
+            <option value="auto">자동 (많으면 쪽 나눔)</option><option value="one">한 쪽에</option><option value="two">한 쪽씩 (두 쪽)</option>
+          </select></label>
         <Btn onClick={back} disabled={!undo.length}><Undo2 size={14} /> 한 단계 되돌리기</Btn>
         <Btn onClick={reset}><Eraser size={14} /> 모두 자동값으로</Btn>
         <button onClick={save} disabled={!dirty || busy === 'save'}
@@ -94,13 +119,13 @@ export default function HwPane({ c, showToast, onDirty }) {
       </div>
       <div className="flex-1 overflow-auto bg-slate-50 p-5 space-y-5">
         {lay.stale?.length > 0 && <Warn>구매 사양에서 사라진 장비의 편집값 {lay.stale.length}개는 쓰지 않습니다. 저장하면 지워집니다.</Warn>}
-        <Preview rows={rows} devs={devs} nets={nets} />
+        <Preview rows={rows} devs={devs} nets={nets} onDrop={dropTo} />
         <div className="flex flex-wrap gap-5 items-start">
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto flex-1 min-w-[760px]">
             <table className="w-full text-sm border-collapse">
               <thead>
                 <tr className="bg-slate-700 text-white text-xs">
-                  <th className="px-2 py-2 text-left">장비</th><th className="px-2">순서</th><th className="px-2">상태 (박스 색)</th>
+                  <th className="px-2 py-2 text-left">장비</th><th className="px-2">순서</th><th className="px-2">구역</th><th className="px-2">상태 (박스 색)</th>
                   {nets.map(([k, label]) => <th key={k} className="px-2 whitespace-nowrap">{label}</th>)}
                   <th className="px-2">VM</th><th />
                 </tr>
@@ -108,12 +133,19 @@ export default function HwPane({ c, showToast, onDirty }) {
               <tbody>
                 {[...rows.map(x => [false, x]), ...devs.map(x => [true, x])].map(([isDev, x], i) => {
                   const edSt = x.status !== x.auto.status;
+                  const edRow = x.row !== x.auto.row;
                   return (
                     <tr key={x.key} className={`border-t border-slate-100 ${isDev && i === rows.length ? 'border-t-2 border-slate-300' : ''}`}>
                       <td className="px-2 py-1.5"><div className="font-bold text-slate-800 whitespace-nowrap">{x.title}</div><div className="text-xs text-slate-500 whitespace-nowrap">{x.lines.join(' ')}{x.qty > 1 ? ` · ${x.qty}대` : ''}</div></td>
                       <td className="px-2 text-center whitespace-nowrap">{!isDev && <>
                         <button onClick={() => move(x.key, -1)} disabled={i === 0} className="p-1 rounded hover:bg-slate-100 disabled:opacity-30" title="왼쪽으로"><ChevronLeft size={14} /></button>
                         <button onClick={() => move(x.key, 1)} disabled={i === rows.length - 1} className="p-1 rounded hover:bg-slate-100 disabled:opacity-30" title="오른쪽으로"><ChevronRight size={14} /></button></>}</td>
+                      <td className="px-2 text-center">
+                        <select value={x.row} onChange={e => edit(isDev, x.key, b => ({ ...b, row: e.target.value }))}
+                          className={`border rounded-md px-2 py-1 text-sm ${edRow ? 'ring-2 ring-amber-300' : 'border-slate-200'}`}>
+                          <option value="asis">AS-IS</option><option value="tobe">TO-BE</option>
+                        </select>
+                      </td>
                       <td className="px-2 text-center">
                         <select value={x.status} onChange={e => edit(isDev, x.key, b => ({ ...b, status: e.target.value }))}
                           className={`border rounded-md px-2 py-1 text-sm ${FILL[x.status]} ${edSt ? 'ring-2 ring-amber-300' : 'border-slate-200'}`}>
@@ -126,14 +158,14 @@ export default function HwPane({ c, showToast, onDirty }) {
                         </td>
                       ))}
                       <td className="px-2 text-xs text-slate-500 text-center">{isDev ? '' : (x.vmhosts.reduce((a, h) => a + h.vms.length, 0) || '-')}</td>
-                      <td className="px-1">{(edSt || JSON.stringify(x.nets) !== JSON.stringify(x.auto.nets)) &&
+                      <td className="px-1">{(edSt || edRow || JSON.stringify(x.nets) !== JSON.stringify(x.auto.nets)) &&
                         <button onClick={() => edit(isDev, x.key, b => ({ ...b, ...clone(b.auto) }))} title="자동값으로" className="p-1 rounded text-slate-400 hover:bg-slate-100"><RotateCcw size={13} /></button>}</td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
-            <p className="text-xs text-slate-500 px-3 py-2">자동: Active = 랙 실장도 LAN이 있는 서버, Standby = LAN 2회선, 관리용·미래로 = 모두, SAN = HBA가 있는 서버. 노란 칸 = 고친 값.</p>
+            <p className="text-xs text-slate-500 px-3 py-2">구역 자동: 기존 장비 = AS-IS, 신규 = TO-BE. 망 자동: Active = 랙 실장도 LAN이 있는 서버, Standby = LAN 2회선, 관리용·미래로 = 모두, SAN = HBA가 있는 서버. 노란 칸 = 고친 값.</p>
           </div>
           <div className="w-[400px] shrink-0"><Versions versions={versions} cur={JSON.stringify(payload())} onPick={pickVersion} /></div>
         </div>
@@ -142,51 +174,99 @@ export default function HwPane({ c, showToast, onDirty }) {
   );
 }
 
-function Line({ k, label }) {
-  return <div className={`relative border-t-2 ${NET_STYLE[k]} h-2`}><span className={`absolute -top-2.5 right-0 bg-white px-1 text-[10px] ${NET_TEXT[k]}`}>{label}</span></div>;
+
+// PPT '구분/구성' 표와 같은 배치의 미리 보기 (2026-12-09)
+//  - 슬라이드 칸 비율(가로:세로 ≈ 4.3:1)과 같은 판에, 엔진(_draw_hw)과 같은 비율로 서버 칸·망 선·장비를 놓는다
+//  - 장비를 끌어 다른 장비 위에 놓으면 그 앞으로, 다른 줄의 빈 곳에 놓으면 그 줄 끝으로 옮김
+function Preview({ rows, devs, nets, onDrop }) {
+  const label = Object.fromEntries(nets);
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+      <div className="min-w-[900px]">
+        <div className="grid grid-cols-[72px_1fr] bg-[#c7d7ee] text-xs font-bold text-slate-700 text-center">
+          <div className="py-1 border-r border-white">구분</div><div className="py-1">구성</div>
+        </div>
+        {['asis', 'tobe'].map(row => (
+          <Band key={row} row={row} servers={rows.filter(x => x.row === row)} devices={devs.filter(x => x.row === row)} label={label} onDrop={onDrop} />
+        ))}
+      </div>
+    </div>
+  );
 }
 
-// PPT TO-BE 줄과 같은 배치의 간단한 미리 보기
-function Preview({ rows, devs, nets }) {
-  const used = new Set([...rows, ...devs].flatMap(x => Object.keys(x.nets).filter(k => x.nets[k])));
-  const top = nets.filter(([k]) => ['act', 'stb', 'mgmt'].includes(k) && used.has(k));
-  const low = nets.filter(([k]) => ['san', 'mir'].includes(k) && used.has(k));
+function Band({ row, servers, devices, label, onDrop }) {
+  const [over, setOver] = useState(null);
+  const used = new Set([...servers, ...devices].flatMap(x => Object.keys(x.nets).filter(k => x.nets[k])));
+  const n = servers.length;
+  const slot = 98 / Math.max(n, 1);
+  const top = { act: 4, stb: 7.5, mgmt: 11 };
+  const low = n ? { san: 72, mir: 75.5 } : { san: 30, mir: 33.5 };
+  const ys = { ...top, ...low };
+  const drag = (k) => ({ draggable: true, onDragStart: e => { e.dataTransfer.setData('text/plain', k); e.dataTransfer.effectAllowed = 'move'; } });
+  const dropOn = (k) => ({
+    onDragOver: e => { e.preventDefault(); e.stopPropagation(); setOver(k); },
+    onDragLeave: () => setOver(o => (o === k ? null : o)),
+    onDrop: e => { e.preventDefault(); e.stopPropagation(); setOver(null); onDrop(e.dataTransfer.getData('text/plain'), k, row); },
+  });
   return (
-    <div className="bg-white rounded-xl border border-slate-200 p-4 overflow-x-auto">
-      <div className="w-max min-w-full">
-        <div className="space-y-1 mb-1">{top.map(([k, l]) => <Line key={k} k={k} label={l} />)}</div>
-        <div className="flex gap-2 items-start">
-          {rows.map(x => (
-            <div key={x.key} className="w-[132px] shrink-0 flex flex-col items-center">
-              <div className="flex gap-2 h-5">{['act', 'stb', 'mgmt'].map(k => <span key={k} className={`border-l-2 ${x.nets[k] ? NET_STYLE[k] : 'border-transparent'}`} />)}</div>
-              <div className="flex gap-0.5 mb-0.5">{Array.from({ length: Math.min(x.qty, 6) }, (_, i) => <div key={i} className="w-5 h-6 border border-slate-500 bg-slate-200 rounded-sm" />)}</div>
-              <div className={`w-full border border-slate-400 ${FILL[x.status]} text-center text-[10px] leading-tight px-1 py-1`}>
-                <div className="font-bold truncate">{x.title}</div>{x.lines.map((l, i) => <div key={i} className="truncate">{l}</div>)}</div>
-              <div className="flex gap-3 h-5">{['san', 'mir'].map(k => <span key={k} className={`border-l-2 ${x.nets[k] ? NET_STYLE[k] : 'border-transparent'}`} />)}</div>
+    <div className="grid grid-cols-[72px_1fr] border-t border-slate-300">
+      <div className="flex items-center justify-center text-sm font-bold text-slate-700 border-r border-slate-300">{row === 'asis' ? 'AS-IS' : 'TO-BE'}</div>
+      <div {...dropOn(`row:${row}`)} className={`relative w-full ${over === `row:${row}` ? 'bg-violet-50' : ''}`} style={{ aspectRatio: '4.3 / 1' }}>
+        {!servers.length && !devices.length && <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-400">N/A <span className="ml-2 text-xs">(장비를 여기로 끌어 놓을 수 있습니다)</span></div>}
+        {['act', 'stb', 'mgmt', 'san', 'mir'].filter(k => used.has(k)).map(k => (
+          <div key={k} className={`absolute left-[1%] right-[1%] border-t ${NET_STYLE[k]}`} style={{ top: `${ys[k]}%` }}>
+            <span className={`absolute -top-2 right-0 bg-white px-1 text-[9px] ${NET_TEXT[k]}`}>{label[k]}</span>
+          </div>
+        ))}
+        {servers.map((x, i) => {
+          const k = Math.min(Math.max(x.qty, 1), 6);
+          return (
+            <div key={x.key} {...drag(x.key)} {...dropOn(x.key)} title="끌어서 순서·줄 바꾸기"
+              className={`absolute flex flex-col items-center cursor-grab ${over === x.key ? 'outline-2 outline-dashed outline-violet-500' : ''}`}
+              style={{ left: `${1 + slot * i + slot * 0.04}%`, width: `${slot * 0.92}%`, top: '4%', bottom: '4%' }}>
+              <div className="relative w-full" style={{ height: '15%' }}>
+                {['act', 'stb', 'mgmt'].map((nk, j) => x.nets[nk] && (
+                  <span key={nk} className={`absolute border-l ${NET_STYLE[nk]}`} style={{ left: `${44 + j * 6}%`, top: `${(ys[nk] - 4) / 0.92}%`, bottom: 0 }} />
+                ))}
+              </div>
+              <div className="flex gap-0.5">{Array.from({ length: k }, (_, j) => <div key={j} className="w-4 h-5 border border-slate-500 bg-slate-200 rounded-sm" />)}</div>
+              <div className={`max-w-full border border-slate-400 ${FILL[x.status]} text-center text-[10px] leading-tight px-2 py-0.5`}>
+                <div className="font-bold truncate">{x.title}</div>{x.lines.map((l, j) => <div key={j} className="truncate">{l}</div>)}</div>
+              <div className="flex gap-3 h-6">{['san', 'mir'].map(nk => <span key={nk} className={`border-l ${x.nets[nk] ? NET_STYLE[nk] : 'border-transparent'}`} />)}</div>
+              <div className="w-full flex gap-0.5 mt-1">
+                {x.vmhosts.map(h => (
+                  <div key={h.host} className="flex-1 min-w-0 bg-orange-100 p-0.5 text-[9px] text-center">
+                    <div className="truncate">{h.host.replace('P4M-', '')}</div>
+                    {h.vms.map(v => <div key={v} className="bg-orange-300/70 my-0.5 font-bold truncate">{v}</div>)}
+                  </div>
+                ))}
+              </div>
             </div>
-          ))}
-        </div>
-        <div className="space-y-1">{low.map(([k, l]) => <Line key={k} k={k} label={l} />)}</div>
-        <div className="flex gap-2 items-start mt-2">
-          {rows.map(x => (
-            <div key={x.key} className="w-[132px] shrink-0 flex flex-col gap-1">
-              {x.vmhosts.map(h => (
-                <div key={h.host} className="bg-orange-100 p-1 text-[10px] text-center">
-                  <div className="truncate">{h.host.replace('P4M-', '')}</div>
-                  {h.vms.map(v => <div key={v} className="bg-orange-300/70 my-0.5 font-bold truncate">{v}</div>)}
-                </div>
-              ))}
-            </div>
-          ))}
-        </div>
-        <div className="flex gap-4 justify-center mt-3">
-          {devs.map(d => (
-            <div key={d.key} className={`w-[170px] border border-slate-400 ${FILL[d.status]} text-center text-[10px] px-1 py-1`}>
-              <div className="font-bold truncate">{d.title}</div>{d.lines.map((l, i) => <div key={i} className="truncate">{l}</div>)}
+          );
+        })}
+        <div className="absolute left-0 right-0 bottom-[2%] flex justify-center gap-[2%]">
+          {devices.map(d => (
+            <div key={d.key} {...drag(d.key)} {...dropOn(d.key)} title="끌어서 순서·줄 바꾸기"
+              className={`w-[14%] flex flex-col items-center cursor-grab ${over === d.key ? 'outline-2 outline-dashed outline-violet-500' : ''}`}>
+              <DevIcon kind={d.kind} />
+              <div className={`max-w-full border border-slate-400 ${FILL[d.status]} text-center text-[10px] leading-tight px-2 py-0.5`}>
+                <div className="font-bold truncate">{d.title}</div>{d.lines.map((l, i) => <div key={i} className="truncate">{l}</div>)}
+                {d.qty > 1 && d.kind !== 'storage' && <div>x {d.qty}</div>}
+              </div>
             </div>
           ))}
         </div>
       </div>
+    </div>
+  );
+}
+
+// PPT와 같은 장비 그림: 스토리지 = 원통, 스위치 = 포트가 있는 납작한 상자
+function DevIcon({ kind }) {
+  if (kind === 'storage') return <div className="w-8 h-6 mb-0.5 bg-slate-300 border border-slate-500 rounded-[50%/25%]" />;
+  return (
+    <div className="w-[60%] h-2.5 mb-0.5 bg-slate-700 rounded-sm flex items-center justify-center gap-[3px] px-1">
+      {Array.from({ length: 8 }, (_, i) => <span key={i} className="w-1 h-1 bg-sky-300" />)}
     </div>
   );
 }
