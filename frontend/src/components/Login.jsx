@@ -11,10 +11,10 @@ export default function Login({ loginForm, setLoginForm, loginError, onSubmit })
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-slate-900 border border-slate-700 mb-4 shadow-inner">
             <Server size={32} className="text-blue-500" />
           </div>
-          <h1 className="text-3xl font-black text-white tracking-wider">
-            <span className="text-orange-500">MIRERO</span> ITAM
+          <h1 className="flex justify-center">
+            <img src="/mirero-itam-logo.png" alt="MIRERO ITAM" className="h-20 w-auto" />
           </h1>
-          <p className="text-slate-400 text-sm mt-2 font-medium tracking-wide">IT Asset Management System</p>
+          <p className="text-slate-400 text-sm mt-3 font-medium tracking-wide">IT Asset Management System</p>
         </div>
         <form onSubmit={onSubmit} className="space-y-5">
           <div>
