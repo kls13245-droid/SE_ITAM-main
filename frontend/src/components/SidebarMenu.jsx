@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  MapPin, AlertTriangle, FileText, Library, PackageCheck, SquareKanban, Settings2, Check, X, Plus, Trash2, ChevronUp, ChevronDown, GripVertical, RotateCcw,
+  MapPin, AlertTriangle, FileText, Library, PackageCheck, SquareKanban, CalendarClock, Settings2, Check, X, Plus, Trash2, ChevronUp, ChevronDown, GripVertical, RotateCcw,
 } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 
@@ -16,6 +16,7 @@ const DEFAULT_LAYOUT = {
     { name: 'Field', items: ['field', 'incidents'] },
     { name: 'Docs', items: ['reviews', 'master'] },
     { name: '입고·셋업', items: ['receiving'] },
+    { name: '자산 수명', items: ['lifecycle'] },
     { name: '팀', items: ['workboard'] },
   ],
 };
@@ -27,6 +28,7 @@ const MENU = {
   reviews: { label: 'ADB 심의', icon: FileText, active: 'bg-violet-500/20 text-violet-300', iconActive: 'text-violet-400' },
   master: { label: '기준정보', icon: Library, active: 'bg-teal-500/20 text-teal-300', iconActive: 'text-teal-400' },
   receiving: { label: '발주·납품 비교', icon: PackageCheck, active: 'bg-emerald-500/20 text-emerald-300', iconActive: 'text-emerald-400' },
+  lifecycle: { label: '수명·라이선스', icon: CalendarClock, active: 'bg-indigo-500/20 text-indigo-300', iconActive: 'text-indigo-400' },
   workboard: { label: '작업 보드', icon: SquareKanban, active: 'bg-sky-500/20 text-sky-300', iconActive: 'text-sky-400' },
 };
 

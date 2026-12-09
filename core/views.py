@@ -95,12 +95,14 @@ def global_search(request):
 def pjt_search(request):
     """PJT 코드 자동 완성 (2026-12-09, 발주·납품 비교 새 프로젝트): ?q= 가 들어간 코드 20개.
     끝이 01 인 코드만 (51 등 내부 구분 빼고), monday에서 지워진 것도 빼고, 같은 코드는 한 번만.
-    앞부분이 맞는 것 → 최근 연도 순."""
+    앞부분이 맞는 것 → 최근 연도 순.
+    ?all=1 이면 끝자리와 관계없이 (51 유지보수 등 포함) — S/W 라이선스 PJT 연결용 (2026-12-09)."""
     q = (request.GET.get('q') or '').strip()
     if not q:
         return JsonResponse({'codes': []})
     from django.db.models import Q
-    qs = PjtCode.main_codes().filter(Q(code__icontains=q) | Q(raw_name__icontains=q))
+    base = PjtCode.objects.filter(is_active=True) if request.GET.get('all') == '1' else PjtCode.main_codes()
+    qs = base.filter(Q(code__icontains=q) | Q(raw_name__icontains=q))
     sites, seen, out = site_map(), set(), []
     for p in sorted(qs[:500], key=lambda p: (not p.code.upper().startswith(q.upper()), -int(p.sales_year or 0), p.code)):
         key = p.code.upper()
