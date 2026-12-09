@@ -150,7 +150,7 @@ class ApiTest(TestCase):
         # 새 프로젝트 코드는 기준정보 PJT 코드에서 고른다 (2026-12-09)
         from core.models import PjtCode
         for i, code in enumerate(('P-1', 'P-9', 'D-1')):
-            PjtCode.objects.create(monday_item_id=f't{i}', code=code)
+            PjtCode.objects.create(monday_item_id=f't{i}', code=code, suffix='01')
 
     def call(self, method, url, data=None):
         if method == 'get':
@@ -905,10 +905,13 @@ class PjtPickTest(ApiTest):
         super().setUp()
         from core.models import CustomerCode, PjtCode
         PjtCode.objects.create(monday_item_id='a', code='H26-SEC15L-IRS40-01', sales_year='2026', customer='SEC',
-                               line='15L', product='IRS', monday_status='사용 중')
-        PjtCode.objects.create(monday_item_id='b', code='H26-SEC15L-IRS40-01', sales_year='2026', customer='SEC', line='15L')
-        PjtCode.objects.create(monday_item_id='c', code='H25-SKH M16-DMS10-01', sales_year='2025', customer='SKH')
+                               line='15L', product='IRS', suffix='01', monday_status='사용 중')
+        PjtCode.objects.create(monday_item_id='b', code='H26-SEC15L-IRS40-01', sales_year='2026', customer='SEC', line='15L', suffix='01')
+        PjtCode.objects.create(monday_item_id='c', code='H25-SKH M16-DMS10-01', sales_year='2025', customer='SKH')  # 형식이 안 맞아 suffix 없음 → 코드 끝으로 판단
         PjtCode.objects.create(monday_item_id='d', code='H26-OLD999-XXX10-01', is_active=False)
+        # 끝이 51 (내부 구분) 인 코드는 검색·선택하지 않는다
+        PjtCode.objects.create(monday_item_id='e', code='H26-SEC15L-IRS40-51', sales_year='2026', customer='SEC',
+                               line='15L', product='IRS', suffix='51')
         CustomerCode.objects.create(monday_item_id='x', code='SEC15L', customer='SEC', line='15L', site='P1')
 
     def test_search(self):
@@ -920,6 +923,8 @@ class PjtPickTest(ApiTest):
         # 앞부분이 맞는 것이 먼저
         r = self.call('get', '/api/core/pjt-codes/search/?q=h2').json()
         self.assertEqual(r['codes'][0]['code'], 'H26-SEC15L-IRS40-01')
+        self.assertEqual([x['code'] for x in r['codes']], ['H26-SEC15L-IRS40-01', 'H25-SKH M16-DMS10-01'])  # 51 은 빠짐
+        self.assertEqual(self.call('get', '/api/core/pjt-codes/search/?q=40-51').json()['codes'], [])
 
     def test_create_needs_pjt_code(self):
         r = self.call('post', '/api/receiving/projects/', {'project_code': 'P-2026-0412', 'case_id': self.case.id})
@@ -931,3 +936,6 @@ class PjtPickTest(ApiTest):
         self.assertEqual(r.json()['project_code'], 'H26-SEC15L-IRS40-01')
         r = self.call('post', '/api/receiving/projects/', {'project_code': 'H26-OLD999-XXX10-01'})
         self.assertEqual(r.status_code, 400)
+        r = self.call('post', '/api/receiving/projects/', {'project_code': 'H26-SEC15L-IRS40-51'})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('01', r.json()['error'])

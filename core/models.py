@@ -44,6 +44,12 @@ class PjtCode(models.Model):
     def __str__(self):
         return self.code
 
+    @classmethod
+    def main_codes(cls):
+        """끝이 01 인 (외부·대표) PJT 코드만. 형식이 맞으면 suffix, 안 맞으면 코드 끝 글자로 판단 (51 등 내부 구분은 뺌)"""
+        return cls.objects.filter(is_active=True).filter(
+            models.Q(suffix='01') | models.Q(suffix='', code__endswith='01'))
+
     @property
     def customer_line(self):
         return f"{self.customer}{self.line}" if self.customer else ''
