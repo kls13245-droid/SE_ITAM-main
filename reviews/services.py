@@ -1017,6 +1017,32 @@ def preview_excel(case):
     return {'sheets': [sheet_preview(wb[n]) for n in names]}
 
 
+_A = '{http://schemas.openxmlformats.org/drawingml/2006/main}'
+
+
+def strip_clear_text_outline(ppt_path):
+    """미리 보기 PDF용: 완전히 투명한 글자 윤곽선(a:ln, alpha 0)을 지운다 (2026-12-09)
+    서버 LibreOffice(RHEL dnf 7.x)는 윤곽선이 있는 글자를 속이 빈 글자로 그려, 투명 윤곽선 글자가 통째로 사라졌다
+    (예: ADMS 바탕 PPT 1쪽 Data Flow 상자 글). PowerPoint에서는 투명 윤곽선이 보이지 않으므로 지워도 모양이 같다.
+    내려받는 PPT는 건드리지 않고 미리 보기용 파일만 고친다. 지운 수를 돌려준다"""
+    from pptx import Presentation
+    prs = Presentation(str(ppt_path))
+    n = 0
+    for slide in prs.slides:
+        for ln in list(slide._element.iter(_A + 'ln')):
+            par = ln.getparent()
+            if par is None or par.tag not in (_A + 'rPr', _A + 'defRPr', _A + 'endParaRPr'):
+                continue
+            fill = ln.find(_A + 'solidFill')
+            alpha = fill.find('.//' + _A + 'alpha') if fill is not None else None
+            if fill is not None and alpha is not None and int(alpha.get('val', '100000')) == 0:
+                par.remove(ln)
+                n += 1
+    if n:
+        prs.save(str(ppt_path))
+    return n
+
+
 def preview_pdf(case):
     """미리 보기 PDF 바이트. LibreOffice가 없으면 ValidationError"""
     import subprocess
@@ -1027,6 +1053,7 @@ def preview_pdf(case):
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         ppt_path, _ = _preview_ppt(case, tmp)
+        strip_clear_text_outline(ppt_path)
         # 사용자 프로필을 임시 폴더에 두어 동시에 여러 개를 바꿔도 서로 막지 않게 한다
         cmd = [exe, f'-env:UserInstallation=file://{tmp / "lo_profile"}', '--headless', '--norestore',
                '--convert-to', 'pdf', '--outdir', str(tmp), str(ppt_path)]
