@@ -112,9 +112,9 @@ export function IncidentCountsTable({ counts, year, onSaved, showToast }) {
       <div className="flex items-center justify-end gap-2 mt-2">
         {edit ? (
           <>
-            <span className="text-xs text-slate-500 mr-auto">고친 숫자와 ITAM에 입력된 건수의 차이가 보정값으로 저장됩니다. 나중에 건을 추가·완료하면 표도 그만큼 따라 바뀝니다.</span>
-            <button className={btnGhost} onClick={() => setEdit(null)}>취소</button>
-            <button className={btnPrimary} onClick={save} disabled={saving}>{saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} 저장</button>
+            <span className="text-xs text-slate-500 mr-auto flex-1 min-w-0">고친 숫자와 ITAM에 입력된 건수의 차이가 보정값으로 저장됩니다. 나중에 건을 추가·완료하면 표도 그만큼 따라 바뀝니다.</span>
+            <button className={`${btnGhost} shrink-0 whitespace-nowrap`} onClick={() => setEdit(null)}>취소</button>
+            <button className={`${btnPrimary} shrink-0 whitespace-nowrap`} onClick={save} disabled={saving}>{saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} 저장</button>
           </>
         ) : (
           <button className="text-xs text-slate-500 hover:text-blue-600 inline-flex items-center gap-1" onClick={start} disabled={!counts.length}>
