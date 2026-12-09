@@ -74,6 +74,9 @@ ORIGIN_HEADER, HELD_HEADER = '기존/신규', '보유 수량'
 PPT_USE_COL, PPT_USE_HEADER = 'AR', 'PPT 용도'
 # 과제(PJT)가 2개 이상인 심의건만: 줄마다 속한 과제명 칸과 과제 목록 시트 (PPT 엔진이 과제별 추진 내용 쪽을 만든다)
 PROJECT_COL, PROJECT_HEADER = 'AS', '과제'
+# 기존 스토리지에 더하는 디스크 줄 표시 (증설 디스크가 있는 심의건만 칸을 만듦, 2026-12-09). 엔진이 머리글 '증설'로 찾음
+DISK_ADD_COL, DISK_ADD_HEADER = 'AT', '증설'
+RED_FONT_COLOR = 'FF0000'   # 증설·변경(증설) 글자 (화면·엑셀·PPT 같은 빨강)
 PROJECT_SHEET = '과제'
 
 
@@ -356,6 +359,11 @@ def _disk_name(dtype, size):
     return f"{text(dtype)} {text(size).upper().replace('GB', '').replace('TB', '')}".strip()
 
 
+def disk_add(item, dk):
+    """기존 스토리지에 이번에 더하는 디스크인지 (용량 증설). 신규 스토리지는 모두 구매라 증설 표시 없음"""
+    return origin_of(item) == 'existing' and isinstance(dk, dict) and dk.get('add') is True
+
+
 def storage_calc(item, master):
     maker = text(item.get('maker'))
     disks = []
@@ -365,6 +373,7 @@ def storage_calc(item, master):
             'total': clean_num(size * count) if size is not None and count is not None else None,
             'usable': clean_num(size * (count - 2) * ratio) if None not in (size, count, ratio) else None,
             'code': master.code(_disk_key(dk.get('type'), dk.get('size')), _disk_name(dk.get('type'), dk.get('size')), maker) if dk.get('type') else '',
+            'add': disk_add(item, dk),
         })
     model = (item.get('model') or '').strip()
     return {'disks': disks, 'codes': {
@@ -468,6 +477,8 @@ def _compute_one(items, master):
                 c['name'], c['usage'] = name, use
                 c['codes'] = {'etc': master.code(_code_key((it.get('model') or '').strip(), ' .-('), (it.get('model') or '').strip())}
         c['origin'] = origin_of(it)
+        if it['block'] == 'storage' and any(d.get('add') for d in c.get('disks') or []):
+            c['origin'] = 'mixed'   # 기존 스토리지 + 디스크 증설 = 변경(증설)
         rows.append(c)
     sw_total = {k: clean_num(v) for k, v in sw_total.items()}
     sw_existing = {k: clean_num(v) for k, v in sw_existing.items()}
@@ -740,6 +751,12 @@ def _fmt_n(v):
     return int(v) if isinstance(v, float) and v.is_integer() else v
 
 
+def _red_font(cell):
+    """증설·변경(증설) 글자 빨강 (글꼴 다른 속성은 그대로)"""
+    f = cell.font
+    cell.font = Font(name=f.name, size=f.sz, bold=f.b, italic=f.i, underline=f.u, color=RED_FONT_COLOR)
+
+
 def _gray(ws, r1, r2, c1, c2):
     for rr in range(r1, r2 + 1):
         for cc in range(c1, c2 + 1):
@@ -801,6 +818,10 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
     ws = wb.active
     ws.title = SRC_SHEET
     last_col = column_index_from_string(PROJECT_COL if projects else PPT_USE_COL)
+    has_add = any(it.get('block') == 'storage' and any(disk_add(it, d) for d in (it.get('data') or {}).get('disks') or [])
+                  for it in items)
+    if has_add:   # 증설 디스크 칸 (과제 칸 뒤)
+        last_col = column_index_from_string(DISK_ADD_COL)
 
     def mark(it, r1, r2):
         """과제가 여럿이면 줄(r1~r2행)의 '과제' 칸에 과제명"""
@@ -808,7 +829,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
             for rr in range(r1, r2 + 1):
                 ws[f'{PROJECT_COL}{rr}'] = proj(it)
 
-    header = SPEC_HEADER + ([(PROJECT_COL, PROJECT_HEADER, '')] if projects else [])
+    header = SPEC_HEADER + ([(PROJECT_COL, PROJECT_HEADER, '')] if projects else []) + \
+        ([(DISK_ADD_COL, DISK_ADD_HEADER, '')] if has_add else [])
     for col, h1, h2 in header:
         _put(ws, f'{col}1', h1)
         _put(ws, f'{col}2', h2)
@@ -829,6 +851,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
             ws[f'{col}{r}'] = v
         if projects:
             ws[f'{PROJECT_COL}{r}'] = PROJECT_HEADER
+        if has_add and block == 'storage':
+            ws[f'{DISK_ADD_COL}{r}'] = DISK_ADD_HEADER
         _style_row(ws, r, last_col, SUB_FILL, True, wrap=True)
         header_rows.add(r)
         r += 1
@@ -928,9 +952,20 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
                 if num(dk.get('ratio')) is not None:
                     ws[f'L{r}'].number_format = '0.0%'
                 _style_row(ws, r, last_col)
+                if dc.get('add'):
+                    ws[f'{DISK_ADD_COL}{r}'] = DISK_ADD_HEADER
+                    # 배포용 엑셀은 AF열부터 숨기므로 보이는 비고 칸에도 적음
+                    note = ws[f'AE{r}'].value
+                    _put(ws, f'AE{r}', f'증설 디스크 / {note}' if note else '증설 디스크')
                 r += 1
-            if c['origin'] == 'existing':
+            if c['origin'] in ('existing', 'mixed'):
                 _gray(ws, first, r - 1, 2, last_col)
+            if c['origin'] == 'mixed':   # 증설 디스크 줄은 빨간 글씨, 구분 칸도 빨강
+                for i, dc in enumerate(c['disks']):
+                    if dc.get('add'):
+                        for col in ('H', 'I', 'J', 'K', 'L', 'N', 'AE', 'AI', DISK_ADD_COL):
+                            _red_font(ws[f'{col}{first + i}'])
+                _red_font(ws[f'{ORIGIN_COL}{first}'])
             mark(it, first, r - 1)
             if r - 1 > first:
                 for col in list('BCDEFG') + [ORIGIN_COL, PPT_USE_COL] + ([PROJECT_COL] if projects else []):
@@ -993,6 +1028,9 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
             elif dist and held:                    # 기존+신규: 합계 칸만 흰 바탕 빨간 글씨
                 ws[f'G{r}'].fill = WHITE_FILL
                 ws[f'G{r}'].font = FONT_RED
+            if c['origin'] == 'mixed':             # 변경(증설): 구매 수량·구분 빨간 글씨 (2026-12-09)
+                _red_font(ws[f'G{r}'])
+                _red_font(ws[f'{ORIGIN_COL}{r}'])
             mark(it, r, r)
             r += 1
         block_label(start, r - 1, 'License')

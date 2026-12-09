@@ -972,7 +972,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
       <Section onAdd={() => add('storage')} label="스토리지" count={of('storage').length}>
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-100"><tr>
-            {projHead('storage')}{['', '기존/신규', '장비명', '용도', '제조사', '모델', '수량', '디스크: 종류', '크기', '단위', '개수', '가용율', 'Total / Usable', '', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+            {projHead('storage')}{['', '기존/신규', '장비명', '용도', '제조사', '모델', '수량', '디스크 구분', '디스크: 종류', '크기', '단위', '개수', '가용율', 'Total / Usable', '', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
             {of('storage').map(it => {
@@ -982,20 +982,27 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                   className={`${i === disks.length - 1 ? 'border-b border-slate-100' : ''} ${oldRow(it)} ${dropLine(it, i === 0, i === disks.length - 1)}`}>
                   {i === 0 ? <>{projCell(it)}<GripCell drag={dragOf(it)} /></> : <>{multi && <td />}<td /></>}
                   {i === 0 ? <>
-                    <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
+                    <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} />
+                      {cc.origin === 'mixed' && <div className="text-[10px] font-bold text-red-600 whitespace-nowrap">변경(증설)</div>}</td>
                     <td className={td}><Inp v={it.name} on={v => setField(k, 'name', v)} w="w-28" /></td>
                     <td className={td}><Inp v={it.usage} on={v => setField(k, 'usage', v)} w="w-32" /></td>
                     <td className={td}>{sel(it.maker, v => setField(k, 'maker', v), ['제조사_스토리지'], 'w-28')}</td>
                     <td className={td}>{sel(it.model, v => setField(k, 'model', v), it.maker ? [`스토리지모델_${it.maker}`] : null, 'w-28', '제조사 먼저')}<Code v={cc.codes?.sto} /></td>
                     <td className={td}><Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-12" /></td>
                   </> : <td colSpan={6} />}
-                  <td className={td}>{sel(dk.type, v => setDisk(k, i, 'type', v), ['DiskType'], 'w-24')}</td>
+                  <td className={td}>{isOld(it)
+                    ? <select title="기존 스토리지에 이번에 더하는 디스크면 '증설' (PPT·엑셀에 빨간 글씨, 비용 내역엔 증설 디스크만)"
+                        className={`${cellCls} ${dk.add ? 'border-red-300 bg-red-50 text-red-600 font-bold' : ''}`}
+                        value={dk.add ? 'add' : 'old'} onChange={e => setDisk(k, i, 'add', e.target.value === 'add')}>
+                        <option value="old">기존</option><option value="add">증설</option></select>
+                    : <span className="text-slate-300">-</span>}</td>
+                  <td className={`${td} ${dk.add && isOld(it) ? 'text-red-600' : ''}`}>{sel(dk.type, v => setDisk(k, i, 'type', v), ['DiskType'], 'w-24')}</td>
                   <td className={td}><Inp v={dk.size} on={v => setDisk(k, i, 'size', v)} w="w-16" /></td>
                   <td className={td}><select className={cellCls} value={dk.unit || ''} onChange={e => setDisk(k, i, 'unit', e.target.value)}>
                     <option value="TB">TB</option><option value="GB">GB</option><option value="">-</option></select></td>
                   <td className={td}><Inp v={dk.count} on={v => setDisk(k, i, 'count', v)} w="w-12" /></td>
                   <td className={td}><Inp v={dk.ratio} on={v => setDisk(k, i, 'ratio', v)} w="w-14" ph="0.8" /></td>
-                  <td className={td}><Auto title="Usable = 크기 × (개수 - 2) × 가용율">{fmt(cc.disks?.[i]?.total)} / {fmt(cc.disks?.[i]?.usable)} {dk.unit}</Auto></td>
+                  <td className={td}><span title="Usable = 크기 × (개수 - 2) × 가용율" className={`text-xs whitespace-nowrap ${cc.disks?.[i]?.add ? 'text-red-600 font-bold' : 'text-slate-500'}`}>{fmt(cc.disks?.[i]?.total)} / {fmt(cc.disks?.[i]?.usable)} {dk.unit}{cc.disks?.[i]?.add ? ' 증설' : ''}</span></td>
                   <td className={`${td} whitespace-nowrap`}>
                     {i === disks.length - 1 && <button title="디스크 줄 추가" onClick={() => addDisk(k)} className="p-1 text-slate-400 hover:text-blue-600"><Plus size={13} /></button>}
                     {disks.length > 1 && <button title="디스크 줄 삭제" onClick={() => removeDisk(k, i)} className="p-1 text-slate-400 hover:text-red-600"><Trash2 size={12} /></button>}
@@ -1116,10 +1123,10 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                         ? <span className="text-[10px] text-amber-700 whitespace-nowrap" title="이 제품에 맞지 않는 수량 기준이라 입력한 수량을 씁니다. 수량 기준을 '직접 입력'으로 바꿔 주세요.">기준 안 맞음</span>
                         : <span className="text-[10px] text-amber-700 whitespace-nowrap" title="고른 수량 기준의 SW 수량 산정 합계가 0이라 입력한 수량을 씁니다. SW 수량 산정 표에 값을 넣으면 자동 계산으로 바뀝니다.">산정값 없음</span>)}</span>}</td>
                   <td className={td} title="전체 수량 중 이번에 구매하는 수량 (PPT 비용 내역·SW 자원 현황 TO-BE 구매 수량)">
-                    <Auto>{cc.qty ? fmt(cc.qty) : '-'}</Auto></td>
+                    {cc.origin === 'mixed' ? <span className="text-xs font-bold text-red-600 whitespace-nowrap">{fmt(cc.qty)}</span> : <Auto>{cc.qty ? fmt(cc.qty) : '-'}</Auto>}</td>
                   <td className={td} title="전체 수량 중 이미 보유한 수량 ('기존'을 골랐거나, 자동일 때 기존 서버에서 나온 수량)">
                     <span className={cc.qty_existing ? 'text-amber-700 font-medium' : 'text-slate-400'}>{cc.qty_existing ? fmt(cc.qty_existing) : '-'}</span></td>
-                  <td className={td}><span className={cc.origin && cc.origin !== 'new' ? 'text-amber-700 font-medium' : 'text-slate-400'}>
+                  <td className={td}><span className={cc.origin === 'mixed' ? 'text-red-600 font-bold' : cc.origin && cc.origin !== 'new' ? 'text-amber-700 font-medium' : 'text-slate-400'}>
                     {ORIGIN_LABEL[cc.origin] || '신규'}</span></td>
                   <td className={td}><Auto>{cc.license || '-'}</Auto></td>
                   <td className={td}><Auto>{cc.unit || '-'}</Auto></td>

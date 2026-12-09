@@ -3687,3 +3687,65 @@ class Page1Title1209Test(TestCase):
         self.assertEqual(str(t.cell(1, 6).fill.fore_color.rgb), 'FFFF00')
         self.assertIsNone(t.cell(1, 7)._tc.tcPr.find(qn('a:solidFill')) if t.cell(1, 7)._tc.tcPr is not None else None)
         self.assertIn('a:highlight', tf.paragraphs[1].runs[0]._r.xml.replace('<a:highlight', 'a:highlight'))
+
+
+class Expand1209Test(TestCase):
+    """기존 스토리지 디스크 증설 + 증설 빨간 글씨 (화면·엑셀·PPT, 2026-12-09)"""
+    def items(self):
+        return [{'block': 'storage', 'name': 'ADMS-Unity', 'maker': 'DELL', 'model': 'Unity380H', 'qty': 1, 'origin': 'existing',
+                 'data': {'disks': [{'type': 'SSD', 'size': 800, 'unit': 'GB', 'count': 7, 'ratio': 0.8},
+                                    {'type': 'SATA', 'size': 6, 'unit': 'TB', 'count': 13, 'ratio': 0.8},
+                                    {'type': 'SATA', 'size': 6, 'unit': 'TB', 'count': 8, 'ratio': 0.8, 'add': True}]}},
+                {'block': 'license', 'kind': 'OS', 'maker': 'RedHat', 'model': 'RedHatLinux 구독', 'qty': 4, 'origin': 'existing',
+                 'data': {'version': '9.5', 'edition': 'Enterprise'}}]
+
+    def test_calc_excel_ppt(self):
+        items = self.items()
+        rows = spec.compute(items)['rows']
+        self.assertEqual(rows[0]['origin'], 'mixed')
+        self.assertEqual([d['add'] for d in rows[0]['disks']], [False, False, True])
+        # 신규 스토리지면 '증설' 표시 없음
+        new = [dict(items[0], origin='new')]
+        self.assertEqual(spec.compute(new)['rows'][0]['origin'], 'new')
+        wb = spec.build_workbook('ADMS', items, spec.Master())
+        ws = wb[make_ppt.SRC_SHEET]
+        r0 = next(r for r in range(1, ws.max_row + 1) if ws[f'C{r}'].value == 'ADMS-Unity')
+        self.assertEqual(ws[f'{spec.ORIGIN_COL}{r0}'].value, '변경(증설)')
+        self.assertEqual(str(ws[f'{spec.ORIGIN_COL}{r0}'].font.color.rgb)[-6:], 'FF0000')
+        self.assertEqual([ws[f'{spec.DISK_ADD_COL}{r0 + i}'].value for i in range(3)], [None, None, '증설'])
+        self.assertEqual(str(ws[f'K{r0 + 2}'].font.color.rgb)[-6:], 'FF0000')
+        self.assertNotEqual(str(ws[f'K{r0 + 1}'].font.color.rgb if ws[f'K{r0 + 1}'].font.color else '')[-6:], 'FF0000')
+        sh = make_ppt.Sheet(ws)
+        hw = [r for b in make_ppt.build_HW(sh, make_ppt.CpuDB(wb))[0] for r in b]
+        self.assertEqual(hw[0]['cells'][0], '변경(증설)')
+        self.assertEqual(hw[0]['cells'][6:], ['1', '-', '증설', '1'])
+        self.assertTrue(hw[0]['cells'][4].endswith('SATA * 8, Usable 33.6 (증설)') or '(증설)' in hw[0]['cells'][4].split('\n')[2])
+        self.assertEqual((hw[0]['red'], hw[0]['red_lines']), ({0, 8}, {4: {2}}))
+        cost = [r for b in make_ppt.build_비용(sh, make_ppt.CpuDB(wb))[0] for r in b if len(r['cells']) > 3]
+        sto = [r['cells'][3] for r in cost if r['cells'][1] == 'ADMS-Unity']
+        self.assertEqual(sto, ['Disk (증설)'])   # 본체·워런티 없이 증설 디스크만
+        self.assertTrue(all(r['red'] for r in cost if r['cells'][1] == 'ADMS-Unity'))
+        plan = [r for b in make_ppt.build_추진내용(sh)[0] for r in b]
+        self.assertIn(['H/W', 'Storage 증설', '1ea'], [r['cells'] for r in plan])
+        self.assertNotIn('Storage', [r['cells'][1] for r in plan])
+
+    def test_ppt_red_runs(self):
+        from lxml import etree
+        from pptx.util import Inches
+        prs = Presentation()
+        t = prs.slides.add_slide(prs.slide_layouts[6]).shapes.add_table(2, 3, Inches(0.3), Inches(0.3), Inches(6), Inches(1))
+        for c, h in enumerate(['a', 'b', 'c']):
+            t.table.cell(0, c).text = h
+            t.table.cell(1, c).text = 'x'
+        make_ppt.fill_table(t, [make_ppt.R(['변경(증설)', 'L1\nL2', 'q'], red=(0,), red_lines={1: {1}})], {})
+        xml = lambda c: t.table.cell(1, c)._tc.xml  # noqa: E731
+        self.assertIn('FF0000', xml(0))
+        ps = list(t.table.cell(1, 1)._tc.iter(qn('a:p')))
+        self.assertNotIn('FF0000', etree.tostring(ps[0]).decode())
+        self.assertIn('FF0000', etree.tostring(ps[1]).decode())
+        self.assertNotIn('FF0000', xml(2))
+
+    def test_disk_add_kept_on_save(self):
+        from .services import _clean_data as clean_data
+        d = clean_data('storage', {'disks': [{'type': 'SATA', 'add': True}, {'type': 'SSD', 'add': 'yes'}]})
+        self.assertEqual([x.get('add') for x in d['disks']], [True, None])

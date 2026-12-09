@@ -334,6 +334,11 @@ def origin_cols(sh):
     return find("기존/신규"), find("보유수량")
 
 
+def disk_add_col(sh):
+    """'증설' 칸 (기존 스토리지에 더하는 디스크 줄). 없으면 None"""
+    return next((c for c in range(1, sh.max_col + 1) if sh.txt(1, c).replace(" ", "") == "증설"), None)
+
+
 def origin_at(sh, r, col):
     """r행의 구분 ('신규' / '기존' / '변경(증설)'). 칸이 없거나 비었으면 '신규'"""
     return (sh.txt(r, col) if col else "") or "신규"
@@ -374,9 +379,32 @@ def project_at(sh, r, col):
 
 # 표 한 행을 나타내는 dict 생성
 #   cells: 칸별 문자열, group: 세로 병합 기준값, bold: 굵게 여부, hspan: (시작 열, 끝 열) 가로 병합 범위
-def R(cells, group=None, bold=False, hspan=None):
+RED = "FF0000"   # 증설·변경(증설) 글자 (2026-12-09)
+
+
+def R(cells, group=None, bold=False, hspan=None, red=(), red_lines=None):
+    """red: 빨간 글씨로 쓸 칸 번호, red_lines: {칸 번호: 빨간 줄 번호(칸 안 \n 줄)} — 증설·변경(증설) 표시"""
     return {"cells": [str(x) if x is not None else "" for x in cells],
-            "group": group, "bold": bold, "hspan": hspan}
+            "group": group, "bold": bold, "hspan": hspan, "red": set(red), "red_lines": red_lines or {}}
+
+
+def _tc_red(tc, lines=None):
+    """칸 글자를 빨강으로 (lines가 있으면 그 문단만)"""
+    for i, p in enumerate(tc.iter(qn("a:p"))):
+        if lines is not None and i not in lines:
+            continue
+        for rp in [r.find(qn("a:rPr")) for r in p.findall(qn("a:r"))]:
+            if rp is None:
+                continue
+            for old in rp.findall(qn("a:solidFill")):
+                rp.remove(old)
+            fill = rp.makeelement(qn("a:solidFill"), {})
+            fill.append(fill.makeelement(qn("a:srgbClr"), {"val": RED}))
+            ln = rp.find(qn("a:ln"))   # rPr 안 순서: ln 다음에 채우기
+            if ln is not None:
+                ln.addnext(fill)
+            else:
+                rp.insert(0, fill)
 
 
 # [추진내용 표] H/W 종류별 수량 합계와 S/W 제품별 수량 합계를 만듦
@@ -386,6 +414,7 @@ def build_추진내용(sh, project=None):
     # H/W 집계 순서와 항목 이름 (값 = 수량 합계)
     hw = {"Server": 0.0, "Storage": 0.0, "SAN Switch": 0.0, "Switch": 0.0}
     sw, task_name = {}, project or ""
+    sw_red = set()   # 변경(증설) License (빨간 글씨)
     oc, _ = origin_cols(sh)
     pc = project_col(sh) if project else None
     for r in range(3, sh.last_row(3) + 1):
@@ -413,7 +442,8 @@ def build_추진내용(sh, project=None):
         if t_type in ("서버", "SERVER"):
             hw["Server"] += qty
         elif t_type in ("스토리지", "STORAGE"):
-            hw["Storage"] += qty
+            grow = origin_at(sh, r, oc) == "변경(증설)"   # 기존 스토리지 디스크 증설은 따로 한 줄 (빨강)
+            hw["Storage 증설" if grow else "Storage"] = hw.get("Storage 증설" if grow else "Storage", 0.0) + qty
         elif is_switch:
             hw["SAN Switch" if ("SAN" in t_type or "SAN" in t_name) else "Switch"] += qty
         elif (t_type in ("OS", "VSPHERE", "DBMS", "ORACLE", "HYPERVISOR", "HA", "SW", "LICENSE", "자사SW")
@@ -425,15 +455,18 @@ def build_추진내용(sh, project=None):
                 name = f"{name} {raw_ed}"
             if name:
                 sw[name] = sw.get(name, 0) + qty
+                if origin_at(sh, r, oc) == "변경(증설)":
+                    sw_red.add(name)
 
-    rows = [R(["H/W", k, qty_str(v) + "ea"], group="H/W") for k, v in hw.items() if v > 0]
+    rows = [R(["H/W", k, qty_str(v) + "ea"], group="H/W", red=(1, 2) if "증설" in k else ()) for k, v in hw.items() if v > 0]
     sw_rows = []
     # 업무명 줄: 같은 이름의 S/W 줄(예: 자사SW 'BATCH+')이 있으면 넣지 않음 (같은 이름이 두 줄로 나오던 것, 2026-12-09)
     if task_name and _norm(task_name) not in {_norm(n.split(" ")[0]) for n in sw} | {_norm(n) for n in sw}:
         sw_rows.append(R(["S/W", task_name, ""], group="S/W"))
     # Oracle 제품은 S/W 목록 맨 뒤에 배치
     names = [n for n in sw if "ORACLE" not in n.upper()] + [n for n in sw if "ORACLE" in n.upper()]
-    sw_rows += [R(["S/W", n, qty_str(sw[n]) + "ea" if sw[n] else ""], group="S/W") for n in names]
+    sw_rows += [R(["S/W", n, qty_str(sw[n]) + "ea" if sw[n] else ""], group="S/W", red=(1, 2) if n in sw_red else ())
+                for n in names]
     # vmerge: 0번 열(H/W, S/W 구분)을 group 값이 같은 행끼리 세로 병합
     return [[x] for x in rows + sw_rows], {"vmerge": [(0, "group")]}
 
@@ -545,7 +578,13 @@ def hw_items(sh, cpu_db, group=None, nic=True):
                 lines.append(disk_line(nr))
                 nr += 1
             spec_str, jump = "\n".join(lines), nr - 1
-            extra = {"kind": "storage", "usable": sh.txt(r, 14) or sh.txt(r, 13)}
+            # 기존 스토리지에 더하는 디스크 줄 (엑셀 '증설' 칸, 2026-12-09) → 사양 줄 끝 '(증설)', 빨간 글씨
+            ac = disk_add_col(sh)
+            adds = {i for i in range(len(lines)) if ac and sh.txt(r + i, ac)}
+            if adds:
+                lines = [ln + " (증설)" if i in adds else ln for i, ln in enumerate(lines)]
+                spec_str = "\n".join(lines)
+            extra = {"kind": "storage", "usable": sh.txt(r, 14) or sh.txt(r, 13), "add_lines": adds}
         else:
             # H~Z열에서 두 글자 이상인 첫 번째 값을 사양으로 사용
             spec_str = next((sh.s(r, c) for c in range(8, 27) if len(sh.s(r, c)) > 1), "") or sh.s(r, 9)
@@ -576,11 +615,16 @@ def build_HW(sh, cpu_db):
     rows = []
     for o in out:
         q = qty_str(o["qty"])
+        red, red_lines = (), {}
         if o.get("origin") == "기존":   # 기존 장비: AS-IS 보유 수량, 구매 없음
             tail = [q, "-", "-", q]
+        elif o.get("origin") == "변경(증설)":   # 기존 장비에 부품(디스크) 증설: 보유 그대로, 신규/추가 = 증설 (빨강)
+            tail = [q, "-", "증설", q]
+            red, red_lines = (0, 8), {4: o.get("add_lines") or set()}
         else:
             tail = ["-", "-", q, q]
-        rows.append(R([o.get("origin") or "신규", o["manuf"], o["model"], o["host"], o["spec"], o["use"], *tail]))
+        rows.append(R([o.get("origin") or "신규", o["manuf"], o["model"], o["host"], o["spec"], o["use"], *tail],
+                      red=red, red_lines=red_lines))
     return [[x] for x in rows], {"center": [2, 3]}   # 제품명·Host명 가운데 정렬
 
 
@@ -628,7 +672,8 @@ def build_SW(sh):
         blank = o.get("blank") and not qty and not held
         rows.append(R([label, *o["cells"], ", ".join(u for u in o["use"] if u),
                        qty_str(held) if held > 0 else "-", "N/A",
-                       "" if blank else (qty_str(qty) if qty > 0 else "-"), "" if blank else qty_str(qty + held)]))
+                       "" if blank else (qty_str(qty) if qty > 0 else "-"), "" if blank else qty_str(qty + held)],
+                      red=(0, 10, 11) if label == "변경(증설)" else ()))   # 증설: 구분·구매·최종 수량 빨강
     return [[x] for x in rows], {}
 
 
@@ -707,6 +752,7 @@ def build_비용(sh, cpu_db):
             cat = "SW"
 
         buf = []
+        red_rows = origin_at(sh, r, oc) == "변경(증설)"   # 증설(License 기존+신규 등) 줄은 빨간 글씨
         if "서버" in t_type or "SERVER" in t_type:
             buf.append(item("HW", eq, manuf, f"{model} - Mainboard", model, "1", code(r, "svr")))
             speed, core = cpu_speed_core(sh, cpu_db, r)
@@ -747,13 +793,19 @@ def build_비용(sh, cpu_db):
             buf.append(item("HW", eq, manuf, f"{model} - Service", "WARRANTY 5yr", "1", code(r, "war")))
 
         elif ("스토리지" in t_type or "STORAGE" in t_type) and "SWITCH" not in t_type:
-            buf.append(item("HW", eq, manuf, "Controller", model, "1", code(r, "sto")))
+            # 기존 스토리지에 디스크 증설(변경(증설)): 본체·워런티 없이 증설 디스크 줄만, 빨간 글씨 (2026-12-09)
+            grow, ac = origin_at(sh, r, oc) == "변경(증설)", disk_add_col(sh)
+            if not grow:
+                buf.append(item("HW", eq, manuf, "Controller", model, "1", code(r, "sto")))
             nr = r
             while nr == r or (not str(sh.val(nr, 2) or "").strip() and sh.txt(nr, 10)):
-                buf.append(item("HW", eq, manuf, "Disk", f"{sh.txt(nr, 8)} {sh.txt(nr, 10)}".strip(),
-                                sh.txt(nr, 11), code(nr, "disk1")))
+                if not grow or (ac and sh.txt(nr, ac)):
+                    buf.append(item("HW", eq, manuf, "Disk (증설)" if grow else "Disk",
+                                    f"{sh.txt(nr, 8)} {sh.txt(nr, 10)}".strip(), sh.txt(nr, 11), code(nr, "disk1")))
                 nr += 1
-            buf.append(item("HW", eq, manuf, "Service", "WARRANTY 5yr", "1", code(r, "war")))
+            if not grow:
+                buf.append(item("HW", eq, manuf, "Service", "WARRANTY 5yr", "1", code(r, "war")))
+            red_rows = grow
             if nr > r + 1:
                 jump = nr - 1
 
@@ -773,7 +825,7 @@ def build_비용(sh, cpu_db):
             if prev_cat and prev_cat != cat:
                 blocks.append([R([f"{prev_cat} 소계"], bold=True, hspan=(0, 6))])
             gid += 1
-            blocks.append([R(x, group=gid) for x in buf])
+            blocks.append([R(x, group=gid, red=range(1, 6) if red_rows else ()) for x in buf])
             prev_cat = cat
         r = (jump if jump else r) + 1
 
@@ -883,6 +935,10 @@ def fill_table(shape, rows, opts, heights=None, font_scale=1.0):
         for i, tc in enumerate(tcs):
             txt = row["cells"][i] if i < len(row["cells"]) else ""
             _set_tc_text(tc, txt, styles[i], bold=row["bold"])
+            if i in row.get("red", ()):
+                _tc_red(tc)
+            elif i in row.get("red_lines", {}):
+                _tc_red(tc, row["red_lines"][i])
 
     # 가로 병합: hspan 범위의 칸을 비운 뒤 합침 (소계·합계 행)
     # 세로 병합: 기준값(group 또는 칸 값)이 연속으로 같은 행들을 합침

@@ -500,7 +500,9 @@ def _clean_data(block, data):
         return dict(out, **use)
     if block == 'storage':
         disks = data.get('disks') if isinstance(data.get('disks'), list) else []
-        return dict({'disks': [{k: val(d.get(k)) for k in ('type', 'size', 'unit', 'count', 'ratio')}
+        # add: 기존 스토리지에 이번에 더하는 디스크 (용량 증설, 2026-12-09)
+        return dict({'disks': [{**{k: val(d.get(k)) for k in ('type', 'size', 'unit', 'count', 'ratio')},
+                                **({'add': True} if d.get('add') is True else {})}
                                for d in disks[:20] if isinstance(d, dict)]}, **use)
     if block in ('etc', 'nw'):
         return dict({'spec': val(data.get('spec'))}, **use)

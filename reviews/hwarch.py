@@ -111,7 +111,8 @@ def auto_items(items, res_data=None, master=None):
             lines = [name or ('SAN Switch' if kind == 'san' else 'Switch'), f"{text(it.get('maker'))} {text(it.get('model'))}".strip()]
         key = f"dev:{it.get('id')}"
         devs.append({'key': key, 'kind': kind, 'title': lines[0], 'lines': lines[1:], 'qty': int(num(it.get('qty')) or 1),
-                     'status': '투자없음' if it.get('origin') == 'existing' else '신규',
+                     # 기존 스토리지 + 디스크 증설 = 증설 (2026-12-09)
+                     'status': '증설' if c.get('origin') == 'mixed' else '투자없음' if it.get('origin') == 'existing' else '신규',
                      'nets': {k: k in DEV_NETS[kind] for k in NET_KEYS},
                      'row': 'asis' if it.get('origin') == 'existing' else 'tobe'})
     return boxes, devs
