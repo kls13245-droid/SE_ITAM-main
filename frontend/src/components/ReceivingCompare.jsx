@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Loader2, ChevronDown, ChevronRight, CheckCircle2, Unlock, Lock, Check } from 'lucide-react';
+import { Loader2, ChevronDown, ChevronRight, CheckCircle2, Unlock, Lock, Check, Trash2 } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 import { btnGhost, btnPrimary, input, RESULTS, RESULT_ORDER, BLOCK_LABEL, SAME_CONFIRMED, fmtDate } from './receivingUi';
 
@@ -43,7 +43,7 @@ function ReasonCell({ line, locked, onSaved, showToast }) {
   );
 }
 
-export default function ReceivingCompare({ roundId, po, onChanged, showToast }) {
+export default function ReceivingCompare({ roundId, po, onChanged, showToast, onDelete }) {
   const [round, setRound] = useState(null);
   const [onlyDiff, setOnlyDiff] = useState(false);
   const [filter, setFilter] = useState(null);
@@ -102,12 +102,17 @@ export default function ReceivingCompare({ roundId, po, onChanged, showToast }) 
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="text-xs font-semibold text-slate-500">③ 비교 · 사유 · 확정</div>
-            <h3 className="font-bold text-slate-800">발주서 ↔ 납품확인서 {locked && <span className="ml-1 text-sm text-emerald-700 font-semibold"><Lock size={13} className="inline" /> 확정됨</span>}</h3>
-            {po && round.base_doc_id !== po.id && <p className="text-xs text-amber-700 mt-0.5">이 비교는 이전 발주서 기준입니다. 납품확인서 줄의 「최신 발주서와 다시 비교」를 누르세요.</p>}
+            <h3 className="font-bold text-slate-800">심의 자료 ↔ 납품확인서 {locked && <span className="ml-1 text-sm text-emerald-700 font-semibold"><Lock size={13} className="inline" /> 확정됨</span>}</h3>
+            {po && round.base_doc_id !== po.id && <p className="text-xs text-amber-700 mt-0.5">이 비교는 이전 심의 자료 기준입니다. 납품확인서 줄의 「최신 심의 자료와 다시 비교」를 누르세요.</p>}
           </div>
-          <label className="text-sm text-slate-600 flex items-center gap-1.5">
-            <input type="checkbox" checked={onlyDiff} onChange={(e) => setOnlyDiff(e.target.checked)} /> 다른 줄만 보기
-          </label>
+          <div className="flex items-center gap-3">
+            <label className="text-sm text-slate-600 flex items-center gap-1.5">
+              <input type="checkbox" checked={onlyDiff} onChange={(e) => setOnlyDiff(e.target.checked)} /> 다른 줄만 보기
+            </label>
+            <button className="text-xs text-slate-400 hover:text-red-600 inline-flex items-center gap-1" onClick={() => onDelete('round', round.id, '비교표')} title="이 비교표 삭제">
+              <Trash2 size={13} /> 비교표 삭제
+            </button>
+          </div>
         </div>
         <div className="mt-3 flex flex-wrap gap-1.5">
           <button onClick={() => setFilter(null)} className={`text-xs px-2.5 py-1 rounded-full border ${!filter ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-600 border-slate-300'}`}>전체 {round.lines.length}</button>
@@ -123,7 +128,7 @@ export default function ReceivingCompare({ roundId, po, onChanged, showToast }) 
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-slate-600 text-left">
-            <tr><th className="px-3 py-2 w-56">제품 · 항목</th><th className="px-3 py-2">발주서</th><th className="px-3 py-2">납품확인서</th><th className="px-3 py-2">결과</th><th className="px-3 py-2 w-80">사유</th></tr>
+            <tr><th className="px-3 py-2 w-56">제품 · 항목</th><th className="px-3 py-2">심의 자료</th><th className="px-3 py-2">납품확인서</th><th className="px-3 py-2">결과</th><th className="px-3 py-2 w-80">사유</th></tr>
           </thead>
           <tbody>
             {visible.length === 0 && <tr><td colSpan={5} className="px-3 py-6 text-center text-slate-500">조건에 맞는 줄이 없습니다.</td></tr>}
@@ -138,7 +143,7 @@ export default function ReceivingCompare({ roundId, po, onChanged, showToast }) 
                         <span className="block text-xs text-slate-500">{BLOCK_LABEL[p.block] || p.block}</span></span>
                     </button>
                   </td>
-                  <td className="px-3 py-2 min-w-[150px]">{p.base_value || <span className="text-slate-400">(발주서에 없음)</span>}</td>
+                  <td className="px-3 py-2 min-w-[150px]">{p.base_value || <span className="text-slate-400">(심의 자료에 없음)</span>}</td>
                   <td className="px-3 py-2 min-w-[200px]">{p.target_value || <span className="text-slate-400">(납품 안 됨)</span>}</td>
                   <td className="px-3 py-2"><Badge result={p.result} /></td>
                   <td className="px-3 py-2"><ReasonCell key={`${p.id}:${p.reason}`} line={p} locked={locked} onSaved={replaceLine} showToast={showToast} /></td>

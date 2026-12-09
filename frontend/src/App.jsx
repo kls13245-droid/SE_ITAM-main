@@ -1002,7 +1002,7 @@ export default function App() {
           {view === 'incidents' ? (
             <IncidentReports showToast={showToast} askDelete={askDelete} />
           ) : view === 'receiving' ? (
-            <Receiving showToast={showToast} />
+            <Receiving showToast={showToast} askDelete={askDelete} />
           ) : view === 'workboard' ? (
             <WorkBoard onOpen={(o) => {
               if (o.view === 'reviews') openReviews(o.year != null ? { year: o.year, stage: o.stage } : null);

@@ -1,10 +1,12 @@
 import { useRef, useState } from 'react';
-import { Upload, ClipboardPaste, Loader2, Save, X, ChevronDown, ChevronRight, Paperclip, GitCompare } from 'lucide-react';
+import { Upload, ClipboardPaste, Loader2, Save, X, ChevronDown, ChevronRight, Paperclip, GitCompare, Trash2 } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 import { btnGhost, btnPrimary, input, BLOCKS, SPEC_FIELDS } from './receivingUi';
 
 /*
- * ② 납품확인서: PDF 올리기 또는 붙여넣기 → 읽은 결과를 표로 확인·수정 → 저장 → (발주서가 있으면) 바로 비교
+ * ② 납품확인서: PDF·엑셀 올리기 또는 붙여넣기 → 읽은 결과를 표로 확인·수정 → 저장 → (심의 자료가 있으면) 바로 비교
+ *   읽는 양식(2026-12-09): 투비던아이티형 인수 확인서 PDF, Dell 장비 납품 및 설치 확인서(엑셀·PDF), 견적서 엑셀(P/N·내역·수량),
+ *   머리줄에 품명·수량이 있는 일반 엑셀 표. 서버가 알아본 양식 이름(format)을 결과 위에 보여 준다.
  * 읽기만 하는 API(…/delivery/parse/)는 저장하지 않는다. 저장은 사람이 확인한 뒤에만.
  */
 
@@ -71,7 +73,7 @@ function Preview({ parsed, setParsed }) {
   );
 }
 
-export default function ReceivingDelivery({ project, po, deliveries, onSaved, showToast }) {
+export default function ReceivingDelivery({ project, po, deliveries, onSaved, showToast, onDelete }) {
   const [tab, setTab] = useState('pdf');
   const [file, setFile] = useState(null);          // 읽을 PDF (원본으로도 첨부)
   const [scan, setScan] = useState(null);          // 붙여넣기일 때 같이 남길 원본(스캔본)
@@ -119,9 +121,9 @@ export default function ReceivingDelivery({ project, po, deliveries, onSaved, sh
       }
       if (po) {
         await apiJson(`${base}/compare/`, jsonBody('POST', { base_doc_id: po.id, target_doc_id: doc.id }));
-        showToast('납품확인서를 저장하고 발주서와 비교했습니다.');
+        showToast('납품확인서를 저장하고 심의 자료와 비교했습니다.');
       } else {
-        showToast('납품확인서를 저장했습니다. 발주서를 만든 뒤 비교할 수 있습니다.');
+        showToast('납품확인서를 저장했습니다. 심의 자료를 만든 뒤 비교할 수 있습니다.');
       }
       setParsed(null); setFile(null); setScan(null); setText('');
       if (fileRef.current) fileRef.current.value = '';
@@ -134,7 +136,7 @@ export default function ReceivingDelivery({ project, po, deliveries, onSaved, sh
   };
 
   const compareAgain = (d) => apiJson(`${base}/compare/`, jsonBody('POST', { base_doc_id: po.id, target_doc_id: d.id }))
-    .then(() => { showToast('최신 발주서와 다시 비교했습니다.'); onSaved(); })
+    .then(() => { showToast('최신 심의 자료와 다시 비교했습니다.'); onSaved(); })
     .catch((e) => showToast(e.message, 'error'));
 
   const tabBtn = (k, Icon, label) => (
@@ -154,19 +156,20 @@ export default function ReceivingDelivery({ project, po, deliveries, onSaved, sh
             <li key={d.id} className="flex flex-wrap items-center gap-2">
               <span>{d.received_on || '날짜 없음'} · {d.vendor || '공급사 미상'} · {d.items.length}줄</span>
               {d.file_name && <span className="text-xs text-slate-500 inline-flex items-center"><Paperclip size={12} className="mr-0.5" />{d.file_name}</span>}
-              {po && <button className="text-xs text-emerald-700 hover:underline inline-flex items-center" onClick={() => compareAgain(d)}><GitCompare size={12} className="mr-0.5" />최신 발주서와 다시 비교</button>}
+              {po && <button className="text-xs text-emerald-700 hover:underline inline-flex items-center" onClick={() => compareAgain(d)}><GitCompare size={12} className="mr-0.5" />최신 심의 자료와 다시 비교</button>}
+              <button className="text-xs text-slate-400 hover:text-red-600 inline-flex items-center" onClick={() => onDelete('doc', d.id, '납품확인서')} title="이 납품확인서 삭제"><Trash2 size={12} className="mr-0.5" />삭제</button>
             </li>
           ))}
         </ul>
       )}
 
       <div className="mt-3 inline-flex bg-slate-100 rounded-lg p-1">
-        {tabBtn('pdf', Upload, 'PDF 올리기')}
+        {tabBtn('pdf', Upload, 'PDF·엑셀 올리기')}
         {tabBtn('paste', ClipboardPaste, '붙여넣기')}
       </div>
       <div className="mt-3 flex flex-wrap items-start gap-3">
         {tab === 'pdf' ? (
-          <input ref={fileRef} type="file" accept="application/pdf,.pdf" className="text-sm"
+          <input ref={fileRef} type="file" accept="application/pdf,.pdf,.xlsx,.xlsm,.xls" className="text-sm"
             onChange={(e) => { setFile(e.target.files?.[0] || null); setParsed(null); setErr(''); }} />
         ) : (
           <div className="flex-1 min-w-[320px]">
@@ -192,6 +195,7 @@ export default function ReceivingDelivery({ project, po, deliveries, onSaved, sh
       {parsed && (
         <div className="mt-4 space-y-3">
           <div className="text-sm text-slate-600">
+            {parsed.format && <span className="mr-2 inline-block rounded bg-emerald-100 text-emerald-800 text-xs font-semibold px-2 py-0.5">{parsed.format}</span>}
             읽은 결과 · 공급사 <b>{parsed.meta?.vendor || '—'}</b> · 납품일 <b>{parsed.meta?.received_on || '—'}</b> · 건명 {parsed.meta?.title || '—'}
             <span className="block text-xs text-amber-700 mt-0.5">저장 전에 확인하세요. 칸을 고치거나 줄을 뺄 수 있습니다. 서버 S/N은 스캔본을 보고 2단계에서 넣어도 됩니다.</span>
           </div>
@@ -199,12 +203,12 @@ export default function ReceivingDelivery({ project, po, deliveries, onSaved, sh
           <div className="flex justify-end gap-2">
             <button className={btnGhost} onClick={() => setParsed(null)}>취소</button>
             <button className={btnPrimary} onClick={save} disabled={busy !== '' || !parsed.items.length}>
-              {busy === 'save' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} {po ? '저장하고 발주서와 비교' : '저장'}
+              {busy === 'save' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} {po ? '저장하고 심의 자료와 비교' : '저장'}
             </button>
           </div>
         </div>
       )}
-      {!po && <p className="mt-3 text-xs text-slate-500">발주서가 없으면 저장만 되고, 비교는 발주서를 만든 뒤 「최신 발주서와 다시 비교」로 합니다.</p>}
+      {!po && <p className="mt-3 text-xs text-slate-500">심의 자료가 없으면 저장만 되고, 비교는 심의 자료를 만든 뒤 「최신 심의 자료와 다시 비교」로 합니다.</p>}
     </section>
   );
 }

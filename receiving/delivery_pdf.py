@@ -9,7 +9,18 @@ import re
 
 # 사양에 넣지 않는 부품 (부품 목록에만 남김)
 _SKIP = ('CONFIGURE-TO-ORDER', 'TRANSCEIVER', 'STORAGE CONTROLLER', 'CABLE', 'RISER', 'FAN KIT', 'RAIL',
-         'BEZEL', 'LICENSE', 'TECH CARE', 'HEAT SINK', 'BACKPLANE', 'MANAGEMENT MODULE', 'SERVICE')
+         'BEZEL', 'LICENSE', 'TECH CARE', 'HEAT SINK', 'BACKPLANE', 'MANAGEMENT MODULE', 'SERVICE',
+         'OPTIONAL LOM', 'IDRAC', 'PROSUPPORT', 'CHASSIS', 'ENABLEMENT')   # 2026-12-09 Dell 납품·설치 확인서 줄
+# 'Dual Port' 처럼 글자로 쓴 포트 수
+_PORT_WORDS = {'SINGLE': 1, 'DUAL': 2, 'QUAD': 4}
+
+
+def _ports(up):
+    m = re.search(r'(\d+)\s*-?\s*P(?:ORT)?\b', up)
+    if m:
+        return m.group(1)
+    m = re.search(r'\b(SINGLE|DUAL|QUAD)[\s-]+PORT', up)
+    return str(_PORT_WORDS[m.group(1)]) if m else None
 
 
 def _n(q):
@@ -22,7 +33,7 @@ def _classify(name):
     if any(w in up for w in _SKIP):
         return None
     if 'PROCESSOR' in up or 'XEON' in up or 'EPYC' in up:
-        m = re.search(r'(XEON|EPYC)\s+(?:(?:GOLD|SILVER|PLATINUM|BRONZE)\s+)?(\w+\+?)', up)
+        m = re.search(r'(XEON|EPYC)\s+(?:(?:GOLD|SILVER|PLATINUM|BRONZE)\s+)?(\w[\w-]*\+?)', up)
         if m:
             fam = 'Xeon' if m.group(1) == 'XEON' else 'EPYC'
             return 'CPU', f'{fam} {m.group(2)}'
@@ -30,25 +41,26 @@ def _classify(name):
     if 'POWER SUPPLY' in up:
         m = re.search(r'(\d+)\s*W\b', up)
         return '전원', f'{m.group(1)}W' if m else name
-    if 'HBA' in up or re.search(r'\bFC\b', up):
+    if 'HBA' in up or re.search(r'\bFC\b', up) or 'FIBRE CHANNEL' in up:
         speed = re.search(r'(\d+)\s*GB?\b', up)
-        ports = re.search(r'(\d+)\s*-?\s*P(?:ORT)?\b', up)
+        ports = _ports(up)
         if speed and ports:
-            return 'HBA', f'{speed.group(1)}G {ports.group(1)}P'
+            return 'HBA', f'{speed.group(1)}G {ports}P'
         return 'HBA', name
-    if 'ETHERNET' in up or ('ADAPTER' in up and 'GB' in up):
+    if 'ETHERNET' in up or 'GBE' in up or ('ADAPTER' in up and 'GB' in up):
         speeds = [int(x) for x in re.findall(r'(\d+)(?=(?:/\d+)*\s*GB)', up)] + \
                  [int(x) for x in re.findall(r'/(\d+)\s*GB', up)]
-        ports = re.search(r'(\d+)\s*-\s*PORT', up)
+        m = re.search(r'(\d+)\s*-\s*PORT', up)
+        ports = m.group(1) if m else _ports(up)
         if speeds and ports:
-            return 'NIC', f'{max(speeds)}G {ports.group(1)}P'
+            return 'NIC', f'{max(speeds)}G {ports}P'
         return 'NIC', name
     if re.search(r'\d+\s*GB', up) and any(w in up for w in ('DDR', 'PC5', 'PC4', 'RDIMM', 'MEMORY', 'DIMM')):
         m = re.search(r'(\d+)\s*GB', up)
         return '메모리', f'{m.group(1)}GB'
     disk = re.search(r'(\d+(?:\.\d+)?)\s*(TB|GB)\b', up)
-    if disk and any(w in up for w in ('SSD', 'HDD', 'NVME')):
-        kind = 'NVMe' if 'NVME' in up else ('SSD' if 'SSD' in up else 'HDD')
+    if disk and any(w in up for w in ('SSD', 'HDD', 'NVME', 'M.2')):
+        kind = 'NVMe' if 'NVME' in up else ('SSD' if 'SSD' in up else ('M.2' if 'M.2' in up else 'HDD'))
         return '디스크', f'{disk.group(1)}{disk.group(2)} {kind}'
     if 'GPU' in up or 'NVIDIA' in up:
         return 'GPU', name

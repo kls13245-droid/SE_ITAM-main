@@ -1,6 +1,6 @@
 """발주·납품 비교 로직 (2026-12-08 DB 재설계)
 
-- 발주서 만들기: ADB 심의 최종본(지금 구매 사양)을 그대로 떠서 발주서 줄로 남긴다 (make_po)
+- 심의 자료 만들기: ADB 심의 최종본(지금 구매 사양)을 그대로 떠서 심의 자료 줄로 남긴다 (make_po)
 - 심의가 그 뒤에 바뀌었는지 (po_changes)
 - 자동 대조: 제품(모델·품번)·수량 판정 + 사양 항목 대조 (compare)
 - 확정: 차이마다 사유가 있어야 하고, 확정하면 입고 장비가 1대 = 1줄로 생긴다 (confirm)
@@ -66,7 +66,7 @@ def spec_fields(block, data):
 
 
 # ---------------------------------------------------------------------------
-# 발주서 (= 심의 최종본)
+# 심의 자료 (= 심의 최종본)
 # ---------------------------------------------------------------------------
 def _case_items(project):
     if not project.case_id:
@@ -78,7 +78,7 @@ def _case_items(project):
 
 
 def make_po(project, user=None, doc_no='', vendor=''):
-    """ADB 심의 구매 사양(지금 값)을 떠서 발주서를 만든다. 그 시각을 기준 시각으로 남긴다."""
+    """ADB 심의 구매 사양(지금 값)을 떠서 심의 자료를 만든다. 그 시각을 기준 시각으로 남긴다."""
     items = list(_case_items(project))
     if not items:
         raise ValidationError('심의건에 구매 사양 줄이 없습니다.')
@@ -95,7 +95,7 @@ def make_po(project, user=None, doc_no='', vendor=''):
 
 
 def po_changes(po):
-    """발주서를 만든 뒤 ADB 심의 구매 사양이 바뀐 기록 (최근 순). 없으면 빈 목록."""
+    """심의 자료를 만든 뒤 ADB 심의 구매 사양이 바뀐 기록 (최근 순). 없으면 빈 목록."""
     from reviews.models import SpecItem
     if po.kind != 'PO' or not po.review_snapshot_at or not po.project.case_id:
         return []
@@ -113,7 +113,7 @@ def add_doc(project, kind, items, user=None, **meta):
     if kind not in dict(SourceDoc.KIND_CHOICES):
         raise ValidationError(f'알 수 없는 자료 종류: {kind}')
     if kind == 'PO':
-        raise ValidationError('발주서는 ADB 심의 최종본에서 만듭니다 (발주서 만들기).')
+        raise ValidationError('심의 자료는 ADB 심의 최종본에서 만듭니다 (심의 자료 만들기).')
     if not items:
         raise ValidationError('자료에 줄이 하나도 없습니다.')
     allowed = {'doc_no', 'vendor', 'received_on', 'note', 'file_name'}
@@ -231,7 +231,7 @@ def compare(project, base_doc, target_doc, user=None):
             if b is None or t is None:
                 continue
             bs, ts = b.specs or {}, t.specs or {}
-            # 기준(발주서)에 있는 항목만 대조한다 (심의에 없는 전원 등으로 사유가 쏟아지지 않게)
+            # 기준(심의 자료)에 있는 항목만 대조한다 (심의에 없는 전원 등으로 사유가 쏟아지지 않게)
             keys = [k for k in FIELD_ORDER if k in bs] + sorted(set(bs) - set(FIELD_ORDER))
             for k in keys:
                 # 비교 자료에 사양이 아예 없거나, 납품확인서에 적히지 않는 OS가 없으면 대조하지 않는다
@@ -268,7 +268,7 @@ def missing_reasons(rnd):
 
 
 def confirm(rnd, user=None):
-    """확정: 차이마다 사유가 있어야 한다. 발주서가 심의보다 오래됐으면 막는다.
+    """확정: 차이마다 사유가 있어야 한다. 심의 자료가 심의보다 오래됐으면 막는다.
     확정하면 비교 자료 줄(서버·스토리지·NW)마다 수량만큼 입고 장비를 만든다 (이미 있으면 그대로)."""
     if rnd.status == 'CONFIRMED':
         return []
@@ -276,7 +276,7 @@ def confirm(rnd, user=None):
     if left:
         raise ValidationError(f'차이 나는 줄에 사유를 적어 주세요 (남은 사유 {len(left)}개).')
     if rnd.base_doc.kind == 'PO' and po_changes(rnd.base_doc):
-        raise ValidationError('발주서를 만든 뒤 ADB 심의 사양이 바뀌었습니다. 최신 심의로 발주서를 다시 만들거나 '
+        raise ValidationError('심의 자료를 만든 뒤 ADB 심의 사양이 바뀌었습니다. 최신 심의로 심의 자료를 다시 만들거나 '
                               '바뀐 내용을 확인해 주세요.')
     created = []
     with transaction.atomic():
@@ -336,3 +336,78 @@ def save_unit(unit, data):
         warnings.append(f'스위치 포트 {unit.switch_port}이(가) 겹칩니다.')
     unit.save()
     return warnings
+
+
+# ---------------------------------------------------------------------------
+# 지우기 (2026-12-09): 프로젝트 · 비교 자료(심의 자료·납품확인서) · 비교표(회차)
+#  - 확정된 비교표가 걸려 있으면 막는다 ('확정 풀기' 먼저)
+#  - 입고 장비에 S/N·호스트명·IP·포트를 넣었거나 단계가 '셋업 대기'가 아니거나 랙·현장 장비와 이어졌으면 막는다
+#  - 아직 아무것도 넣지 않은 입고 장비는 함께 지운다
+#  - 지운 기록은 simple_history 에 남는다 (누가·언제)
+# ---------------------------------------------------------------------------
+def unit_has_data(u):
+    """사람이 손댄 입고 장비인가: 만든 뒤 한 번이라도 고쳤거나, 셋업이 진행됐거나, 랙·현장 장비와 이어졌다.
+    (확정할 때 납품확인서에 적힌 S/N을 그대로 넣은 것은 손댄 것으로 보지 않는다)"""
+    return bool(u.stage != 'WAIT' or u.server_asset_id or u.field_asset_id
+                or u.history.exclude(history_type='+').exists())
+
+
+def _scope(target):
+    """지울 대상과 함께 지워질 것: (이름, 비교표 qs, 자료 qs, 입고 장비 list)"""
+    from .models import Project
+    if isinstance(target, CheckRound):
+        return '비교표', CheckRound.objects.filter(id=target.id), SourceDoc.objects.none(), []
+    if isinstance(target, SourceDoc):
+        from django.db.models import Q
+        rounds = CheckRound.objects.filter(Q(base_doc=target) | Q(target_doc=target))
+        units = list(ReceivingUnit.objects.filter(source_item__doc=target))
+        label = f"{target.get_kind_display().split(' (')[0]} {target.doc_no or ''}".strip()
+        return label, rounds, SourceDoc.objects.filter(id=target.id), units
+    if isinstance(target, Project):
+        return (f'프로젝트 {target.project_code}', target.rounds.all(), target.docs.all(), list(target.units.all()))
+    raise ValidationError('지울 수 없는 대상입니다.')
+
+
+def delete_plan(target):
+    """지우기 전 확인: {'target', 'blockers': [막는 이유], 'along': [함께 지워지는 것]}"""
+    from .models import Project
+    label, rounds, docs, units = _scope(target)
+    blockers, along = [], []
+    confirmed = [r for r in rounds if r.status == 'CONFIRMED']
+    if confirmed:
+        blockers.append(f"확정된 비교표{'' if isinstance(target, CheckRound) else f' {len(confirmed)}개'}가 있습니다. "
+                        f"비교표에서 「확정 풀기」를 먼저 해 주세요.")
+    filled = [u for u in units if unit_has_data(u)]
+    if filled:
+        blockers.append(f'입고 장비 {len(filled)}대에 S/N·호스트명·IP 등을 입력했거나 셋업이 진행됐습니다. '
+                        f'셋업 중인 장비가 사라지지 않도록 막았습니다.')
+    if isinstance(target, Project):
+        for kind, name in SourceDoc.KIND_CHOICES:
+            n = docs.filter(kind=kind).count()
+            if n:
+                along.append(f"{name.split(' (')[0]} {n}건")
+    n_rounds = rounds.count() if not isinstance(target, CheckRound) else 0
+    if n_rounds:
+        along.append(f'비교표 {n_rounds}개')
+    if units:
+        along.append(f'입고 장비 {len(units)}대 (아직 정보를 넣지 않은 것)')
+    return {'target': label, 'blockers': blockers, 'along': along}
+
+
+def delete_target(target):
+    plan = delete_plan(target)
+    if plan['blockers']:
+        raise ValidationError(' '.join(plan['blockers']))
+    from .models import Project
+    _, rounds, docs, units = _scope(target)
+    with transaction.atomic():
+        # 지우는 순서: 입고 장비(프로젝트를 PROTECT) → 비교표(자료를 PROTECT) → 자료 → 프로젝트
+        for u in units:
+            u.delete()
+        for r in list(rounds):
+            r.delete()
+        for d in list(docs):
+            d.delete()
+        if isinstance(target, Project):
+            target.delete()
+    return plan

@@ -2,13 +2,13 @@
 
 흐름 (강민수 정리, 2026-12-07)
   의뢰·H/W Spec 산정 → 초기 견적(비교 안 함) → 심의 초안·수정 반복 → 심의 최종본
-  심의 최종본 = 최종 견적서 = 발주서  → 셋을 '발주서' 하나로 부른다
-  발주서 ↔ 납품확인서(= 납품내역서) 비교 → 확정 → 입고 장비(1대 = 1줄) → 사내 셋업 → 서버 현황
+  ADB 심의 최종본(= 최종 견적서)을 '심의 자료'로 부른다 (2026-12-09 '발주서'에서 이름 바꿈)
+  심의 자료 ↔ 납품확인서(= 납품내역서) 비교 → 확정 → 입고 장비(1대 = 1줄) → 사내 셋업 → 서버 현황
 
 연결 키
   Project.project_code (회사 프로젝트 코드, PK) ← 비교 자료·비교 회차·입고 장비가 모두 가리킴
   Project.case → 심의건 (심의 1건 : 프로젝트 N개)
-  SourceItem.spec_item → 발주서 줄이 나온 구매 사양 줄
+  SourceItem.spec_item → 심의 자료 줄이 나온 구매 사양 줄
   ReceivingUnit.server_asset / field_asset → 랙 장비 / 서버 현황 (셋업 뒤)
 """
 from django.db import models
@@ -46,9 +46,9 @@ class Project(models.Model):
 
 
 class SourceDoc(models.Model):
-    """비교 자료 한 건 (발주서·납품확인서·고객 자료)"""
+    """비교 자료 한 건 (심의 자료·납품확인서·고객 자료)"""
     KIND_CHOICES = [
-        ('PO', '발주서 (= 심의 최종본 = 최종 견적서)'),
+        ('PO', '심의 자료 (= ADB 심의 최종본)'),
         ('DELIVERY', '납품확인서 (= 납품내역서)'),
         ('CUSTOMER', '고객 자료'),   # 양식은 고객 검수표 스캔본을 받은 뒤 정함
     ]
@@ -60,7 +60,7 @@ class SourceDoc(models.Model):
     received_on = models.DateField(null=True, blank=True, verbose_name="받은 날")
     file = models.FileField(upload_to='receiving/docs/', blank=True, verbose_name="원본 파일 (엑셀·PDF·스캔)")
     file_name = models.CharField(max_length=255, blank=True, verbose_name="원본 파일 이름")
-    # 발주서: ADB 심의 구매 사양을 가져온 시각. 이 뒤에 심의가 바뀌면 '최신 아님'으로 알린다
+    # 심의 자료: ADB 심의 구매 사양을 가져온 시각. 이 뒤에 심의가 바뀌면 '최신 아님'으로 알린다
     review_snapshot_at = models.DateTimeField(null=True, blank=True, verbose_name="심의 사양 기준 시각")
     note = models.TextField(blank=True, verbose_name="메모")
     created_by = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True,
@@ -91,7 +91,7 @@ class SourceItem(models.Model):
     # 자동 대조할 사양 항목 {"CPU": "...", "메모리": "...", ...}. 자료에 있는 항목만.
     specs = models.JSONField(default=dict, blank=True, verbose_name="사양 항목")
     serial_number = models.CharField(max_length=500, blank=True, verbose_name="S/N (자료에 있을 때, 여러 개면 쉼표)")
-    # 발주서 줄이 나온 구매 사양 줄 (ADB 심의)
+    # 심의 자료 줄이 나온 구매 사양 줄 (ADB 심의)
     spec_item = models.ForeignKey('reviews.SpecItem', on_delete=models.SET_NULL, null=True, blank=True,
                                   related_name='source_items', verbose_name="구매 사양 줄")
 
@@ -109,7 +109,7 @@ class CheckRound(models.Model):
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name='rounds', verbose_name="프로젝트")
     base_doc = models.ForeignKey(SourceDoc, on_delete=models.PROTECT, related_name='rounds_as_base',
-                                 verbose_name="기준 자료 (발주서)")
+                                 verbose_name="기준 자료 (심의 자료)")
     target_doc = models.ForeignKey(SourceDoc, on_delete=models.PROTECT, related_name='rounds_as_target',
                                    verbose_name="비교 자료 (납품확인서 등)")
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='CHECKING', verbose_name="상태")
