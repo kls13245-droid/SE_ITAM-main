@@ -669,6 +669,7 @@ def attach_ppt(case, data, file_name):
         case.source_ppt.delete(save=False)
     case.source_ppt.save(Path(file_name).name or 'review.pptx', ContentFile(data), save=False)
     case.source_ppt_name = Path(file_name).name[:255]
+    case.source_skip = []   # 새 원본이면 뺄 쪽도 새로 고름
 
 
 def build_spec_excel(case, path, for_engine=True):
@@ -845,7 +846,50 @@ def ppt_tables(path):
 def preview_tables(case):
     with tempfile.TemporaryDirectory() as tmp:
         ppt_path, log = _preview_ppt(case, Path(tmp))
-        return {'slides': ppt_tables(ppt_path), 'log': log, 'pdf': bool(soffice_path())}
+        out = {'slides': ppt_tables(ppt_path), 'log': log, 'pdf': bool(soffice_path())}
+        if case.source_ppt:
+            out['pages'] = output_pages(case, Path(tmp), ppt_path)
+        return out
+
+
+def output_pages(case, tmp, ppt_path):
+    """바탕 PPT 심의건의 쪽 목록 (미리 보기 '쪽 빼기', 2026-12-09)
+    [{no: 만든 PPT 쪽 번호 또는 None(뺀 쪽), id: 원본 슬라이드 id 또는 None(ITAMS가 새로 넣은 쪽), title, skipped}]"""
+    from pptx import Presentation
+    from . import ppt_merge
+    src = tmp / 'source_pages.pptx'
+    with case.source_ppt.open('rb') as f, open(src, 'wb') as out:
+        shutil.copyfileobj(f, out)
+    orig = {p['id']: p for p in ppt_merge.source_pages(src)}
+    skip = {int(x) for x in case.source_skip or []}
+    pages, seen = [], set()
+    for no, sl in enumerate(Presentation(str(ppt_path)).slides, 1):
+        sid = ppt_merge.source_id_of(sl)
+        o = orig.get(sid)
+        seen.add(sid)
+        pages.append({'no': no, 'id': sid if o else None, 'src_no': o['no'] if o else None,
+                      'title': ppt_merge.slide_title(sl), 'skipped': False})
+    for sid in sorted(skip):
+        if sid in orig and sid not in seen:
+            pages.append({'no': None, 'id': sid, 'src_no': orig[sid]['no'], 'title': orig[sid]['title'], 'skipped': True})
+    return pages
+
+
+def set_source_skip(case, ids):
+    """뺄 원본 쪽 저장 (원본에 있는 슬라이드 id만)"""
+    from . import ppt_merge
+    if not case.source_ppt:
+        raise ValidationError('바탕으로 올린 원본 PPT가 없습니다.')
+    if not isinstance(ids, list):
+        raise ValidationError('뺄 쪽 목록 형식이 잘못되었습니다.')
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / 'source.pptx'
+        with case.source_ppt.open('rb') as f, open(src, 'wb') as out:
+            shutil.copyfileobj(f, out)
+        known = {p['id'] for p in ppt_merge.source_pages(src)}
+    case.source_skip = sorted({int(x) for x in ids if str(x).isdigit() and int(x) in known})
+    case.save(update_fields=['source_skip', 'updated_at'])
+    return case.source_skip
 
 
 # ---------------------------------------------------------------------------
@@ -992,7 +1036,8 @@ def merge_into_source(case, tmp, generated, out_path, engine_log):
     with case.source_ppt.open('rb') as f, open(orig, 'wb') as out:
         shutil.copyfileobj(f, out)
     try:
-        return ['--- 올린 원본 PPT에 바꿔 끼우기 ---'] + ppt_merge.merge(orig, generated, out_path, engine_log)
+        return ['--- 올린 원본 PPT에 바꿔 끼우기 ---'] + ppt_merge.merge(orig, generated, out_path, engine_log,
+                                                                      skip=case.source_skip)
     except Exception as e:   # 원본을 열 수 없는 등: 템플릿으로 만든 PPT를 그대로 내려준다
         shutil.copyfile(generated, out_path)
         return [f'[오류] 올린 원본 PPT에 바꿔 끼우지 못해 템플릿으로 만든 PPT를 그대로 저장했습니다: {e!r}']

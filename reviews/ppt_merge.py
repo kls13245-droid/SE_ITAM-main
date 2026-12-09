@@ -14,6 +14,8 @@ PPT로 만든 심의건은 다른 파트가 고친 쪽(과제 상세·추진 일
        - LAN/IP 필요 사항(2026-12-08): 'LAN/IP 필요' 제목 쪽을 바꾸고, 없으면 맨 뒤에 넣는다.
        - 수량 산정 근거(2026-12-08): 그 글이 있는 쪽을 바꾸고, 없으면 마지막 '자원 현황' 쪽 뒤에 넣는다.
   3) 원본에서 찾지 못한 부분은 넣지 않고 경고만 남긴다 (원본 그대로).
+  4) (2026-12-09) 미리 보기에서 뺀 쪽(원본 슬라이드 id)은 맨 먼저 지우고, 원본에 남는 쪽 제목의 업무명도
+     새 업무명으로 바꾼다 (다른 심의 PPT를 바탕으로 쓰면 이전 업무명·제품 쪽이 남던 것)
 
 표는 첫 행(헤더) 모양으로 찾는다 (make_ppt.SIGNATURES). 다른 파트가 헤더 문구를 바꾸면 찾지 못할 수 있다.
 """
@@ -60,7 +62,8 @@ def table_pages(prs, kind, loose=False):
 
 def is_sw_arch(slide):
     """SW 구성도 쪽: 'Private Network' 그룹이 있거나, 제목에 'SW Configuration'이 있는 쪽 (템플릿마다 그림 구성이 달라서, 2026-12-08)"""
-    return any((sh.shape_type == 6 and 'Private Network' in make_ppt._el_text(sh._element))
+    return any((sh.shape_type == 6 and ('Private Network' in make_ppt._el_text(sh._element)
+                                        or sh.name in (make_ppt.SW_GROUP_ASIS, make_ppt.SW_GROUP_TOBE)))
                or (sh.has_text_frame and 'SW Configuration' in sh.text_frame.text) for sh in slide.shapes)
 
 
@@ -69,8 +72,8 @@ def is_hw_arch(slide):
 
 
 ARCH_KINDS = {'SW구성도': is_sw_arch, 'HW구성도': is_hw_arch}
-ARCH_DONE = {'SW구성도': re.compile(r'^\[완료\] SW 구성도: .*슬라이드 (\d+)'),
-             'HW구성도': re.compile(r'^\[완료\] HW 구성도: TO-BE .*슬라이드 (\d+)')}
+ARCH_DONE = {'SW구성도': re.compile(r'^\[완료\] SW 구성도: .*슬라이드 (\d+(?:, \d+)*)'),
+             'HW구성도': re.compile(r'^\[완료\] HW 구성도: TO-BE .*슬라이드 (\d+(?:, \d+)*)')}
 
 
 def drawn_arch_slides(log):
@@ -79,8 +82,8 @@ def drawn_arch_slides(log):
     for line in log:
         for k, pat in ARCH_DONE.items():
             m = pat.match(line)
-            if m:
-                out[k].add(int(m.group(1)))
+            if m:   # 'AS-IS·TO-BE 쪽 나눔'이면 쪽 번호가 둘 (2026-12-09)
+                out[k].update(int(x) for x in m.group(1).split(', '))
     return out
 
 
@@ -400,6 +403,7 @@ def merge_arch(orig, gen, kind, drawn, log):
         log.append(f'[원본 유지] {label}: 올린 PPT에서 구성도 쪽을 찾지 못해 새로 그린 구성도를 넣지 않았습니다')
         return
     done = []
+    last = None
     for o, g in zip(o_slides, g_slides):
         new = copy_slide_into(orig, g, o.slide_layout, _index(orig, o))
         if new is None:
@@ -407,6 +411,14 @@ def merge_arch(orig, gen, kind, drawn, log):
             continue
         make_ppt.delete_slide(orig, o)
         done.append(_index(orig, new) + 1)
+        last = new
+    for g in g_slides[len(o_slides):]:   # 새로 그린 쪽이 더 많으면 (AS-IS·TO-BE 쪽 나눔) 바로 뒤에 넣음
+        if last is None:
+            break
+        new = copy_slide_into(orig, g, last.slide_layout, _index(orig, last))
+        if new is not None:
+            done.append(_index(orig, new) + 1)
+            last = new
     if done:
         log.append(f'[바꿈] {label}: 슬라이드 {done} 쪽 전체')
 
@@ -501,11 +513,80 @@ def merge_lanip(orig, gen, engine_log, log):
             log.append(f'[추가] LAN/IP 필요 사항: 올린 PPT에 그 쪽이 없어 맨 뒤에 넣음 (슬라이드 {_index(orig, new) + 1})')
 
 
-def merge(original_path, generated_path, out_path, engine_log):
-    """원본 PPT + 새로 만든 PPT → out_path. 실행 기록 줄 목록을 돌려준다"""
+TITLE_DONE = re.compile(r"^\[완료\] 제목 업무명 → '(.*)' \(\d+곳\)$")
+
+
+SRC_TAG = 'itam-src-'
+
+
+def slide_id(slide):
+    return int(slide.slide_id)
+
+
+def tag_source(orig):
+    """원본 쪽마다 원래 슬라이드 id를 쪽 이름(p:cSld name)에 적어 둠. 지우고 새로 넣은 쪽이 같은 id를 다시 받아도
+    미리 보기 '쪽 빼기'가 원본 쪽을 틀리지 않게 (2026-12-09)"""
+    for sl in orig.slides:
+        sl._element.find(qn('p:cSld')).set('name', f'{SRC_TAG}{slide_id(sl)}')
+
+
+def source_id_of(slide):
+    """만든 PPT의 쪽이 원본의 어느 쪽인지 (원본 슬라이드 id) 또는 None"""
+    name = slide._element.find(qn('p:cSld')).get('name') or ''
+    return int(name[len(SRC_TAG):]) if name.startswith(SRC_TAG) and name[len(SRC_TAG):].isdigit() else None
+
+
+def source_pages(path):
+    """올린 원본 PPT의 쪽 목록 [{id, no, title}] (미리 보기 '쪽 빼기'용)"""
+    out = []
+    for no, sl in enumerate(Presentation(str(path)).slides, 1):
+        out.append({'id': slide_id(sl), 'no': no, 'title': slide_title(sl)})
+    return out
+
+
+def slide_title(sl):
+    t = sl.shapes.title.text_frame.text.strip() if sl.shapes.title is not None and sl.shapes.title.has_text_frame else ''
+    texts = [sh.text_frame.text.strip() for sh in sl.shapes if sh.has_text_frame and sh.text_frame.text.strip()]
+    heads = [x for x in texts if x.startswith(('■', '▣', '[별첨]'))]
+    parts = [x.splitlines()[0] for x in ([t] if t else texts[:1]) + heads[:1] if x]
+    return ' · '.join(dict.fromkeys(parts))[:120] or f'슬라이드 {sl.slide_id}'
+
+
+def skip_slides(orig, skip, log):
+    """미리 보기에서 뺀 쪽을 지운다"""
+    skip = {int(x) for x in skip or [] if str(x).isdigit()}
+    gone = [i for i, sl in enumerate(orig.slides, 1) if slide_id(sl) in skip]
+    for sl in [sl for sl in orig.slides if slide_id(sl) in skip]:
+        make_ppt.delete_slide(orig, sl)
+    if gone:
+        log.append(f'[뺌] 미리 보기에서 뺀 원본 쪽 {len(gone)}개 (원본 슬라이드 {gone})')
+
+
+def retitle(orig, engine_log, log):
+    """원본에 남는 쪽 제목의 업무명을 새 업무명으로 (예: '■AEGIS HW 자원 현황' → '■ <업무명> HW 자원 현황')"""
+    name = next((m.group(1) for m in map(TITLE_DONE.match, engine_log) if m), '')
+    if not name:
+        return
+    projects = any(line.startswith('[과제]') for line in engine_log)
+    # 과제가 여럿이면 '▣ 과제' 쪽 제목은 과제명이므로 건드리지 않음
+    rules = make_ppt.TITLE_RULES[1:] if projects else make_ppt.TITLE_RULES
+    sub = []
+    make_ppt.replace_titles(orig, name, sub, rules=rules)
+    if sub:
+        log.append(sub[-1].replace('[완료] 제목 업무명', '[바꿈] 원본 쪽 제목 업무명'))
+
+
+def merge(original_path, generated_path, out_path, engine_log, skip=()):
+    """원본 PPT + 새로 만든 PPT → out_path. 실행 기록 줄 목록을 돌려준다. skip: 뺄 원본 슬라이드 id"""
     orig = Presentation(str(original_path))
     gen = Presentation(str(generated_path))
     log = []
+    tag_source(orig)
+    skip_slides(orig, skip, log)
+    try:
+        retitle(orig, engine_log, log)
+    except Exception as e:
+        log.append(f'[오류] 원본 쪽 업무명 바꾸기: {e!r}')
     drawn = drawn_arch_slides(engine_log)
     for kind in TABLE_KINDS:
         try:

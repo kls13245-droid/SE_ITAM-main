@@ -1110,7 +1110,8 @@ class PptApiTest(ReviewBase):
         self.assertFalse(case.source_excel)
         self.assertTrue(case.source_ppt)   # 올린 PPT는 내려받기 바탕으로 보관
         self.assertEqual(d['source_ppt_name'], '마스크_DMS_IRB.pptx')
-        self.assertEqual(MasterList.objects.count(), 0)   # 기준정보는 자동으로 추가하지 않음
+        # 기준정보는 자동으로 추가하지 않음 (마이그레이션이 넣는 자사SW 목록 2개만 있음)
+        self.assertEqual(MasterList.objects.exclude(name__in=['제조사_자사SW', 'SW_미래로시스템']).count(), 0)
         # 기존 '구매 사양 엑셀' 내려받기가 그대로 동작
         r = self.c.get(f'/api/reviews/{case.id}/items/excel/')
         self.assertEqual(r.status_code, 200)
@@ -3079,20 +3080,22 @@ class SwArchTest(TestCase):
         self.assertEqual([v['name'] for v in mst['vms']], ['AGS-MST-WEB-01/02', 'AGS-MST-FILE-A/S'])
         self.assertTrue(mst['os'].startswith('VMware vSphere'))
         self.assertNotIn('VMware vSphere Standard', mst['programs'])   # OS 칸이 하이퍼바이저면 프로그램에 다시 넣지 않음
-        self.assertTrue(all(b['origin'] == '신규' for b in lay['boxes']))
+        # 기존 서버는 AS-IS, 신규는 TO-BE (2026-12-09)
+        self.assertTrue(all((b['origin'] == '기존') == (b['row'] == 'asis') for b in lay['boxes']))
+        self.assertTrue(any(b['row'] == 'tobe' for b in lay['boxes']))
 
     def test_clean_keeps_only_changes_and_draws(self):
         from . import swarch
         from .engine import make_ppt
         auto = swarch.layout(self.items, {}, self.res, 'AEGIS', 'DM')['boxes']
         keys = [b['key'] for b in auto]
-        raw = {'title': 'AEGIS - DM', 'order': keys[::-1],
+        raw = {'title': 'AEGIS - DM', 'order': keys[::-1], 'split': 'one',
                'boxes': {b['key']: {f: b[f] for f in swarch.BOX_FIELDS} for b in auto}}
         raw['boxes']['P4M-AGS-DB-A/S']['programs'] = ['Rose HA', 'Oracle Enter. 19C']
         raw['boxes']['P4M-AGS-CTR']['public'] = False
         raw['boxes']['없는 박스'] = {'programs': ['x']}
         data = swarch.clean_data(raw, self.items, self.res, 'AEGIS', 'DM')
-        self.assertEqual(data, {'order': keys[::-1], 'boxes': {
+        self.assertEqual(data, {'order': keys[::-1], 'split': 'one', 'boxes': {
             'P4M-AGS-DB-A/S': {'programs': ['Rose HA', 'Oracle Enter. 19C']}, 'P4M-AGS-CTR': {'public': False}}})
         lay = swarch.layout(self.items, data, self.res, 'AEGIS', 'DM')
         self.assertEqual([b['key'] for b in lay['boxes']], keys[::-1])
@@ -3115,7 +3118,9 @@ class SwArchTest(TestCase):
         # 같은 쪽에 다시 그리면 그 자리(그룹)를 바꿈 — 쪽이 늘지 않음
         make_ppt.fill_sw_config(prs, cfg, log, 'AEGIS')
         self.assertEqual(len(prs.slides), 1)
-        self.assertEqual(sum(1 for sh in prs.slides[0].shapes if sh.shape_type == 6), 1)
+        groups = [sh.name for sh in prs.slides[0].shapes if sh.shape_type == 6]
+        asis = any(b.get('asis') for b in cfg['boxes'])
+        self.assertEqual(sorted(groups), sorted([make_ppt.SW_GROUP_TOBE] + ([make_ppt.SW_GROUP_ASIS] if asis else [])))
 
 
 class DiagramTabsApiTest(ReviewBase):
@@ -3352,3 +3357,160 @@ class OutputVersionTest(TestCase):
         self.assertEqual(doc_name(case, '20261208', '0.3'), 'P4M_AMD_v0.3_20261208')
         o = ReviewOutput.objects.create(case=case, version='2.0')
         self.assertTrue(output_name(o, 'pptx').startswith('P4M_AMD_v2.0_'))
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-09 버그 수정: S/W만 구매·자사SW, 구성도 AS-IS·쪽 나눔, 바탕 PPT 쪽 빼기·업무명
+# ---------------------------------------------------------------------------
+def _arch_template():
+    """'구분/구성' 표(AS-IS·TO-BE)가 있는 HW 구성도 쪽 + AS-IS/TO-BE 칸이 있는 SW 구성도 쪽 + 자원 현황 쪽"""
+    from pptx.util import Inches, Pt
+    prs = Presentation()
+    prs.slide_width, prs.slide_height = Inches(13.33), Inches(7.5)
+    sw = prs.slides.add_slide(prs.slide_layouts[6])
+    sw.shapes.add_textbox(Inches(0.2), Inches(0.1), Inches(8), Inches(0.5)).text_frame.text = 'Technical Architecture 변화 (SW Configuration)'
+    sw.shapes.add_textbox(Inches(0.2), Inches(0.8), Inches(5), Inches(0.4)).text_frame.text = '■ AEGIS'
+    sw.shapes.add_textbox(Inches(0.3), Inches(2.4), Inches(1), Inches(0.4)).text_frame.text = '[ AS-IS ]'
+    sw.shapes.add_textbox(Inches(0.3), Inches(6), Inches(1), Inches(0.4)).text_frame.text = '[ TO-BE ]'
+    sw.shapes.add_shape(1, Inches(1.4), Inches(1.5), Inches(11.3), Inches(5.8))
+    sw.shapes.add_connector(1, Inches(1.4), Inches(4.3), Inches(12.7), Inches(4.3))
+    sw.shapes.add_textbox(Inches(6.8), Inches(2.8), Inches(0.5), Inches(0.3)).text_frame.text = 'N/A'
+    g = sw.shapes.add_group_shape()
+    g.shapes.add_textbox(Inches(1.6), Inches(4.5), Inches(10.6), Inches(2.5)).text_frame.text = 'Private Network'
+    hw = prs.slides.add_slide(prs.slide_layouts[6])
+    hw.shapes.add_textbox(Inches(0.2), Inches(0.8), Inches(5), Inches(0.4)).text_frame.text = '■ AEGIS : 신규 구축'
+    t = hw.shapes.add_table(3, 2, Inches(0.5), Inches(1.3), Inches(12.3), Inches(5.7)).table
+    for (r, c), v in {(0, 0): '구분', (0, 1): '구성', (1, 0): 'AS-IS', (1, 1): 'N/A', (2, 0): 'TO-BE'}.items():
+        t.cell(r, c).text = v
+    t.rows[0].height, t.rows[1].height, t.rows[2].height = Inches(0.4), Inches(2.65), Inches(2.65)
+    t.columns[0].width, t.columns[1].width = Inches(1), Inches(11.3)
+    # TO-BE 칸 경계에 걸친 견본 스토리지 (남던 것)
+    hw.shapes.add_textbox(Inches(6), Inches(6.6), Inches(1.5), Inches(0.5)).text_frame.text = 'Storage NETAPP 44TB'
+    res = prs.slides.add_slide(prs.slide_layouts[6])
+    res.shapes.add_textbox(Inches(0.2), Inches(0.8), Inches(5), Inches(0.4)).text_frame.text = '■AEGIS HW 자원 현황'
+    old = prs.slides.add_slide(prs.slide_layouts[6])
+    old.shapes.add_textbox(Inches(0.2), Inches(0.8), Inches(5), Inches(0.4)).text_frame.text = '■ 이전 제품 소개'
+    return _ppt_bytes(prs)
+
+
+class BugFix1209Test(ReviewBase):
+    def setUp(self):
+        super().setUp()
+        self.c.post('/api/reviews/template/', {'file': SimpleUploadedFile('t.pptx', _arch_template())}, HTTP_X_CSRFTOKEN=self.token)
+
+    def make_case(self, title, items):
+        cid = self.json('post', '/api/reviews/', {'title': title, 'product': 'P'}).json()['id']
+        r = self.json('put', f'/api/reviews/{cid}/items/', {'items': items})
+        self.assertEqual(r.status_code, 200, r.content)
+        return cid
+
+    def generate(self, cid):
+        r = self.c.post(f'/api/reviews/{cid}/generate/', HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 200, r.content)
+        out = r.json()['output']
+        prs = Presentation(io.BytesIO(b''.join(self.c.get(f"/api/reviews/outputs/{out['id']}/pptx/").streaming_content)))
+        return prs, out['log']
+
+    def test_own_sw_kind_and_sw_only_tables(self):
+        """6번: License 유형 '자사SW' / 2번: 서버 없이 S/W만 사도 SW 자원 현황·비용·업무명"""
+        self.assertIn('자사SW', self.c.get(f"/api/reviews/{self.make_case('X', [])}/items/").json()['kinds']['license'])
+        self.assertEqual(MasterList.objects.get(name='제조사_자사SW').values, ['미래로시스템'])
+        items = [{'block': 'license', 'kind': '자사SW', 'maker': '미래로시스템', 'model': 'BATCH+', 'qty': 1, 'data': {}},
+                 {'block': 'license', 'kind': 'OS', 'maker': 'MicroSoft', 'model': 'Windows Server Volume', 'qty': 4, 'data': {}}]
+        wb = spec.build_workbook('BATCH+', items, spec.Master())
+        self.assertEqual(wb.properties.title, 'BATCH+')
+        sh = make_ppt.Sheet(wb[make_ppt.SRC_SHEET])
+        sw = [r['cells'][2] for b in make_ppt.build_SW(sh)[0] for r in b]
+        self.assertEqual(sw, ['BATCH+', 'Windows Server Volume'])
+        cost = [r['cells'][3] for b in make_ppt.build_비용(sh, make_ppt.CpuDB(wb))[0] for r in b if r['cells'][0] == 'SW']
+        self.assertIn('BATCH+', cost)
+        names = [r['cells'][1] for b in make_ppt.build_추진내용(sh)[0] for r in b]
+        self.assertIn('BATCH+', names)
+        cid = self.make_case('BATCH+', items)
+        prs, log = self.generate(cid)
+        self.assertIn("[완료] 제목 업무명 → 'BATCH+'", log)
+        hw = prs.slides[1]
+        texts = [sh.text_frame.text for sh in hw.shapes if sh.has_text_frame]
+        self.assertNotIn('Storage NETAPP 44TB', texts)   # 7번: 견본 스토리지가 남지 않음
+        self.assertIn('N/A', ''.join(make_ppt._el_text(sh._element) for sh in hw.shapes))
+
+    def test_manual_sw_box(self):
+        """5번: 서버 없이 SW 박스를 직접 넣어 SW 구성도에 그림"""
+        cid = self.make_case('BATCH+', [{'block': 'license', 'kind': '자사SW', 'maker': '미래로시스템', 'model': 'BATCH+', 'qty': 1, 'data': {}}])
+        url = f'/api/reviews/{cid}/diagrams/sw/'
+        self.assertEqual(self.c.get(url).json()['layout']['boxes'], [])
+        box = {'key': 'm:1', 'title': 'BATCH-SVR', 'os': 'Windows Server 2022', 'programs': ['BATCH+'], 'vms': [],
+               'public': False, 'private': True, 'row': 'tobe'}
+        r = self.json('put', url, {'data': {'extra': [box, {'key': 'bad'}]}})
+        self.assertEqual(r.status_code, 200, r.content)
+        lay = r.json()['layout']
+        self.assertEqual([(b['key'], b['title'], b['manual']) for b in lay['boxes']], [('m:1', 'BATCH-SVR', True)])
+        prs, log = self.generate(cid)
+        self.assertIn('[완료] SW 구성도: 편집값 서버 박스 1개', log)
+        self.assertIn('BATCH-SVR', make_ppt._el_text(prs.slides[0].shapes._spTree))
+
+    def servers(self):
+        return [dict(server('DB-A'), origin='existing'), dict(server('DB-S'), origin='existing'), server('WEB01'), server('WEB02'),
+                {'block': 'nw', 'kind': '10G L2 Switch', 'name': 'L2', 'maker': 'DELL', 'model': 'S5224F', 'qty': 1, 'data': {}}]
+
+    def test_existing_goes_to_asis_and_groups(self):
+        """1번: 기존 장비는 HW·SW 구성도 AS-IS로 / 7번: 서버·장비는 그룹(선 포함), 스위치 그림"""
+        from . import hwarch, swarch
+        items = self.servers()
+        hw = hwarch.layout(items)
+        self.assertEqual({b['title']: b['row'] for b in hw['boxes']}, {'DB-A/S': 'asis', 'WEB01/02': 'tobe'})
+        self.assertEqual([b['row'] for b in swarch.layout(items)['boxes']], ['asis', 'tobe'])
+        prs, log = self.generate(self.make_case('AMD', items))
+        self.assertIn('(AS-IS 서버 1묶음·장비 0개)', log)
+        self.assertIn('(AS-IS 1개)', log)
+        sw_slide, hw_slide = prs.slides[0], prs.slides[1]
+        self.assertEqual(sorted(sh.name for sh in sw_slide.shapes if sh.shape_type == 6),
+                         [make_ppt.SW_GROUP_ASIS, make_ppt.SW_GROUP_TOBE])
+        self.assertFalse(any(sh.has_text_frame and sh.text_frame.text == 'N/A' for sh in sw_slide.shapes))   # AS-IS 견본 N/A 지움
+        tbl = next(sh for sh in hw_slide.shapes if sh.has_table).table
+        self.assertEqual(tbl.cell(1, 1).text, '')
+        groups = {sh.name: sh for sh in hw_slide.shapes if sh.shape_type == 6}
+        self.assertEqual(sorted(groups), ['HW DB-A/S', 'HW L2', 'HW WEB01/02'])
+        self.assertTrue(any(x.shape_type == 9 for x in groups['HW WEB01/02'].shapes))   # 세로 망 선이 그룹 안에
+        self.assertGreater(len(groups['HW L2'].shapes), 2)                             # 스위치 그림 + 라벨
+        db = groups['HW DB-A/S']
+        self.assertLess(db.top, tbl.rows[0].height + tbl.rows[1].height + next(sh for sh in hw_slide.shapes if sh.has_table).top)
+
+    def test_split_pages(self):
+        """(추가 1번) AS-IS·TO-BE 한 쪽씩"""
+        cid = self.make_case('AMD', self.servers())
+        self.json('put', f'/api/reviews/{cid}/diagrams/hw/', {'data': {'split': 'two'}})
+        self.json('put', f'/api/reviews/{cid}/diagrams/sw/', {'data': {'split': 'two'}})
+        prs, log = self.generate(cid)
+        self.assertIn('→ 슬라이드 1, 2 (AS-IS·TO-BE 쪽 나눔)', log)
+        self.assertIn('→ 슬라이드 3, 4 (AS-IS·TO-BE 쪽 나눔)', log)
+        names = lambda sl: [sh.text_frame.text for sh in sl.shapes if sh.has_text_frame]  # noqa: E731
+        self.assertNotIn('[ TO-BE ]', names(prs.slides[0]))
+        self.assertNotIn('[ AS-IS ]', names(prs.slides[1]))
+        rows = lambda sl: [r.cells[0].text for r in next(sh for sh in sl.shapes if sh.has_table).table.rows]  # noqa: E731
+        self.assertEqual(rows(prs.slides[2]), ['구분', 'AS-IS'])
+        self.assertEqual(rows(prs.slides[3]), ['구분', 'TO-BE'])
+
+    def test_base_ppt_skip_pages_and_retitle(self):
+        """3번: 미리 보기에서 뺀 원본 쪽은 지움 / 4번: 원본에 남는 쪽 제목의 이전 업무명을 바꿈"""
+        cid = self.make_case('BATCH+', [server('WEB01')])
+        r = self.c.post(f'/api/reviews/{cid}/upload/', {'file': SimpleUploadedFile('old.pptx', _arch_template())},
+                        HTTP_X_CSRFTOKEN=self.token)
+        case = ReviewCase.objects.get(id=cid)
+        if not case.source_ppt:   # 업로드가 심의건 내용을 읽지 못하면 원본만 붙임
+            from .services import attach_ppt
+            attach_ppt(case, _arch_template(), 'old.pptx')
+            case.save()
+        from . import ppt_merge
+        pages = ppt_merge.source_pages(case.source_ppt.path)
+        old = next(p['id'] for p in pages if '이전 제품' in p['title'])
+        r = self.json('put', f'/api/reviews/{cid}/source-skip/', {'ids': [old, 99999]})
+        self.assertEqual(r.json()['source_skip'], [old])
+        prs, log = self.generate(cid)
+        self.assertIn('[뺌] 미리 보기에서 뺀 원본 쪽 1개', log)
+        texts = [sh.text_frame.text for sl in prs.slides for sh in sl.shapes if sh.has_text_frame]
+        self.assertNotIn('■ 이전 제품 소개', texts)
+        self.assertIn('■BATCH+ HW 자원 현황', texts)
+        self.assertNotIn('■AEGIS HW 자원 현황', texts)
+        prev = self.c.post(f'/api/reviews/{cid}/preview/', HTTP_X_CSRFTOKEN=self.token).json()
+        self.assertEqual([p['src_no'] for p in prev['pages'] if p['skipped']], [4])

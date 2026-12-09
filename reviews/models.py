@@ -43,6 +43,8 @@ class ReviewCase(models.Model):
     # PPT로 만든 심의건: 올린 원본 PPT. 있으면 PPT 내려받기 때 템플릿 대신 이 파일에 ITAMS가 만드는 표·구성도만 바꿔 끼운다
     source_ppt = models.FileField(upload_to='reviews/source_ppt/', blank=True, verbose_name="올린 원본 PPT")
     source_ppt_name = models.CharField(max_length=255, blank=True, verbose_name="올린 PPT 파일 이름")
+    # 바탕 PPT에서 뺄 쪽 (원본 PPT 슬라이드 id 목록, 미리 보기에서 고름, 2026-12-09)
+    source_skip = models.JSONField(default=list, blank=True, verbose_name="바탕 PPT에서 뺄 쪽 (슬라이드 id)")
     created_by = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True,
                                    related_name='review_cases', verbose_name="작성자")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="작성 시각")

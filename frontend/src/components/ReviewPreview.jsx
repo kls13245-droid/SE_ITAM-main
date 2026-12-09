@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, RefreshCw, ExternalLink, FileSpreadsheet, Presentation, AlertTriangle } from 'lucide-react';
-import { apiFetch, apiJson } from '../api/client';
+import { X, Loader2, RefreshCw, ExternalLink, FileSpreadsheet, Presentation, AlertTriangle, EyeOff, Undo2 } from 'lucide-react';
+import { apiFetch, apiJson, jsonBody } from '../api/client';
 
 /**
  * ADB 심의 미리 보기 (전체 화면 창)
@@ -9,6 +9,7 @@ import { apiFetch, apiJson } from '../api/client';
  *  - 슬라이드: PPT를 PDF로 바꿔 구성도까지 그대로 (서버에 LibreOffice가 있을 때)
  *              LibreOffice가 없으면 PPT 안의 표를 슬라이드별로 대신 보여 준다
  *  - 엑셀: 내려받는 구매 사양 엑셀(구매 사양·SW-수량산정 시트)을 병합·색까지 그대로 (2026-12-08)
+ *  - 바탕 PPT 심의건: 왼쪽 쪽 목록에서 원본 쪽을 '빼기'로 고르면 PPT 만들기 때 그 쪽을 지운다 (2026-12-09)
  */
 export default function ReviewPreview({ c, beforeLoad, onClose }) {
   const [tab, setTab] = useState('slides');
@@ -111,6 +112,18 @@ export default function ReviewPreview({ c, beforeLoad, onClose }) {
     bodyRef.current?.querySelector(`[data-slide="${no}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  const [page, setPage] = useState(1);
+  const [skipBusy, setSkipBusy] = useState(false);
+  const setSkip = async (id, on) => {   // 원본 쪽 빼기·되살리기 → 저장 후 다시 만들기
+    const cur = new Set((data?.pages || []).filter(p => p.skipped).map(p => p.id));
+    if (on) cur.add(id); else cur.delete(id);
+    setSkipBusy(true);
+    try {
+      await apiJson(`/api/reviews/${c.id}/source-skip/`, jsonBody('PUT', { ids: [...cur] }));
+      await refresh();
+    } catch (err) { setError(err.message); } finally { setSkipBusy(false); }
+  };
+
   const tabCls = (key) => `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-bold ${tab === key ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`;
 
   // 페이지 애니메이션(transform) 안에 갇히지 않게 body에 바로 띄운다 (헤더 위로 덮음)
@@ -144,7 +157,10 @@ export default function ReviewPreview({ c, beforeLoad, onClose }) {
               : excel.data ? <ExcelView sheets={excel.data.sheets} sheet={sheet} setSheet={setSheet} />
                 : null
         ) : pdfUrl ? (
-          <iframe title="슬라이드 미리 보기" src={pdfUrl} className="flex-1 w-full border-0 bg-slate-100" />
+          <div className="flex-1 flex min-h-0">
+            {data?.pages && <PageList pages={data.pages} page={page} setPage={setPage} onSkip={setSkip} busy={skipBusy || busy} />}
+            <iframe key={page} title="슬라이드 미리 보기" src={`${pdfUrl}#page=${page}`} className="flex-1 w-full border-0 bg-slate-100" />
+          </div>
         ) : (loading || pdfState.loading) ? (
           <Center><Loader2 className="animate-spin text-violet-500" /> {loading ? '미리 보기를 만드는 중입니다…' : '슬라이드를 PDF로 바꾸는 중입니다… (몇 초 걸립니다)'}</Center>
         ) : error ? (
@@ -237,6 +253,37 @@ function ExcelView({ sheets, sheet, setSheet }) {
         ))}
       </div>
     </div>
+  );
+}
+
+// 바탕 PPT 쪽 목록: 원본 쪽은 '빼기'(PPT 만들기 때 지움), 뺀 쪽은 아래에 '되살리기'
+function PageList({ pages, page, setPage, onSkip, busy }) {
+  const live = pages.filter(p => !p.skipped);
+  const gone = pages.filter(p => p.skipped);
+  return (
+    <nav className="w-72 shrink-0 border-r border-slate-200 overflow-y-auto text-xs">
+      <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 text-slate-600">
+        <b className="text-slate-700">쪽 목록</b> · 바탕으로 쓴 원본 PPT에서 필요 없는 쪽(예: 이전 제품 쪽)은 <b>빼기</b>를 누르세요. 저장되고 PPT 만들기에 반영됩니다.</div>
+      {live.map(p => (
+        <div key={`${p.no}-${p.id}`} className={`flex items-center gap-2 px-3 py-1.5 border-b border-slate-100 ${page === p.no ? 'bg-violet-50' : 'hover:bg-slate-50'}`}>
+          <button onClick={() => setPage(p.no)} className="flex-1 min-w-0 text-left">
+            <div className="truncate" title={p.title}><span className="font-bold text-slate-700 mr-1">{p.no}</span>
+              <span className="text-slate-600">{p.title}</span></div>
+            <div className="text-[10px] text-slate-400">{p.id ? `원본 ${p.src_no}쪽` : 'ITAMS가 만든 쪽'}</div>
+          </button>
+          {p.id && <button disabled={busy} onClick={() => onSkip(p.id, true)} title="이 쪽 빼기"
+            className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 text-slate-500 hover:text-red-600 hover:border-red-200 disabled:opacity-40"><EyeOff size={12} /> 빼기</button>}
+        </div>
+      ))}
+      {gone.length > 0 && <div className="px-3 pt-3 pb-1 font-bold text-slate-500">뺀 쪽 {gone.length}개</div>}
+      {gone.map(p => (
+        <div key={`g${p.id}`} className="flex items-center gap-2 px-3 py-1.5 border-b border-slate-100 text-slate-400">
+          <div className="flex-1 min-w-0 line-through truncate">원본 {p.src_no}쪽 · {p.title}</div>
+          <button disabled={busy} onClick={() => onSkip(p.id, false)} title="되살리기"
+            className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 text-slate-500 hover:text-violet-700 disabled:opacity-40"><Undo2 size={12} /> 되살리기</button>
+        </div>
+      ))}
+    </nav>
   );
 }
 

@@ -93,7 +93,10 @@ def origin_of(item):
 
 ETC_KINDS = ['SAN', 'Rack', 'PDU', 'KVM']
 NW_KINDS = ['1G L2 Switch', '10G L2 Switch', '25G L3 Switch']
-LICENSE_KINDS = ['OS', 'HyperVisor', 'HA', 'DBMS']
+# 자사SW: 미래로 제품(DM·MMS·MiDEWS 등) 라이선스 (2026-12-09). 제조사 목록 '제조사_자사SW', 제품 목록 'SW_<제조사>'
+OWN_SW_KIND = '자사SW'
+LICENSE_KINDS = ['OS', 'HyperVisor', 'HA', 'DBMS', OWN_SW_KIND]
+LICENSE_KIND_KEYS = {k.upper() for k in LICENSE_KINDS}
 
 
 # ---------------------------------------------------------------------------
@@ -769,6 +772,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
         return (it.get('data') or {}).get('ppt_use') or (proj(it) or None)
 
     wb = openpyxl.Workbook()
+    wb.properties.title = case_title or None   # 서버 줄이 없는 심의건(S/W만 구매)도 엔진이 업무명을 알 수 있게 (2026-12-09)
     ws = wb.active
     ws.title = SRC_SHEET
     last_col = column_index_from_string(PROJECT_COL if projects else PPT_USE_COL)
@@ -1002,12 +1006,12 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
     if hw_data is not None:   # HW 아키텍처 (구성도 편집값, 2026-12-08). 엔진 fill_hw_config가 이 시트로 HW 구성도 TO-BE 줄을 그림
         from . import hwarch
         lay = hwarch.layout(items, hw_data, res_data, master)
-        if lay['boxes']:
-            hwarch.write_sheet(wb.create_sheet(hwarch.SHEET), lay)
+        # 장비가 없어도 시트를 만든다: 없으면 엔진이 예전 방식(템플릿 견본 라벨만 바꿈)으로 그려 견본 스토리지가 남았음 (2026-12-09)
+        hwarch.write_sheet(wb.create_sheet(hwarch.SHEET), lay)
     if sw_data is not None:   # SW 아키텍처 (구성도 편집값, 2026-12-08). 엔진 fill_sw_config가 이 시트로 SW 구성도 쪽을 그림
         from . import swarch
         lay = swarch.layout(items, sw_data, res_data, case_title, product, projects)
-        if lay['boxes']:
+        if lay['boxes']:   # 서버가 없어도 화면에서 직접 넣은 박스가 있으면 그림 (S/W만 구매, 2026-12-09)
             swarch.write_sheet(wb.create_sheet(swarch.SHEET), lay)
     if projects:
         _project_sheet(wb.create_sheet(PROJECT_SHEET), case_title, projects, hidden=dist)
@@ -1627,14 +1631,14 @@ def read_items(values_wb, formulas_wb=None):
             continue
         if block == 'server' and b not in ('서버', 'SERVER', 'Server'):
             # 업무 칸이 비어 있는 다른 구역 (예: 업무명 없이 바로 License)
-            if b.upper() in ('OS', 'HYPERVISOR', 'HA', 'DBMS'):
+            if b.upper().replace(' ', '') in LICENSE_KIND_KEYS:
                 block = 'license'
             else:
                 warnings.append(f'{r}행: 유형 "{b}"을(를) 서버로 읽었습니다.')
         it = {'block': block, 'kind': b, 'name': c, 'usage': '', 'maker': text(v(r, 'E')), 'model': text(v(r, 'F')),
               'qty': num(raw(r, 'G')), 'note': text(v(r, 'AE')), 'data': {}}
         it['origin'] = 'existing' if origin_c and text(ws.cell(r, origin_c).value) == '기존' else 'new'
-        if block == 'license' or b.upper() in ('OS', 'HYPERVISOR', 'HA', 'DBMS'):
+        if block == 'license' or b.upper().replace(' ', '') in LICENSE_KIND_KEYS:
             # License: '기존'·'변경(증설)'은 기존 줄 (수량 = 보유 수량. 증설분은 SW 수량 산정의 신규 서버분으로 다시 계산)
             #          그 밖(신규)은 자동 (수량 = 구매 수량)
             label = text(ws.cell(r, origin_c).value) if origin_c else ''

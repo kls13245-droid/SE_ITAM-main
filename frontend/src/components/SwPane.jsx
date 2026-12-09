@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2, Save, Plus, Trash2, Undo2, Eraser, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
+import { Loader2, Save, Plus, Trash2, Undo2, Eraser, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, RotateCcw, PackagePlus } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 import { Btn, Center, Warn, Versions } from './diagramUi';
 import { clone } from './diagramUtil';
@@ -10,13 +10,15 @@ import { clone } from './diagramUtil';
  *  - 서버 박스는 구매 사양 서버를 역할별로 묶어 자동으로 만들고(DB-A·DB-S → DB-A/S), 프로그램은 SW-수량산정 제품이 기본
  *  - VM 박스는 '리소스 산정' 탭의 VM 이름. 박스 안 프로그램은 위→아래 순서(맨 아래 OS)로 PPT에 쌓인다
  *  - 저장하면 'PPT·엑셀 만들기'에서 엑셀 'SW 구성' 시트 → 엔진 fill_sw_config가 그 쪽을 다시 그린다
+ *  - 2026-12-09: 기존 서버는 AS-IS(쪽 위), 신규는 TO-BE. 'SW 박스 추가'로 서버 없이도 박스를 직접 넣음 (S/W만 구매)
  */
-const FIELDS = ['title', 'os', 'programs', 'vms', 'public', 'private'];
+const FIELDS = ['title', 'os', 'programs', 'vms', 'public', 'private', 'row'];
 
 export default function SwPane({ c, showToast, onDirty }) {
   const [lay, setLay] = useState(null);
   const [titles, setTitles] = useState({});   // 바깥 틀(과제·제품) 제목 {틀 키: 제목}
   const [boxes, setBoxes] = useState([]);
+  const [split, setSplit] = useState('auto');   // AS-IS·TO-BE 쪽 나누기 (2026-12-09)
   const [saved, setSaved] = useState('');
   const [suggest, setSuggest] = useState([]);
   const [versions, setVersions] = useState([]);
@@ -25,12 +27,12 @@ export default function SwPane({ c, showToast, onDirty }) {
   const [busy, setBusy] = useState('load');
   const [error, setError] = useState('');
   const url = `/api/reviews/${c.id}/diagrams/sw/`;
-  const snap = (t, b) => JSON.stringify({ t, b: b.map(x => [x.key, ...FIELDS.map(f => x[f])]) });
+  const snap = (t, b, sp) => JSON.stringify({ t, sp, b: b.map(x => [x.key, x.group, ...FIELDS.map(f => x[f])]) });
 
   const take = useCallback((d) => {
     const L = d.layout;
     const t = Object.fromEntries(L.frames.map(f => [f.key, f.title]));
-    setLay(L); setTitles(t); setBoxes(L.boxes); setSaved(snap(t, L.boxes));
+    setLay(L); setTitles(t); setBoxes(L.boxes); setSplit(L.split || 'auto'); setSaved(snap(t, L.boxes, L.split || 'auto'));
     if (d.suggest) setSuggest(d.suggest);
     if (d.versions) setVersions(d.versions);
     setSel(s => s ?? L.boxes[0]?.key ?? null);
@@ -41,11 +43,11 @@ export default function SwPane({ c, showToast, onDirty }) {
     })();
   }, [url, take]);
 
-  const cur = snap(titles, boxes);
+  const cur = snap(titles, boxes, split);
   const dirty = !!lay && cur !== saved;
   useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
 
-  const push = () => setUndo(u => [...u.slice(-49), JSON.stringify({ titles, boxes })]);
+  const push = () => setUndo(u => [...u.slice(-49), JSON.stringify({ titles, boxes, split })]);
   const change = (key, fn) => { push(); setBoxes(bs => bs.map(b => (b.key === key ? fn(clone(b)) : b))); };
   const move = (key, d) => {
     push();
@@ -57,16 +59,31 @@ export default function SwPane({ c, showToast, onDirty }) {
       const n = [...bs]; [n[i], n[j]] = [n[j], n[i]]; return n;
     });
   };
-  // 미리 보기에서 박스를 끌어 놓아 순서 바꾸기
+  // 미리 보기에서 박스를 끌어 놓아 순서 바꾸기. 다른 구역(AS-IS/TO-BE) 박스 위에 놓으면 구역도 바뀜
   const dropOn = (from, to) => {
-    if (!from || from === to || boxes.find(b => b.key === from)?.group !== boxes.find(b => b.key === to)?.group) return;
+    const a = boxes.find(b => b.key === from), z = boxes.find(b => b.key === to);
+    if (!a || !z || from === to || a.group !== z.group) return;
     push();
-    setBoxes(bs => { const n = [...bs]; const i = n.findIndex(b => b.key === from); const j = n.findIndex(b => b.key === to); const [m] = n.splice(i, 1); n.splice(j, 0, m); return n; });
+    setBoxes(bs => { const n = [...bs]; const i = n.findIndex(b => b.key === from); const [m] = n.splice(i, 1); const j = n.findIndex(b => b.key === to); n.splice(j, 0, { ...m, row: z.row }); return n; });
   };
-  const back = () => { if (!undo.length) return; const p = JSON.parse(undo[undo.length - 1]); setUndo(u => u.slice(0, -1)); setTitles(p.titles); setBoxes(p.boxes); };
+  // 서버 없이 박스 직접 추가 (S/W만 구매 등)
+  const addBox = (row = 'tobe') => {
+    push();
+    let i = 1;
+    while (boxes.some(b => b.key === `m:${i}`)) i += 1;
+    const key = `m:${i}`;
+    const b = { key, title: `SW-${i}`, os: '', programs: [], vms: [], public: false, private: true, row, manual: true,
+      members: [], group: lay.frames[0]?.key ?? '', edited: [], auto: {} };
+    b.auto = Object.fromEntries(FIELDS.map(f => [f, b[f]]));
+    setBoxes(bs => [...bs, b]); setSel(key);
+  };
+  const removeBox = (key) => { push(); setBoxes(bs => bs.filter(b => b.key !== key)); setSel(null); };
+  const back = () => { if (!undo.length) return; const p = JSON.parse(undo[undo.length - 1]); setUndo(u => u.slice(0, -1)); setTitles(p.titles); setBoxes(p.boxes); setSplit(p.split || 'auto'); };
   const payload = () => ({
     title: titles[''], titles: Object.fromEntries(Object.entries(titles).filter(([k]) => k !== '')), order: boxes.map(b => b.key),
-    boxes: Object.fromEntries(boxes.map(b => [b.key, Object.fromEntries(FIELDS.map(f => [f, b[f]]))])),
+    ...(split !== 'auto' ? { split } : {}),
+    boxes: Object.fromEntries(boxes.filter(b => !b.manual).map(b => [b.key, Object.fromEntries(FIELDS.map(f => [f, b[f]]))])),
+    extra: boxes.filter(b => b.manual).map(b => ({ key: b.key, group: b.group, ...Object.fromEntries(FIELDS.map(f => [f, b[f]])) })),
   });
   const save = async () => {
     setBusy('save');
@@ -79,22 +96,37 @@ export default function SwPane({ c, showToast, onDirty }) {
   const loadData = async (data) => {   // 저장한 버전·모두 자동값 (저장은 하지 않음)
     try {
       const d = await apiJson(`${url}calc/`, jsonBody('POST', { data }));
-      push(); setTitles(Object.fromEntries(d.layout.frames.map(f => [f.key, f.title]))); setBoxes(d.layout.boxes);
+      push(); setTitles(Object.fromEntries(d.layout.frames.map(f => [f.key, f.title]))); setBoxes(d.layout.boxes); setSplit(d.layout.split || 'auto');
     } catch (err) { showToast?.(err.message, 'error'); }
   };
 
   if (busy === 'load') return <Center><Loader2 className="animate-spin text-violet-500" /> 서버 박스를 만드는 중입니다…</Center>;
   if (error) return <Center><Warn>{error}</Warn></Center>;
-  if (!boxes.length) return <Center>구매 사양에 신규 서버가 없습니다.</Center>;
+  if (!boxes.length) {
+    return (
+      <Center>
+        <div className="text-center space-y-3">
+          <div>구매 사양에 서버가 없습니다. S/W만 구매하는 경우 박스를 직접 넣어 SW 구성도를 그릴 수 있습니다.</div>
+          <button onClick={() => addBox('tobe')} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-bold text-white bg-violet-600 hover:bg-violet-700"><PackagePlus size={15} /> SW 박스 추가</button>
+          {dirty && <div><button onClick={save} className="text-sm text-violet-700 underline">저장</button></div>}
+        </div>
+      </Center>
+    );
+  }
   const box = boxes.find(b => b.key === sel) || boxes[0];
 
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-slate-200">
         <div className="text-xs text-slate-500 mr-auto max-w-[720px]">
-          서버 박스는 구매 사양 서버를 역할별로 묶어 만듭니다. 그림에서 박스를 고르고 오른쪽에서 프로그램·VM·망 선을 고치세요. 순서는 박스를 끌어 놓거나 오른쪽 ‹ › 버튼으로 바꿉니다.
+          서버 박스는 구매 사양 서버를 역할별로 묶어 만듭니다 (기존 서버 = AS-IS, 신규 = TO-BE). 서버 없이 S/W만 사면 'SW 박스 추가'로 넣으세요. 그림에서 박스를 고르고 오른쪽에서 프로그램·VM·망 선을 고치세요. 순서는 박스를 끌어 놓거나 오른쪽 ‹ › 버튼으로 바꿉니다.
           프로그램은 위→아래 순서로 쌓이고 OS는 맨 아래입니다. VM 이름은 '리소스 산정' 탭에서 가져옵니다.
         </div>
+        <label className="inline-flex items-center gap-1 text-xs text-slate-600" title="서버가 많아 한 쪽에 넣기 어려우면 AS-IS·TO-BE를 한 쪽씩 그립니다">AS-IS·TO-BE
+          <select value={split} onChange={e => { push(); setSplit(e.target.value); }} className="border border-slate-200 rounded-md px-1.5 py-1 text-xs">
+            <option value="auto">자동 (많으면 쪽 나눔)</option><option value="one">한 쪽에</option><option value="two">한 쪽씩 (두 쪽)</option>
+          </select></label>
+        <Btn onClick={() => addBox('tobe')}><PackagePlus size={14} /> SW 박스 추가</Btn>
         <Btn onClick={back} disabled={!undo.length}><Undo2 size={14} /> 한 단계 되돌리기</Btn>
         <Btn onClick={() => loadData({})}><Eraser size={14} /> 모두 자동값으로</Btn>
         <button onClick={save} disabled={!dirty || busy === 'save'}
@@ -115,7 +147,7 @@ export default function SwPane({ c, showToast, onDirty }) {
             <Preview frames={lay.frames} titles={titles} boxes={boxes} sel={box.key} setSel={setSel} dropOn={dropOn} />
           </div>
           <div className="w-[400px] shrink-0 space-y-4">
-            <BoxEditor box={box} idx={boxes.filter(b => b.group === box.group).indexOf(box)} count={boxes.filter(b => b.group === box.group).length} change={change} move={move} suggest={suggest} />
+            <BoxEditor box={box} idx={boxes.filter(b => b.group === box.group).indexOf(box)} count={boxes.filter(b => b.group === box.group).length} change={change} move={move} suggest={suggest} onRemove={removeBox} />
             <Versions versions={versions} cur={JSON.stringify(payload())} onPick={(v) => loadData(clone(v.data))} />
           </div>
         </div>
@@ -125,11 +157,28 @@ export default function SwPane({ c, showToast, onDirty }) {
   );
 }
 
-// PPT 쪽과 같은 모양의 미리 보기 (박스 폭은 VM 수에 비례, 프로그램은 아래에서 위로)
+// PPT 쪽과 같은 모양의 미리 보기: 위 AS-IS(기존 서버), 아래 TO-BE (박스 폭은 VM 수에 비례, 프로그램은 아래에서 위로)
 function Preview({ frames, titles, boxes, sel, setSel, dropOn }) {
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto divide-y divide-sky-200">
+      {['asis', 'tobe'].map(row => {
+        const bs = boxes.filter(b => (b.row || 'tobe') === row);
+        return (
+          <div key={row} className="grid grid-cols-[76px_1fr]">
+            <div className="flex items-center justify-center text-sm font-bold text-slate-700">[ {row === 'asis' ? 'AS-IS' : 'TO-BE'} ]</div>
+            {bs.length ? <PreviewRow frames={frames.filter(f => bs.some(b => b.group === f.key))} titles={titles} boxes={bs} sel={sel} setSel={setSel} dropOn={dropOn} />
+              : <div className="p-6 text-center text-sm text-slate-400">N/A</div>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function PreviewRow({ frames, titles, boxes, sel, setSel, dropOn }) {
   const [over, setOver] = useState(null);
   return (
-    <div className="bg-white rounded-xl border border-slate-200 p-4 overflow-x-auto">
+    <div className="p-4 overflow-x-auto">
       <div className="w-max min-w-full">
       <div className="flex gap-3 items-stretch">
       {frames.map(f => (
@@ -179,7 +228,7 @@ function Bar({ children, small }) {
   return <div className={`border border-slate-800 bg-white text-center font-bold truncate ${small ? 'text-[9px] py-0' : 'text-[10px] py-0.5'}`}>{children}</div>;
 }
 
-function BoxEditor({ box, idx, count, change, move, suggest }) {
+function BoxEditor({ box, idx, count, change, move, suggest, onRemove }) {
   const set = (f, v) => change(box.key, b => ({ ...b, [f]: v }));
   const ed = (f) => box.edited.includes(f) || JSON.stringify(box[f]) !== JSON.stringify(box.auto[f]);
   return (
@@ -189,8 +238,15 @@ function BoxEditor({ box, idx, count, change, move, suggest }) {
           <span className="ml-1 font-normal text-xs text-slate-500">{box.members.length > 1 ? `${box.members.join(', ')}` : ''}</span></div>
         <Btn onClick={() => move(box.key, -1)} disabled={idx === 0} title="왼쪽으로"><ChevronLeft size={14} /></Btn>
         <Btn onClick={() => move(box.key, 1)} disabled={idx === count - 1} title="오른쪽으로"><ChevronRight size={14} /></Btn>
-        <Btn onClick={() => change(box.key, b => ({ ...b, ...clone(box.auto) }))} title="이 박스를 자동값으로"><RotateCcw size={13} /></Btn>
+        {box.manual
+          ? <Btn onClick={() => onRemove(box.key)} title="직접 넣은 박스 삭제"><Trash2 size={13} /></Btn>
+          : <Btn onClick={() => change(box.key, b => ({ ...b, ...clone(box.auto) }))} title="이 박스를 자동값으로"><RotateCcw size={13} /></Btn>}
       </div>
+      <Field label="구역" on={ed('row')}>
+        <select value={box.row || 'tobe'} onChange={e => set('row', e.target.value)} className={inp(ed('row'))}>
+          <option value="asis">AS-IS (기존)</option><option value="tobe">TO-BE (신규)</option>
+        </select>
+      </Field>
       <Field label="박스 이름" on={ed('title')}><input value={box.title} onChange={e => set('title', e.target.value)} className={inp(ed('title'))} /></Field>
       <Field label="OS (맨 아래)" on={ed('os')}><input value={box.os} onChange={e => set('os', e.target.value)} className={inp(ed('os'))} /></Field>
       <div className="flex gap-4 text-sm">
