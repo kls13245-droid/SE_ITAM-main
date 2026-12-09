@@ -8,7 +8,8 @@ import {
 } from 'lucide-react';
 import RackDiagram from './components/RackDiagram';
 import Login from './components/Login';
-import Sidebar from './components/Sidebar';
+import TopNav from './components/TopNav';
+import SiteTabs from './components/SiteTabs';
 import Dashboard from './components/Dashboard';
 import ServerForm from './components/ServerForm';
 import { apiFetch, apiJson, jsonBody, loadCsrfToken, setCsrfToken } from './api/client';
@@ -353,7 +354,6 @@ export default function App() {
   }, [selectedRack]);
 
   const goHome = () => { setView('topology'); setSelectedBuilding(null); setSelectedRack(null); setSelectedServer(null); setIsEditing(false); setSearchTerm(''); setActivePort(null); };
-  const handleCampusClick = (campusId) => setExpandedCampus(expandedCampus === campusId ? null : campusId);
   const handleBuildingClick = (building, campus) => { setView('topology'); setSelectedBuilding({ ...building, campusName: campus.name }); setSelectedRack(null); setSelectedServer(null); setIsEditing(false); setActivePort(null); };
   const handleRackClick = (rack) => { setSelectedRack(rack); setSelectedServer(null); setIsEditing(false); setActivePort(null); };
   const handleRackNameClick = () => { setSelectedServer(null); setIsEditing(false); setActivePort(null); };
@@ -864,7 +864,7 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-screen bg-slate-50 text-slate-800 font-sans relative">
+    <div className="flex flex-col h-screen bg-slate-50 text-slate-800 font-sans relative">
       <datalist id="model-list">{existingSpecs.models.map((m,i) => <option key={i} value={m}/>)}</datalist>
       <datalist id="cpu-list">{existingSpecs.cpus.map((c,i) => <option key={i} value={c}/>)}</datalist>
       <datalist id="ram-list">{existingSpecs.rams.map((r,i) => <option key={i} value={r}/>)}</datalist>
@@ -877,63 +877,17 @@ export default function App() {
         </div>
       )}
 
-      {/* Sidebar Navigation */}
-      <Sidebar
-        siteData={siteData}
-        loading={loading}
-        expandedCampus={expandedCampus}
-        selectedBuilding={selectedBuilding}
-        isAddingCampus={isAddingCampus}
-        newCampusName={newCampusName}
-        setNewCampusName={setNewCampusName}
-        isAddingBuilding={isAddingBuilding}
-        newBuildingName={newBuildingName}
-        setNewBuildingName={setNewBuildingName}
-        targetCampusId={targetCampusId}
-        onGoHome={goHome}
-        onLogout={handleLogout}
-        onRefresh={() => fetchSiteData()}
-        activeView={view}
-        showToast={showToast}
-        onOpenFieldAssets={() => { setView('field'); setSearchTerm(''); }}
-        onOpenReviews={() => { setView('reviews'); setSearchTerm(''); }}
-        onOpenMaster={() => { setView('master'); setSearchTerm(''); }}
-        onOpenIncidents={() => { setView('incidents'); setSearchTerm(''); }}
-        onOpenReceiving={() => { setView('receiving'); setSearchTerm(''); }}
-        onStartAddCampus={() => setIsAddingCampus(true)}
-        onSaveCampus={handleSaveCampus}
-        onCancelCampus={() => { setIsAddingCampus(false); setNewCampusName(''); }}
-        onCampusClick={handleCampusClick}
-        onStartAddBuilding={(id) => { setTargetCampusId(id); setIsAddingBuilding(true); setExpandedCampus(id); }}
-        onSaveBuilding={handleSaveBuilding}
-        onCancelBuilding={() => { setIsAddingBuilding(false); setNewBuildingName(''); setTargetCampusId(null); }}
-        onBuildingClick={handleBuildingClick}
-        onRenameCampus={handleRenameCampus}
-        onDeleteCampus={handleDeleteCampus}
-        onRenameBuilding={handleRenameBuilding}
-        onDeleteBuilding={handleDeleteBuilding}
-      />
-
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-        <header className="h-16 bg-white border-b border-slate-200 flex items-center justify-between px-6 shadow-sm z-10 shrink-0">
-          <div className="flex items-center text-sm font-medium text-slate-500 flex-1">
-            <span className="cursor-pointer hover:text-blue-600 transition-colors" onClick={goHome}>사이트 현황</span>
-            {view === 'field' && <><ChevronRight size={16} className="mx-2 text-slate-400" /><span className="text-slate-800 font-bold">서버 현황</span></>}
-            {view === 'reviews' && <><ChevronRight size={16} className="mx-2 text-slate-400" /><span className="text-slate-800 font-bold">ADB 심의</span></>}
-            {view === 'master' && <><ChevronRight size={16} className="mx-2 text-slate-400" /><span className="text-slate-800 font-bold">기준정보</span></>}
-            {view === 'incidents' && <><ChevronRight size={16} className="mx-2 text-slate-400" /><span className="text-slate-800 font-bold">장애·유지보수 보고</span></>}
-            {view === 'receiving' && <><ChevronRight size={16} className="mx-2 text-slate-400" /><span className="text-slate-800 font-bold">발주·납품 비교</span></>}
-            {view === 'topology' && selectedBuilding && (
-              <><ChevronRight size={16} className="mx-2 text-slate-400" /><span className="cursor-pointer hover:text-blue-600 transition-colors" onClick={() => { setSelectedBuilding(null); setSelectedRack(null); setSelectedServer(null); setIsEditing(false); }}>{selectedBuilding.campusName}</span><ChevronRight size={16} className="mx-2 text-slate-400" /><span className="text-blue-600 cursor-pointer hover:underline" onClick={() => handleBuildingClick(selectedBuilding, {name: selectedBuilding.campusName})}>{selectedBuilding.name}</span></>
-            )}
-            {view === 'topology' && selectedRack && (
-              <><ChevronRight size={16} className="mx-2 text-slate-400" /><span className="text-slate-800 font-bold cursor-pointer hover:text-blue-600 hover:underline" onClick={handleRackNameClick}>{selectedRack.name}</span></>
-            )}
-          </div>
-          <div className="flex-1 max-w-lg mx-4 relative z-50">
+        <TopNav
+          activeView={view}
+          onGoHome={goHome}
+          onLogout={handleLogout}
+          showToast={showToast}
+          onOpen={(key) => { setView(key); setSearchTerm(''); }}
+          search={(<>
             <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none"><Search size={16} className={searchTerm ? 'text-blue-500' : 'text-slate-400'} /></div>
-            <input type="text" placeholder="전체 자산 검색 (Hostname, IP, 모델명, S/N) · 랙 + 서버 현황" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full bg-slate-100 border border-slate-200 rounded-full py-2 pl-11 pr-4 text-sm focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-inner" />
+            <input type="text" placeholder="전체 자산 검색 (Hostname, IP, 모델명, S/N)" title="랙 장비와 서버 현황을 함께 찾습니다" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full bg-slate-100 border border-slate-200 rounded-full py-2 pl-11 pr-4 text-sm focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-inner" />
             {searchTerm && (
               <div className="absolute top-full left-0 right-0 mt-2 bg-white rounded-xl shadow-2xl border border-slate-200 overflow-hidden max-h-[400px] overflow-y-auto animate-in fade-in">
                 {globalSearchResults.total + fieldSearchResults.total > 0 ? (
@@ -979,9 +933,39 @@ export default function App() {
                 ) : <div className="p-6 text-center text-slate-500 flex flex-col items-center"><AlertTriangle size={24} className="text-slate-300 mb-2" /><p className="text-sm">검색 결과가 없습니다.</p></div>}
               </div>
             )}
-          </div>
-          {apiError && <div className="text-xs bg-red-100 text-red-600 px-3 py-1 rounded-full font-medium flex items-center"><AlertTriangle size={12} className="mr-1"/> {apiError}</div>}
-        </header>
+          </>)}
+        />
+        {apiError && <div className="bg-red-50 text-red-600 text-xs px-6 py-1 flex items-center border-b border-red-100 shrink-0"><AlertTriangle size={12} className="mr-1"/> {apiError}</div>}
+        {view === 'topology' && (
+          <SiteTabs
+            siteData={siteData}
+            loading={loading}
+            campusId={expandedCampus}
+            selectedBuilding={selectedBuilding}
+            selectedRack={selectedRack}
+            isAddingCampus={isAddingCampus}
+            newCampusName={newCampusName}
+            setNewCampusName={setNewCampusName}
+            isAddingBuilding={isAddingBuilding}
+            newBuildingName={newBuildingName}
+            setNewBuildingName={setNewBuildingName}
+            targetCampusId={targetCampusId}
+            onRefresh={() => fetchSiteData()}
+            onSelectCampus={(id) => setExpandedCampus(id)}
+            onStartAddCampus={() => setIsAddingCampus(true)}
+            onSaveCampus={handleSaveCampus}
+            onCancelCampus={() => { setIsAddingCampus(false); setNewCampusName(''); }}
+            onStartAddBuilding={(id) => { setTargetCampusId(id); setIsAddingBuilding(true); setExpandedCampus(id); }}
+            onSaveBuilding={handleSaveBuilding}
+            onCancelBuilding={() => { setIsAddingBuilding(false); setNewBuildingName(''); setTargetCampusId(null); }}
+            onBuildingClick={handleBuildingClick}
+            onRenameCampus={handleRenameCampus}
+            onDeleteCampus={handleDeleteCampus}
+            onRenameBuilding={handleRenameBuilding}
+            onDeleteBuilding={handleDeleteBuilding}
+            onRackCrumb={handleRackNameClick}
+          />
+        )}
 
         <main className="flex-1 overflow-y-auto bg-slate-50 p-6 flex relative z-0">
           
