@@ -5,7 +5,7 @@ import {
 import { apiJson, jsonBody } from '../api/client';
 
 /*
- * 사이드바 메뉴 (그룹 + 메뉴). 연필(설정) 버튼으로 편집:
+ * 메뉴 (그룹 + 메뉴). variant='top'이면 상단 바에 가로로, 'side'면 세로로. 설정 버튼으로 편집:
  *  - 그룹 추가 / 이름 바꾸기 / 삭제 / 순서 바꾸기
  *  - 메뉴를 끌어서 다른 그룹으로 옮기거나 순서 바꾸기 (화살표 버튼으로도 가능)
  * 배치는 계정마다 서버에 저장된다 (/api/me/sidebar/). 새로 생긴 메뉴는 마지막 그룹에 자동으로 붙는다.
@@ -48,7 +48,7 @@ const move = (arr, from, to) => {
   return a;
 };
 
-export default function SidebarMenu({ activeView, onOpen, showToast }) {
+export default function SidebarMenu({ activeView, onOpen, showToast, variant = 'side' }) {
   const [layout, setLayout] = useState(() => normalize(DEFAULT_LAYOUT));
   const [draft, setDraft] = useState(null); // 편집 중인 배치
   const [drag, setDrag] = useState(null); // { g, i } 끌고 있는 메뉴
@@ -64,12 +64,12 @@ export default function SidebarMenu({ activeView, onOpen, showToast }) {
     const clean = { groups: draft.groups.map(g => ({ name: g.name.trim() || '이름 없는 그룹', items: g.items })) };
     setSaving(true);
     apiJson('/api/me/sidebar/', jsonBody('PUT', { layout: clean }))
-      .then(r => { setLayout(normalize(r.layout)); setDraft(null); notify('사이드바를 저장했습니다.'); })
+      .then(r => { setLayout(normalize(r.layout)); setDraft(null); notify('메뉴 배치를 저장했습니다.'); })
       .catch(err => notify(err.message, 'error'))
       .finally(() => setSaving(false));
   };
   const reset = () => {
-    if (!window.confirm('사이드바를 처음 배치로 되돌릴까요?')) return;
+    if (!window.confirm('메뉴를 처음 배치로 되돌릴까요?')) return;
     apiJson('/api/me/sidebar/', { method: 'DELETE' })
       .then(() => { setLayout(normalize(DEFAULT_LAYOUT)); setDraft(null); notify('처음 배치로 되돌렸습니다.'); })
       .catch(err => notify(err.message, 'error'));
@@ -110,8 +110,8 @@ export default function SidebarMenu({ activeView, onOpen, showToast }) {
   const editing = !!draft;
   const groups = editing ? draft.groups : layout.groups;
 
-  return (
-    <div className="mb-2">
+  const column = (
+    <div className={variant === 'top' ? '' : 'mb-2'}>
       <div className="flex items-center justify-end -mt-1 mb-1 gap-1">
         {editing ? (
           <>
@@ -182,6 +182,42 @@ export default function SidebarMenu({ activeView, onOpen, showToast }) {
           <Plus size={12} /> 그룹 추가
         </button>
       )}
+    </div>
+  );
+
+  if (variant !== 'top') return column;
+
+  // 상단 바: 그룹을 가로로 늘어놓고 그룹 사이에 구분선. 편집은 아래로 열리는 작은 창에서 (위와 같은 편집 화면)
+  const shown = layout.groups.filter(g => g.items.length);
+  return (
+    <div className="flex flex-wrap items-center gap-0.5 min-w-0">
+      {shown.map((g, gi) => [
+        gi > 0 && <span key={`d${gi}`} aria-hidden="true" className="w-px h-5 bg-slate-700 mx-1.5" />,
+        ...g.items.map(key => {
+          const m = MENU[key];
+          const Icon = m.icon;
+          const on = activeView === key;
+          return (
+            <button key={key} onClick={() => onOpen(key)} title={g.name || undefined}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm whitespace-nowrap ${on ? `${m.active} font-semibold` : 'text-slate-300 hover:bg-slate-800 hover:text-white'}`}>
+              <Icon size={16} className={on ? m.iconActive : 'text-slate-500'} />
+              {m.label}
+            </button>
+          );
+        }),
+      ])}
+      <div className="relative">
+        <button onClick={() => (editing ? setDraft(null) : setDraft({ groups: layout.groups.map(g => ({ ...g, items: [...g.items] })) }))}
+          className={`p-2 rounded-lg ${editing ? 'bg-slate-800 text-white' : 'text-slate-500 hover:text-white hover:bg-slate-800'}`} title="메뉴 편집 (그룹·순서)" aria-label="메뉴 편집">
+          <Settings2 size={16} />
+        </button>
+        {editing && (
+          <div className="absolute left-0 top-full mt-2 w-80 max-h-[75vh] overflow-y-auto bg-slate-900 text-slate-300 border border-slate-700 rounded-xl shadow-2xl p-3 z-[60]">
+            <div className="text-xs font-bold text-slate-400 mb-2">메뉴 편집 · 그룹 이름·순서, 메뉴를 끌어 옮기기</div>
+            {column}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
