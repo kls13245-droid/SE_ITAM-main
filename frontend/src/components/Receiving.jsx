@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { PackageCheck, Plus, Loader2, X, FileText, AlertTriangle, RefreshCw, ChevronRight, Trash2 } from 'lucide-react';
+import { PackageCheck, Plus, Loader2, X, FileText, AlertTriangle, RefreshCw, ChevronRight, Trash2, Search, CheckCircle2 } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 import ReceivingDelivery from './ReceivingDelivery';
 import ReceivingCompare from './ReceivingCompare';
@@ -31,9 +31,63 @@ function Blocked({ info, onClose }) {
   );
 }
 
+// 프로젝트 코드 = 기준정보 PJT 코드 (2026-12-09). 두 글자쯤 치면 맞는 코드를 보여 주고, 골라야 만들 수 있다.
+function PjtPicker({ value, onPick }) {
+  const [q, setQ] = useState(value?.code || '');
+  const [list, setList] = useState([]);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [at, setAt] = useState(0);
+  useEffect(() => {
+    const word = q.trim();
+    if (!word || value?.code === word) return undefined;
+    const t = setTimeout(() => {
+      setBusy(true);
+      apiJson(`/api/core/pjt-codes/search/?q=${encodeURIComponent(word)}`)
+        .then((r) => { setList(r.codes || []); setAt(0); setOpen(true); })
+        .catch(() => setList([]))
+        .finally(() => setBusy(false));
+    }, 200);
+    return () => clearTimeout(t);
+  }, [q, value]);
+  const pick = (p) => { setQ(p.code); setOpen(false); onPick(p); };
+  const key = (e) => {
+    if (!open || !list.length) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); setAt((i) => Math.min(i + 1, list.length - 1)); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); setAt((i) => Math.max(i - 1, 0)); }
+    if (e.key === 'Enter') { e.preventDefault(); pick(list[at]); }
+    if (e.key === 'Escape') setOpen(false);
+  };
+  return (
+    <div className="relative mt-1">
+      <div className="relative">
+        <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+        <input className={`${input} w-full pl-8 pr-8 font-mono`} value={q} autoFocus placeholder="PJT 코드 검색 (예: SEC15L, IRS, H26)"
+          onChange={(e) => { setQ(e.target.value); if (value) onPick(null); }} onKeyDown={key}
+          onFocus={() => list.length && !value && setOpen(true)} onBlur={() => setTimeout(() => setOpen(false), 150)} />
+        {busy && <Loader2 size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 animate-spin text-slate-400" />}
+        {value && !busy && <CheckCircle2 size={15} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-emerald-600" />}
+      </div>
+      {open && q.trim() && !value && (
+        <ul className="absolute z-10 mt-1 w-full max-h-72 overflow-auto bg-white border border-slate-200 rounded-lg shadow-lg text-sm">
+          {list.length === 0 && <li className="px-3 py-2 text-slate-500">맞는 PJT 코드가 없습니다. 기준정보 › PJT 코드에서 monday 자료를 먼저 가져와 주세요.</li>}
+          {list.map((p, i) => (
+            <li key={p.code} onMouseDown={(e) => { e.preventDefault(); pick(p); }} onMouseEnter={() => setAt(i)}
+              className={`px-3 py-1.5 cursor-pointer flex items-center gap-2 ${i === at ? 'bg-emerald-50' : ''}`}>
+              <span className="font-mono font-semibold text-slate-800">{p.code}</span>
+              <span className="text-xs text-slate-500 truncate">{[p.site && `사이트 ${p.site}`, p.monday_status, p.monday_group].filter(Boolean).join(' · ')}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function NewProject({ onClose, onCreated, showToast }) {
   const [cases, setCases] = useState([]);
   const [form, setForm] = useState({ project_code: '', case_id: '', review_project_id: '', name: '', customer: '' });
+  const [pjt, setPjt] = useState(null); // 고른 PJT 코드
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     apiJson('/api/reviews/').then((r) => setCases(r.items || [])).catch((e) => showToast(e.message, 'error'));
@@ -58,8 +112,12 @@ function NewProject({ onClose, onCreated, showToast }) {
         </div>
         <div className="p-5 space-y-3 text-sm">
           <label className="block">
-            <span className="text-slate-600">프로젝트 코드 <b className="text-red-500">*</b></span>
-            <input className={`${input} w-full mt-1`} value={form.project_code} onChange={(e) => set('project_code', e.target.value)} placeholder="예: P-2026-0412" autoFocus />
+            <span className="text-slate-600">프로젝트 코드 <b className="text-red-500">*</b> <span className="text-xs text-slate-400">기준정보 PJT 코드에서 고릅니다</span></span>
+            <PjtPicker value={pjt} onPick={(p) => {
+              setPjt(p);
+              setForm((f) => ({ ...f, project_code: p ? p.code : '', customer: f.customer || (p ? [p.customer, p.site].filter(Boolean).join(' ') : '') }));
+            }} />
+            {pjt && <span className="text-xs text-slate-500">{[pjt.sales_year && `${pjt.sales_year}년`, pjt.customer && `고객사 ${pjt.customer}`, pjt.line && `라인 ${pjt.line}`, pjt.product && `제품 ${pjt.product}`, pjt.site && `사이트 ${pjt.site}`].filter(Boolean).join(' · ')}</span>}
           </label>
           <label className="block">
             <span className="text-slate-600">심의건 (ADB 심의)</span>
@@ -87,7 +145,7 @@ function NewProject({ onClose, onCreated, showToast }) {
         </div>
         <div className="flex justify-end gap-2 px-5 py-3 border-t bg-slate-50 rounded-b-xl">
           <button className={btnGhost} onClick={onClose}>취소</button>
-          <button className={btnPrimary} onClick={save} disabled={saving || !form.project_code.trim()}>
+          <button className={btnPrimary} onClick={save} disabled={saving || !pjt}>
             {saving ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />} 만들기
           </button>
         </div>
