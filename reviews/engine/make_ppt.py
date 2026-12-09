@@ -83,6 +83,8 @@ DIST_HIDE_FROM_COL = 32
 HW_USE_HEADER = "PPT용도"
 # HW 자원 현황 표 서버 사양에 NIC 표기 여부 (구성도에는 그대로 씀)
 HW_TABLE_NIC = False
+# 비용 표 서버 부품에 NIC·HBA 줄 넣기 (2026-12-09 기본 끔: PPT 안 숨긴 구매 사양으로 다시 올릴 때 채움. 켜면 비용 표에도 보임)
+COST_NIC_HBA = False
 # 줄바꿈 없이 한 줄로 보여 줄 열 (0부터). 열 너비를 먼저 넓혀 보고, 그래도 넘치면 그 열 글자만 NOWRAP_FONT_MIN까지 줄임
 #   (열 전체를 같은 크기로 줄여 줄마다 글자 크기가 달라지지 않게 함). HW 표 4 = 사양
 NOWRAP_COLS = {"HW": [4]}
@@ -711,7 +713,7 @@ def build_비용(sh, cpu_db):
             #   행마다 두 번째 디스크 열은 DISK2 CIS, 나머지는 DISK1 CIS 사용
             #   아래 행(유형 칸 빈칸)에 이어서 적힌 추가 부품도 같은 서버의 줄로 추가
             part_cols = [c for c in range(15, first_cis)
-                         if h1.get(c, "").upper() != "HBA" and h2.get(c) in ("구매 사양", "종류", "제품")]
+                         if (COST_NIC_HBA or h1.get(c, "").upper() != "HBA") and h2.get(c) in ("구매 사양", "종류", "제품")]
             extra_rows = server_extra_rows(sh, r, part_cols)
             for rr in [r] + extra_rows:
                 disk_idx = 0
@@ -734,6 +736,8 @@ def build_비용(sh, cpu_db):
                                         code(rr, "disk2" if disk_idx == 2 else "disk1")))
                     elif "GPU" in g:
                         buf.append(item("HW", eq, manuf, f"{model} - GPU", f"NVIDIA {spec}", q, code(rr, "gpu")))
+                    elif COST_NIC_HBA and ("NIC" in g or "HBA" in g):
+                        buf.append(item("HW", eq, manuf, f"{model} - {'NIC' if 'NIC' in g else 'HBA'}", spec, q, ""))
             if extra_rows:
                 jump = extra_rows[-1]
             buf.append(item("HW", eq, manuf, f"{model} - Service", "WARRANTY 5yr", "1", code(r, "war")))

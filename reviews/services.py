@@ -722,6 +722,13 @@ def _build_ppt(case, tmp, stem, stamp, use_form, tpl_path):
             log += merge_into_source(case, tmp, tmp / 'generated.pptx', ppt_path, log)
     except SystemExit as e:  # 시트 없음 등 엔진이 알려 주는 오류
         raise ValidationError(str(e))
+    if use_form:   # 다음 심의 때 이 PPT를 올려도 표에 없는 값(NIC·HBA 등)을 살릴 수 있게 구매 사양을 숨겨 넣음
+        from . import ppt_embed
+        try:
+            ppt_embed.write(ppt_path, ppt_embed.payload(case.title, case_items(case), case.product, case.line))
+            log.append('[완료] 구매 사양을 PPT 안에 숨겨 넣음 (다음 심의 때 이 PPT를 올리면 NIC·HBA를 채움)')
+        except Exception as e:
+            log.append(f'[확인] 구매 사양을 PPT 안에 넣지 못함: {e!r} (PPT는 그대로 쓸 수 있음)')
     # 서버 임시 경로는 화면에 보여줄 필요가 없으므로 파일 이름만 남김
     log = [re.sub(r'저장: .*[\\/]', '저장: ', line) for line in log]
     if base_ppt:
@@ -1209,3 +1216,51 @@ def save_rack(case, raw, user=None):
     data = clean_rack_data(case, raw)
     _save_diagram(case, 'rack', data, user)
     return rack_payload(case, data)
+
+
+# ---------------------------------------------------------------------------
+# 심의건 복사 (2026-12-09): 이전 심의건을 통째로 복사해 다음 심의를 시작한다 (PPT를 거치면 NIC·HBA 등이 빠지던 것)
+#   구매 사양 줄·과제·구성도 편집값(랙 실장도·리소스 산정·HW·SW 아키텍처)을 옮긴다. 만든 자료·올린 파일은 옮기지 않음
+#   as_existing: 이전 심의에서 산 장비·라이선스를 '기존'으로 (다음 심의에서는 이미 보유한 장비)
+# ---------------------------------------------------------------------------
+def _remap_diagram(kind, data, ids):
+    """구성도 편집값 안의 구매 사양 줄 id를 새 줄 id로"""
+    import copy as _copy
+    data = _copy.deepcopy(data or {})
+    sub = lambda k: re.sub(r'^(dev:)?(\d+)(#\d+)?$', lambda m: f"{m.group(1) or ''}{ids.get(int(m.group(2)), m.group(2))}{m.group(3) or ''}", str(k))  # noqa: E731
+    if kind == 'rack' and isinstance(data.get('units'), dict):
+        data['units'] = {sub(k): v for k, v in data['units'].items()}
+    if kind == 'res' and isinstance(data.get('rows'), dict):
+        data['rows'] = {sub(k): v for k, v in data['rows'].items()}
+    if kind == 'hw':
+        if isinstance(data.get('boxes'), dict):
+            data['boxes'] = {(sub(k) if str(k).startswith('dev:') else k): v for k, v in data['boxes'].items()}
+        if isinstance(data.get('dorder'), list):
+            data['dorder'] = [sub(k) for k in data['dorder']]
+    return data
+
+
+def copy_case(case, user=None, title='', as_existing=True):
+    from .models import ReviewDiagram, ReviewProject
+    title = (title or '').strip() or f'{case.title} (복사)'
+    if len(title) > 200:
+        raise ValidationError('업무명이 너무 깁니다.')
+    with transaction.atomic():
+        new = ReviewCase.objects.create(title=title, line=case.line, product=case.product, year=case.year,
+                                        note=case.note, input_mode='FORM', created_by=user)
+        pmap = {}
+        for p in case.projects.all().order_by('order'):
+            pmap[p.id] = ReviewProject.objects.create(case=new, order=p.order, name=p.name, product=p.product)
+        ids = {}
+        for o in case.spec_items.all().order_by('order'):
+            old_id = o.id
+            o.pk = o.id = None
+            o.case = new
+            o.project = pmap.get(o.project_id) if o.project_id else None
+            if as_existing:
+                o.origin = 'existing'
+            o.save()
+            ids[old_id] = o.id
+        for d in ReviewDiagram.objects.filter(case=case):
+            ReviewDiagram.objects.create(case=new, kind=d.kind, data=_remap_diagram(d.kind, d.data, ids), updated_by=user)
+    return new

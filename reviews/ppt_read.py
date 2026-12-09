@@ -641,6 +641,16 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
             warnings.append(f'  · {field} "{value}" — {wheres[0]}' + (f' 외 {len(wheres) - 1}곳' if len(wheres) > 1 else ''))
     if lists.empty:
         warnings.append('기준정보 목록이 비어 있어 모델·CPU 이름을 PPT 글자 그대로 넣었어요.')
+    # ITAM이 만든 PPT면 숨겨 넣은 구매 사양으로 표에 없는 NIC·HBA를 채움 (2026-12-09, ppt_embed)
+    from . import ppt_embed
+    hidden = ppt_embed.read(data)
+    if hidden:
+        n = ppt_embed.fill_parts(items, hidden)
+        if n:
+            warnings.append(f'PPT 표에는 NIC·HBA가 없어, ITAM이 PPT에 넣어 둔 구매 사양으로 서버 {n}줄의 NIC·HBA를 채웠습니다.')
+        m = ppt_embed.add_existing(items, hidden, {squash(r['host']) for r in hw if r['host']} | set(hw_by_host))
+        if m:
+            warnings.append(f'기존 장비 {m}줄은 PPT 표에 사양이 없어, ITAM이 PPT에 넣어 둔 구매 사양에서 가져왔습니다.')
     return {'info': info, 'items': items, 'warnings': warnings}
 
 

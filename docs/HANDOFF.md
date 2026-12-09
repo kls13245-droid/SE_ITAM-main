@@ -227,6 +227,8 @@ systemctl restart itam
 - 구성도: 기존 장비 = AS-IS 줄(HW '구분/구성' 표, SW '[ AS-IS ]' 칸), 신규 = TO-BE. 편집 화면에서 끌어 놓기로 순서·구역 변경. 'AS-IS·TO-BE' 자동(합이 HW 8·SW 6 넘으면)/한 쪽/두 쪽.
 - HW 구성도 서버 묶음·장비는 그림·라벨·세로 망 선을 한 그룹으로 (PowerPoint에서 옮기면 선도 같이). 스위치·스토리지 그림은 도형으로 그림. HW·SW 구성 시트는 늘 만들어 템플릿 견본이 남지 않음.
 - 바탕 PPT: 미리 보기 왼쪽 '쪽 목록'에서 원본 쪽 빼기(ReviewCase.source_skip, 0021), 원본 쪽 제목의 이전 업무명을 새 업무명으로. 원본 쪽은 p:cSld name 'itam-src-<id>'로 표시.
+- (2026-12-09) PPT 안 숨긴 구매 사양(reviews/ppt_embed.py, /customXml/itemN.xml, urn:mirero:itam:spec): PPT를 다시 올리면 표에 없는 NIC·HBA를 채우고 기존 장비는 숨긴 줄로 살림. 비용 표 NIC·HBA 줄은 make_ppt.COST_NIC_HBA(기본 끔)로 켤 수 있음.
+- (2026-12-09) 심의건 복사 POST /api/reviews/<id>/copy/ {title, as_existing}: 구매 사양·과제·구성도 편집값(줄 id 바꿔 옮김), 기본으로 모두 '기존'.
 
 **PPT·엑셀 결과물**
 - 원본 PPT 바탕 만들기 때 비용 표의 단가·금액·CIS·표준 여부·예가 확인·내역은 원본 같은 줄 값 유지, 수량이 바뀌면 금액·소계 재계산(PR #41).

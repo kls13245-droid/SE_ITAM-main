@@ -3514,3 +3514,95 @@ class BugFix1209Test(ReviewBase):
         self.assertNotIn('■AEGIS HW 자원 현황', texts)
         prev = self.c.post(f'/api/reviews/{cid}/preview/', HTTP_X_CSRFTOKEN=self.token).json()
         self.assertEqual([p['src_no'] for p in prev['pages'] if p['skipped']], [4])
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-09: PPT 안에 구매 사양 숨겨 넣기(NIC·HBA 살리기) · 심의건 복사 · 비용 표 NIC·HBA 줄(설정)
+# ---------------------------------------------------------------------------
+class EmbedCopy1209Test(ReviewBase):
+    def setUp(self):
+        super().setUp()
+        self.c.post('/api/reviews/template/', {'file': SimpleUploadedFile('t.pptx', _arch_template())}, HTTP_X_CSRFTOKEN=self.token)
+        self.cid = self.json('post', '/api/reviews/', {'title': 'AMD', 'product': 'P'}).json()['id']
+        items = [server('DB-A', hba='16Gb FC 2Port', hba_qty=1), server('WEB01'),
+                 {'block': 'nw', 'kind': '10G L2 Switch', 'name': 'L2', 'maker': 'DELL', 'model': 'S5224F', 'qty': 1, 'data': {}}]
+        self.assertEqual(self.json('put', f'/api/reviews/{self.cid}/items/', {'items': items}).status_code, 200)
+
+    def test_embed_and_fill_on_reimport(self):
+        from . import ppt_embed
+        r = self.c.post(f'/api/reviews/{self.cid}/generate/', HTTP_X_CSRFTOKEN=self.token)
+        out = r.json()['output']
+        self.assertIn('[완료] 구매 사양을 PPT 안에 숨겨 넣음', out['log'])
+        data = b''.join(self.c.get(f"/api/reviews/outputs/{out['id']}/pptx/").streaming_content)
+        hidden = ppt_embed.read(data)
+        self.assertEqual(hidden['title'], 'AMD')
+        db = next(it for it in hidden['items'] if it['name'] == 'DB-A')
+        self.assertEqual(db['data']['nics'], [{'model': '10G 2Port', 'qty': 2}])
+        self.assertTrue(db['data']['hbas'])
+        Presentation(io.BytesIO(data))   # 넣은 뒤에도 PPT로 열림
+        # 다시 넣으면 바꿈 (Custom XML 하나만)
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'x.pptx'
+            p.write_bytes(data)
+            ppt_embed.write(p, ppt_embed.payload('B', []))
+            import zipfile
+            names = [n for n in zipfile.ZipFile(p).namelist() if n.startswith('customXml/')]
+            self.assertEqual(len(names), 1)
+            self.assertEqual(ppt_embed.read(p.read_bytes())['title'], 'B')
+        # 표로 읽은 서버 줄(NIC·HBA 없음)에 채움 — 이름이 같은 줄만, 이미 있는 값은 그대로
+        read = [{'block': 'server', 'name': 'DB-A', 'data': {'nics': [], 'hbas': []}},
+                {'block': 'server', 'name': 'WEB01', 'data': {'nics': [{'model': 'X', 'qty': 1}]}},
+                {'block': 'server', 'name': 'NEW', 'data': {}}]
+        self.assertEqual(ppt_embed.fill_parts(read, hidden), 1)
+        self.assertEqual(read[0]['data']['nics'], [{'model': '10G 2Port', 'qty': 2}])
+        self.assertEqual(read[1]['data']['nics'], [{'model': 'X', 'qty': 1}])
+        self.assertNotIn('nics', read[2]['data'])
+
+    def test_copy_case(self):
+        from .models import ReviewDiagram
+        items = self.c.get(f'/api/reviews/{self.cid}/items/').json()['items']
+        db, l2 = items[0], items[2]
+        ReviewDiagram.objects.create(case_id=self.cid, kind='rack', data={'units': {f"{db['id']}#0": {'u': 10}}, 'spec': {'1': {'pdu': 'x'}}})
+        ReviewDiagram.objects.create(case_id=self.cid, kind='hw', data={'dorder': [f"dev:{l2['id']}"], 'boxes': {f"dev:{l2['id']}": {'status': '증설'}, 'DB-A': {'status': '해지'}}})
+        r = self.json('post', f'/api/reviews/{self.cid}/copy/', {'title': 'AMD 2027'})
+        self.assertEqual(r.status_code, 200, r.content)
+        n = r.json()
+        self.assertEqual((n['title'], n['item_count']), ('AMD 2027', 3))
+        new_items = self.c.get(f"/api/reviews/{n['id']}/items/").json()['items']
+        self.assertTrue(all(it['origin'] == 'existing' for it in new_items))
+        self.assertEqual(new_items[0]['data']['nics'], db['data']['nics'])
+        nd, nl2 = new_items[0]['id'], new_items[2]['id']
+        rack = ReviewDiagram.objects.get(case_id=n['id'], kind='rack').data
+        self.assertEqual(rack, {'units': {f'{nd}#0': {'u': 10}}, 'spec': {'1': {'pdu': 'x'}}})
+        hw = ReviewDiagram.objects.get(case_id=n['id'], kind='hw').data
+        self.assertEqual(hw, {'dorder': [f'dev:{nl2}'], 'boxes': {f'dev:{nl2}': {'status': '증설'}, 'DB-A': {'status': '해지'}}})
+        # 원본은 그대로
+        self.assertTrue(all(it['origin'] == 'new' for it in self.c.get(f'/api/reviews/{self.cid}/items/').json()['items']))
+        # 기존으로 바꾸지 않기
+        n2 = self.json('post', f'/api/reviews/{self.cid}/copy/', {'title': 'X', 'as_existing': False}).json()
+        self.assertTrue(all(it['origin'] == 'new' for it in self.c.get(f"/api/reviews/{n2['id']}/items/").json()['items']))
+
+    def test_cost_nic_hba_rows_option(self):
+        items = self.c.get(f'/api/reviews/{self.cid}/items/').json()['items']
+        wb = spec.build_workbook('AMD', items, spec.Master())
+        sh = make_ppt.Sheet(wb[make_ppt.SRC_SHEET])
+        prods = lambda: [r['cells'][3] for b in make_ppt.build_비용(sh, make_ppt.CpuDB(wb))[0] for r in b if len(r['cells']) > 3]  # noqa: E731
+        self.assertFalse(any(p.endswith(('- NIC', '- HBA')) for p in prods()))
+        old = make_ppt.COST_NIC_HBA
+        make_ppt.COST_NIC_HBA = True
+        try:
+            p = prods()
+        finally:
+            make_ppt.COST_NIC_HBA = old
+        self.assertIn('R660 - NIC', p)
+        self.assertIn('R660 - HBA', p)
+
+    def test_existing_items_from_hidden(self):
+        from . import ppt_embed
+        hidden = {'items': [{'block': 'server', 'name': 'OLD-A', 'model': 'R660', 'origin': 'existing', 'data': {'nics': [{'model': 'N', 'qty': 2}]}},
+                            {'block': 'server', 'name': 'GONE', 'model': 'R660', 'origin': 'existing', 'data': {}},
+                            {'block': 'server', 'name': 'MISS', 'model': 'R760', 'origin': 'existing', 'data': {}}]}
+        items = [{'block': 'storage', 'name': 'OLD-A', 'origin': 'existing', 'data': {}}]
+        self.assertEqual(ppt_embed.add_existing(items, hidden, {'OLDA', 'MISS'}), 2)
+        self.assertEqual([(it['block'], it['name'], it['model']) for it in items], [('server', 'OLD-A', 'R660'), ('server', 'MISS', 'R760')])
+        self.assertEqual(items[0]['data']['nics'], [{'model': 'N', 'qty': 2}])

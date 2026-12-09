@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FileText, Plus, Upload, Download, Presentation, FileSpreadsheet, Trash2, Save, Search,
-  AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Loader2, X, Pencil, CheckCircle2, RotateCcw, Eye, Server,
+  AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Loader2, X, Pencil, CheckCircle2, RotateCcw, Eye, Server, CopyPlus,
 } from 'lucide-react';
 import { apiJson, jsonBody, API_BASE_URL } from '../api/client';
 import ReviewPreview from './ReviewPreview';
@@ -131,6 +131,7 @@ function Cases({ showToast, askDelete, pick, onPick }) {
             }} />
         ) : detail ? (
           <CaseDetail key={detail.id} c={detail} hasTemplate={!!template} showToast={showToast} onChanged={onChanged}
+            onCopied={(n) => { load(); select(n.id); showToast(`'${n.title}' 심의건을 만들었습니다. 구매 사양 ${n.item_count}줄을 옮겼습니다.`); }}
             initialWarnings={importNote?.id === detail.id ? importNote.warnings : null}
             onDelete={() => askDelete({
               title: '심의건 삭제', target: detail.title, url: `/api/reviews/${detail.id}/`,
@@ -342,7 +343,8 @@ function ProjectChips({ projects }) {
   );
 }
 
-function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWarnings }) {
+function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, initialWarnings }) {
+  const [copying, setCopying] = useState(null);   // 심의건 복사 창 {title, as_existing} (2026-12-09)
   const [edit, setEdit] = useState(null);
   const [busy, setBusy] = useState('');
   const [openLog, setOpenLog] = useState(c.outputs?.[0]?.id ?? null);
@@ -447,6 +449,8 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
                 ? <button onClick={reopen} className={btnGhost} title="다시 작성중으로 돌립니다"><RotateCcw size={14} /> 다시 작성</button>
                 : <button onClick={finish} className={`${btn} bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700`}><CheckCircle2 size={14} /> 완료</button>}
               <button onClick={() => setEdit({ title: c.title, line: c.line, product: c.product, year: c.year, note: c.note, projects: (c.projects || []).map(p => ({ ...p })) })} className={btnGhost}><Pencil size={14} /> 수정</button>
+              <button onClick={() => setCopying({ title: `${c.title} (복사)`, as_existing: true })} className={btnGhost}
+                title="이 심의건의 구매 사양·과제·구성도 편집값을 복사해 새 심의건을 만듭니다 (다음 심의 시작)"><CopyPlus size={14} /> 복사</button>
               <button onClick={onDelete} className={`${btn} bg-white border-red-200 text-red-600 hover:bg-red-50`}><Trash2 size={14} /></button>
             </div>
           )}
@@ -513,6 +517,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
           </button>
           </div>
         </div>
+        {copying && <CopyCase c={c} v={copying} setV={setCopying} showToast={showToast} onDone={(n) => { setCopying(null); onCopied?.(n); }} />}
         {preview && <ReviewPreview c={c} beforeLoad={beforePreview} onClose={closePreview} />}
         {diagram && <DiagramEditor c={c} beforeLoad={beforePreview} onClose={closeDiagram} showToast={showToast} />}
       </div>
@@ -540,6 +545,38 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, initialWar
             </div>
           ))}
       </div>
+    </div>
+  );
+}
+
+// 심의건 복사 (2026-12-09): PPT를 다시 올리지 않고 이전 심의건으로 다음 심의를 시작 (NIC·HBA·구성도 편집값까지 그대로)
+function CopyCase({ c, v, setV, showToast, onDone }) {
+  const [busy, setBusy] = useState(false);
+  const go = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      onDone(await apiJson(`/api/reviews/${c.id}/copy/`, jsonBody('POST', v)));
+    } catch (err) { showToast(err.message, 'error'); } finally { setBusy(false); }
+  };
+  return (
+    <div className="fixed inset-0 z-[90] bg-slate-900/40 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="심의건 복사">
+      <form onSubmit={go} className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6 space-y-4">
+        <div className="text-lg font-bold text-slate-800">심의건 복사</div>
+        <p className="text-sm text-slate-500">'{c.title}'의 구매 사양 {c.item_count}줄, 과제, 구성도 편집값(랙 실장도·리소스 산정·HW·SW 아키텍처)을 새 심의건으로 옮깁니다. 만든 자료와 올린 파일은 옮기지 않습니다.</p>
+        <label className="block text-sm text-slate-600">새 업무명
+          <input autoFocus value={v.title} onChange={e => setV({ ...v, title: e.target.value })} maxLength={200} required
+            className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-base" /></label>
+        <label className="flex items-start gap-2 text-sm text-slate-700">
+          <input type="checkbox" checked={v.as_existing} onChange={e => setV({ ...v, as_existing: e.target.checked })} className="mt-1 w-4 h-4 accent-violet-600" />
+          <span>이전 심의에서 산 장비·라이선스를 모두 <b>기존</b>으로 바꾸기<br /><span className="text-xs text-slate-500">다음 심의에서는 이미 보유한 장비입니다. 새로 살 장비는 줄을 추가하거나 '신규'로 바꾸세요.</span></span>
+        </label>
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={() => setV(null)} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 text-sm">취소</button>
+          <button disabled={busy || !v.title.trim()} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 text-white text-sm font-bold disabled:opacity-50">
+            {busy ? <Loader2 size={14} className="animate-spin" /> : <CopyPlus size={14} />} 복사해서 만들기</button>
+        </div>
+      </form>
     </div>
   );
 }
