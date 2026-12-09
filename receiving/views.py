@@ -6,7 +6,7 @@ from assets.services import ValidationError, _parse_date
 from assets.views import api, body, require_admin_confirm
 from reviews.models import ReviewCase
 
-from . import delivery_pdf, services
+from . import delivery_forms, delivery_pdf, services
 from .models import CheckLine, CheckRound, Project, ReceivingUnit, SourceDoc
 
 
@@ -189,18 +189,22 @@ def _upload(request):
 
 @api('POST')
 def parse_delivery(request, code):
-    """납품확인서 PDF(file) 또는 붙여넣은 글자(text)를 읽어 돌려준다. 저장하지 않는다."""
+    """납품확인서 PDF·엑셀(file) 또는 붙여넣은 글자(text)를 읽어 돌려준다. 저장하지 않는다. format = 알아본 양식"""
     Project.objects.get(project_code=code)
     f = _upload(request)
     text = request.POST.get('text', '')
     if f is not None:
-        lines = delivery_pdf.pdf_lines(f)
+        name = (f.name or '').lower()
+        if name.endswith(('.xlsx', '.xlsm', '.xls')):
+            parsed = delivery_forms.read_xlsx(f)
+        else:
+            parsed = delivery_forms.read_pdf(f)
     elif text.strip():
-        lines = text.splitlines()
+        parsed = delivery_pdf.parse_lines(text.splitlines())
+        parsed['format'] = '붙여넣은 글자 (투비던아이티형)'
     else:
-        raise ValidationError('납품확인서 PDF를 고르거나 내용을 붙여넣어 주세요.')
-    parsed = delivery_pdf.parse_lines(lines)
-    return JsonResponse({'meta': parsed['meta'], 'items': delivery_pdf.to_items(parsed)})
+        raise ValidationError('납품확인서 PDF·엑셀을 고르거나 내용을 붙여넣어 주세요.')
+    return JsonResponse({'meta': parsed['meta'], 'items': delivery_forms.to_items(parsed), 'format': parsed.get('format', '')})
 
 
 @api('POST')

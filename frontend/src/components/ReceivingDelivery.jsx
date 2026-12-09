@@ -4,7 +4,9 @@ import { apiJson, jsonBody } from '../api/client';
 import { btnGhost, btnPrimary, input, BLOCKS, SPEC_FIELDS } from './receivingUi';
 
 /*
- * ② 납품확인서: PDF 올리기 또는 붙여넣기 → 읽은 결과를 표로 확인·수정 → 저장 → (심의 자료가 있으면) 바로 비교
+ * ② 납품확인서: PDF·엑셀 올리기 또는 붙여넣기 → 읽은 결과를 표로 확인·수정 → 저장 → (심의 자료가 있으면) 바로 비교
+ *   읽는 양식(2026-12-09): 투비던아이티형 인수 확인서 PDF, Dell 장비 납품 및 설치 확인서(엑셀·PDF), 견적서 엑셀(P/N·내역·수량),
+ *   머리줄에 품명·수량이 있는 일반 엑셀 표. 서버가 알아본 양식 이름(format)을 결과 위에 보여 준다.
  * 읽기만 하는 API(…/delivery/parse/)는 저장하지 않는다. 저장은 사람이 확인한 뒤에만.
  */
 
@@ -162,12 +164,12 @@ export default function ReceivingDelivery({ project, po, deliveries, onSaved, sh
       )}
 
       <div className="mt-3 inline-flex bg-slate-100 rounded-lg p-1">
-        {tabBtn('pdf', Upload, 'PDF 올리기')}
+        {tabBtn('pdf', Upload, 'PDF·엑셀 올리기')}
         {tabBtn('paste', ClipboardPaste, '붙여넣기')}
       </div>
       <div className="mt-3 flex flex-wrap items-start gap-3">
         {tab === 'pdf' ? (
-          <input ref={fileRef} type="file" accept="application/pdf,.pdf" className="text-sm"
+          <input ref={fileRef} type="file" accept="application/pdf,.pdf,.xlsx,.xlsm,.xls" className="text-sm"
             onChange={(e) => { setFile(e.target.files?.[0] || null); setParsed(null); setErr(''); }} />
         ) : (
           <div className="flex-1 min-w-[320px]">
@@ -193,6 +195,7 @@ export default function ReceivingDelivery({ project, po, deliveries, onSaved, sh
       {parsed && (
         <div className="mt-4 space-y-3">
           <div className="text-sm text-slate-600">
+            {parsed.format && <span className="mr-2 inline-block rounded bg-emerald-100 text-emerald-800 text-xs font-semibold px-2 py-0.5">{parsed.format}</span>}
             읽은 결과 · 공급사 <b>{parsed.meta?.vendor || '—'}</b> · 납품일 <b>{parsed.meta?.received_on || '—'}</b> · 건명 {parsed.meta?.title || '—'}
             <span className="block text-xs text-amber-700 mt-0.5">저장 전에 확인하세요. 칸을 고치거나 줄을 뺄 수 있습니다. 서버 S/N은 스캔본을 보고 2단계에서 넣어도 됩니다.</span>
           </div>

@@ -679,3 +679,216 @@ class DeleteApiTest(ApiTest):
 
     def test_bad_kind(self):
         self.assertEqual(self.call('get', '/api/receiving/delete-check/foo/1/').status_code, 400)
+
+
+# ---------------------------------------------------------------------------
+# 엑셀·PDF 양식 (2026-12-09): 받은 양식 3개와 같은 모양의 가짜 자료로 시험한다 (연락처 등 실제 값은 넣지 않음)
+# ---------------------------------------------------------------------------
+def _xlsx(sheets):
+    """{시트 이름: {'A1': 값, ...}} → 엑셀 파일 (BytesIO)"""
+    import io
+    import openpyxl
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    for name, cells in sheets.items():
+        ws = wb.create_sheet(name)
+        for ref, v in cells.items():
+            ws[ref] = v
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def dell_install_cells():
+    c = {'D2': '장비 납품 및 설치 확인서', 'H2': '납 품 일 자', 'I2': '2025. 11. 26. ',
+         'A6': '품     명', 'C6': '세   부   내   용', 'F6': '수량', 'G6': 'Services Tag', 'I6': '비   고'}
+    rows = [
+        ('PowerEdge \nR660 Server \nDM', 'PowerEdge R660 Server - DM', 1, '3C8QCF4', [
+            ('2.5" Chassis with up to 10 Hard Drives (SAS/SATA)', 1), ('ReadyRails Sliding ', None),
+            ('Dual Port 1GbE Optional LOM', None), ('iDRAC9, Enterprise 16G', None),
+            ('Dual, Hot-plug, Power Supply Redundant (1+1), 800W', None),
+            ('Intel Xeon Silver 4509Y 2.6G, 8C/16T', 2), ('32GB RDIMM, 5600MT/s, Dual Rank', 4),
+            ('M.2 480GB (BOSS-N1 컨트롤러 카드 포함, RAID 1)', 2), ('QLogic 2772 Dual Port 32Gb Fibre Channel HBA', 2),
+            ('Broadcom 57414 Dual Port 10/25GbE SFP28 Adapter', 2)]),
+        ('PowerEdge \nR760 Server \nDAQ [GPU]', 'PowerEdge R760 Server - DAQ [GPU]', 2, 'CS8QCF4\n298QCF4', [
+            ('Intel Xeon Silver 4509Y 2.6G', 2), ('32GB RDIMM, 5600MT/s', 4), ('NVIDIA Ampere A16, PCIe, 64GB', 2),
+            ('Intel i350 Quad Port 1GbE Base-T Adapter', 2)]),
+        ('OS', 'Red Hat Enterprise Linux Server, Standard', 11, '-', [('Red Hat Enterprise Linux Server', 1)]),
+    ]
+    r = 7
+    for name, head, qty, tag, parts in rows:
+        c.update({f'A{r}': name, f'C{r}': head, f'F{r}': qty, f'G{r}': tag})
+        r += 1
+        for text, q in parts:
+            c.update({f'C{r}': '▶', f'D{r}': text})
+            if q is not None:
+                c[f'E{r}'] = q
+            r += 1
+    return c
+
+
+def quote_cells():
+    c = {'E3': '상    호 : 투비던아이티㈜', 'A8': 'QUOTATION', 'E10': 'Date : ', 'F10': '2026-08-11',
+         'A18': 'P/N', 'B18': '내 역', 'C18': '수량', 'D18': '소비자가', 'F18': '공급가', 'D19': '단가', 'F19': '단가'}
+    rows = [
+        ('LLM', 'DL380gen12 16core 2.3Ghz 2CPU(32core), 512GB', 1),
+        (' P73282-B21 ', ' HPE ProLiant Compute DL380 Gen12 SFF NC Configure-to-order Server', 1),
+        (' P74506-B21', 'Intel Xeon 6515P 2.3GHz 16-core 150W Processor for HPE', 2),
+        ('P80763-B21', 'Samsung 64GB 2Rx4 PC5-6400B-R Kit HPE', 8),
+        (' P78806-B21', 'HPE 3.84TB NVMe Gen4 High Performance Read Intensive SFF SSD', 2),
+        (' P10106-B21', 'Intel E810-XXVDA2 Ethernet 10/25Gb 2-port SFP28 Adapter for HPE', 1),
+        ('S6A73C', 'NVIDIA RTX PRO 6000 96G PCIe', 2),
+        (' P44712-B21', 'HPE 1800W-2200W Flex Slot Titanium Hot Plug Power Supply Kit', 2),
+        ('소 계', None, None),
+        (None, 'SW', 1),
+        (None, '** Redhat HP OEM', None),
+        ('G3J33AAE', 'Red Hat Enterprise Linux Server 2 Socket 3yr', 1),
+        ('SAN 세트', 'RoseHA for (Linux) Server Edition', None),
+        ('소 계', None, None),
+        ('총   공  급  가 (VAT별도)', None, None),
+    ]
+    for i, (a, b, q) in enumerate(rows, start=20):
+        for col, v in (('A', a), ('B', b), ('C', q)):
+            if v is not None:
+                c[f'{col}{i}'] = v
+    return c
+
+
+class DeliveryXlsxTest(SimpleTestCase):
+    def test_dell_install_form(self):
+        from . import delivery_forms
+        parsed = delivery_forms.read_xlsx(_xlsx({'상세스펙': dell_install_cells(),
+                                                 'Summary': {'B4': 'No', 'C4': '구분', 'D4': '모델', 'E4': '수량', 'G4': 'Service tag',
+                                                             'B5': 1, 'C5': 'DM', 'D5': 'PowerEdge R660 Server', 'E5': 1}}))
+        self.assertEqual(parsed['format'], 'Dell 장비 납품 및 설치 확인서 (엑셀)')
+        self.assertEqual(parsed['meta']['received_on'], '2025-11-26')
+        g = parsed['groups']
+        self.assertEqual([(x['block'], x['name'], x['model'], x['qty']) for x in g], [
+            ('server', 'DM', 'PowerEdge R660', 1), ('server', 'DAQ [GPU]', 'PowerEdge R760', 2),
+            ('etc', 'OS', 'Red Hat Enterprise Linux Server, Standard', 11)])
+        self.assertEqual(g[1]['serials'], ['CS8QCF4', '298QCF4'])
+        self.assertEqual(g[2]['serials'], [])
+        s = g[0]['specs']
+        self.assertEqual(s['CPU'], 'Xeon 4509Y × 2')
+        self.assertEqual(s['메모리'], '32GB × 4')
+        self.assertEqual(s['HBA'], '32G 2P × 2')
+        self.assertEqual(s['NIC'], '25G 2P × 2')      # LOM 은 빼고
+        self.assertEqual(s['디스크'], '480GB M.2 × 2')
+        self.assertEqual(s['전원'], '800W × 1')
+        self.assertEqual(g[1]['specs']['NIC'], '1G 4P × 2')
+        items = delivery_forms.to_items(parsed)
+        self.assertEqual((items[0]['maker'], items[1]['serial_number']), ('Dell', 'CS8QCF4, 298QCF4'))
+
+    def test_quote_form(self):
+        from . import delivery_forms
+        parsed = delivery_forms.read_xlsx(_xlsx({'AMD LLM': quote_cells()}))
+        self.assertEqual(parsed['format'], '견적서 (P/N · 내역 · 수량)')
+        self.assertEqual(parsed['meta']['vendor'], '투비던아이티')
+        self.assertEqual(parsed['meta']['received_on'], '2026-08-11')
+        g = parsed['groups']
+        self.assertEqual(g[0]['block'], 'server')
+        self.assertEqual((g[0]['name'], g[0]['model'], g[0]['qty'], g[0]['part_no']), ('LLM', 'DL380 Gen12', 1, 'P73282-B21'))
+        self.assertEqual(g[0]['summary'], 'DL380gen12 16core 2.3Ghz 2CPU(32core), 512GB')
+        s = g[0]['specs']
+        self.assertEqual((s['CPU'], s['메모리'], s['디스크'], s['NIC'], s['전원']),
+                         ('Xeon 6515P × 2', '64GB × 8', '3.84TB NVMe × 2', '25G 2P × 1', '1800W × 2'))
+        self.assertEqual(s['GPU'], 'NVIDIA RTX PRO 6000 96G PCIe × 2')
+        self.assertEqual([(x['block'], x['model'], x['qty']) for x in g[1:]],
+                         [('etc', 'Red Hat Enterprise Linux Server 2 Socket 3yr', 1)])
+        self.assertEqual(delivery_forms.to_items(parsed)[0]['maker'], 'HPE')
+
+    def test_generic_flat_table(self):
+        from . import delivery_forms
+        parsed = delivery_forms.read_xlsx(_xlsx({'목록': {
+            'A3': 'No', 'B3': '품명', 'C3': '모델명', 'D3': '수량', 'E3': 'S/N',
+            'A4': 1, 'B4': 'DB 서버', 'C4': 'PowerEdge R760', 'D4': 2, 'E4': 'AAA1, AAA2',
+            'A5': 2, 'B5': '코어 스위치', 'C5': 'N9K-C93180YC-FX3', 'D5': 1,
+            'A6': 3, 'B6': '비고 줄', 'C6': '', 'D6': None}}))
+        self.assertEqual(parsed['format'], '일반 표 (품명·모델·수량)')
+        self.assertEqual([(x['block'], x['name'], x['model'], x['qty'], x['serials']) for x in parsed['groups']], [
+            ('server', 'DB 서버', 'PowerEdge R760', 2, ['AAA1', 'AAA2']), ('nw', '코어 스위치', 'N9K-C93180YC-FX3', 1, [])])
+
+    def test_unknown_xlsx(self):
+        from . import delivery_forms
+        with self.assertRaises(delivery_forms.UnknownFormat):
+            delivery_forms.read_xlsx(_xlsx({'x': {'A1': '안녕하세요'}}))
+        with self.assertRaises(delivery_forms.UnknownFormat):
+            delivery_forms.read_xlsx(SimpleUploadedFile('a.xlsx', b'not a zip'))
+
+
+def _w(text, x, top):
+    return {'text': text, 'x0': x, 'x1': x + 6 * len(text), 'top': top}
+
+
+def dell_pdf_words():
+    """Dell 납품·설치 확인서 PDF의 글자 위치 (받은 PDF에서 잰 위치를 줄임)"""
+    w = [_w('납', 448, 69), _w('품', 455, 69), _w('일', 462, 69), _w('자', 470, 69), _w('2026.', 489, 69), _w('02.', 505, 69), _w('09.', 514, 69),
+         _w('장비', 213, 72), _w('납품', 245, 72), _w('확인서', 326, 72),
+         _w('품', 82, 114), _w('명', 100, 114), _w('세', 232, 114), _w('부', 246, 114), _w('수량', 388, 114),
+         _w('Services', 421, 114), _w('Tag', 449, 114), _w('비', 495, 114), _w('고', 509, 114)]
+    lines = [
+        (126, [('PowerEdge', 127), ('R660', 160), ('Server', 176), ('-', 195), ('Marster', 199)]),
+        (138, [('▶', 127), ('ReadyRails', 135), ('Sliding', 160)]),
+        (156, [('1', 377)]),
+        (159, [('▶', 127), ('Dual', 135), ('Port', 147), ('1GbE', 158), ('Optional', 171), ('LOM', 191)]),
+        (165, [('PowerEdge', 76), ('BZLJHG4', 425)]),
+        (171, [('2', 393)]),
+        (174, [('▶', 127), ('Dual,', 135), ('Hot-plug,', 148), ('Power', 171), ('Supply', 186), ('Redundant', 202), ('800W,', 242)]),
+        (177, [('R660', 75), ('Server', 93), ('CZLJHG4', 425)]),
+        (183, [('▶', 127), ('Intel', 135), ('Xeon', 147), ('Silver', 159), ('4509Y', 172), ('2.6G,', 187), ('2', 377)]),
+        (189, [('▶', 127), ('32GB', 135), ('RDIMM,', 148), ('5600MT/s,', 168), ('4', 377)]),
+        (219, [('▶', 127), ('ProSupport', 135), ('60', 360), ('개월1', 367)]),
+        (429, [('Unity', 127), ('380', 144), ('SCS', 487), ('DAQ25', 501)]),
+        (441, [('▶', 127), ('Unity', 135), ('XT', 148), ('380', 156), ('DPE', 165), ('1', 377)]),
+        (486, [('Storage', 82), ('▶', 127), ('Pair', 135), ('of', 145), ('cables', 171), ('1', 377), ('1', 393), ('BFJZKG4', 425)]),
+        (516, [('▶', 127), ('D4', 135), ('6TB', 145), ('NLSAS', 154), ('15X3.5', 171), ('DRIVE', 187), ('7', 377)]),
+        (600, [('Aruba', 127), ('JL814A', 146), ('48포트', 167), ('스위칭허브', 188)]),
+        (603, [('Aruba', 86), ('1', 393), ('VN56KYF01T', 423)]),
+        (612, [('▶', 127), ('Aruba', 135), ('Instatnt', 150), ('On', 168), ('1', 377)]),
+        (621, [('RHEL,', 127), ('2SKT,1', 145), ('Physical', 166)]),
+        (624, [('OS', 90), ('4', 393), ('-', 440)]),
+    ]
+    for top, ws in lines:
+        w += [_w(t, x, top) for t, x in ws]
+    w2 = [_w('납', 112, 132), _w('품', 124, 132), _w('업', 137, 132), _w('체', 149, 132), _w('(주)티엔아이정보', 182, 135)]
+    return [w, w2]
+
+
+class DeliveryDellPdfTest(SimpleTestCase):
+    def test_words(self):
+        from . import delivery_forms
+        parsed = delivery_forms.parse_dell_words(dell_pdf_words())
+        self.assertEqual(parsed['format'], 'Dell 장비 납품 및 설치 확인서 (PDF)')
+        self.assertEqual(parsed['meta'], {'vendor': '티엔아이정보', 'received_on': '2026-02-09', 'title': ''})
+        g = parsed['groups']
+        self.assertEqual([(x['block'], x['name'], x['model'], x['qty'], x['serials']) for x in g], [
+            ('server', 'Marster', 'PowerEdge R660', 2, ['BZLJHG4', 'CZLJHG4']),
+            ('storage', 'Unity 380', 'Unity XT 380', 1, ['BFJZKG4']),
+            ('nw', 'Aruba JL814A 48포트 스위칭허브', 'Aruba JL814A 48포트 스위칭허브', 1, ['VN56KYF01T']),
+            ('etc', 'OS', 'RHEL, 2SKT,1 Physical', 4, [])])
+        self.assertEqual(g[0]['specs'], {'CPU': 'Xeon 4509Y × 2', '메모리': '32GB × 4', '전원': '800W × 1'})
+        self.assertEqual(g[1]['specs'], {'디스크': '6TB NLSAS × 7'})
+
+    def test_not_dell(self):
+        from . import delivery_forms
+        with self.assertRaises(delivery_forms.UnknownFormat):
+            delivery_forms.parse_dell_words([[_w('안녕', 10, 10)]])
+
+
+class DeliveryParseFileApiTest(DeliveryApiTest):
+    def test_xlsx_upload(self):
+        f = _xlsx({'상세스펙': dell_install_cells()})
+        up = SimpleUploadedFile('납품확인서.xlsx', f.read(),
+                                content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        r = self.c.post('/api/receiving/projects/P-9/delivery/parse/', {'file': up}, HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 200, r.content)
+        d = r.json()
+        self.assertEqual(d['format'], 'Dell 장비 납품 및 설치 확인서 (엑셀)')
+        self.assertEqual(len(d['items']), 3)
+
+    def test_xls_old_format(self):
+        up = SimpleUploadedFile('old.xls', b'\xd0\xcf\x11\xe0junk')
+        r = self.c.post('/api/receiving/projects/P-9/delivery/parse/', {'file': up}, HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('xlsx', r.json()['error'])
