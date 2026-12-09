@@ -31,10 +31,12 @@ function Blocked({ info, onClose }) {
   );
 }
 
-// 프로젝트 코드 = 기준정보 PJT 코드 (2026-12-09). 두 글자쯤 치면 맞는 코드를 보여 주고, 골라야 만들 수 있다.
+// 프로젝트 코드 = 기준정보 PJT 코드 중 끝자리 01만 (2026-12-09). 두 글자쯤 치면 맞는 코드를 보여 주고, 골라야 만들 수 있다.
+const PJT_SUFFIX = '01';
 function PjtPicker({ value, onPick }) {
   const [q, setQ] = useState(value?.code || '');
   const [list, setList] = useState([]);
+  const [excluded, setExcluded] = useState(0); // 끝자리가 01이 아니라 빠진 코드 수
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [at, setAt] = useState(0);
@@ -43,8 +45,8 @@ function PjtPicker({ value, onPick }) {
     if (!word || value?.code === word) return undefined;
     const t = setTimeout(() => {
       setBusy(true);
-      apiJson(`/api/core/pjt-codes/search/?q=${encodeURIComponent(word)}`)
-        .then((r) => { setList(r.codes || []); setAt(0); setOpen(true); })
+      apiJson(`/api/core/pjt-codes/search/?q=${encodeURIComponent(word)}&suffix=${PJT_SUFFIX}`)
+        .then((r) => { setList(r.codes || []); setExcluded(r.excluded || 0); setAt(0); setOpen(true); })
         .catch(() => setList([]))
         .finally(() => setBusy(false));
     }, 200);
@@ -70,7 +72,9 @@ function PjtPicker({ value, onPick }) {
       </div>
       {open && q.trim() && !value && (
         <ul className="absolute z-10 mt-1 w-full max-h-72 overflow-auto bg-white border border-slate-200 rounded-lg shadow-lg text-sm">
-          {list.length === 0 && <li className="px-3 py-2 text-slate-500">맞는 PJT 코드가 없습니다. 기준정보 › PJT 코드에서 monday 자료를 먼저 가져와 주세요.</li>}
+          {list.length === 0 && <li className="px-3 py-2 text-slate-500">{excluded > 0
+            ? `끝자리가 ${PJT_SUFFIX}인 PJT 코드만 고를 수 있습니다 (다른 끝자리 코드 ${excluded}개는 뺐습니다).`
+            : '맞는 PJT 코드가 없습니다. 기준정보 › PJT 코드에서 monday 자료를 먼저 가져와 주세요.'}</li>}
           {list.map((p, i) => (
             <li key={p.code} onMouseDown={(e) => { e.preventDefault(); pick(p); }} onMouseEnter={() => setAt(i)}
               className={`px-3 py-1.5 cursor-pointer flex items-center gap-2 ${i === at ? 'bg-emerald-50' : ''}`}>
@@ -112,7 +116,7 @@ function NewProject({ onClose, onCreated, showToast }) {
         </div>
         <div className="p-5 space-y-3 text-sm">
           <label className="block">
-            <span className="text-slate-600">프로젝트 코드 <b className="text-red-500">*</b> <span className="text-xs text-slate-400">기준정보 PJT 코드에서 고릅니다</span></span>
+            <span className="text-slate-600">프로젝트 코드 <b className="text-red-500">*</b> <span className="text-xs text-slate-400">기준정보 PJT 코드 중 끝자리 01만 고릅니다</span></span>
             <PjtPicker value={pjt} onPick={(p) => {
               setPjt(p);
               setForm((f) => ({ ...f, project_code: p ? p.code : '', customer: f.customer || (p ? [p.customer, p.site].filter(Boolean).join(' ') : '') }));
@@ -153,6 +157,13 @@ function NewProject({ onClose, onCreated, showToast }) {
     </div>
   );
 }
+
+// 기준정보 PJT 코드 연결이 맞지 않는 프로젝트 (서버 pjt_status)
+const PJT_WARN = {
+  none: '기준정보 PJT 코드에 없는 코드입니다 (PJT 코드 연결 전에 만든 프로젝트). 확인해 주세요.',
+  inactive: '이 PJT 코드는 monday 프로젝트 코드 보드에서 빠졌습니다. 확인해 주세요.',
+  suffix: '끝자리가 01이 아닌 PJT 코드입니다 (01 코드만 쓰기로 정하기 전에 만든 프로젝트). 확인해 주세요.',
+};
 
 function PoCard({ project, po, onChanged, showToast, onDelete }) {
   const [busy, setBusy] = useState(false);
@@ -264,7 +275,10 @@ export default function Receiving({ showToast, askDelete }) {
           {projects.map((p) => (
             <button key={p.project_code} onClick={() => open(p.project_code)}
               className={`w-full text-left rounded-lg px-3 py-2 border ${code === p.project_code ? 'bg-emerald-50 border-emerald-300' : 'bg-white border-slate-200 hover:bg-slate-50'}`}>
-              <div className="text-sm font-semibold text-slate-800">{p.project_code}</div>
+              <div className="text-sm font-semibold text-slate-800 flex items-center gap-1">
+                {p.project_code}
+                {p.pjt_status !== 'ok' && <AlertTriangle size={13} className="text-amber-500 shrink-0" aria-label={PJT_WARN[p.pjt_status]} />}
+              </div>
               <div className="text-xs text-slate-500 truncate">{p.name || p.case_title || '—'}</div>
             </button>
           ))}
@@ -290,6 +304,11 @@ export default function Receiving({ showToast, askDelete }) {
                 <span><FileText size={13} className="inline mr-1" />심의건 {detail.case_id ? `#${detail.case_id} ${detail.case_title}` : '연결 안 됨'}</span>
                 {detail.customer && <span>고객사 {detail.customer}</span>}
               </div>
+              {detail.pjt_status !== 'ok' && (
+                <p className="mt-2 text-xs rounded bg-amber-50 border border-amber-200 text-amber-800 px-2 py-1 flex items-center gap-1">
+                  <AlertTriangle size={13} /> {PJT_WARN[detail.pjt_status]}
+                </p>
+              )}
               <p className="text-xs text-slate-500 mt-2">ADB 심의 최종본을 <b>심의 자료</b>로 부릅니다. 납품확인서(PDF·엑셀)를 심의 자료와 맞춰 봅니다.</p>
             </header>
             <PoCard project={detail} po={po} onChanged={refresh} showToast={showToast} onDelete={startDelete} />

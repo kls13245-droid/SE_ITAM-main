@@ -6,6 +6,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, SimpleTestCase, TestCase
 
 from assets.models import Building, Campus, Rack, ServerAsset
+from core.models import PjtCode
 from reviews.models import ReviewCase, SpecItem
 
 from . import services, spec_keys
@@ -150,7 +151,7 @@ class ApiTest(TestCase):
         # 새 프로젝트 코드는 기준정보 PJT 코드에서 고른다 (2026-12-09)
         from core.models import PjtCode
         for i, code in enumerate(('P-1', 'P-9', 'D-1')):
-            PjtCode.objects.create(monday_item_id=f't{i}', code=code)
+            PjtCode.objects.create(monday_item_id=f't{i}', code=code, suffix='01')
 
     def call(self, method, url, data=None):
         if method == 'get':
@@ -905,15 +906,21 @@ class PjtPickTest(ApiTest):
         super().setUp()
         from core.models import CustomerCode, PjtCode
         PjtCode.objects.create(monday_item_id='a', code='H26-SEC15L-IRS40-01', sales_year='2026', customer='SEC',
-                               line='15L', product='IRS', monday_status='사용 중')
-        PjtCode.objects.create(monday_item_id='b', code='H26-SEC15L-IRS40-01', sales_year='2026', customer='SEC', line='15L')
-        PjtCode.objects.create(monday_item_id='c', code='H25-SKH M16-DMS10-01', sales_year='2025', customer='SKH')
-        PjtCode.objects.create(monday_item_id='d', code='H26-OLD999-XXX10-01', is_active=False)
+                               line='15L', product='IRS', monday_status='사용 중', suffix='01')
+        PjtCode.objects.create(monday_item_id='b', code='H26-SEC15L-IRS40-01', sales_year='2026', customer='SEC', line='15L',
+                               suffix='01')
+        PjtCode.objects.create(monday_item_id='c', code='H25-SKH M16-DMS10-01', sales_year='2025', customer='SKH', suffix='01')
+        PjtCode.objects.create(monday_item_id='d', code='H26-OLD999-XXX10-01', is_active=False, suffix='01')
+        PjtCode.objects.create(monday_item_id='e', code='H26-SEC15L-IRS40-51', sales_year='2026', customer='SEC', suffix='51')
         CustomerCode.objects.create(monday_item_id='x', code='SEC15L', customer='SEC', line='15L', site='P1')
 
     def test_search(self):
-        r = self.call('get', '/api/core/pjt-codes/search/?q=sec15').json()
+        r = self.call('get', '/api/core/pjt-codes/search/?q=sec15&suffix=01').json()
         self.assertEqual([x['code'] for x in r['codes']], ['H26-SEC15L-IRS40-01'])   # 같은 코드는 한 번만
+        self.assertEqual(r['excluded'], 1)                                           # 끝자리 51은 뺌
+        r51 = self.call('get', '/api/core/pjt-codes/search/?q=irs40-51&suffix=01').json()
+        self.assertEqual((r51['codes'], r51['excluded']), ([], 1))
+        self.assertEqual(len(self.call('get', '/api/core/pjt-codes/search/?q=sec15').json()['codes']), 2)  # suffix 없으면 전부
         self.assertEqual(r['codes'][0]['site'], 'P1')
         self.assertEqual(self.call('get', '/api/core/pjt-codes/search/?q=old999').json()['codes'], [])  # monday에서 지워진 것 빼고
         self.assertEqual(len(self.call('get', '/api/core/pjt-codes/search/?q=').json()['codes']), 0)
@@ -931,3 +938,102 @@ class PjtPickTest(ApiTest):
         self.assertEqual(r.json()['project_code'], 'H26-SEC15L-IRS40-01')
         r = self.call('post', '/api/receiving/projects/', {'project_code': 'H26-OLD999-XXX10-01'})
         self.assertEqual(r.status_code, 400)
+
+
+class PjtCodeLinkTest(ApiTest):
+    """입고 프로젝트 코드 = 기준정보 PJT 코드 (core.PjtCode가 원본, 2026-12-09)"""
+    def setUp(self):
+        super().setUp()
+        self.pjt = PjtCode.objects.create(monday_item_id='m-1', code='H26-SEC15L-IRS40-01',
+                                          customer='SEC', line='15L', product='IRS', version='40', suffix='01')
+        self.gone = PjtCode.objects.create(monday_item_id='m-2', code='H25-SECS5L-ADC60-51', is_active=False)
+
+    def make(self, **data):
+        return self.call('post', '/api/receiving/projects/', data)
+
+    def test_unknown_code_rejected(self):
+        r = self.make(project_code='P-2026-0412')
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('기준정보 PJT 코드에 없습니다', r.json()['error'])
+        self.assertFalse(Project.objects.filter(project_code='P-2026-0412').exists())
+
+    def test_inactive_code_rejected(self):
+        self.assertEqual(self.make(project_code='H25-SECS5L-ADC60-51').status_code, 400)
+        self.assertEqual(self.make(pjt_id=self.gone.id).status_code, 400)
+
+    def test_empty_code_rejected(self):
+        self.assertEqual(self.make(project_code='  ').status_code, 400)
+
+    def test_create_by_code_uses_pjt_spelling(self):
+        r = self.make(project_code='  h26-sec15l-irs40-01 ', case_id=self.case.id)
+        self.assertEqual(r.status_code, 200, r.content)
+        p = Project.objects.get(pjt=self.pjt)
+        self.assertEqual(p.project_code, 'H26-SEC15L-IRS40-01')      # PJT 코드 표 글자 그대로
+        self.assertEqual((p.customer, p.line), ('SEC', '15L'))       # 비우면 PJT 구간 값
+        self.assertEqual(r.json()['pjt_status'], 'ok')
+
+    def test_create_by_id_and_keep_typed_customer(self):
+        r = self.make(pjt_id=self.pjt.id, customer='삼성전자')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['project_code'], 'H26-SEC15L-IRS40-01')
+        self.assertEqual(r.json()['customer'], '삼성전자')
+
+    def test_duplicate_rejected(self):
+        self.assertEqual(self.make(pjt_id=self.pjt.id).status_code, 200)
+        self.assertEqual(self.make(project_code='H26-SEC15L-IRS40-01').status_code, 400)
+
+    def test_same_code_twice_in_monday_takes_latest(self):
+        from django.utils import timezone
+        newer = PjtCode.objects.create(monday_item_id='m-3', code='H26-SEC15L-IRS40-01', suffix='01',
+                                       monday_updated_at=timezone.now())
+        self.assertEqual(self.make(project_code='H26-SEC15L-IRS40-01').json()['pjt_id'], newer.id)
+
+    def test_list_status(self):
+        Project.objects.create(project_code='OLD-1')                       # 예전 프로젝트 (연결 없음)
+        self.make(pjt_id=self.pjt.id)
+        self.pjt.is_active = False
+        self.pjt.save()                                                    # 뒤에 monday에서 빠짐
+        st = {p['project_code']: p['pjt_status'] for p in self.call('get', '/api/receiving/projects/').json()['projects']}
+        self.assertEqual(st, {'OLD-1': 'none', 'H26-SEC15L-IRS40-01': 'inactive'})
+
+    def test_only_suffix_01(self):
+        m51 = PjtCode.objects.create(monday_item_id='m-51', code='H26-SECS5L-ADC60-51',
+                                     customer='SEC', line='S5L', product='ADC', version='60', suffix='51')
+        PjtCode.objects.create(monday_item_id='m-raw', code='SEC-특수코드')      # 형식이 안 맞아 끝자리 없음
+        for data in ({'project_code': 'H26-SECS5L-ADC60-51'}, {'pjt_id': m51.id}, {'project_code': 'SEC-특수코드'}):
+            r = self.make(**data)
+            self.assertEqual(r.status_code, 400, data)
+            self.assertIn('끝자리가 01인 PJT 코드만', r.json()['error'])
+        self.assertFalse(Project.objects.exclude(project_code='P-1').exists())
+
+    def test_old_project_with_other_suffix_warns(self):
+        m51 = PjtCode.objects.create(monday_item_id='m-51', code='H26-SECS5L-ADC60-51', suffix='51')
+        Project.objects.create(project_code='H26-SECS5L-ADC60-51', pjt=m51)    # 규칙 전에 만든 프로젝트
+        st = {p['project_code']: p['pjt_status'] for p in self.call('get', '/api/receiving/projects/').json()['projects']}
+        self.assertEqual(st['H26-SECS5L-ADC60-51'], 'suffix')
+
+    def test_pjt_in_use_cannot_be_deleted(self):
+        from django.db.models import ProtectedError
+        self.make(pjt_id=self.pjt.id)
+        with self.assertRaises(ProtectedError):
+            self.pjt.delete()
+
+    def test_model_clean_checks_code(self):
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        p = Project(project_code='OTHER-1', pjt=self.pjt)
+        with self.assertRaises(DjangoValidationError):
+            p.clean()
+        Project(project_code='h26-sec15l-irs40-01', pjt=self.pjt).clean()   # 대소문자만 다르면 통과
+
+    def test_migration_links_existing(self):
+        import importlib
+        from django.apps import apps
+        mig = importlib.import_module('receiving.migrations.0004_project_pjt')
+        Project.objects.create(project_code='H26-SEC15L-IRS40-01')
+        Project.objects.create(project_code='h25-secs5l-adc60-51')         # monday에서 빠진 코드도 이어 둠
+        Project.objects.create(project_code='NOPE-1')
+        mig.link_existing(apps, None)
+        got = dict(Project.objects.values_list('project_code', 'pjt_id'))
+        self.assertEqual(got['H26-SEC15L-IRS40-01'], self.pjt.id)
+        self.assertEqual(got['h25-secs5l-adc60-51'], self.gone.id)
+        self.assertIsNone(got['NOPE-1'])

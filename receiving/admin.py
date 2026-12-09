@@ -12,9 +12,10 @@ class SourceItemInline(admin.TabularInline):
 
 @admin.register(Project)
 class ProjectAdmin(SimpleHistoryAdmin):
-    list_display = ('project_code', 'name', 'case', 'customer', 'status', 'updated_at')
+    list_display = ('project_code', 'pjt', 'name', 'case', 'customer', 'status', 'updated_at')
     search_fields = ('project_code', 'name', 'customer')
-    list_filter = ('status',)
+    list_filter = ('status', ('pjt', admin.EmptyFieldListFilter))
+    raw_id_fields = ('pjt',)
 
 
 @admin.register(SourceDoc)
