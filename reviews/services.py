@@ -496,11 +496,15 @@ def _clean_data(block, data):
         sw = data.get('sw') if isinstance(data.get('sw'), dict) else {}
         out['sw'] = {k: val(v) for k, v in sw.items() if k in spec.SW_BY_KEY and val(v) not in ('', 0)}
         for key, parts in spec.server_parts(data).items():
-            out[key] = [{f: val(p.get(f)) for f in spec.PART_FIELDS[key]} for p in parts]
+            out[key] = [{**{f: val(p.get(f)) for f in spec.PART_FIELDS[key]}, **({'add': True} if p.get('add') is True else {})}
+                        for p in parts]   # add: 기존 서버 증설 부품
         return dict(out, **use)
     if block == 'storage':
         disks = data.get('disks') if isinstance(data.get('disks'), list) else []
-        return dict({'disks': [{k: val(d.get(k)) for k in ('type', 'size', 'unit', 'count', 'ratio')}
+        # add: 기존 스토리지에 이번에 더하는 디스크 (용량 증설, 2026-12-09)
+        return dict({'disks': [{**{k: val(d.get(k)) for k in ('type', 'size', 'unit', 'count', 'ratio')},
+                                **({'add': True} if d.get('add') is True else {}),
+                                **({'dae': True} if d.get('dae') is True else {})}
                                for d in disks[:20] if isinstance(d, dict)]}, **use)
     if block in ('etc', 'nw'):
         return dict({'spec': val(data.get('spec'))}, **use)
