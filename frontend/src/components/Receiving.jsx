@@ -31,7 +31,7 @@ function Blocked({ info, onClose }) {
   );
 }
 
-// 프로젝트 코드 = 기준정보 PJT 코드 (2026-12-09). 두 글자쯤 치면 맞는 코드를 보여 주고, 골라야 만들 수 있다.
+// 프로젝트 코드 = 기준정보 PJT 코드 중 끝이 01 인 것 (2026-12-09). 두 글자쯤 치면 맞는 코드를 보여 주고, 골라야 만들 수 있다.
 function PjtPicker({ value, onPick }) {
   const [q, setQ] = useState(value?.code || '');
   const [list, setList] = useState([]);
@@ -112,10 +112,11 @@ function NewProject({ onClose, onCreated, showToast }) {
         </div>
         <div className="p-5 space-y-3 text-sm">
           <label className="block">
-            <span className="text-slate-600">프로젝트 코드 <b className="text-red-500">*</b> <span className="text-xs text-slate-400">기준정보 PJT 코드에서 고릅니다</span></span>
+            <span className="text-slate-600">프로젝트 코드 <b className="text-red-500">*</b> <span className="text-xs text-slate-400">기준정보 PJT 코드 중 끝이 01 인 코드에서 고릅니다</span></span>
             <PjtPicker value={pjt} onPick={(p) => {
               setPjt(p);
-              setForm((f) => ({ ...f, project_code: p ? p.code : '', customer: f.customer || (p ? [p.customer, p.site].filter(Boolean).join(' ') : '') }));
+              // PJT를 바꾸면 고객사도 그 PJT 값으로 바꾼다 (2026-12-09). 지우는 중에는 고객사를 그대로 둔다
+              setForm((f) => ({ ...f, project_code: p ? p.code : '', customer: p ? [p.customer, p.site].filter(Boolean).join(' ') : f.customer }));
             }} />
             {pjt && <span className="text-xs text-slate-500">{[pjt.sales_year && `${pjt.sales_year}년`, pjt.customer && `고객사 ${pjt.customer}`, pjt.line && `라인 ${pjt.line}`, pjt.product && `제품 ${pjt.product}`, pjt.site && `사이트 ${pjt.site}`].filter(Boolean).join(' · ')}</span>}
           </label>

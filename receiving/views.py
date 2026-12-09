@@ -73,8 +73,10 @@ def projects(request):
         raise ValidationError('프로젝트 코드를 입력해 주세요.')
     # 프로젝트 코드는 기준정보 PJT 코드(monday)에서 고른다 (2026-12-09). 표기는 기준정보 그대로.
     from core.models import PjtCode
-    pjt = PjtCode.objects.filter(is_active=True, code__iexact=code).first()
+    pjt = PjtCode.main_codes().filter(code__iexact=code).first()
     if not pjt:
+        if PjtCode.objects.filter(is_active=True, code__iexact=code).exists():
+            raise ValidationError(f'{code}은(는) 끝이 01 인 PJT 코드가 아닙니다. 끝이 01 인 코드를 골라 주세요.')
         raise ValidationError(f'{code}은(는) 기준정보 PJT 코드에 없습니다. 목록에서 고르거나, '
                               f'기준정보 › PJT 코드에서 monday 자료를 먼저 가져와 주세요.')
     code = pjt.code
