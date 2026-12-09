@@ -83,6 +83,8 @@ DIST_HIDE_FROM_COL = 32
 HW_USE_HEADER = "PPT용도"
 # HW 자원 현황 표 서버 사양에 NIC 표기 여부 (구성도에는 그대로 씀)
 HW_TABLE_NIC = False
+# 비용 표 서버 부품에 NIC·HBA 줄 넣기 (2026-12-09 기본 끔: PPT 안 숨긴 구매 사양으로 다시 올릴 때 채움. 켜면 비용 표에도 보임)
+COST_NIC_HBA = False
 # 줄바꿈 없이 한 줄로 보여 줄 열 (0부터). 열 너비를 먼저 넓혀 보고, 그래도 넘치면 그 열 글자만 NOWRAP_FONT_MIN까지 줄임
 #   (열 전체를 같은 크기로 줄여 줄마다 글자 크기가 달라지지 않게 함). HW 표 4 = 사양
 NOWRAP_COLS = {"HW": [4]}
@@ -398,7 +400,8 @@ def build_추진내용(sh, project=None):
         t_type, t_name = b.upper().replace(" ", ""), c.upper()
         manuf, raw_ed = str(sh.val(r, 5) or "").upper().strip(), sh.txt(r, 9)
         qty = sh.num(r, 7)
-        if qty <= 0:
+        own_blank = t_type == "자사SW" and sh.val(r, 7) in (None, "")   # 자사SW 수량 비움: 줄은 넣고 수량은 빈칸
+        if qty <= 0 and not own_blank:
             continue
         # A열에 처음 나오는 업무명을 S/W 첫 줄 제목으로 사용 (기존 장비 줄이어도 업무명은 읽음)
         if a and a not in ("업무", "ETC") and a.upper() != "LICENSE" and not task_name:
@@ -429,7 +432,7 @@ def build_추진내용(sh, project=None):
         sw_rows.append(R(["S/W", task_name, ""], group="S/W"))
     # Oracle 제품은 S/W 목록 맨 뒤에 배치
     names = [n for n in sw if "ORACLE" not in n.upper()] + [n for n in sw if "ORACLE" in n.upper()]
-    sw_rows += [R(["S/W", n, qty_str(sw[n]) + "ea"], group="S/W") for n in names]
+    sw_rows += [R(["S/W", n, qty_str(sw[n]) + "ea" if sw[n] else ""], group="S/W") for n in names]
     # vmerge: 0번 열(H/W, S/W 구분)을 group 값이 같은 행끼리 세로 병합
     return [[x] for x in rows + sw_rows], {"vmerge": [(0, "group")]}
 
@@ -604,13 +607,14 @@ def build_SW(sh):
                  or "VSPHERE" in t_type or "ORACLE" in t_type)
         # 보유 수량(기존 장비분)이 있으면 AS-IS 보유 수량 칸에, 구매 수량(G열)은 TO-BE 구매 수량 칸에
         held = sh.num(r, hc) if hc else 0.0
-        if not (is_sw and (qty > 0 or held > 0)):
+        own = t_type == "자사SW" and sh.val(r, 7) in (None, "")   # 자사SW 수량 비움: 줄은 넣고 수량 칸만 빈칸 (영업이 적음)
+        if not (is_sw and (qty > 0 or held > 0 or own)):
             continue
         key = tuple(sh.s(r, c).upper() for c in (5, 6, 9, 10, 11, 12)) + (project_at(sh, r, pc),)
         o = merged.get(key)
         if o is None:
             merged[key] = {"cells": [sh.s(r, c) for c in (5, 6, 9, 10, 11, 12)], "use": [sh.s(r, 4)],
-                           "held": held, "qty": qty}
+                           "held": held, "qty": qty, "blank": own}
         else:
             o["held"] += held
             o["qty"] += qty
@@ -620,9 +624,10 @@ def build_SW(sh):
     for o in merged.values():
         held, qty = o["held"], o["qty"]
         label = "변경(증설)" if held > 0 and qty > 0 else "기존" if held > 0 else "신규"
+        blank = o.get("blank") and not qty and not held
         rows.append(R([label, *o["cells"], ", ".join(u for u in o["use"] if u),
                        qty_str(held) if held > 0 else "-", "N/A",
-                       qty_str(qty) if qty > 0 else "-", qty_str(qty + held)]))
+                       "" if blank else (qty_str(qty) if qty > 0 else "-"), "" if blank else qty_str(qty + held)]))
     return [[x] for x in rows], {}
 
 
@@ -711,7 +716,7 @@ def build_비용(sh, cpu_db):
             #   행마다 두 번째 디스크 열은 DISK2 CIS, 나머지는 DISK1 CIS 사용
             #   아래 행(유형 칸 빈칸)에 이어서 적힌 추가 부품도 같은 서버의 줄로 추가
             part_cols = [c for c in range(15, first_cis)
-                         if h1.get(c, "").upper() != "HBA" and h2.get(c) in ("구매 사양", "종류", "제품")]
+                         if (COST_NIC_HBA or h1.get(c, "").upper() != "HBA") and h2.get(c) in ("구매 사양", "종류", "제품")]
             extra_rows = server_extra_rows(sh, r, part_cols)
             for rr in [r] + extra_rows:
                 disk_idx = 0
@@ -734,6 +739,8 @@ def build_비용(sh, cpu_db):
                                         code(rr, "disk2" if disk_idx == 2 else "disk1")))
                     elif "GPU" in g:
                         buf.append(item("HW", eq, manuf, f"{model} - GPU", f"NVIDIA {spec}", q, code(rr, "gpu")))
+                    elif COST_NIC_HBA and ("NIC" in g or "HBA" in g):
+                        buf.append(item("HW", eq, manuf, f"{model} - {'NIC' if 'NIC' in g else 'HBA'}", spec, q, ""))
             if extra_rows:
                 jump = extra_rows[-1]
             buf.append(item("HW", eq, manuf, f"{model} - Service", "WARRANTY 5yr", "1", code(r, "war")))
@@ -756,8 +763,9 @@ def build_비용(sh, cpu_db):
                                 qty_str(q), code(r, "etc")))
         else:
             q = sh.num(r, 7)
-            if not (COST_SKIP_ZERO_QTY and q <= 0):
-                buf.append(item("SW", eq, manuf, model, sh.s(r, 4), qty_str(q), code(r, "sw")))
+            own = t_type == "자사SW" and sh.val(r, 7) in (None, "")   # 자사SW 수량 비움: 수량 칸 빈칸으로 넣음
+            if own or not (COST_SKIP_ZERO_QTY and q <= 0):
+                buf.append(item("SW", eq, manuf, model, sh.s(r, 4), "" if own else qty_str(q), code(r, "sw")))
 
         # 구분이 바뀌면 이전 구분의 소계 행을 먼저 넣고, 현재 장비의 줄 묶음을 한 블록으로 추가
         if buf:

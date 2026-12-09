@@ -412,6 +412,12 @@ def merge_arch(orig, gen, kind, drawn, log):
         make_ppt.delete_slide(orig, o)
         done.append(_index(orig, new) + 1)
         last = new
+    extra = [o for o in o_slides[len(g_slides):] if o in list(orig.slides)]
+    if extra and done:   # 원본에 같은 구성도 쪽이 더 있으면 이전 문서의 것 (예: 'AEGIS - DM' 견본 SW 구성 쪽) → 지움 (2026-12-09)
+        nos = [_index(orig, o) + 1 for o in extra]
+        for o in extra:
+            make_ppt.delete_slide(orig, o)
+        log.append(f'[뺌] {label}: 원본에 남은 다른 구성도 쪽 {len(extra)}개 (원본 슬라이드 {nos}). 필요하면 바탕 PPT를 고쳐 주세요')
     for g in g_slides[len(o_slides):]:   # 새로 그린 쪽이 더 많으면 (AS-IS·TO-BE 쪽 나눔) 바로 뒤에 넣음
         if last is None:
             break

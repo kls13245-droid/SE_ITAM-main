@@ -15,7 +15,7 @@ from catalog.models import CpuSpec, MasterList, ModelSpecLink, PartCode, ServerS
 from . import cis_sync, master_check, master_edit, model_specs, slots, spec
 from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, add_list_values, alias_dict, save_aliases, attach_ppt, attach_source, build_spec_excel, calc_items,
                        case_items, case_projects, check_upload, clean_rack_data, rack_payload, save_rack, clean_items, generate, preview_excel, preview_pdf, preview_tables, import_items, import_master, import_ppt_items, is_ppt,
-                       list_dict, missing_codes, read_ppt, safe_stem, save_items, save_projects, set_source_skip)
+                       list_dict, missing_codes, read_ppt, safe_stem, save_items, save_projects, set_source_skip, copy_case)
 
 CASE_FIELDS = ('title', 'line', 'product', 'year', 'status', 'note', 'input_mode')
 INPUT_MODES = [m for m, _ in ReviewCase.INPUT_CHOICES]
@@ -259,6 +259,16 @@ def case_source_ppt(request, case_id):
     case.source_skip = []
     case.save(update_fields=['source_ppt', 'source_ppt_name', 'source_skip', 'updated_at'])
     return JsonResponse(case_dict(case, outputs=True))
+
+
+@api('POST')
+def case_copy(request, case_id):
+    """심의건 복사 {title, as_existing} → 새 심의건 (구매 사양·과제·구성도 편집값, 2026-12-09)"""
+    case = ReviewCase.objects.get(id=case_id)
+    data = body(request)
+    new = copy_case(case, request.user if request.user.is_authenticated else None, data.get('title') or '',
+                    as_existing=data.get('as_existing', True) is not False)
+    return JsonResponse(case_dict(new, outputs=True))
 
 
 @api('PUT')

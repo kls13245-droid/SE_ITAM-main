@@ -495,6 +495,9 @@ def _compute_one(items, master):
         basis_empty = basis in SW_BY_KEY and not (sw_total.get(basis) or 0)
         if basis_empty:
             basis = ''
+        # 자사SW(미래로 제품)는 수량을 비워 둘 수 있음: 줄은 PPT·엑셀 표에 그대로 넣고 수량 칸만 빈칸
+        #   (심의 문서를 만든 뒤 영업에서 수량을 적음, 2026-12-09)
+        own_blank = basis not in SW_BY_KEY and num(it.get('qty')) is None and is_own_sw(it)
         if basis in SW_BY_KEY:
             total = sw_total.get(basis) or 0
             held = sw_existing.get(basis) or 0
@@ -514,6 +517,8 @@ def _compute_one(items, master):
         c['basis_ignored'] = bool(text(d.get('basis'))) and not basis_of(it)   # 제품에 맞지 않는 기준이라 무시함
         c['basis_used'] = basis              # 실제로 쓴 수량 기준 ('' = 입력 수량)
         c['qty'] = clean_num(total - held) if (basis in SW_BY_KEY or num(it.get('qty')) is not None or add) else None
+        c['qty_blank_ok'] = own_blank         # 자사SW 빈 수량: 표에는 넣고 수량 칸만 빈칸
+        c['qty_missing'] = not total and not held and not own_blank   # 수량이 없어 PPT·엑셀 표에서 빠지는 줄 (화면 경고)
         c['qty_existing'] = clean_num(held)
         c['pick'] = pick
         c['origin'] = ('mixed' if c['qty'] else 'existing') if c['qty_existing'] else \
@@ -524,6 +529,10 @@ def _compute_one(items, master):
         c['codes'] = {'sw': master.code(_code_key(sw_name, ' .-()'), sw_name) if sw_name else ''}
     return {'rows': rows, 'sw_total': sw_total, 'sw_existing': sw_existing,
             'license_needs': license_needs(items, sw_total)}
+
+
+def is_own_sw(item):
+    return text(item.get('kind')).replace(' ', '').upper() == OWN_SW_KIND.upper()
 
 
 def basis_of(item):
@@ -947,7 +956,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
         start = r
         for it in licenses:
             d, c = it.get('data') or {}, calc_of[id(it)]
-            qty, note = c['qty'] if c['qty'] is not None else 0, it.get('note')
+            qty, note = c['qty'] if c['qty'] is not None else (None if c.get('qty_blank_ok') else 0), it.get('note')
             held = c['qty_existing'] or 0
             if dist and held:   # 배포용: 기존 보유분도 적는다. 수량 칸은 합계(보유+구매)
                 qty = held + (c['qty'] or 0)
