@@ -24,8 +24,9 @@ import PjtCodes from './PjtCodes';
 
 const TABS = [['pjt', 'PJT 코드'], ['codes', 'CIS 코드 관리'], ['parts', 'Part 등록'], ['slots', 'PCIe 슬롯'], ['modelspecs', '모델 Spec'], ['master', '선택 목록·CPU']];
 
-export default function MasterData({ showToast, askDelete }) {
-  const [tab, setTab] = useState('codes');
+// initialTab·initialSub·initialQ: 전체 검색에서 고른 항목이면 그 탭을 열고 검색어를 넣어 둔다 (2026-12-09)
+export default function MasterData({ showToast, askDelete, initialTab = 'codes', initialSub = 'pjt', initialQ = '' }) {
+  const [tab, setTab] = useState(initialTab);
   return (
     <div className="flex-1 flex flex-col min-w-0 animate-in fade-in duration-300">
       <div className="flex items-center justify-between mb-5">
@@ -37,8 +38,8 @@ export default function MasterData({ showToast, askDelete }) {
           ))}
         </div>
       </div>
-      {tab === 'pjt' && <PjtCodes showToast={showToast} />}
-      {tab === 'codes' && <CisCodeAdmin showToast={showToast} askDelete={askDelete} />}
+      {tab === 'pjt' && <PjtCodes showToast={showToast} initialView={initialSub} initialQ={initialTab === 'pjt' ? initialQ : ''} />}
+      {tab === 'codes' && <CisCodeAdmin showToast={showToast} askDelete={askDelete} initialQ={initialTab === 'codes' ? initialQ : ''} />}
       {tab === 'parts' && <PartRegister showToast={showToast} askDelete={askDelete} />}
       {tab === 'slots' && <SlotSpecs showToast={showToast} askDelete={askDelete} />}
       {tab === 'modelspecs' && <ModelSpecs showToast={showToast} askDelete={askDelete} />}

@@ -205,9 +205,9 @@ function PoCard({ project, po, onChanged, showToast, onDelete }) {
   );
 }
 
-export default function Receiving({ showToast, askDelete }) {
+export default function Receiving({ showToast, askDelete, focusCode = null }) {
   const [projects, setProjects] = useState([]);
-  const [code, setCode] = useState(null);
+  const [code, setCode] = useState(focusCode); // 전체 검색에서 고른 프로젝트면 바로 연다
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -226,6 +226,10 @@ export default function Receiving({ showToast, askDelete }) {
   }, [showToast]);
 
   useEffect(() => { loadList(); }, [loadList]);
+  useEffect(() => {
+    if (!focusCode) return;
+    apiJson(`/api/receiving/projects/${encodeURIComponent(focusCode)}/`).then(setDetail).catch((e) => showToast(e.message, 'error'));
+  }, [focusCode, showToast]);
   const open = (c) => { setCode(c); loadDetail(c); };
 
   const docs = detail?.docs || [];

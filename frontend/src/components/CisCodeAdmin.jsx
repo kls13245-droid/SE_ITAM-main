@@ -22,10 +22,10 @@ const SOURCE_STYLE = { monday: 'bg-violet-100 text-violet-700', ppt: 'bg-orange-
 const MONDAY_STYLE = { 단종: 'bg-slate-200 text-slate-600', 불확실: 'bg-rose-100 text-rose-700' };
 const cell = 'border border-slate-200 rounded px-2 py-1 text-sm outline-none focus:ring-2 focus:ring-blue-400 w-full';
 
-export default function CisCodeAdmin({ showToast, askDelete }) {
+export default function CisCodeAdmin({ showToast, askDelete, initialQ = '' }) {
   const [codes, setCodes] = useState(null);
   const [absent, setAbsent] = useState([]); // 심의건에서 쓰는데 품목이 없는 것 [{ name, key, cases }]
-  const [q, setQ] = useState('');
+  const [q, setQ] = useState(initialQ);
   const [onlyMissing, setOnlyMissing] = useState(false);
   const [edit, setEdit] = useState(null); // { id?: 고치는 품목, name, key, cis_code }
   const [busy, setBusy] = useState(false);

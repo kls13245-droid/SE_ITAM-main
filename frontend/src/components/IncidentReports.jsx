@@ -308,7 +308,7 @@ function ReportTextPanel({ onClose, showToast }) {
 }
 
 // ---------------------------------------------------------------------------
-export default function IncidentReports({ showToast, askDelete }) {
+export default function IncidentReports({ showToast, askDelete, focusId = null }) {
   const [data, setData] = useState({ items: [], counts: [], year: new Date().getFullYear() });
   const [loading, setLoading] = useState(true);
   const [year, setYear] = useState(String(new Date().getFullYear()));
@@ -316,7 +316,7 @@ export default function IncidentReports({ showToast, askDelete }) {
   const [status, setStatus] = useState('OPEN');
   const [q, setQ] = useState('');
   const [form, setForm] = useState(null);
-  const [detailId, setDetailId] = useState(null);
+  const [detailId, setDetailId] = useState(focusId); // 전체 검색에서 고른 건이면 바로 연다
   const [panel, setPanel] = useState(null); // 'report'
   const [fieldAssets, setFieldAssets] = useState([]);
 
