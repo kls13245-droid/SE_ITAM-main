@@ -15,7 +15,7 @@ from catalog.models import CpuSpec, MasterList, ModelSpecLink, PartCode, ServerS
 from . import cis_sync, master_check, master_edit, model_specs, slots, spec
 from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, add_list_values, alias_dict, save_aliases, attach_ppt, attach_source, build_spec_excel, calc_items,
                        case_items, case_projects, check_upload, clean_rack_data, rack_payload, save_rack, clean_items, generate, preview_excel, preview_pdf, preview_tables, import_items, import_master, import_ppt_items, is_ppt,
-                       list_dict, missing_codes, read_ppt, safe_stem, save_items, save_projects)
+                       list_dict, missing_codes, read_ppt, safe_stem, save_items, save_projects, set_source_skip)
 
 CASE_FIELDS = ('title', 'line', 'product', 'year', 'status', 'note', 'input_mode')
 INPUT_MODES = [m for m, _ in ReviewCase.INPUT_CHOICES]
@@ -49,6 +49,7 @@ def case_dict(c, outputs=False):
     d.update({
         'id': c.id, 'source_name': c.source_name, 'has_source': bool(c.source_excel),
         'source_ppt_name': c.source_ppt_name if c.source_ppt else '',
+        'source_skip': list(c.source_skip or []) if c.source_ppt else [],
         'source_uploaded_at': _dt(c.source_uploaded_at), 'created_at': _dt(c.created_at),
         'updated_at': _dt(c.updated_at), 'created_by': c.created_by.username if c.created_by else '',
         'status_label': STATUS_LABELS.get(c.status, c.status),
@@ -255,8 +256,16 @@ def case_source_ppt(request, case_id):
     if case.source_ppt:
         case.source_ppt.delete(save=False)
     case.source_ppt_name = ''
-    case.save(update_fields=['source_ppt', 'source_ppt_name', 'updated_at'])
+    case.source_skip = []
+    case.save(update_fields=['source_ppt', 'source_ppt_name', 'source_skip', 'updated_at'])
     return JsonResponse(case_dict(case, outputs=True))
+
+
+@api('PUT')
+def case_source_skip(request, case_id):
+    """바탕 PPT에서 뺄 쪽 저장 {ids: [원본 슬라이드 id]} (미리 보기 '쪽 빼기', 2026-12-09)"""
+    case = ReviewCase.objects.get(id=case_id)
+    return JsonResponse({'source_skip': set_source_skip(case, body(request).get('ids'))})
 
 
 @api('POST')

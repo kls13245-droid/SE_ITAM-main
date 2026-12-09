@@ -7,7 +7,8 @@
       기본: Active = 랙 실장도 LAN이 있는 서버, Standby = LAN 2회선, 관리용 = 모두, SAN = HBA가 있는 서버, 미래로 = 모두
   - VM: '리소스 산정' 탭 VM 이름을 서버 아래에 (엑셀 '리소스 산정' 시트와 같은 값)
   - 스토리지·SAN 스위치·L2 스위치: 아래 줄에 상자로 (스토리지·SAN 스위치 = SAN, 스위치 = 미래로)
-  - 저장 형식(ReviewDiagram kind='hw'): {'order': [키], 'boxes': {키: {status, nets}}}  (고친 값만)
+  - 구역(2026-12-09): 기존 장비는 AS-IS 줄, 신규는 TO-BE 줄 ('구분/구성' 표의 두 줄). 화면에서 끌어 옮기거나 고를 수 있음
+  - 저장 형식(ReviewDiagram kind='hw'): {'order': [서버 키], 'dorder': [장비 키], 'boxes': {키: {status, nets, row}}}  (고친 값만)
   - 엑셀 'HW 구성' 시트(A열 꼬리표) → 엔진 fill_hw_config가 TO-BE 줄을 다시 그림
 """
 from .spec import text, num, clean_num
@@ -16,6 +17,10 @@ SHEET = 'HW 구성'
 STATUS = ['신규', '증설', '해지', '투자없음']
 NETS = [('act', '서비스 Active'), ('stb', '서비스 Standby'), ('mgmt', '관리용'), ('san', '스토리지 SAN'), ('mir', '미래로')]
 NET_KEYS = [k for k, _ in NETS]
+SPLITS = ('one', 'two')   # AS-IS·TO-BE 쪽: 한 쪽 / 두 쪽 (없으면 자동: 장비가 많을 때만 나눔)
+ROWS = ['asis', 'tobe']
+ROW_LABEL = {'asis': 'AS-IS', 'tobe': 'TO-BE'}
+FIELDS = ('status', 'nets', 'row')
 DEV_NETS = {'storage': ['san'], 'san': ['san'], 'switch': ['mir']}
 
 
@@ -79,7 +84,7 @@ def auto_items(items, res_data=None, master=None):
             'lines': [f"({g.get('manuf', '')}/{g.get('model', '')}" + ('' if spec_ else ')')] + ([', '.join(spec_) + ')'] if spec_ else []),
             'status': '투자없음' if g.get('origin') == '기존' else '신규',
             'nets': {'act': ln >= 1, 'stb': ln >= 2, 'mgmt': True, 'san': bool(hba), 'mir': True},
-            'vmhosts': vmh,
+            'vmhosts': vmh, 'row': 'asis' if g.get('origin') == '기존' else 'tobe',
         })
     devs = []
     for it in items:
@@ -107,7 +112,8 @@ def auto_items(items, res_data=None, master=None):
         key = f"dev:{it.get('id')}"
         devs.append({'key': key, 'kind': kind, 'title': lines[0], 'lines': lines[1:], 'qty': int(num(it.get('qty')) or 1),
                      'status': '투자없음' if it.get('origin') == 'existing' else '신규',
-                     'nets': {k: k in DEV_NETS[kind] for k in NET_KEYS}})
+                     'nets': {k: k in DEV_NETS[kind] for k in NET_KEYS},
+                     'row': 'asis' if it.get('origin') == 'existing' else 'tobe'})
     return boxes, devs
 
 
@@ -119,6 +125,8 @@ def _clean_entry(v):
         e['status'] = v['status']
     if isinstance(v.get('nets'), dict):
         e['nets'] = {k: bool(v['nets'].get(k)) for k in NET_KEYS}
+    if v.get('row') in ROWS:
+        e['row'] = v['row']
     return e
 
 
@@ -145,12 +153,21 @@ def clean_data(data, items=None, res_data=None):
             out_boxes[k] = e
     out = {}
     order = [text(k) for k in (data.get('order') or []) if isinstance(k, str)][:60]
+    dorder = [text(k) for k in (data.get('dorder') or []) if isinstance(k, str)][:60]
     if auto is not None:
         order = [k for k in order if k in auto and not k.startswith('dev:')]
         if order == srv_keys[:len(order)] and len(order) == len(srv_keys):
             order = []
+        dev_keys = [x['key'] for x in d]
+        dorder = [k for k in dorder if k in dev_keys]
+        if dorder == dev_keys:
+            dorder = []
     if order:
         out['order'] = order
+    if dorder:
+        out['dorder'] = dorder
+    if data.get('split') in SPLITS:
+        out['split'] = data['split']
     if out_boxes:
         out['boxes'] = out_boxes
     return out
@@ -163,26 +180,30 @@ def layout(items, data=None, res_data=None, master=None):
     order = [k for k in data.get('order') or [] if k in by]
     order += [b['key'] for b in boxes if b['key'] not in order]
     edits = data.get('boxes') or {}
+    dby = {d['key']: d for d in devs}
+    dorder = [k for k in data.get('dorder') or [] if k in dby]
+    dorder += [d['key'] for d in devs if d['key'] not in dorder]
 
     def apply(a):
         e = edits.get(a['key']) or {}
-        b = dict(a, **{f: e[f] for f in ('status', 'nets') if f in e})
-        b['edited'] = sorted(f for f in ('status', 'nets') if f in e)
-        b['auto'] = {'status': a['status'], 'nets': a['nets']}
+        b = dict(a, **{f: e[f] for f in FIELDS if f in e})
+        b['edited'] = sorted(f for f in FIELDS if f in e)
+        b['auto'] = {f: a[f] for f in FIELDS}
         return b
-    known = set(by) | {d['key'] for d in devs}
-    return {'boxes': [apply(by[k]) for k in order], 'devices': [apply(d) for d in devs],
-            'stale': [k for k in edits if k not in known], 'nets': NETS, 'status': STATUS}
+    known = set(by) | set(dby)
+    return {'boxes': [apply(by[k]) for k in order], 'devices': [apply(dby[k]) for k in dorder],
+            'stale': [k for k in edits if k not in known], 'nets': NETS, 'status': STATUS, 'rows': ROWS,
+            'split': data.get('split') if data.get('split') in SPLITS else 'auto'}
 
 
 def edited_count(data):
-    return len((data or {}).get('boxes') or {}) + (1 if (data or {}).get('order') else 0)
+    return (1 if (data or {}).get('split') else 0) + len((data or {}).get('boxes') or {}) + (1 if (data or {}).get('order') else 0)
 
 
 def write_sheet(ws, lay):
     """'HW 구성' 시트: A열 꼬리표 SRV/VMH/VM/DEV. 엔진 make_ppt.read_hw_config가 읽음"""
     from openpyxl.styles import Font, PatternFill
-    head = ['꼬리표', '이름', '라벨 2줄', '라벨 3줄', '대수', '상태'] + [label for _, label in NETS] + ['종류']
+    head = ['꼬리표', '이름', '라벨 2줄', '라벨 3줄', '대수', '상태'] + [label for _, label in NETS] + ['종류', '구역']
     for i, h in enumerate(head, 1):
         c = ws.cell(1, i, h)
         c.fill = PatternFill('solid', fgColor='DDEBF7')
@@ -193,7 +214,7 @@ def write_sheet(ws, lay):
         nonlocal r
         lines = b['lines'] + ['', '']
         vals = [tag, b['title'], lines[0] or None, lines[1] or None, b['qty'], b['status']] + \
-            [1 if b['nets'].get(k) else 0 for k in NET_KEYS] + [kind or None]
+            [1 if b['nets'].get(k) else 0 for k in NET_KEYS] + [kind or None, ROW_LABEL.get(b.get('row'), 'TO-BE')]
         for i, v in enumerate(vals, 1):
             ws.cell(r, i, v)
         r += 1
@@ -209,6 +230,10 @@ def write_sheet(ws, lay):
                 r += 1
     for d in lay['devices']:
         put('DEV', d, d['kind'])
+    if lay.get('split') in SPLITS:
+        ws.cell(r, 1, 'OPT')
+        ws.cell(r, 2, 'split')
+        ws.cell(r, 3, lay['split'])
     ws.column_dimensions['B'].width = 28
     ws.column_dimensions['C'].width = 26
     ws.column_dimensions['D'].width = 30

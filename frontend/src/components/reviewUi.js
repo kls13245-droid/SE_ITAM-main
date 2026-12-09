@@ -25,3 +25,7 @@ export const PROJECT_COLORS = [
   'bg-pink-50 text-pink-700 border-pink-200',
 ];
 export const projectColor = (i) => PROJECT_COLORS[(i < 0 ? 0 : i) % PROJECT_COLORS.length];
+
+// 심의 현황판에서 고른 칸의 이름 (예: '2026년 · 진행'). pick = { year: null(전체) | '2026' | ''(연도 없음), stage: null | 'WAIT' ... }
+export const pickLabel = (board, pick) => [pick.year === null ? '전체 연도' : pick.year ? `${pick.year}년` : '연도 없음',
+  pick.stage ? board.stages.find(s => s.key === pick.stage)?.label : '모든 구분'].join(' · ');

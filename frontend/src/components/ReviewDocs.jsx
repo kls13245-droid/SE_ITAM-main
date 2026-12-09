@@ -6,13 +6,14 @@ import {
 import { apiJson, jsonBody, API_BASE_URL } from '../api/client';
 import ReviewPreview from './ReviewPreview';
 import DiagramEditor from './DiagramEditor';
-import { btn, btnGhost, btnPrimary, input, upload, projectColor } from './reviewUi';
+import { btn, btnGhost, btnPrimary, input, upload, projectColor, pickLabel } from './reviewUi';
 import FileButton from './FileButton';
 import SpecEditor from './SpecEditor';
 
 /*
  * ADB 심의 (ADB-Doc)
- *  - 심의건: 위에 전체 현황판(대기·진행·완료 건수). 구매 사양을 화면에서 입력하거나(SpecEditor) 엑셀을 올리고
+ *  - 심의건: 전체 현황판(대기·진행·완료 건수)은 2026-12-09부터 대시보드에 있다 (ReviewStatusBoard).
+ *    대시보드에서 칸을 누르면 여기로 와서 그 칸의 심의건만 보인다 (위에 걸러 보기 표시, ✕로 해제). 구매 사양을 화면에서 입력하거나(SpecEditor) 엑셀을 올리고
  *    'PPT·엑셀 만들기'를 누르면 서버가 PPT와 배포용 엑셀을 만든다 (PC용 InvestPPT.exe와 같은 엔진)
  *  - CIS 코드·Part·PCIe 슬롯·선택 목록 같은 기준정보는 별도 '기준정보' 메뉴(MasterData.jsx)
  */
@@ -40,13 +41,13 @@ const fmtDateTime = (v) => (v ? new Date(v).toLocaleString('ko-KR', { dateStyle:
 
 
 
-export default function ReviewDocs({ showToast, askDelete }) {
+export default function ReviewDocs({ showToast, askDelete, pick = null, onPick = () => {} }) {
   return (
     <div className="flex-1 flex flex-col min-w-0 animate-in fade-in duration-300">
       <div className="flex items-center justify-between mb-5">
         <h2 className="text-2xl font-bold text-slate-800 flex items-center"><FileText className="mr-2 text-violet-500" /> ADB 심의</h2>
       </div>
-      <Cases showToast={showToast} askDelete={askDelete} />
+      <Cases showToast={showToast} askDelete={askDelete} pick={pick} onPick={onPick} />
     </div>
   );
 }
@@ -54,7 +55,7 @@ export default function ReviewDocs({ showToast, askDelete }) {
 // ---------------------------------------------------------------------------
 // 심의건
 // ---------------------------------------------------------------------------
-function Cases({ showToast, askDelete }) {
+function Cases({ showToast, askDelete, pick, onPick }) {
   const [items, setItems] = useState([]);
   const [template, setTemplate] = useState('');
   const [loading, setLoading] = useState(true);
@@ -64,7 +65,6 @@ function Cases({ showToast, askDelete }) {
   const [q, setQ] = useState('');
   const [board, setBoard] = useState(null);
   const [importNote, setImportNote] = useState(null); // PPT로 만든 직후 보여 줄 확인 사항 { id, warnings }
-  const [pick, setPick] = useState(null); // 현황판에서 누른 칸 { year: null(전체) | '2026' | '', stage: null(총 건수) | 'WAIT' ... }
 
   const load = () => apiJson('/api/reviews/')
     .then(d => { setItems(d.items); setTemplate(d.template); setBoard(d.board); return d; })
@@ -84,7 +84,14 @@ function Cases({ showToast, askDelete }) {
 
   return (
     <div className="flex-1 flex flex-col gap-4 min-h-0">
-    <StatusBoard board={board} pick={pick} onPick={setPick} />
+    {pick && board && (
+      <div className="flex items-center gap-2 text-sm text-slate-600">
+        대시보드에서 고른 심의건만 보는 중:
+        <button onClick={() => onPick(null)} className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-violet-100 text-violet-700 hover:bg-violet-200" title="전체 심의건 보기">
+          {pickLabel(board, pick)} <X size={12} />
+        </button>
+      </div>
+    )}
     <div className="flex-1 flex flex-col lg:flex-row gap-5 min-h-0">
       <div className="lg:w-96 shrink-0 bg-white rounded-2xl border border-slate-200 shadow-sm flex flex-col min-h-0">
         <div className="p-4 border-b border-slate-100 flex gap-2">
@@ -142,10 +149,11 @@ function Cases({ showToast, askDelete }) {
   );
 }
 
-// 심의 전체 현황판 (장애·유지보수 보고의 건수 표와 같은 모양). 칸을 누르면 아래 목록이 그 칸의 심의건만 보인다
+// 심의 전체 현황판 (장애·유지보수 보고의 건수 표와 같은 모양). 대시보드에 둔다.
+// 칸을 누르면 onPick({ year: null(전체) | '2026' | ''(연도 없음), stage: null(총 건수) | 'WAIT' ... }) — 같은 칸을 다시 누르면 null
 const STAGE_STYLE = { WAIT: 'text-slate-700', PROGRESS: 'text-blue-700', DONE: 'text-emerald-700' };
 
-function StatusBoard({ board, pick, onPick }) {
+export function ReviewStatusBoard({ board, pick = null, onPick, hint = '숫자를 누르면 아래 목록이 그 심의건만 보이고, 마우스를 올리면 상태별 건수가 보입니다.' }) {
   if (!board) return null;
   const rows = [{ ...board.all, all: true }, ...board.years];
   const same = (year, stage) => pick && pick.year === year && pick.stage === stage;
@@ -162,8 +170,6 @@ function StatusBoard({ board, pick, onPick }) {
       </td>
     );
   };
-  const pickLabel = pick && [pick.year === null ? '전체 연도' : pick.year ? `${pick.year}년` : '연도 없음',
-    pick.stage ? board.stages.find(s => s.key === pick.stage)?.label : '모든 구분'].join(' · ');
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
@@ -194,11 +200,11 @@ function StatusBoard({ board, pick, onPick }) {
           {/* 예전 상태(심의중·승인 등)는 그 건이 있을 때만 적는다 */}
           {board.stages.map(st => `${st.label} = ${st.statuses.filter(s => ['DRAFT', 'DONE'].includes(s) || board.all.by_status[s])
             .map(s => board.status_labels[s]).join('·')}`).join(' / ')}
-          <span className="ml-2 text-slate-400">숫자를 누르면 아래 목록이 그 심의건만 보이고, 마우스를 올리면 상태별 건수가 보입니다.</span>
+          <span className="ml-2 text-slate-400">{hint}</span>
         </span>
         {pick && (
           <button onClick={() => onPick(null)} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 hover:bg-violet-200">
-            {pickLabel} <X size={12} />
+            {pickLabel(board, pick)} <X size={12} />
           </button>
         )}
       </div>

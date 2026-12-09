@@ -9,6 +9,8 @@
   - 과제(제품)가 둘 이상이면 과제마다 바깥 틀을 따로 그림 (시트 FRAME 줄)
     박스 키 = 자동 박스 이름. 사양이 바뀌어 키가 사라지면 그 편집값은 쓰지 않는다.
   - 엑셀 'SW 구성' 시트(A열 꼬리표)를 엔진 fill_sw_config가 읽어 그 쪽을 다시 그림
+  - 구역(2026-12-09): 기존 서버는 AS-IS(쪽 위), 신규는 TO-BE(쪽 아래). 박스마다 'row'로 바꿀 수 있음
+  - 직접 넣은 박스(2026-12-09): 서버 없이 S/W만 사는 심의건 등. data['extra'] = [{key: 'm:번호', 박스 칸...}]
 """
 import re
 
@@ -20,7 +22,9 @@ SW_LABEL = {   # SW-수량산정 제품 키 → 박스 글 (위→아래 순서�
     'oracle_ee': 'Oracle Enter. 19C', 'oracle_se': 'Oracle Std. 19C', 'mssql': 'MS-SQL 2022',
     'vsphere': 'VMware vSphere Standard',
 }
-BOX_FIELDS = ('title', 'os', 'programs', 'vms', 'public', 'private')
+BOX_FIELDS = ('title', 'os', 'programs', 'vms', 'public', 'private', 'row')
+SPLITS = ('one', 'two')   # AS-IS·TO-BE 쪽: 한 쪽 / 두 쪽 (없으면 자동: 장비가 많을 때만 나눔)
+ROWS = ('asis', 'tobe')
 MAX_BOXES, MAX_PROGRAMS, MAX_VMS = 40, 20, 20
 
 
@@ -50,7 +54,7 @@ def auto_boxes(items, res_data=None):
     for d in rack.devices(items)[0]:
         lan[d['item_id']] = lan.get(d['item_id'], 0) + d['auto']['lan']
     guests = resource.guest_names(items, res_data)
-    srv = [it for it in items if it.get('block') == 'server' and it.get('origin') != 'existing']   # TO-BE 신규 서버
+    srv = [it for it in items if it.get('block') == 'server']   # 신규 = TO-BE, 기존 = AS-IS (2026-12-09)
     rows = [{'host': spec._host_name(it), 'qty': num(it.get('qty')) or 1,
              'origin': '기존' if it.get('origin') == 'existing' else '신규', '_it': it} for it in srv]
     by_host = {}
@@ -82,6 +86,7 @@ def auto_boxes(items, res_data=None):
             'public': any(lan.get(it.get('id'), 0) > 0 for it in its), 'private': True,
             'origin': g.get('origin', '신규'), 'members': g['members'], 'group': str(its[0].get('project') or '') if its else '',
             'vm_host': any(calc_of[id(it)].get('vm') for it in its),
+            'row': 'asis' if g.get('origin') == '기존' else 'tobe',
         })
     return out
 
@@ -105,7 +110,32 @@ def _clean_box(v):
     for f in ('public', 'private'):
         if isinstance(v.get(f), bool):
             e[f] = v[f]
+    if v.get('row') in ROWS:
+        e['row'] = v['row']
     return e
+
+
+def blank_box(key, title='', row='tobe'):
+    return {'key': key, 'title': title or 'SW', 'os': '', 'programs': [], 'vms': [], 'public': False, 'private': True,
+            'row': row, 'origin': '추가', 'members': [], 'group': '', 'vm_host': False, 'manual': True}
+
+
+def clean_extra(raw):
+    """직접 넣은 박스 목록 [{key: 'm:번호', 칸...}] (키는 'm:'로 시작, 중복 없음)"""
+    out, seen = [], set()
+    for v in (raw or [])[:MAX_BOXES]:
+        if not isinstance(v, dict):
+            continue
+        k = text(v.get('key'))[:20]
+        if not k.startswith('m:') or k in seen:
+            continue
+        seen.add(k)
+        e = _clean_box(v)
+        b = {**blank_box(k), **e}
+        if isinstance(v.get('group'), str):
+            b['group'] = text(v['group'])[:20]
+        out.append(b)
+    return out
 
 
 def default_title(case_title, product):
@@ -131,13 +161,21 @@ def clean_data(data, items=None, res_data=None, case_title='', product='', proje
         if e:
             boxes[k] = e
     out = {}
+    extra = clean_extra(data.get('extra'))
+    if extra:
+        out['extra'] = [{f: b[f] for f in ('key', 'group', *BOX_FIELDS) if f in b} for b in extra]
     order = [text(k) for k in (data.get('order') or []) if isinstance(k, str)][:MAX_BOXES]
     if auto is not None:
-        order = [k for k in order if k in auto]
-        if order == [k for k in auto if k in order] and len(order) == len(auto):
-            order = []   # 자동 순서와 같음
+        known = set(auto) | {b['key'] for b in extra}
+        order = [k for k in order if k in known]
+        if order == [k for k in auto if k in order] + [b['key'] for b in extra if b['key'] in order] \
+                and len(order) == len(known):
+            order = []
+        auto = dict(auto)
     if order:
         out['order'] = order
+    if data.get('split') in SPLITS:
+        out['split'] = data['split']
     title = text(data.get('title'))[:120] if isinstance(data.get('title'), str) else ''
     if title and title != default_title(case_title, product):
         out['title'] = title
@@ -165,7 +203,7 @@ def frames_of(projects, case_title='', product=''):
 def layout(items, data=None, res_data=None, case_title='', product='', projects=None):
     """화면·엑셀용: 자동값에 편집값을 얹은 박스 목록 + 바깥 틀(과제·제품별)"""
     data = data or {}
-    auto = auto_boxes(items, res_data)
+    auto = auto_boxes(items, res_data) + clean_extra(data.get('extra'))
     by_key = {b['key']: b for b in auto}
     order = [k for k in data.get('order') or [] if k in by_key]
     order += [b['key'] for b in auto if b['key'] not in order]
@@ -177,6 +215,7 @@ def layout(items, data=None, res_data=None, case_title='', product='', projects=
         b = dict(a, **{f: e[f] for f in BOX_FIELDS if f in e})
         b['edited'] = sorted(f for f in BOX_FIELDS if f in e)
         b['auto'] = {f: a[f] for f in BOX_FIELDS}
+        b.setdefault('manual', False)
         boxes.append(b)
     stale = [k for k in edits if k not in by_key]
     frames = frames_of(projects, case_title, product)
@@ -191,11 +230,11 @@ def layout(items, data=None, res_data=None, case_title='', product='', projects=
     frames = [f for f in frames if f['boxes']]
     return {'title': frames[0]['title'] if frames else default_title(case_title, product),
             'auto_title': default_title(case_title, product), 'boxes': boxes, 'frames': frames, 'stale': stale,
-            'moved': bool(data.get('order'))}
+            'moved': bool(data.get('order')), 'split': data.get('split') if data.get('split') in SPLITS else 'auto'}
 
 
 def edited_count(data):
-    return sum(len(v) for v in ((data or {}).get('boxes') or {}).values()) + (1 if (data or {}).get('order') else 0) \
+    return (1 if (data or {}).get('split') else 0) + len((data or {}).get('extra') or []) + sum(len(v) for v in ((data or {}).get('boxes') or {}).values()) + (1 if (data or {}).get('order') else 0) \
         + (1 if (data or {}).get('title') else 0) + len((data or {}).get('titles') or {})
 
 
@@ -205,8 +244,8 @@ def write_sheet(ws, lay):
     head = PatternFill('solid', fgColor='DDEBF7')
     ws['A1'], ws['B1'] = 'TITLE', lay['title']
     ws['B1'].font = Font(bold=True, size=12)
-    ws['A2'], ws['B2'], ws['C2'], ws['D2'], ws['E2'] = '꼬리표', '이름 (박스·프로그램·VM)', 'Public', 'Private', 'OS'
-    for c in 'ABCDE':
+    ws['A2'], ws['B2'], ws['C2'], ws['D2'], ws['E2'], ws['F2'] = '꼬리표', '이름 (박스·프로그램·VM)', 'Public', 'Private', 'OS', '구역'
+    for c in 'ABCDEF':
         ws[f'{c}2'].fill = head
         ws[f'{c}2'].font = Font(bold=True)
     r = 3
@@ -221,6 +260,7 @@ def write_sheet(ws, lay):
             r += 1
         ws[f'A{r}'], ws[f'B{r}'] = 'BOX', b['title']
         ws[f'C{r}'], ws[f'D{r}'], ws[f'E{r}'] = 1 if b['public'] else 0, 1 if b['private'] else 0, b['os'] or None
+        ws[f'F{r}'] = 'AS-IS' if b.get('row') == 'asis' else 'TO-BE'
         ws[f'B{r}'].font = Font(bold=True)
         r += 1
         for vm in b['vms']:
@@ -232,5 +272,7 @@ def write_sheet(ws, lay):
         for p in b['programs']:
             ws[f'A{r}'], ws[f'B{r}'] = 'PRG', p
             r += 1
+    if lay.get('split') in SPLITS:
+        ws[f'A{r}'], ws[f'B{r}'], ws[f'C{r}'] = 'OPT', 'split', lay['split']
     ws.column_dimensions['A'].width = 8
     ws.column_dimensions['B'].width = 36
