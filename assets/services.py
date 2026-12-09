@@ -818,3 +818,46 @@ def sync_rack_server(asset):
         server.hostname = new_name
     server.save()
     return server
+
+
+# ---------------------------------------------------------------------------
+# 서버 옮기기 (랙 현황판 끌어 놓기 · 다른 곳으로 옮기기, 2026-12-09)
+# ---------------------------------------------------------------------------
+def rack_label(rack):
+    b = rack.building
+    return f"{b.campus.name} › {b.name} › {rack.name}"
+
+
+def move_check(server, rack, start_u):
+    """옮기기 전 검사. 문제 문구 목록과, 건물이 바뀌는지, 연결된 서버 현황 기록(단지·현장)을 돌려준다.
+    서버 현황의 단지·현장은 바꾸지 않는다 (화면에서 안내만)."""
+    problems = []
+    err = placement_error(rack, start_u, server.size_u or 1, exclude_id=server.id)
+    if err:
+        problems.append(err)
+    cross = rack.building_id != server.rack.building_id
+    if cross and hostname_taken(server.hostname or "", exclude_id=server.id, building=rack.building):
+        problems.append(f"옮길 건물({rack.building.name})에 같은 호스트명의 장비가 이미 있습니다: {server.hostname}")
+    fa = None
+    if server.field_asset_id:
+        f = server.field_asset
+        fa = {"id": f.id, "complex": f.complex, "site_group": f.site_group}
+    return {"problems": problems, "cross_building": cross, "field_asset": fa}
+
+
+def move_server(server, rack, start_u):
+    """서버를 rack의 start_u로 옮긴다. 두 랙을 잠그고 다시 검사한 뒤 저장, 변경 이력에 출발→도착을 남긴다."""
+    from django.db import transaction
+    from .models import Rack
+    with transaction.atomic():
+        list(Rack.objects.select_for_update().filter(id__in={server.rack_id, rack.id}).order_by("id"))
+        server = type(server).objects.select_related("rack__building__campus").get(id=server.id)
+        check = move_check(server, rack, start_u)
+        if check["problems"]:
+            raise ValidationError(check["problems"][0])
+        before = f"{rack_label(server.rack)} · {server.start_u}U"
+        server.rack, server.start_u = rack, start_u
+        after = f"{rack_label(rack)} · {start_u}U"
+        server._change_reason = f"이동: {before} → {after}"
+        server.save()
+    return server, before, after

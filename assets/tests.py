@@ -725,3 +725,68 @@ class BadFileGuardTest(FieldAssetTest):
         ds2.append(['R\x00X', self.building.id])
         self.assertTrue(rack_res.import_data(ds2, dry_run=True).has_errors()
                         or rack_res.import_data(ds2, dry_run=True).has_validation_errors())
+
+
+class MoveServerTest(BaseTest):
+    """랙 현황판·다른 곳으로 옮기기: POST /api/server/<id>/move/ (2026-12-09)"""
+
+    def setUp(self):
+        super().setUp()
+        self.r2 = Rack.objects.create(building=self.building, name='R02', total_u_space=42)
+        self.other_b = Building.objects.create(campus=Campus.objects.create(name='평택'), name='P2 F동')
+        self.r3 = Rack.objects.create(building=self.other_b, name='R07', total_u_space=42)
+        self.svc = ServerAsset.objects.get(id=self.add('SVC01', 24, 2).json()['id'])
+        self.add('DB01', 30, 2)
+        ServerAsset.objects.create(rack=self.r2, hostname='APP01', start_u=10, size_u=2)
+
+    def move(self, rack, start_u, dry_run=False, sid=None):
+        return self.post(f'/api/server/{sid or self.svc.id}/move/', {'rack_id': rack.id, 'start_u': start_u, 'dry_run': dry_run})
+
+    def test_same_building(self):
+        r = self.move(self.r2, 12)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.svc.refresh_from_db()
+        self.assertEqual((self.svc.rack_id, self.svc.start_u), (self.r2.id, 12))
+        self.assertEqual(r.json()['from'], '기흥 › S1 › R01 · 24U')
+        self.assertEqual(r.json()['to'], '기흥 › S1 › R02 · 12U')
+
+    def test_overlap_and_height_refused(self):
+        self.assertEqual(self.move(self.r2, 11).status_code, 400)       # APP01 10~11U와 겹침
+        self.assertIn('겹칩니다', self.move(self.r2, 11).json()['error'])
+        self.assertEqual(self.move(self.r2, 42).status_code, 400)       # 42~43U → 높이 초과
+        self.svc.refresh_from_db()
+        self.assertEqual((self.svc.rack_id, self.svc.start_u), (self.rack.id, 24))
+
+    def test_other_building_hostname_clash(self):
+        ServerAsset.objects.create(rack=self.r3, hostname='svc01', start_u=1, size_u=1)
+        r = self.move(self.r3, 18)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('같은 호스트명', r.json()['error'])
+        ServerAsset.objects.filter(rack=self.r3).delete()
+        self.assertEqual(self.move(self.r3, 18).status_code, 200)
+
+    def test_dry_run_reports_without_saving(self):
+        fa = FieldAsset.objects.create(hostname='SVC01', complex='기흥', site_group='S1 MMS')
+        ServerAsset.objects.filter(id=self.svc.id).update(field_asset=fa)
+        r = self.move(self.r3, 18, dry_run=True).json()
+        self.assertEqual(r['problems'], [])
+        self.assertTrue(r['cross_building'])
+        self.assertEqual(r['field_asset'], {'id': fa.id, 'complex': '기흥', 'site_group': 'S1 MMS'})
+        self.assertEqual(self.move(self.r2, 11, dry_run=True).json()['problems'][0][:6], '[APP01')
+        self.svc.refresh_from_db()
+        self.assertEqual(self.svc.rack_id, self.rack.id)                 # dry_run은 저장 안 함
+        self.assertEqual(FieldAsset.objects.get(id=fa.id).complex, '기흥')  # 서버 현황은 그대로 (B안)
+
+    def test_same_rack_move_and_history_names(self):
+        self.assertEqual(self.move(self.rack, 5).status_code, 200)
+        self.move(self.r3, 18)
+        hist = self.c.get(f'/api/server/history/{self.svc.id}/').json()
+        moved = [c for h in hist for c in h['changes'] if c['field'] == '랙']
+        self.assertEqual(moved[0], {'field': '랙', 'old': '기흥 › S1 › R01', 'new': '평택 › P2 F동 › R07'})
+        last = self.svc.history.order_by('-history_date').first()
+        self.assertEqual(last.history_change_reason, '이동: 기흥 › S1 › R01 · 5U → 평택 › P2 F동 › R07 · 18U')
+
+    def test_bad_input_and_login(self):
+        self.assertEqual(self.post(f'/api/server/{self.svc.id}/move/', {'rack_id': self.r2.id}).status_code, 400)
+        self.assertEqual(self.post(f'/api/server/{self.svc.id}/move/', {'rack_id': 99999, 'start_u': 1}).status_code, 404)
+        self.assertEqual(Client().post(f'/api/server/{self.svc.id}/move/', '{}', content_type='application/json').status_code, 401)

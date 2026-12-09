@@ -15,7 +15,9 @@ from .services import (
     ValidationError, clean_field_asset, clean_health, field_template_csv, import_field_assets, parse_csv,
     place_field_assets, rack_link, rack_servers_by_field_asset, refresh_asset_pm, sync_rack_server,
     template_csv, to_int, validate_import, validate_server_payload, _parse_date, ip_warnings,
+    move_check, rack_label,
 )
+from .services import move_server as move_server_to
 
 SERVER_FIELDS = ('id', 'hostname', 'start_u', 'size_u', 'status', 'model_name',
                  'setup_year', 'description', 'specs', 'os_version', 'serial_number', 'field_asset_id')
@@ -354,6 +356,21 @@ def update_server(request, server_id):
                          'warnings': ip_warnings(server.specs, server.id)})
 
 
+@api('POST')
+def move_server(request, server_id):
+    """랙 현황판 끌어 놓기 · 다른 곳으로 옮기기. {rack_id, start_u, dry_run}
+    dry_run이면 검사 결과만 (problems, cross_building, field_asset). 서버 현황의 단지·현장은 바꾸지 않는다."""
+    server = ServerAsset.objects.select_related('rack__building__campus', 'field_asset').get(id=server_id)
+    data = body(request)
+    rack = Rack.objects.select_related('building__campus').get(id=data.get('rack_id'))
+    start_u = to_int(data.get('start_u'), '시작 U', required=True, minimum=1)
+    if data.get('dry_run'):
+        return JsonResponse(move_check(server, rack, start_u))
+    server, before, after = move_server_to(server, rack, start_u)
+    return JsonResponse({'server': server_dict(server), 'from': before, 'to': after,
+                         'message': f'{server.hostname}을(를) 옮겼습니다.'})
+
+
 @api('DELETE')
 def delete_server(request, server_id):
     server = ServerAsset.objects.get(id=server_id)
@@ -608,6 +625,12 @@ def get_server_history(request, server_id):
                     # 2. JSON 비교 시 오류가 나면 통째로 갱신된 것으로 처리합니다.
                     delta = h.diff_against(prev_h)
                     for change in delta.changes:
+                        if change.field == 'rack':
+                            names = {r.id: rack_label(r) for r in Rack.objects.select_related('building__campus')
+                                     .filter(id__in=[change.old, change.new])}
+                            changes.append({'field': '랙', 'old': names.get(change.old, str(change.old or '')),
+                                            'new': names.get(change.new, str(change.new or ''))})
+                            continue
                         changes.append({
                             'field': change.field,
                             'old': str(change.old) if change.old else '',
