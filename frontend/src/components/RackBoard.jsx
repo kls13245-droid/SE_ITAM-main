@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Plus, Edit, Trash2, Loader2, ArrowRight, CheckCircle2, AlertTriangle, MapPin } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
@@ -8,7 +8,32 @@ import { apiJson, jsonBody } from '../api/client';
  * 확인 창 → POST /api/server/<id>/move/. 다른 건물이면 서버 현황 단지·현장도 바뀜(FieldChange로 미리 보여 줌). 놓을 자리는 파란 점선, 겹치거나 랙 밖이면 빨간 점선(놓아도 안 옮김).
  * 놓은 자리의 U가 새 시작 U(아래 끝)가 되도록, 커서가 장비 가운데에 오게 계산한다.
  */
-const PX = 12; // 1U 높이
+// 1U 높이: 화면 높이에 맞춰 가장 높은 랙이 스크롤 없이 다 보이게 (1920×1080 모니터에서 약 15~17px).
+// 너무 작으면 1U 장비 이름이 안 읽히므로 14px 아래로는 줄이지 않고(작은 화면은 스크롤), 큰 화면에서도 22px까지만.
+const PX_MIN = 14, PX_MAX = 22, PX_START = 16;
+const BOTTOM_GAP = 52; // 랙 그림 아래: 카드 안쪽 여백 + 테두리 + 줄 아래 여백 + 본문 아래 여백
+
+function useFitPx(maxTotal, shown) {
+  const ref = useRef(null);
+  const [px, setPx] = useState(PX_START);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const fit = () => {
+      const body = el.querySelector('[data-rack-body]');
+      if (!body) return;
+      const scroller = el.closest('main');
+      const top = body.getBoundingClientRect().top + (scroller ? scroller.scrollTop : 0);
+      const fitted = Math.floor(((window.innerHeight - top - BOTTOM_GAP) / maxTotal) * 2) / 2;
+      setPx(Math.min(PX_MAX, Math.max(PX_MIN, fitted)));
+    };
+    const ro = new ResizeObserver(fit); // 처음 붙일 때도 한 번 불린다
+    ro.observe(el);
+    window.addEventListener('resize', fit);
+    return () => { ro.disconnect(); window.removeEventListener('resize', fit); };
+  }, [maxTotal, shown]);
+  return [ref, px];
+}
 
 const busy = (rack, start, size, exceptId) => {
   const total = rack.total_u_space || 42;
@@ -87,6 +112,7 @@ export default function RackBoard({ building, onOpenRack, onOpenServer, onRename
   const [move, setMove] = useState(null);
   const racks = building.racks || [];
   const count = racks.reduce((n, r) => n + (r.servers || []).length, 0);
+  const [boardRef, PX] = useFitPx(Math.max(1, ...racks.map((r) => r.total_u_space || 42)), racks.length > 0);
 
   const startAt = (e, rack) => {
     const total = rack.total_u_space || 42;
@@ -125,22 +151,22 @@ export default function RackBoard({ building, onOpenRack, onOpenServer, onRename
       {racks.length === 0 ? (
         <div className="text-slate-500 text-sm">랙이 없습니다. 「랙 추가」로 만드세요.</div>
       ) : (
-        <div className="flex gap-3.5 overflow-x-auto pb-3 items-start">
+        <div ref={boardRef} className="flex gap-3.5 overflow-x-auto pb-3 items-start">
           {racks.map((rack) => {
             const total = rack.total_u_space || 42;
             const used = (rack.servers || []).reduce((n, s) => n + (s.size_u || 1), 0);
             const target = hover?.rackId === rack.id;
             return (
-              <div key={rack.id} className={`shrink-0 w-[176px] bg-white rounded-xl p-2.5 border ${target ? (hover.error ? 'border-red-400' : 'border-blue-500 ring-4 ring-blue-500/10') : 'border-slate-200'}`}>
+              <div key={rack.id} className={`shrink-0 w-[240px] bg-white rounded-xl p-3 border ${target ? (hover.error ? 'border-red-400' : 'border-blue-500 ring-4 ring-blue-500/10') : 'border-slate-200'}`}>
                 <div className="flex items-baseline justify-between gap-1">
-                  <button onClick={() => onOpenRack(rack)} className="font-bold text-blue-700 hover:underline truncate" title="랙 하나 크게 보기">{rack.name}</button>
+                  <button onClick={() => onOpenRack(rack)} className="text-base font-bold text-blue-700 hover:underline truncate" title="랙 하나 크게 보기">{rack.name}</button>
                   <span className="flex gap-1 shrink-0">
-                    <button onClick={() => onRenameRack(rack)} className="text-slate-400 hover:text-blue-600" title="랙 수정" aria-label={`${rack.name} 수정`}><Edit size={13} /></button>
-                    <button onClick={() => onDeleteRack(rack)} className="text-slate-400 hover:text-red-600" title="랙 삭제" aria-label={`${rack.name} 삭제`}><Trash2 size={13} /></button>
+                    <button onClick={() => onRenameRack(rack)} className="text-slate-400 hover:text-blue-600" title="랙 수정" aria-label={`${rack.name} 수정`}><Edit size={15} /></button>
+                    <button onClick={() => onDeleteRack(rack)} className="text-slate-400 hover:text-red-600" title="랙 삭제" aria-label={`${rack.name} 삭제`}><Trash2 size={15} /></button>
                   </span>
                 </div>
-                <div className="text-[11.5px] text-slate-500 mb-2 truncate">{rack.location || '위치 미지정'} · {used}/{total}U · {(rack.servers || []).length}대</div>
-                <div className="relative bg-slate-800 rounded-md" style={{ height: total * PX }}
+                <div className="text-xs text-slate-500 mb-2 truncate">{rack.location || '위치 미지정'} · {used}/{total}U · {(rack.servers || []).length}대</div>
+                <div data-rack-body className="relative bg-slate-800 rounded-md" style={{ height: total * PX }}
                   onDragOver={(e) => over(e, rack)} onDragLeave={() => setHover((h) => (h?.rackId === rack.id ? null : h))} onDrop={(e) => drop(e, rack)}>
                   {(rack.servers || []).filter((s) => s.start_u != null).map((s) => {
                     const size = s.size_u || 1;
@@ -150,14 +176,14 @@ export default function RackBoard({ building, onOpenRack, onOpenServer, onRename
                         onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(s.id)); setDrag({ server: s, rack }); }}
                         onDragEnd={() => { setDrag(null); setHover(null); }}
                         onClick={() => onOpenServer(rack, s)}
-                        className={`absolute left-1 right-1 rounded-[3px] text-left px-1.5 text-[10.5px] font-semibold overflow-hidden whitespace-nowrap cursor-grab ${dragging ? 'opacity-35 outline outline-2 outline-dashed outline-slate-400' : ''} ${size >= 3 ? 'bg-indigo-100 text-indigo-900' : 'bg-blue-100 text-blue-900'} hover:ring-2 hover:ring-blue-400`}
-                        style={{ top: (total - (s.start_u + size - 1)) * PX + 1, height: size * PX - 2, lineHeight: `${size * PX - 2}px` }}>
+                        className={`absolute left-1 right-1 rounded-[3px] text-left px-2 font-semibold overflow-hidden whitespace-nowrap cursor-grab ${dragging ? 'opacity-35 outline outline-2 outline-dashed outline-slate-400' : ''} ${size >= 3 ? 'bg-indigo-100 text-indigo-900' : 'bg-blue-100 text-blue-900'} hover:ring-2 hover:ring-blue-400`}
+                        style={{ top: (total - (s.start_u + size - 1)) * PX + 1, height: size * PX - 2, lineHeight: `${size * PX - 2}px`, fontSize: Math.min(12, size * PX - 3) }}>
                         {s.hostname}
                       </button>
                     );
                   })}
                   {target && drag && (
-                    <div className={`absolute left-1 right-1 rounded-[3px] border-2 border-dashed pointer-events-none text-[10.5px] font-bold px-1.5 overflow-hidden whitespace-nowrap ${hover.error ? 'border-red-400 text-red-300 bg-red-500/10' : 'border-blue-400 text-blue-200 bg-blue-500/10'}`}
+                    <div className={`absolute left-1 right-1 rounded-[3px] border-2 border-dashed pointer-events-none text-xs font-bold px-2 overflow-hidden whitespace-nowrap ${hover.error ? 'border-red-400 text-red-300 bg-red-500/10' : 'border-blue-400 text-blue-200 bg-blue-500/10'}`}
                       style={{ top: Math.max(0, (total - (hover.start + (drag.server.size_u || 1) - 1)) * PX + 1), height: (drag.server.size_u || 1) * PX - 2 }}>
                       {drag.server.hostname} · {hover.start}U
                     </div>
