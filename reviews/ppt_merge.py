@@ -580,6 +580,17 @@ def retitle(orig, engine_log, log):
     make_ppt.replace_titles(orig, name, sub, rules=rules)
     if sub:
         log.append(sub[-1].replace('[완료] 제목 업무명', '[바꿈] 원본 쪽 제목 업무명'))
+    head = next((m for m in map(make_ppt.HEAD_DONE.match, engine_log) if m), None)
+    if head and not projects:   # 과제 상세 소제목 '▣ 제품 – 업무명기능'
+        sub = []
+        make_ppt.retitle_head(orig, head.group(1), head.group(2), sub)
+        if sub:
+            log.append(sub[-1].replace('[완료]', '[바꿈] 원본 쪽'))
+    summ = next((m for m in map(make_ppt.SUMMARY_DONE.match, engine_log) if m), None)
+    if summ and not projects:   # 과제 상세 추진 배경·추진 내용 노란 칸
+        sub = []
+        make_ppt.fill_summary(orig, summ.group(1), summ.group(2), sub)
+        log.append(sub[-1].replace('[완료]', '[바꿈] 원본 쪽'))
 
 
 def merge(original_path, generated_path, out_path, engine_log, skip=()):
@@ -616,6 +627,10 @@ def merge(original_path, generated_path, out_path, engine_log, skip=()):
         merge_lanip(orig, gen, engine_log, log)
     except Exception as e:
         log.append(f'[오류] LAN/IP 필요 사항 바꿔 끼우기: {e!r} (원본 그대로)')
+    try:   # 바꿔 끼운 뒤(원본 단가·금액을 살린 뒤) 아직 빈 칸만 노란색
+        make_ppt.mark_todo(orig, log, sigs=ORIG_SIGNATURES)
+    except Exception as e:
+        log.append(f'[오류] 노란색 표시: {e!r}')
     orig.part.rename_slide_parts([sid.rId for sid in orig.slides._sldIdLst])
     make_ppt.fix_row_ids(orig)
     orig.save(str(out_path))

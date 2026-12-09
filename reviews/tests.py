@@ -11,6 +11,7 @@ from django.test import Client, TestCase, override_settings
 from openpyxl.utils import get_column_letter
 from openpyxl.workbook.defined_name import DefinedName
 from pptx import Presentation
+from pptx.oxml.ns import qn
 
 from . import spec
 from .engine import make_ppt
@@ -3637,3 +3638,52 @@ class EmbedCopy1209Test(ReviewBase):
         items[0]['qty'] = 3
         sh = make_ppt.Sheet(spec.build_workbook('BATCH+', items, spec.Master())[make_ppt.SRC_SHEET])
         self.assertEqual([r['cells'][10] for b in make_ppt.build_SW(sh)[0] for r in b], ['3'])
+
+
+class Page1Title1209Test(TestCase):
+    def test_head_title_and_no_duplicate_sw_row(self):
+        """1쪽 소제목 '▣ 제품 – 업무명기능'을 바꾸고, 업무명과 같은 S/W 줄이 있으면 업무명 줄은 넣지 않음"""
+        from pptx.util import Inches
+        prs = Presentation()
+        tb = prs.slides.add_slide(prs.slide_layouts[6]).shapes.add_textbox(Inches(0.3), Inches(0.3), Inches(6), Inches(0.4))
+        p = tb.text_frame.paragraphs[0]
+        for t in ['▣ ', 'AMADEUS', ' ', '– ', 'AMADEUS 가상화', '기능']:
+            p.add_run().text = t
+        tb2 = prs.slides[0].shapes.add_textbox(Inches(0.3), Inches(1), Inches(6), Inches(0.4))
+        tb2.text_frame.text = '▣ 과제 내용'
+        log = []
+        make_ppt.retitle_head(prs, 'BATCH', 'BATCH+', log)
+        self.assertEqual(tb.text_frame.text, '▣ BATCH – BATCH+기능')
+        self.assertEqual(tb2.text_frame.text, '▣ 과제 내용')
+        self.assertEqual(log, ["[완료] 과제 소제목 → 'BATCH' – 'BATCH+' (1곳)"])
+        items = [{'block': 'license', 'kind': '자사SW', 'maker': '미래로시스템', 'model': 'BATCH+', 'qty': None, 'data': {}}]
+        wb = spec.build_workbook('BATCH+', items, spec.Master(), product='BATCH')
+        self.assertEqual(wb.properties.subject, 'BATCH')
+        rows = [r['cells'] for b in make_ppt.build_추진내용(make_ppt.Sheet(wb[make_ppt.SRC_SHEET]))[0] for r in b]
+        self.assertEqual(rows, [['S/W', 'BATCH+', '']])
+
+    def test_summary_and_todo_marks(self):
+        """추진 배경·추진 내용 노란 칸, 직접 고칠 곳 노란색 (빈 단가·금액·CIS, 내용 없는 '추진 사유')"""
+        from pptx.util import Inches
+        prs = Presentation()
+        sl = prs.slides.add_slide(prs.slide_layouts[6])
+        tf = sl.shapes.add_textbox(Inches(0.3), Inches(0.3), Inches(6), Inches(2)).text_frame
+        tf.text = '    - 추진 배경 : 화성·평택 Data 가상화 HW 신규 납품'
+        for t in ('    - 추진 사유', ' 2. 추진 내용', '    - Data 가상화 1Set Setup'):
+            tf.add_paragraph().add_run().text = t
+        log = []
+        make_ppt.fill_summary(prs, 'P4M BATCH+ S/W 신규 도입', 'BATCH+ 1Set Setup', log)
+        self.assertEqual([p.text for p in tf.paragraphs], ['    - 추진 배경 : P4M BATCH+ S/W 신규 도입', '    - 추진 사유',
+                                                           ' 2. 추진 내용', '    - BATCH+ 1Set Setup'])
+        t = sl.shapes.add_table(3, 12, Inches(0.3), Inches(3), Inches(9), Inches(1)).table
+        for c, h in enumerate(['구분', '항목', '제조사명', '제품명', '사양', '수량', '단가(원)', '금액(원)', 'CIS CODE', '장비 표준 여부', '예가확인 방식', '내역']):
+            t.cell(0, c).text = h
+        for c, v in enumerate(['SW', '자사 SW', '미래로시스템', 'BATCH+', '', '', '', '1,000', '확인필요', '', '', '']):
+            t.cell(1, c).text = v
+        t.cell(2, 0).text = 'SW 소계'
+        log = []
+        make_ppt.mark_todo(prs, log)
+        self.assertEqual(log, ['[표시] 직접 고칠 곳 노란색: 표 칸 4개, 글 1줄'])   # 단가·CIS·표준 여부·예가확인 (금액은 있음)
+        self.assertEqual(str(t.cell(1, 6).fill.fore_color.rgb), 'FFFF00')
+        self.assertIsNone(t.cell(1, 7)._tc.tcPr.find(qn('a:solidFill')) if t.cell(1, 7)._tc.tcPr is not None else None)
+        self.assertIn('a:highlight', tf.paragraphs[1].runs[0]._r.xml.replace('<a:highlight', 'a:highlight'))
