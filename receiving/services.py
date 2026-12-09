@@ -336,3 +336,78 @@ def save_unit(unit, data):
         warnings.append(f'스위치 포트 {unit.switch_port}이(가) 겹칩니다.')
     unit.save()
     return warnings
+
+
+# ---------------------------------------------------------------------------
+# 지우기 (2026-12-09): 프로젝트 · 비교 자료(발주서·납품확인서) · 비교표(회차)
+#  - 확정된 비교표가 걸려 있으면 막는다 ('확정 풀기' 먼저)
+#  - 입고 장비에 S/N·호스트명·IP·포트를 넣었거나 단계가 '셋업 대기'가 아니거나 랙·현장 장비와 이어졌으면 막는다
+#  - 아직 아무것도 넣지 않은 입고 장비는 함께 지운다
+#  - 지운 기록은 simple_history 에 남는다 (누가·언제)
+# ---------------------------------------------------------------------------
+def unit_has_data(u):
+    """사람이 손댄 입고 장비인가: 만든 뒤 한 번이라도 고쳤거나, 셋업이 진행됐거나, 랙·현장 장비와 이어졌다.
+    (확정할 때 납품확인서에 적힌 S/N을 그대로 넣은 것은 손댄 것으로 보지 않는다)"""
+    return bool(u.stage != 'WAIT' or u.server_asset_id or u.field_asset_id
+                or u.history.exclude(history_type='+').exists())
+
+
+def _scope(target):
+    """지울 대상과 함께 지워질 것: (이름, 비교표 qs, 자료 qs, 입고 장비 list)"""
+    from .models import Project
+    if isinstance(target, CheckRound):
+        return '비교표', CheckRound.objects.filter(id=target.id), SourceDoc.objects.none(), []
+    if isinstance(target, SourceDoc):
+        from django.db.models import Q
+        rounds = CheckRound.objects.filter(Q(base_doc=target) | Q(target_doc=target))
+        units = list(ReceivingUnit.objects.filter(source_item__doc=target))
+        label = f"{target.get_kind_display().split(' (')[0]} {target.doc_no or ''}".strip()
+        return label, rounds, SourceDoc.objects.filter(id=target.id), units
+    if isinstance(target, Project):
+        return (f'프로젝트 {target.project_code}', target.rounds.all(), target.docs.all(), list(target.units.all()))
+    raise ValidationError('지울 수 없는 대상입니다.')
+
+
+def delete_plan(target):
+    """지우기 전 확인: {'target', 'blockers': [막는 이유], 'along': [함께 지워지는 것]}"""
+    from .models import Project
+    label, rounds, docs, units = _scope(target)
+    blockers, along = [], []
+    confirmed = [r for r in rounds if r.status == 'CONFIRMED']
+    if confirmed:
+        blockers.append(f"확정된 비교표{'' if isinstance(target, CheckRound) else f' {len(confirmed)}개'}가 있습니다. "
+                        f"비교표에서 「확정 풀기」를 먼저 해 주세요.")
+    filled = [u for u in units if unit_has_data(u)]
+    if filled:
+        blockers.append(f'입고 장비 {len(filled)}대에 S/N·호스트명·IP 등을 입력했거나 셋업이 진행됐습니다. '
+                        f'셋업 중인 장비가 사라지지 않도록 막았습니다.')
+    if isinstance(target, Project):
+        for kind, name in SourceDoc.KIND_CHOICES:
+            n = docs.filter(kind=kind).count()
+            if n:
+                along.append(f"{name.split(' (')[0]} {n}건")
+    n_rounds = rounds.count() if not isinstance(target, CheckRound) else 0
+    if n_rounds:
+        along.append(f'비교표 {n_rounds}개')
+    if units:
+        along.append(f'입고 장비 {len(units)}대 (아직 정보를 넣지 않은 것)')
+    return {'target': label, 'blockers': blockers, 'along': along}
+
+
+def delete_target(target):
+    plan = delete_plan(target)
+    if plan['blockers']:
+        raise ValidationError(' '.join(plan['blockers']))
+    from .models import Project
+    _, rounds, docs, units = _scope(target)
+    with transaction.atomic():
+        # 지우는 순서: 입고 장비(프로젝트를 PROTECT) → 비교표(자료를 PROTECT) → 자료 → 프로젝트
+        for u in units:
+            u.delete()
+        for r in list(rounds):
+            r.delete()
+        for d in list(docs):
+            d.delete()
+        if isinstance(target, Project):
+            target.delete()
+    return plan

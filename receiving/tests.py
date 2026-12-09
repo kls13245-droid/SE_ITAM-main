@@ -548,3 +548,134 @@ class DeliveryApiTest(ApiTest):
 
     def test_parse_login_required(self):
         self.assertEqual(Client().post('/api/receiving/projects/P-9/delivery/parse/', {'text': 'x'}).status_code, 401)
+
+
+class DeleteTest(Base):
+    """지우기 (2026-12-09): 프로젝트·비교 자료·비교표. 확정했거나 입고 장비에 정보를 넣었으면 막는다."""
+
+    def confirmed_round(self):
+        rnd = services.compare(self.project, self.po, self.delivery())
+        for ln in services.missing_reasons(rnd):
+            services.set_reason(ln, '사유')
+        services.confirm(rnd)
+        return rnd
+
+    def test_round_checking_can_be_deleted(self):
+        rnd = services.compare(self.project, self.po, self.delivery())
+        plan = services.delete_plan(rnd)
+        self.assertEqual(plan['blockers'], [])
+        services.delete_target(rnd)
+        self.assertFalse(self.project.rounds.exists())
+        self.assertFalse(CheckLine.objects.exists())
+        self.assertEqual(self.project.docs.count(), 2)  # 자료는 그대로
+
+    def test_confirmed_round_is_blocked(self):
+        rnd = self.confirmed_round()
+        plan = services.delete_plan(rnd)
+        self.assertTrue(any('확정 풀기' in b for b in plan['blockers']))
+        with self.assertRaises(services.ValidationError):
+            services.delete_target(rnd)
+
+    def test_doc_takes_its_rounds_along(self):
+        dl = self.delivery()
+        services.compare(self.project, self.po, dl)
+        services.compare(self.project, self.po, dl)
+        plan = services.delete_plan(dl)
+        self.assertEqual(plan['blockers'], [])
+        self.assertIn('비교표 2개', ' '.join(plan['along']))
+        services.delete_target(dl)
+        self.assertEqual(list(self.project.docs.values_list('kind', flat=True)), ['PO'])
+        self.assertFalse(self.project.rounds.exists())
+
+    def test_po_takes_rounds_along(self):
+        services.compare(self.project, self.po, self.delivery())
+        services.delete_target(self.po)
+        self.assertEqual(list(self.project.docs.values_list('kind', flat=True)), ['DELIVERY'])
+        self.assertFalse(self.project.rounds.exists())
+
+    def test_doc_of_confirmed_round_is_blocked(self):
+        rnd = self.confirmed_round()
+        self.assertTrue(services.delete_plan(rnd.target_doc)['blockers'])
+        self.assertTrue(services.delete_plan(self.po)['blockers'])
+
+    def test_reopened_round_empty_units_go_along(self):
+        rnd = self.confirmed_round()
+        services.reopen(rnd)
+        plan = services.delete_plan(rnd.target_doc)
+        self.assertEqual(plan['blockers'], [])
+        self.assertIn('입고 장비 9대', ' '.join(plan['along']))
+        services.delete_target(rnd.target_doc)
+        self.assertFalse(ReceivingUnit.objects.exists())
+
+    def test_units_with_data_block(self):
+        rnd = self.confirmed_round()
+        services.reopen(rnd)
+        u = ReceivingUnit.objects.filter(block='server').first()
+        services.save_unit(u, {'serial_number': 'SN-1'})
+        plan = services.delete_plan(rnd.target_doc)
+        self.assertTrue(any('입고 장비 1대' in b for b in plan['blockers']))
+        with self.assertRaises(services.ValidationError):
+            services.delete_target(rnd.target_doc)
+        with self.assertRaises(services.ValidationError):
+            services.delete_target(self.project)
+        self.assertEqual(ReceivingUnit.objects.count(), 9)
+
+    def test_project_deletes_everything(self):
+        rnd = self.confirmed_round()
+        services.reopen(rnd)
+        plan = services.delete_plan(self.project)
+        self.assertEqual(plan['blockers'], [])
+        joined = ' '.join(plan['along'])
+        for w in ('발주서 1건', '납품확인서 1건', '비교표 1개', '입고 장비 9대'):
+            self.assertIn(w, joined)
+        services.delete_target(self.project)
+        self.assertFalse(Project.objects.exists())
+        self.assertFalse(ReceivingUnit.objects.exists())
+        # 지운 기록이 남는다
+        self.assertTrue(Project.history.filter(history_type='-', project_code='P-2026-0412').exists())
+
+    def test_confirmed_project_is_blocked(self):
+        self.confirmed_round()
+        self.assertTrue(services.delete_plan(self.project)['blockers'])
+
+
+class DeleteApiTest(ApiTest):
+    def setUp(self):
+        super().setUp()
+        User.objects.create_user('boss', password='bpw', is_staff=True)
+        self.call('post', '/api/receiving/projects/', {'project_code': 'D-1', 'case_id': self.case.id})
+        self.po = self.call('post', '/api/receiving/projects/D-1/po/').json()
+        self.dl = self.call('post', '/api/receiving/projects/D-1/docs/', {
+            'kind': 'DELIVERY', 'items': [{'block': 'server', 'model': R760, 'qty': 2}]}).json()
+        self.rnd = self.call('post', '/api/receiving/projects/D-1/compare/',
+                             {'base_doc_id': self.po['id'], 'target_doc_id': self.dl['id']}).json()
+    ADMIN = {'admin_username': 'boss', 'admin_password': 'bpw'}
+
+    def test_check_then_delete(self):
+        r = self.call('get', f"/api/receiving/delete-check/doc/{self.dl['id']}/").json()
+        self.assertEqual(r['blockers'], [])
+        self.assertIn('비교표 1개', ' '.join(r['along']))
+        self.assertIn('납품확인서', r['target'])
+        # 관리자 확인 없이는 안 됨
+        self.assertEqual(self.call('delete', f"/api/receiving/docs/{self.dl['id']}/").status_code, 403)
+        self.assertEqual(self.call('delete', f"/api/receiving/docs/{self.dl['id']}/", self.ADMIN).status_code, 200)
+        detail = self.call('get', '/api/receiving/projects/D-1/').json()
+        self.assertEqual((len(detail['docs']), len(detail['rounds'])), (1, 0))
+
+    def test_round_and_project(self):
+        self.assertEqual(self.call('delete', f"/api/receiving/rounds/{self.rnd['id']}/", self.ADMIN).status_code, 200)
+        self.assertEqual(self.call('get', '/api/receiving/delete-check/project/D-1/').json()['blockers'], [])
+        self.assertEqual(self.call('delete', '/api/receiving/projects/D-1/', self.ADMIN).status_code, 200)
+        self.assertEqual(self.call('get', '/api/receiving/projects/').json()['projects'], [])
+
+    def test_blocked_returns_400(self):
+        line = next(ln for ln in self.rnd['lines'] if ln['needs_reason']) if any(ln['needs_reason'] for ln in self.rnd['lines']) else None
+        if line:
+            self.call('put', f"/api/receiving/lines/{line['id']}/", {'reason': 'x'})
+        self.assertEqual(self.call('post', f"/api/receiving/rounds/{self.rnd['id']}/confirm/").status_code, 200)
+        r = self.call('delete', f"/api/receiving/rounds/{self.rnd['id']}/", self.ADMIN)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('확정 풀기', r.json()['error'])
+
+    def test_bad_kind(self):
+        self.assertEqual(self.call('get', '/api/receiving/delete-check/foo/1/').status_code, 400)

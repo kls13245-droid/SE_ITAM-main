@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Loader2, ChevronDown, ChevronRight, CheckCircle2, Unlock, Lock, Check } from 'lucide-react';
+import { Loader2, ChevronDown, ChevronRight, CheckCircle2, Unlock, Lock, Check, Trash2 } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 import { btnGhost, btnPrimary, input, RESULTS, RESULT_ORDER, BLOCK_LABEL, SAME_CONFIRMED, fmtDate } from './receivingUi';
 
@@ -43,7 +43,7 @@ function ReasonCell({ line, locked, onSaved, showToast }) {
   );
 }
 
-export default function ReceivingCompare({ roundId, po, onChanged, showToast }) {
+export default function ReceivingCompare({ roundId, po, onChanged, showToast, onDelete }) {
   const [round, setRound] = useState(null);
   const [onlyDiff, setOnlyDiff] = useState(false);
   const [filter, setFilter] = useState(null);
@@ -105,9 +105,14 @@ export default function ReceivingCompare({ roundId, po, onChanged, showToast }) 
             <h3 className="font-bold text-slate-800">발주서 ↔ 납품확인서 {locked && <span className="ml-1 text-sm text-emerald-700 font-semibold"><Lock size={13} className="inline" /> 확정됨</span>}</h3>
             {po && round.base_doc_id !== po.id && <p className="text-xs text-amber-700 mt-0.5">이 비교는 이전 발주서 기준입니다. 납품확인서 줄의 「최신 발주서와 다시 비교」를 누르세요.</p>}
           </div>
-          <label className="text-sm text-slate-600 flex items-center gap-1.5">
-            <input type="checkbox" checked={onlyDiff} onChange={(e) => setOnlyDiff(e.target.checked)} /> 다른 줄만 보기
-          </label>
+          <div className="flex items-center gap-3">
+            <label className="text-sm text-slate-600 flex items-center gap-1.5">
+              <input type="checkbox" checked={onlyDiff} onChange={(e) => setOnlyDiff(e.target.checked)} /> 다른 줄만 보기
+            </label>
+            <button className="text-xs text-slate-400 hover:text-red-600 inline-flex items-center gap-1" onClick={() => onDelete('round', round.id, '비교표')} title="이 비교표 삭제">
+              <Trash2 size={13} /> 비교표 삭제
+            </button>
+          </div>
         </div>
         <div className="mt-3 flex flex-wrap gap-1.5">
           <button onClick={() => setFilter(null)} className={`text-xs px-2.5 py-1 rounded-full border ${!filter ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-600 border-slate-300'}`}>전체 {round.lines.length}</button>

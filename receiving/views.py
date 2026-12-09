@@ -3,7 +3,7 @@ from django.http import JsonResponse
 from django.db import IntegrityError
 
 from assets.services import ValidationError, _parse_date
-from assets.views import api, body
+from assets.views import api, body, require_admin_confirm
 from reviews.models import ReviewCase
 
 from . import delivery_pdf, services
@@ -80,9 +80,38 @@ def projects(request):
     return JsonResponse(project_dict(p, detail=True))
 
 
-@api('GET')
+@api('GET', 'DELETE')
 def project_detail(request, code):
-    return JsonResponse(project_dict(Project.objects.get(project_code=code), detail=True))
+    p = Project.objects.get(project_code=code)
+    if request.method == 'DELETE':
+        return _delete(request, p)
+    return JsonResponse(project_dict(p, detail=True))
+
+
+def _delete(request, target):
+    plan = services.delete_plan(target)
+    if plan['blockers']:
+        raise ValidationError(' '.join(plan['blockers']))
+    admin = require_admin_confirm(request)
+    services.delete_target(target)
+    return JsonResponse({'message': f"{plan['target']}을(를) 지웠습니다.", 'approved_by': admin.username, **plan})
+
+
+DELETE_KINDS = {'project': (Project, 'project_code'), 'doc': (SourceDoc, 'id'), 'round': (CheckRound, 'id')}
+
+
+@api('GET')
+def delete_check(request, kind, key):
+    """지우기 전 확인: 막는 이유와 함께 지워질 것 (지우지 않는다)"""
+    if kind not in DELETE_KINDS:
+        raise ValidationError('알 수 없는 대상입니다.')
+    model, field = DELETE_KINDS[kind]
+    return JsonResponse(services.delete_plan(model.objects.get(**{field: key})))
+
+
+@api('DELETE')
+def delete_doc(request, doc_id):
+    return _delete(request, SourceDoc.objects.get(id=doc_id))
 
 
 @api('POST')
@@ -112,9 +141,12 @@ def compare(request, code):
     return JsonResponse(round_dict(services.compare(p, base, target, request.user), lines=True))
 
 
-@api('GET')
+@api('GET', 'DELETE')
 def round_detail(request, round_id):
-    return JsonResponse(round_dict(CheckRound.objects.get(id=round_id), lines=True))
+    r = CheckRound.objects.get(id=round_id)
+    if request.method == 'DELETE':
+        return _delete(request, r)
+    return JsonResponse(round_dict(r, lines=True))
 
 
 @api('PUT')

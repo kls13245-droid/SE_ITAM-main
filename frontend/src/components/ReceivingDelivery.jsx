@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Upload, ClipboardPaste, Loader2, Save, X, ChevronDown, ChevronRight, Paperclip, GitCompare } from 'lucide-react';
+import { Upload, ClipboardPaste, Loader2, Save, X, ChevronDown, ChevronRight, Paperclip, GitCompare, Trash2 } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 import { btnGhost, btnPrimary, input, BLOCKS, SPEC_FIELDS } from './receivingUi';
 
@@ -71,7 +71,7 @@ function Preview({ parsed, setParsed }) {
   );
 }
 
-export default function ReceivingDelivery({ project, po, deliveries, onSaved, showToast }) {
+export default function ReceivingDelivery({ project, po, deliveries, onSaved, showToast, onDelete }) {
   const [tab, setTab] = useState('pdf');
   const [file, setFile] = useState(null);          // 읽을 PDF (원본으로도 첨부)
   const [scan, setScan] = useState(null);          // 붙여넣기일 때 같이 남길 원본(스캔본)
@@ -155,6 +155,7 @@ export default function ReceivingDelivery({ project, po, deliveries, onSaved, sh
               <span>{d.received_on || '날짜 없음'} · {d.vendor || '공급사 미상'} · {d.items.length}줄</span>
               {d.file_name && <span className="text-xs text-slate-500 inline-flex items-center"><Paperclip size={12} className="mr-0.5" />{d.file_name}</span>}
               {po && <button className="text-xs text-emerald-700 hover:underline inline-flex items-center" onClick={() => compareAgain(d)}><GitCompare size={12} className="mr-0.5" />최신 발주서와 다시 비교</button>}
+              <button className="text-xs text-slate-400 hover:text-red-600 inline-flex items-center" onClick={() => onDelete('doc', d.id, '납품확인서')} title="이 납품확인서 삭제"><Trash2 size={12} className="mr-0.5" />삭제</button>
             </li>
           ))}
         </ul>
