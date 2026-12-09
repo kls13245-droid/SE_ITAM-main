@@ -5,7 +5,7 @@ import { apiJson, jsonBody } from '../api/client';
 
 /*
  * 랙 현황판 (2026-12-09): 건물의 모든 랙 U 그림을 나란히. 서버를 다른 랙(또는 같은 랙)의 빈 U로 끌어 놓으면
- * 확인 창 → POST /api/server/<id>/move/. 놓을 자리는 파란 점선, 겹치거나 랙 밖이면 빨간 점선(놓아도 안 옮김).
+ * 확인 창 → POST /api/server/<id>/move/. 다른 건물이면 서버 현황 단지·현장도 바뀜(FieldChange로 미리 보여 줌). 놓을 자리는 파란 점선, 겹치거나 랙 밖이면 빨간 점선(놓아도 안 옮김).
  * 놓은 자리의 U가 새 시작 U(아래 끝)가 되도록, 커서가 장비 가운데에 오게 계산한다.
  */
 const PX = 12; // 1U 높이
@@ -17,6 +17,20 @@ const busy = (rack, start, size, exceptId) => {
     && start <= s.start_u + (s.size_u || 1) - 1 && start + size - 1 >= s.start_u);
   return hit ? `[${hit.hostname}] 장비와 겹칩니다.` : null;
 };
+
+// 다른 건물로 옮기면 연결된 서버 현황 기록의 단지·현장도 함께 바뀐다 (현장의 제품 부분은 유지)
+export function FieldChange({ fa, onOpen }) {
+  return (
+    <div className="mt-3 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
+      <b>서버 현황도 함께 바뀝니다.</b>
+      <div className="mt-1 grid grid-cols-[auto_1fr] gap-x-2">
+        <span className="text-blue-700">단지</span><span>{fa.complex || '—'} → <b>{fa.new_complex}</b></span>
+        <span className="text-blue-700">현장</span><span>{fa.site_group || '—'} → <b>{fa.new_site_group}</b></span>
+      </div>
+      <button className="block mt-1 text-blue-700 hover:underline" onClick={() => onOpen(fa.id)}>서버 현황 기록 열기 →</button>
+    </div>
+  );
+}
 
 export function MoveDialog({ move, onClose, onMoved, showToast, onOpenFieldAsset }) {
   const { server, fromRack, toRack, start, fromLabel, toLabel } = move;
@@ -30,7 +44,7 @@ export function MoveDialog({ move, onClose, onMoved, showToast, onOpenFieldAsset
   const go = () => {
     setSaving(true);
     apiJson(`/api/server/${server.id}/move/`, jsonBody('POST', { rack_id: toRack.id, start_u: start }))
-      .then((r) => { showToast(`${server.hostname}: ${r.from} → ${r.to}`); onMoved(r); })
+      .then((r) => { showToast(`${server.hostname}: ${r.from} → ${r.to}${r.field_asset_changed ? ` (서버 현황: ${r.field_asset_changed})` : ''}`); onMoved(r); })
       .catch((e) => showToast(e.message, 'error'))
       .finally(() => setSaving(false));
   };
@@ -52,12 +66,7 @@ export function MoveDialog({ move, onClose, onMoved, showToast, onOpenFieldAsset
               : ok ? <span className="text-emerald-700 inline-flex items-center gap-1"><CheckCircle2 size={15} /> 빈 자리, 랙 높이 안{check.cross_building ? ', 옮길 건물에 같은 호스트명 없음' : ''}</span>
                 : check.problems.map((p, i) => <div key={i} className="text-red-600 flex items-start gap-1"><AlertTriangle size={14} className="mt-0.5 shrink-0" />{p}</div>)}
           </div>
-          {ok && check.cross_building && check.field_asset && (
-            <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-              <b>서버 현황의 단지·현장은 그대로입니다.</b> 연결된 서버 현황 기록: 단지 <b>{check.field_asset.complex || '—'}</b> · 현장 <b>{check.field_asset.site_group || '—'}</b>. 필요하면 서버 현황에서 고쳐 주세요.
-              <button className="block mt-1 text-blue-700 hover:underline" onClick={() => onOpenFieldAsset(check.field_asset.id)}>서버 현황 기록 열기 →</button>
-            </div>
-          )}
+          {ok && check.cross_building && check.field_asset?.new_complex && <FieldChange fa={check.field_asset} onOpen={onOpenFieldAsset} />}
           <p className="mt-3 text-xs text-slate-500">IP·스위치 포트는 그대로 둡니다. 옮긴 기록(누가·언제·어디서 어디로)은 변경 이력에 남습니다.</p>
         </div>
         <div className="flex justify-end gap-2 px-5 py-3 bg-slate-50 border-t">

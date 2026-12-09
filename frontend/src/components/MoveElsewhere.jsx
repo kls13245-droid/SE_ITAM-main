@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { X, Loader2, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
+import { FieldChange } from './RackBoard';
 
 /*
  * 서버 상세의 「다른 곳으로 옮기기」 (2026-12-09): 캠퍼스 → 건물 → 랙 → 시작 U.
  * 검사는 서버가 한다(POST …/move/ dry_run): U 겹침·랙 높이·옮길 건물의 같은 호스트명.
- * 서버 현황(현장 장비)의 단지·현장은 바꾸지 않고 안내 + 바로가기만 (사용자 결정 B).
+ * 다른 건물로 옮기면 서버 현황(현장 장비)의 단지·현장도 바뀐다: 단지 = 캠퍼스, 현장 = 건물 + 원래 제품 (사용자 결정).
  */
 const PX = 8;
 const sel = 'border border-slate-300 rounded-lg px-2 py-1.5 text-sm bg-white w-full';
@@ -70,7 +71,7 @@ export default function MoveElsewhere({ server, rack, siteData, onClose, onMoved
     setSaving(true);
     apiJson(`/api/server/${server.id}/move/`, jsonBody('POST', { rack_id: target.id, start_u: startU }))
       .then((r) => {
-        showToast(`${server.hostname}: ${r.from} → ${r.to}`);
+        showToast(`${server.hostname}: ${r.from} → ${r.to}${r.field_asset_changed ? ` (서버 현황: ${r.field_asset_changed})` : ''}`);
         onMoved({ campus_id: campus.id, building_id: building.id, rack_id: target.id, server_id: server.id });
       })
       .catch((e) => showToast(e.message, 'error'))
@@ -116,11 +117,8 @@ export default function MoveElsewhere({ server, rack, siteData, onClose, onMoved
                       ? <span className="text-emerald-700 inline-flex items-center gap-1"><CheckCircle2 size={15} /> {target.name} {startU}–{startU + size - 1}U 빈 자리{current.cross_building ? ` · ${building.name}에 같은 호스트명 없음` : ''}</span>
                       : current.problems.map((p, i) => <div key={i} className="text-red-600 flex items-start gap-1"><AlertTriangle size={14} className="mt-0.5 shrink-0" />{p}</div>)}
             </div>
-            {current?.cross_building && current.field_asset && (
-              <div className="col-span-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-900">
-                <b>서버 현황의 단지·현장은 그대로입니다.</b> 이 서버는 서버 현황(현장 장비) 기록과 연결돼 있어요 — 단지 <b>{current.field_asset.complex || '—'}</b> · 현장 <b>{current.field_asset.site_group || '—'}</b>. 필요하면 서버 현황에서 고쳐 주세요.
-                <button className="block mt-1 text-blue-700 hover:underline" onClick={() => onOpenFieldAsset(current.field_asset.id)}>서버 현황 기록 열기 →</button>
-              </div>
+            {ok && current.cross_building && current.field_asset?.new_complex && (
+              <div className="col-span-2 -mt-3"><FieldChange fa={current.field_asset} onOpen={onOpenFieldAsset} /></div>
             )}
           </div>
           <div className="w-[150px] shrink-0">

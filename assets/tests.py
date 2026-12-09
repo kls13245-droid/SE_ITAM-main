@@ -771,11 +771,39 @@ class MoveServerTest(BaseTest):
         r = self.move(self.r3, 18, dry_run=True).json()
         self.assertEqual(r['problems'], [])
         self.assertTrue(r['cross_building'])
-        self.assertEqual(r['field_asset'], {'id': fa.id, 'complex': '기흥', 'site_group': 'S1 MMS'})
+        self.assertEqual(r['field_asset'], {'id': fa.id, 'complex': '기흥', 'site_group': 'S1 MMS',
+                                            'new_complex': '평택', 'new_site_group': 'P2 F동 MMS'})
         self.assertEqual(self.move(self.r2, 11, dry_run=True).json()['problems'][0][:6], '[APP01')
+        self.assertIsNone(self.move(self.r2, 12, dry_run=True).json()['field_asset']['new_complex'])  # 같은 건물: 안 바뀜
         self.svc.refresh_from_db()
         self.assertEqual(self.svc.rack_id, self.rack.id)                 # dry_run은 저장 안 함
-        self.assertEqual(FieldAsset.objects.get(id=fa.id).complex, '기흥')  # 서버 현황은 그대로 (B안)
+        self.assertEqual(FieldAsset.objects.get(id=fa.id).complex, '기흥')
+
+    def test_cross_building_updates_field_asset(self):
+        """다른 건물로 옮기면 서버 현황의 단지·현장도 바뀐다 (현장의 제품 부분은 유지) — 2026-12-09 사용자 결정"""
+        fa = FieldAsset.objects.create(hostname='SVC01', complex='기흥', site_group='S1 MMS')
+        ServerAsset.objects.filter(id=self.svc.id).update(field_asset=fa)
+        self.assertEqual(self.move(self.r2, 12).status_code, 200)        # 같은 건물 안: 그대로
+        fa.refresh_from_db()
+        self.assertEqual((fa.complex, fa.site_group), ('기흥', 'S1 MMS'))
+        r = self.move(self.r3, 18)
+        self.assertEqual(r.status_code, 200, r.content)
+        fa.refresh_from_db()
+        self.assertEqual((fa.complex, fa.site_group), ('평택', 'P2 F동 MMS'))
+        self.assertEqual(r.json()['field_asset_changed'], '단지 기흥 → 평택 · 현장 S1 MMS → P2 F동 MMS')
+        self.assertEqual(fa.history.first().history_change_reason, '랙 이동에 따라 위치 변경: 기흥 › S1 MMS → 평택 › P2 F동 MMS')
+
+    def test_field_asset_without_product_and_clash(self):
+        fa = FieldAsset.objects.create(hostname='SVC01', complex='기흥', site_group='S1')
+        ServerAsset.objects.filter(id=self.svc.id).update(field_asset=fa)
+        FieldAsset.objects.create(hostname='SVC01', complex='평택', site_group='P2 F동')   # 이미 같은 이름·현장
+        r = self.move(self.r3, 18)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('서버 현황', r.json()['error'])
+        fa.refresh_from_db()
+        self.assertEqual((fa.complex, fa.site_group), ('기흥', 'S1'))
+        self.svc.refresh_from_db()
+        self.assertEqual(self.svc.rack_id, self.rack.id)
 
     def test_same_rack_move_and_history_names(self):
         self.assertEqual(self.move(self.rack, 5).status_code, 200)

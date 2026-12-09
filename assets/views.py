@@ -359,16 +359,17 @@ def update_server(request, server_id):
 @api('POST')
 def move_server(request, server_id):
     """랙 현황판 끌어 놓기 · 다른 곳으로 옮기기. {rack_id, start_u, dry_run}
-    dry_run이면 검사 결과만 (problems, cross_building, field_asset). 서버 현황의 단지·현장은 바꾸지 않는다."""
+    dry_run이면 검사 결과만 (problems, cross_building, field_asset: 지금·바뀔 단지·현장).
+    다른 건물로 옮기면 연결된 서버 현황 기록의 단지·현장도 바뀐다."""
     server = ServerAsset.objects.select_related('rack__building__campus', 'field_asset').get(id=server_id)
     data = body(request)
     rack = Rack.objects.select_related('building__campus').get(id=data.get('rack_id'))
     start_u = to_int(data.get('start_u'), '시작 U', required=True, minimum=1)
     if data.get('dry_run'):
         return JsonResponse(move_check(server, rack, start_u))
-    server, before, after = move_server_to(server, rack, start_u)
+    server, before, after, changed = move_server_to(server, rack, start_u)
     return JsonResponse({'server': server_dict(server), 'from': before, 'to': after,
-                         'message': f'{server.hostname}을(를) 옮겼습니다.'})
+                         'field_asset_changed': changed, 'message': f'{server.hostname}을(를) 옮겼습니다.'})
 
 
 @api('DELETE')

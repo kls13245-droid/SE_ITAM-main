@@ -828,9 +828,26 @@ def rack_label(rack):
     return f"{b.campus.name} › {b.name} › {rack.name}"
 
 
+def _product_of(site_group):
+    """'S1 MMS' → 'MMS', 'P1D MiDEWS' → 'MiDEWS', 'S1' → '' (site_from_group이 떼어 내는 제품 부분)"""
+    g = re.sub(r"\s+", " ", (site_group or "").strip())
+    for suffix in PRODUCT_SUFFIXES:
+        if g.lower().endswith(" " + suffix.lower()):
+            return g[-len(suffix):]
+    return ""
+
+
+def field_location_after(asset, rack):
+    """랙을 옮긴 뒤 서버 현황(현장 장비)의 단지·현장: 단지 = 캠퍼스 이름, 현장 = 건물 이름 + 원래 제품 부분
+    (자동 배치가 단지→캠퍼스, 현장에서 제품을 뗀 것→건물로 만드는 것의 반대)"""
+    product = _product_of(asset.site_group)
+    return rack.building.campus.name, f"{rack.building.name} {product}".strip()
+
+
 def move_check(server, rack, start_u):
-    """옮기기 전 검사. 문제 문구 목록과, 건물이 바뀌는지, 연결된 서버 현황 기록(단지·현장)을 돌려준다.
-    서버 현황의 단지·현장은 바꾸지 않는다 (화면에서 안내만)."""
+    """옮기기 전 검사. 문제 문구 목록, 건물이 바뀌는지, 연결된 서버 현황 기록의 지금·바뀔 단지·현장.
+    다른 건물로 옮기면 서버 현황의 단지·현장도 바뀐다 (2026-12-09 사용자 결정)."""
+    from .models import FieldAsset
     problems = []
     err = placement_error(rack, start_u, server.size_u or 1, exclude_id=server.id)
     if err:
@@ -841,12 +858,22 @@ def move_check(server, rack, start_u):
     fa = None
     if server.field_asset_id:
         f = server.field_asset
-        fa = {"id": f.id, "complex": f.complex, "site_group": f.site_group}
+        new_complex = new_site = None
+        if cross:
+            new_complex, new_site = field_location_after(f, rack)
+            norm = re.sub(r"\s+", " ", new_site).lower()
+            clash = [o for o in FieldAsset.objects.filter(hostname__iexact=f.hostname).exclude(id=f.id)
+                     if re.sub(r"\s+", " ", (o.site_group or "").strip()).lower() == norm]
+            if clash:
+                problems.append(f"서버 현황에 같은 호스트명·현장({f.hostname} · {new_site})이 이미 있어 옮길 수 없습니다.")
+        fa = {"id": f.id, "complex": f.complex, "site_group": f.site_group,
+              "new_complex": new_complex, "new_site_group": new_site}
     return {"problems": problems, "cross_building": cross, "field_asset": fa}
 
 
 def move_server(server, rack, start_u):
-    """서버를 rack의 start_u로 옮긴다. 두 랙을 잠그고 다시 검사한 뒤 저장, 변경 이력에 출발→도착을 남긴다."""
+    """서버를 rack의 start_u로 옮긴다. 두 랙을 잠그고 다시 검사한 뒤 저장, 변경 이력에 출발→도착을 남긴다.
+    다른 건물로 옮기면 연결된 서버 현황 기록의 단지·현장도 같은 트랜잭션에서 바꾼다."""
     from django.db import transaction
     from .models import Rack
     with transaction.atomic():
@@ -860,4 +887,14 @@ def move_server(server, rack, start_u):
         after = f"{rack_label(rack)} · {start_u}U"
         server._change_reason = f"이동: {before} → {after}"
         server.save()
-    return server, before, after
+        changed = ""
+        fa = check["field_asset"]
+        if fa and fa["new_complex"] is not None and (fa["new_complex"], fa["new_site_group"]) != (fa["complex"], fa["site_group"]):
+            asset = server.field_asset
+            asset.complex, asset.site_group = fa["new_complex"], fa["new_site_group"]
+            asset._change_reason = (f"랙 이동에 따라 위치 변경: {fa['complex']} › {fa['site_group']} → "
+                                    f"{fa['new_complex']} › {fa['new_site_group']}")
+            asset.save()
+            changed = (f"단지 {fa['complex']} → {fa['new_complex']} · "
+                       f"현장 {fa['site_group']} → {fa['new_site_group']}")
+    return server, before, after, changed
