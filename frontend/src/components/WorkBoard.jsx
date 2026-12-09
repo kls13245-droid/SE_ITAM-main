@@ -1,22 +1,32 @@
 import { useEffect, useMemo, useState } from 'react';
-import { SquareKanban, Search, X, ExternalLink, AlertTriangle, RefreshCw, Clock } from 'lucide-react';
+import { SquareKanban, Search, X, ExternalLink, AlertTriangle, RefreshCw, Clock, MapPin, ArrowRight } from 'lucide-react';
 import { apiJson } from '../api/client';
 
 /*
- * 작업 보드 (2026-12-09, 읽기 전용).
- * /api/workboard/ 가 돌려주는 카드를 4칸(할 일·진행 중·리뷰·완료)으로 보여 준다.
- * 지금은 팀 작업 보드(Claude 아티팩트) 사본을 테스트로 쓰고, 나중에 백엔드가 ITAM의
- * 유지보수·심의건 등을 세어 같은 모양으로 돌려주면 이 화면은 그대로 쓴다.
+ * 작업 보드 (읽기 전용).
+ * /api/workboard/ 가 돌려주는 칸(columns)·종류(types)·카드(tasks)를 그대로 그린다.
+ *  - ITAM 현황 (기본): 장애·유지보수 / 셋업 / 심의건을 대기·진행·보류·완료로. 카드에서 「ITAM에서 열기」로 해당 화면 이동
+ *  - 팀 작업 사본 (테스트): 팀 작업 보드(Claude 아티팩트) 12/9 사본
+ * 칸·종류는 서버가 정하므로, 나중에 종류(예: 입고)를 더해도 이 화면은 고치지 않아도 된다.
  */
 
 const COL_STYLE = {
   todo: { dot: 'bg-slate-400', head: 'text-slate-600' },
+  wait: { dot: 'bg-amber-500', head: 'text-amber-700' },
   doing: { dot: 'bg-emerald-500', head: 'text-emerald-700' },
   review: { dot: 'bg-amber-500', head: 'text-amber-700' },
+  hold: { dot: 'bg-slate-400', head: 'text-slate-600' },
   done: { dot: 'bg-blue-600', head: 'text-blue-700' },
+};
+const TYPE_STYLE = {
+  incident: 'bg-red-50 text-red-700 border-red-200',
+  setup: 'bg-amber-50 text-amber-700 border-amber-200',
+  review: 'bg-violet-50 text-violet-700 border-violet-200',
+  team: 'bg-sky-50 text-sky-700 border-sky-200',
 };
 const HUES = ['bg-teal-600', 'bg-orange-600', 'bg-indigo-600', 'bg-lime-700', 'bg-fuchsia-700', 'bg-sky-700'];
 const DONE_LIMIT = 8;
+const SOURCES = [{ key: 'itam', label: 'ITAM 현황' }, { key: 'sample', label: '팀 작업 사본' }];
 
 const ago = (t) => {
   if (!t) return '';
@@ -28,6 +38,8 @@ const ago = (t) => {
   return `${Math.floor(h / 24)}일 전`;
 };
 const dayKey = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
+// 기록의 날짜: 적힌 날짜(date, 'YYYY-MM-DD')가 있으면 그것, 없으면 입력 시각
+const logDay = (l) => (l.date ? (() => { const [y, m, d] = l.date.split('-').map(Number); return new Date(y, m - 1, d).getTime(); })() : l.at);
 const dayLabel = (ms) => {
   const d = new Date(ms); d.setHours(0, 0, 0, 0);
   const t = new Date(); t.setHours(0, 0, 0, 0);
@@ -51,21 +63,29 @@ const linkLabel = (link) => {
 };
 
 function Avatar({ name, hue, size = 'w-6 h-6 text-[11px]' }) {
-  return <span className={`${size} ${hue} rounded-full grid place-items-center text-white font-bold shrink-0`}>{(name || '?').trim()[0] || '?'}</span>;
+  return <span className={`${size} ${hue} rounded-full grid place-items-center text-white font-bold shrink-0`}>{(name || '·').trim()[0] || '·'}</span>;
 }
 
-export default function WorkBoard() {
+export default function WorkBoard({ onOpen }) {
+  const [source, setSource] = useState('itam');
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [who, setWho] = useState('all');
+  const [type, setType] = useState('all');
   const [q, setQ] = useState('');
   const [onlyBlk, setOnlyBlk] = useState(false);
   const [allDone, setAllDone] = useState(false);
   const [openId, setOpenId] = useState(null);
 
-  const fetchBoard = () => apiJson('/api/workboard/').then(d => { setData(d); setError(''); }).catch(err => setError(err.message));
-  const load = () => { setError(''); fetchBoard(); };
-  useEffect(() => { fetchBoard(); }, []);
+  const fetchBoard = (src) => apiJson(`/api/workboard/?source=${src}`)
+    .then(d => { setData(d); setError(''); }).catch(err => setError(err.message));
+  const load = () => { setError(''); fetchBoard(source); };
+  const switchSource = (src) => {
+    if (src === source) return;
+    setSource(src); setData(null); setWho('all'); setType('all'); setAllDone(false); setOpenId(null);
+    fetchBoard(src);
+  };
+  useEffect(() => { fetchBoard('itam'); }, []);
   useEffect(() => {
     if (!openId) return undefined;
     const onKey = (e) => { if (e.key === 'Escape') setOpenId(null); };
@@ -75,7 +95,6 @@ export default function WorkBoard() {
 
   const members = useMemo(() => data?.members || [], [data]);
   const hue = (n) => { const i = members.indexOf(n); return i < 0 ? 'bg-slate-400' : HUES[i % HUES.length]; };
-
   const tasks = useMemo(() => data?.tasks || [], [data]);
   const logs = useMemo(() => data?.logs || [], [data]);
   const logsByTask = useMemo(() => {
@@ -84,10 +103,14 @@ export default function WorkBoard() {
     return m;
   }, [logs]);
 
-  const query = q.trim().toLowerCase();
-  const visible = tasks.filter(t => (who === 'all' || t.who === who) && (!onlyBlk || (t.blocked && t.status !== 'done'))
-    && (!query || [t.title, t.note, t.link, t.why].join(' ').toLowerCase().includes(query)));
-  const feed = logs.filter(l => (who === 'all' || l.who === who) && (!query || l.text.toLowerCase().includes(query))).slice(0, 40);
+  const sourceTabs = (
+    <div className="flex rounded-lg bg-white/10 p-0.5 text-xs" role="tablist" aria-label="보드 출처">
+      {SOURCES.map(s => (
+        <button key={s.key} role="tab" aria-selected={source === s.key} onClick={() => switchSource(s.key)}
+          className={`px-3 py-1.5 rounded-md font-semibold ${source === s.key ? 'bg-white text-slate-900' : 'text-slate-300 hover:text-white'}`}>{s.label}</button>
+      ))}
+    </div>
+  );
 
   if (error) {
     return (
@@ -99,10 +122,25 @@ export default function WorkBoard() {
   }
   if (!data) return <div className="flex-1 flex items-center justify-center text-sm text-slate-400">불러오는 중...</div>;
 
-  const done = tasks.filter(t => t.status === 'done').length;
+  const columns = data.columns;
+  const types = data.types || [];
+  const multiType = types.length > 1;
+  const query = q.trim().toLowerCase();
+  const visible = tasks.filter(t => (who === 'all' || t.who === who) && (type === 'all' || t.type === type)
+    && (!onlyBlk || (t.blocked && t.status !== 'done'))
+    && (!query || [t.title, t.note, t.link, t.why, t.place, t.sub].join(' ').toLowerCase().includes(query)));
+  const visibleIds = new Set(visible.map(t => t.id));
+  const filtering = who !== 'all' || type !== 'all' || !!query || onlyBlk;
+  const feed = logs.filter(l => (filtering ? visibleIds.has(l.taskId) || (query && l.text.toLowerCase().includes(query)) : true)
+    && (who === 'all' || l.who === who)).slice(0, 40);
+
+  const openCount = tasks.filter(t => t.status !== 'done').length;
+  const done = tasks.length - openCount;
   const pct = tasks.length ? Math.round((done / tasks.length) * 100) : 0;
   const blkAll = tasks.filter(t => t.blocked && t.status !== 'done').length;
   const opened = openId ? tasks.find(t => t.id === openId) : null;
+  const colLabel = (k) => columns.find(c => c.key === k)?.label || k;
+  const goOpen = (t) => { if (t.open && onOpen) { setOpenId(null); onOpen(t.open); } };
 
   const card = (t) => {
     const tl = logsByTask[t.id] || [];
@@ -112,88 +150,129 @@ export default function WorkBoard() {
     return (
       <button key={t.id} onClick={() => setOpenId(t.id)}
         className={`w-full text-left bg-white rounded-xl border p-3 shadow-sm hover:border-blue-300 hover:shadow transition ${blk ? 'border-red-300 border-l-4 border-l-red-500' : 'border-slate-200'}`}>
-        <h4 className="text-sm font-semibold text-slate-800 leading-snug">{t.title}</h4>
+        {(multiType || t.sub) && (
+          <div className="flex flex-wrap items-center gap-1 mb-1.5">
+            {multiType && <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${TYPE_STYLE[t.type] || TYPE_STYLE.team}`}>{t.type_label}</span>}
+            {t.sub && <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">{t.sub}</span>}
+          </div>
+        )}
+        <h4 className="text-sm font-semibold text-slate-800 leading-snug break-words">{t.title}</h4>
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-2 text-xs text-slate-500">
-          {t.who ? <span className="inline-flex items-center gap-1.5 text-slate-700 font-medium"><Avatar name={t.who} hue={hue(t.who)} size="w-5 h-5 text-[10px]" />{t.who}</span> : <span>담당자 없음</span>}
+          {t.who && <span className="inline-flex items-center gap-1.5 text-slate-700 font-medium"><Avatar name={t.who} hue={hue(t.who)} size="w-5 h-5 text-[10px]" />{t.who}</span>}
+          {t.place && <span className="inline-flex items-center gap-0.5 min-w-0"><MapPin size={11} className="shrink-0" /><span className="truncate">{t.place}</span></span>}
           {dd && <span className={dd.n < 0 ? 'text-red-600 font-bold' : ''}>{dd.text}</span>}
           {t.link && <span className="text-blue-600 font-semibold">{linkLabel(t.link)}</span>}
         </div>
         {blk && <div className="mt-2 text-xs text-red-600 font-medium">막힘{t.why ? `: ${t.why}` : ''}</div>}
         {!blk && t.why && <div className="mt-2 text-xs text-slate-500">배경: {t.why}</div>}
         {last && (
-          <div className="mt-2 text-xs bg-emerald-50 text-slate-700 rounded-lg px-2 py-1.5 leading-snug">
-            <b className="text-emerald-700 mr-1">{ago(last.at)}</b>{last.text}
+          <div className="mt-2 text-xs bg-emerald-50 text-slate-700 rounded-lg px-2 py-1.5 leading-snug line-clamp-3">
+            <b className="text-emerald-700 mr-1">{last.date ? last.date.slice(5).replace('-', '/') : ago(last.at)}</b>{last.text}
             {tl.length > 1 && <span className="text-slate-400"> · 기록 {tl.length}</span>}
           </div>
         )}
-        <div className="mt-2 pt-1.5 border-t border-slate-100 text-[11px] text-slate-400">{ago(t.updatedAt)} 갱신</div>
+        {(t.date || t.updatedAt) && (
+          <div className="mt-2 pt-1.5 border-t border-slate-100 text-[11px] text-slate-400 flex justify-between gap-2">
+            <span>{t.date}</span>{t.updatedAt ? <span>{ago(t.updatedAt)} 갱신</span> : null}
+          </div>
+        )}
       </button>
     );
   };
 
   return (
     <div className="flex-1 flex flex-col gap-5 max-w-[1600px] mx-auto w-full min-w-0">
-      {/* 제목 + 진행률 */}
+      {/* 제목 + 요약 */}
       <div className="bg-slate-900 text-white rounded-2xl p-5 shadow-sm">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h2 className="text-2xl font-bold tracking-tight flex items-center gap-2"><SquareKanban size={24} className="text-sky-400" /> 작업 보드</h2>
             <p className="text-sm text-slate-300 mt-1">
-              전체 {tasks.length}개 중 {done}개 완료{blkAll ? <> · <span className="text-red-300 font-bold">막힘 {blkAll}개</span></> : ' · 막힘 없음'}
+              {data.source === 'itam'
+                ? <>열린 업무 {openCount}건 · 완료 {done}건</>
+                : <>전체 {tasks.length}개 중 {done}개 완료{blkAll ? <> · <span className="text-red-300 font-bold">막힘 {blkAll}개</span></> : ' · 막힘 없음'}</>}
             </p>
           </div>
-          <div className="flex items-center gap-2 text-xs">
-            <span className="px-2.5 py-1 rounded-full bg-amber-400/15 text-amber-300 font-semibold border border-amber-400/30" title="지금은 팀 작업 보드 사본을 보여 줍니다. 나중에 ITAM 유지보수·심의건 집계로 바뀝니다.">
-              {data.source === 'sample' ? '테스트 데이터' : '실데이터'} · {data.source_label}
-            </span>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {sourceTabs}
+            <span className={`px-2.5 py-1 rounded-full font-semibold border ${data.source === 'sample' ? 'bg-amber-400/15 text-amber-300 border-amber-400/30' : 'bg-emerald-400/15 text-emerald-300 border-emerald-400/30'}`}>{data.source_label}</span>
             <span className="px-2.5 py-1 rounded-full bg-white/10 text-slate-300">읽기 전용</span>
             <button onClick={load} className="p-1.5 rounded-lg hover:bg-white/10 text-slate-300" title="다시 불러오기" aria-label="다시 불러오기"><RefreshCw size={15} /></button>
           </div>
         </div>
-        <div className="flex items-center gap-3 mt-4 max-w-2xl">
-          <div className="flex-1 h-2.5 rounded-full bg-white/15 overflow-hidden"><div className="h-full bg-sky-400 transition-all" style={{ width: `${pct}%` }} /></div>
-          <b className="text-lg">{pct}%</b>
-        </div>
-        {/* 팀원별 지금 하는 일 (누르면 그 사람만) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 mt-4">
-          {members.map(n => {
-            const mine = tasks.filter(t => t.who === n);
-            const doing = mine.filter(t => t.status === 'doing');
-            const rev = mine.filter(t => t.status === 'review').length;
-            const blk = mine.filter(t => t.blocked && t.status !== 'done').length;
-            const on = who === n;
-            return (
-              <button key={n} onClick={() => setWho(on ? 'all' : n)} aria-pressed={on}
-                className={`text-left rounded-xl px-3.5 py-2.5 border transition ${on ? 'bg-sky-400 text-slate-900 border-sky-400' : 'bg-white/5 border-white/15 hover:bg-white/10'}`}>
-                <div className="flex items-center gap-2 font-semibold text-sm"><Avatar name={n} hue={hue(n)} />{n}
-                  <span className={`ml-auto text-xs font-normal ${on ? 'text-slate-800' : 'text-slate-400'}`}>할 일 {mine.filter(t => t.status === 'todo').length} · 진행 {doing.length} · 리뷰 {rev}{blk ? ` · 막힘 ${blk}` : ''}</span>
-                </div>
-                <div className={`text-xs mt-1.5 truncate ${on ? 'text-slate-800' : 'text-slate-300'}`}>{doing.length ? `지금: ${doing[0].title}` : <span className="opacity-60">진행 중인 작업 없음</span>}</div>
-              </button>
-            );
-          })}
-        </div>
+
+        {/* 종류 × 칸 건수 (누르면 그 종류만) */}
+        {multiType ? (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 mt-4">
+            {types.map(ty => {
+              const s = data.summary?.[ty.key] || {};
+              const on = type === ty.key;
+              const total = Object.values(s).reduce((a, b) => a + b, 0);
+              return (
+                <button key={ty.key} onClick={() => setType(on ? 'all' : ty.key)} aria-pressed={on}
+                  className={`text-left rounded-xl px-4 py-3 border transition ${on ? 'bg-sky-400 text-slate-900 border-sky-400' : 'bg-white/5 border-white/15 hover:bg-white/10'}`}>
+                  <div className="flex items-baseline justify-between font-semibold text-sm">{ty.label}<span className={`text-xs font-normal ${on ? 'text-slate-800' : 'text-slate-400'}`}>전체 {total}</span></div>
+                  <div className="grid gap-1 mt-2" style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` }}>
+                    {columns.map(c => (
+                      <div key={c.key} className="text-center">
+                        <div className={`text-2xl font-black leading-none ${!s[c.key] ? 'opacity-30' : ''}`}>{s[c.key] || 0}</div>
+                        <div className={`text-[11px] mt-1 ${on ? 'text-slate-800' : 'text-slate-400'}`}>{c.label}</div>
+                      </div>
+                    ))}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="flex items-center gap-3 mt-4 max-w-2xl">
+            <div className="flex-1 h-2.5 rounded-full bg-white/15 overflow-hidden"><div className="h-full bg-sky-400 transition-all" style={{ width: `${pct}%` }} /></div>
+            <b className="text-lg">{pct}%</b>
+          </div>
+        )}
+
+        {/* 팀원별 (사람 정보가 있을 때만) */}
+        {members.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 mt-4">
+            {members.map(n => {
+              const mine = tasks.filter(t => t.who === n);
+              const doing = mine.filter(t => t.status === 'doing');
+              const on = who === n;
+              return (
+                <button key={n} onClick={() => setWho(on ? 'all' : n)} aria-pressed={on}
+                  className={`text-left rounded-xl px-3.5 py-2.5 border transition ${on ? 'bg-sky-400 text-slate-900 border-sky-400' : 'bg-white/5 border-white/15 hover:bg-white/10'}`}>
+                  <div className="flex items-center gap-2 font-semibold text-sm"><Avatar name={n} hue={hue(n)} />{n}
+                    <span className={`ml-auto text-xs font-normal ${on ? 'text-slate-800' : 'text-slate-400'}`}>
+                      {columns.filter(c => c.key !== 'done').map(c => `${c.label} ${mine.filter(t => t.status === c.key).length}`).join(' · ')}
+                    </span>
+                  </div>
+                  <div className={`text-xs mt-1.5 truncate ${on ? 'text-slate-800' : 'text-slate-300'}`}>{doing.length ? `지금: ${doing[0].title}` : <span className="opacity-60">진행 중인 작업 없음</span>}</div>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* 검색·거르기 */}
       <div className="flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[240px] max-w-xl">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input value={q} onChange={e => setQ(e.target.value)} type="search" placeholder="작업 검색 (제목, 메모, PR 번호)"
+          <input value={q} onChange={e => setQ(e.target.value)} type="search"
+            placeholder={data.source === 'itam' ? '검색 (제목, 장비, 라인·제품)' : '작업 검색 (제목, 메모, PR 번호)'}
             className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 bg-white text-sm outline-none focus:ring-2 focus:ring-blue-500" />
         </div>
-        <label className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={onlyBlk} onChange={e => setOnlyBlk(e.target.checked)} className="w-4 h-4" /> 막힌 작업만</label>
+        {data.source === 'sample' && <label className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={onlyBlk} onChange={e => setOnlyBlk(e.target.checked)} className="w-4 h-4" /> 막힌 작업만</label>}
+        {type !== 'all' && <button onClick={() => setType('all')} className="text-xs px-2.5 py-1 rounded-full bg-sky-100 text-sky-800 inline-flex items-center gap-1">{types.find(x => x.key === type)?.label}만 보는 중 <X size={12} /></button>}
         {who !== 'all' && <button onClick={() => setWho('all')} className="text-xs px-2.5 py-1 rounded-full bg-sky-100 text-sky-800 inline-flex items-center gap-1">{who} 님만 보는 중 <X size={12} /></button>}
       </div>
 
       <div className="grid grid-cols-1 2xl:grid-cols-[1fr_340px] gap-5 items-start min-w-0">
-        {/* 4칸 보드 */}
-        <div className="grid grid-cols-[repeat(4,minmax(240px,1fr))] gap-3 overflow-x-auto pb-2 min-w-0">
-          {data.columns.map(c => {
+        {/* 보드 */}
+        <div className="grid gap-3 overflow-x-auto pb-2 min-w-0" style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(240px, 1fr))` }}>
+          {columns.map(c => {
             let items = visible.filter(t => t.status === c.key);
-            items = c.key === 'done'
-              ? items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-              : items.sort((a, b) => ((b.blocked ? 1 : 0) - (a.blocked ? 1 : 0)) || (b.updatedAt || 0) - (a.updatedAt || 0));
+            items = items.sort((a, b) => ((b.blocked && c.key !== 'done' ? 1 : 0) - (a.blocked && c.key !== 'done' ? 1 : 0)) || (b.updatedAt || 0) - (a.updatedAt || 0));
             const total = items.length;
             const cut = c.key === 'done' && !allDone && total > DONE_LIMIT;
             if (cut) items = items.slice(0, DONE_LIMIT);
@@ -205,8 +284,8 @@ export default function WorkBoard() {
                   <span className="text-xs font-semibold text-slate-500 bg-white rounded-full px-2">{total}</span>
                 </h3>
                 {items.map(card)}
-                {!total && <div className="text-xs text-slate-400 text-center py-6 border border-dashed border-slate-300 rounded-xl">해당 작업 없음</div>}
-                {cut && <button onClick={() => setAllDone(true)} className="text-xs text-slate-500 underline py-1.5">완료 {total - DONE_LIMIT}개 더 보기</button>}
+                {!total && <div className="text-xs text-slate-400 text-center py-6 border border-dashed border-slate-300 rounded-xl">해당 건 없음</div>}
+                {cut && <button onClick={() => setAllDone(true)} className="text-xs text-slate-500 underline py-1.5">완료 {total - DONE_LIMIT}건 더 보기</button>}
               </section>
             );
           })}
@@ -214,22 +293,22 @@ export default function WorkBoard() {
 
         {/* 최근 활동 */}
         <aside className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
-          <h3 className="font-bold text-slate-800 flex items-center gap-1.5"><Clock size={16} className="text-slate-500" /> 최근 활동</h3>
+          <h3 className="font-bold text-slate-800 flex items-center gap-1.5"><Clock size={16} className="text-slate-500" /> 최근 {data.source === 'itam' ? '진행 기록' : '활동'}</h3>
           <div className="mt-2 max-h-[70vh] overflow-y-auto pr-1">
             {!feed.length && <p className="text-xs text-slate-400 py-6 text-center">기록이 없습니다.</p>}
             {feed.map((l, i) => {
               const t = tasks.find(x => x.id === l.taskId);
-              const head = i === 0 || dayKey(feed[i - 1].at) !== dayKey(l.at);
+              const head = i === 0 || dayKey(logDay(feed[i - 1])) !== dayKey(logDay(l));
               return (
                 <div key={l.id}>
-                  {head && <div className="text-xs font-bold text-slate-500 mt-3 mb-1 pb-1 border-b border-slate-100">{dayLabel(l.at)}</div>}
+                  {head && <div className="text-xs font-bold text-slate-500 mt-3 mb-1 pb-1 border-b border-slate-100">{dayLabel(logDay(l))}</div>}
                   <div className="grid grid-cols-[auto_1fr_auto] gap-2 py-1.5 items-start">
                     <Avatar name={l.who} hue={hue(l.who)} />
                     <div className="min-w-0">
-                      <div className="text-xs text-slate-700 leading-snug"><b>{l.who || '누군가'}</b> {l.text}</div>
+                      <div className="text-xs text-slate-700 leading-snug">{l.who && <b className="mr-1">{l.who}</b>}{l.text}</div>
                       {t && <button onClick={() => setOpenId(t.id)} className="text-[11px] text-slate-400 underline decoration-slate-200 text-left">{t.title}</button>}
                     </div>
-                    <time className="text-[11px] text-slate-400 whitespace-nowrap">{hm(l.at)}</time>
+                    <time className="text-[11px] text-slate-400 whitespace-nowrap">{l.date ? '' : hm(l.at)}</time>
                   </div>
                 </div>
               );
@@ -245,18 +324,22 @@ export default function WorkBoard() {
             className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col">
             <div className="p-5 border-b flex items-start gap-3">
               <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2 text-xs text-slate-500 mb-1">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mb-1">
+                  {multiType && <span className={`font-bold px-1.5 py-0.5 rounded border ${TYPE_STYLE[opened.type] || TYPE_STYLE.team}`}>{opened.type_label}</span>}
                   <span className={`w-2 h-2 rounded-full ${(COL_STYLE[opened.status] || COL_STYLE.todo).dot}`} />
-                  {data.columns.find(c => c.key === opened.status)?.label}
+                  {colLabel(opened.status)}{opened.state_label && opened.state_label !== colLabel(opened.status) ? ` (${opened.state_label})` : ''}
                   {opened.blocked && opened.status !== 'done' && <span className="text-red-600 font-bold inline-flex items-center gap-0.5"><AlertTriangle size={12} /> 막힘</span>}
                 </div>
-                <h3 className="text-lg font-bold text-slate-800 leading-snug">{opened.title}</h3>
+                <h3 className="text-lg font-bold text-slate-800 leading-snug break-words">{opened.title}</h3>
               </div>
               <button onClick={() => setOpenId(null)} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500" aria-label="닫기"><X size={18} /></button>
             </div>
             <div className="p-5 overflow-y-auto space-y-4 text-sm">
               <dl className="grid grid-cols-[80px_1fr] gap-y-2 text-slate-700">
-                <dt className="text-slate-500">담당자</dt><dd className="flex items-center gap-1.5">{opened.who ? <><Avatar name={opened.who} hue={hue(opened.who)} size="w-5 h-5 text-[10px]" />{opened.who}</> : '없음'}</dd>
+                {opened.sub && opened.sub !== opened.state_label && <><dt className="text-slate-500">유형</dt><dd>{opened.sub}</dd></>}
+                {opened.who && <><dt className="text-slate-500">{data.source === 'itam' ? '등록자' : '담당자'}</dt><dd className="flex items-center gap-1.5"><Avatar name={opened.who} hue={hue(opened.who)} size="w-5 h-5 text-[10px]" />{opened.who}</dd></>}
+                {opened.place && <><dt className="text-slate-500">{opened.type === 'review' ? '라인·제품' : opened.type === 'setup' ? '위치' : '관련 장비'}</dt><dd>{opened.place}</dd></>}
+                {opened.date && <><dt className="text-slate-500">날짜</dt><dd>{opened.date}</dd></>}
                 {opened.due && <><dt className="text-slate-500">마감일</dt><dd>{opened.due}</dd></>}
                 {opened.link && <><dt className="text-slate-500">링크</dt><dd className="min-w-0">
                   {/^https:\/\//.test(opened.link)
@@ -264,22 +347,31 @@ export default function WorkBoard() {
                     : opened.link}
                 </dd></>}
                 {opened.why && <><dt className="text-slate-500">{opened.blocked ? '막힌 이유' : '배경'}</dt><dd>{opened.why}</dd></>}
-                <dt className="text-slate-500">갱신</dt><dd>{ago(opened.updatedAt)}</dd>
+                {opened.updatedAt && <><dt className="text-slate-500">갱신</dt><dd>{ago(opened.updatedAt)}</dd></>}
               </dl>
               {opened.note && <div><h4 className="text-xs font-bold text-slate-500 mb-1">메모</h4><p className="whitespace-pre-wrap leading-relaxed text-slate-700 bg-slate-50 rounded-lg p-3">{opened.note}</p></div>}
-              <div>
-                <h4 className="text-xs font-bold text-slate-500 mb-1">작업 기록 {(logsByTask[opened.id] || []).length}</h4>
-                <ol className="space-y-2">
-                  {(logsByTask[opened.id] || []).map(l => (
-                    <li key={l.id} className="grid grid-cols-[auto_1fr] gap-2">
-                      <Avatar name={l.who} hue={hue(l.who)} size="w-5 h-5 text-[10px]" />
-                      <div>{l.text}<div className="text-[11px] text-slate-400">{l.who} · {dayLabel(l.at)} {hm(l.at)}</div></div>
-                    </li>
-                  ))}
-                  {!(logsByTask[opened.id] || []).length && <li className="text-slate-400 text-xs">기록이 없습니다.</li>}
-                </ol>
-              </div>
+              {(data.source === 'sample' || (logsByTask[opened.id] || []).length > 0) && (
+                <div>
+                  <h4 className="text-xs font-bold text-slate-500 mb-1">{data.source === 'itam' ? '진행 기록' : '작업 기록'} {(logsByTask[opened.id] || []).length}</h4>
+                  <ol className="space-y-2">
+                    {(logsByTask[opened.id] || []).map(l => (
+                      <li key={l.id} className="grid grid-cols-[auto_1fr] gap-2">
+                        <Avatar name={l.who} hue={hue(l.who)} size="w-5 h-5 text-[10px]" />
+                        <div className="whitespace-pre-wrap">{l.text}<div className="text-[11px] text-slate-400">{l.who}{l.who ? ' · ' : ''}{l.date || `${dayLabel(l.at)} ${hm(l.at)}`}</div></div>
+                      </li>
+                    ))}
+                    {!(logsByTask[opened.id] || []).length && <li className="text-slate-400 text-xs">기록이 없습니다.</li>}
+                  </ol>
+                </div>
+              )}
             </div>
+            {opened.open && onOpen && (
+              <div className="p-4 border-t flex justify-end">
+                <button onClick={() => goOpen(opened)} className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-500 inline-flex items-center gap-1.5">
+                  ITAM에서 열기 <ArrowRight size={14} />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

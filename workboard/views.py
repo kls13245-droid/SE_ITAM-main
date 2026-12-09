@@ -1,61 +1,200 @@
-"""작업 보드 (2026-12-09, 읽기 전용).
+"""작업 보드 (읽기 전용).
 
-지금은 테스트로 팀 작업 보드(Claude 아티팩트)의 사본 sample_board.json을 그대로 보여 준다.
-나중에는 ITAM 안의 유지보수(incidents)·심의건(reviews) 등을 세어 같은 모양으로 돌려줄 예정이다.
-그때는 SOURCES에 함수를 하나 더하고 기본 출처를 바꾸면 되고, 화면(WorkBoard.jsx)은 그대로 쓴다.
+출처 두 가지
+  itam   (기본, 2026-12-09) ITAM 안의 장애·유지보수 / 셋업 / 심의건을 상태별로 모아 카드로 보여 준다.
+  sample (테스트용)        팀 작업 보드(Claude 아티팩트) 12/9 사본 sample_board.json.  ?source=sample
 
-응답 모양:
-  {source, source_label, snapshot_at, readonly, columns:[{key,label}], members:[이름],
-   tasks:[{id,title,who,status,due,link,note,blocked,why,createdAt,updatedAt}],
+응답 모양 (두 출처 공통, 화면 WorkBoard.jsx가 그대로 그린다)
+  {source, source_label, readonly, columns:[{key,label}], types:[{key,label}], members:[이름],
+   summary:{타입:{칸:건수}},
+   tasks:[{id,type,type_label,sub,title,who,status,due,date,link,note,blocked,why,place,open,createdAt,updatedAt}],
    logs:[{id,taskId,who,text,at}]}   (logs는 최신순)
+
+ITAM 상태 → 칸
+  장애·유지보수 Incident.status   WAIT→대기, IN_PROGRESS→진행, HOLD→보류, DONE→완료(올해 완료일만)
+  셋업          ServerAsset.status WAIT(입고 대기)→대기, SETUP(셋업 진행)→진행   (운영·유휴·장애 장비는 작업이 아니라 뺀다)
+  심의          ReviewCase.STATUS_STAGE  WAIT→대기, PROGRESS→진행, DONE→완료
 """
 import json
+from datetime import datetime, time
 from pathlib import Path
 
-from assets.views import api
 from django.http import JsonResponse
+from django.utils import timezone
 
-COLUMNS = [
+from assets.models import ServerAsset
+from assets.views import api
+from assets.services import ValidationError
+from incidents.models import Incident, IncidentLog
+from reviews.models import ReviewCase
+
+SAMPLE_FILE = Path(__file__).resolve().parent / 'sample_board.json'
+
+
+def _ms(v):
+    """날짜·시각 → 밀리초 (화면에서 '몇 분 전' 계산용)"""
+    if not v:
+        return None
+    if not isinstance(v, datetime):
+        v = timezone.make_aware(datetime.combine(v, time(9, 0)))
+    return int(v.timestamp() * 1000)
+
+
+def _d(v):
+    return v.isoformat() if v else ''
+
+
+# ---------------------------------------------------------------------------
+# ITAM 실데이터
+# ---------------------------------------------------------------------------
+ITAM_COLUMNS = [
+    {'key': 'wait', 'label': '대기'},
+    {'key': 'doing', 'label': '진행'},
+    {'key': 'hold', 'label': '보류'},
+    {'key': 'done', 'label': '완료'},
+]
+ITAM_TYPES = [
+    {'key': 'incident', 'label': '장애·유지보수'},
+    {'key': 'setup', 'label': '셋업'},
+    {'key': 'review', 'label': '심의'},
+]
+INCIDENT_COL = {'WAIT': 'wait', 'IN_PROGRESS': 'doing', 'HOLD': 'hold', 'DONE': 'done'}
+SETUP_COL = {'WAIT': 'wait', 'SETUP': 'doing'}
+REVIEW_COL = {'WAIT': 'wait', 'PROGRESS': 'doing', 'DONE': 'done'}
+
+
+def _incidents(today):
+    kinds = dict(Incident.KIND_CHOICES)
+    statuses = dict(Incident.STATUS_CHOICES)
+    qs = Incident.objects.select_related('created_by', 'field_asset').exclude(
+        status='DONE', done_on__lt=today.replace(month=1, day=1)).exclude(status='DONE', done_on__isnull=True)
+    tasks, logs = [], []
+    for inc in qs:
+        tid = f'inc-{inc.id}'
+        asset = inc.field_asset.hostname if inc.field_asset_id else inc.asset_name
+        tasks.append({
+            'id': tid, 'type': 'incident', 'type_label': '장애·유지보수',
+            'sub': kinds.get(inc.kind, inc.kind), 'state_label': statuses.get(inc.status, inc.status),
+            'title': inc.title, 'who': inc.created_by.username if inc.created_by else '',
+            'status': INCIDENT_COL.get(inc.status, 'doing'),
+            'date': f"발생 {_d(inc.occurred_on)}" + (f" · 완료 {_d(inc.done_on)}" if inc.done_on else ''),
+            'place': asset or '', 'note': '', 'link': '', 'due': '', 'blocked': False,
+            'why': '', 'open': {'view': 'incidents', 'id': inc.id},
+            'createdAt': _ms(inc.created_at), 'updatedAt': _ms(inc.updated_at),
+        })
+    ids = [int(t['id'][4:]) for t in tasks]
+    # 진행 기록은 적힌 날짜(date) 기준 최신순. 날짜가 없으면 입력 시각
+    rows = IncidentLog.objects.filter(incident_id__in=ids).select_related('created_by')
+    rows = sorted(rows, key=lambda l: (l.date or timezone.localdate(l.created_at), l.created_at), reverse=True)[:300]
+    for log in rows:
+        logs.append({'id': f'incl-{log.id}', 'taskId': f'inc-{log.incident_id}',
+                     'who': log.created_by.username if log.created_by else '',
+                     'text': log.text, 'at': _ms(log.created_at),
+                     'date': _d(log.date)})
+    return tasks, logs
+
+
+def _setup():
+    statuses = dict(ServerAsset.STATUS_CHOICES)
+    qs = ServerAsset.objects.filter(status__in=SETUP_COL).select_related('rack__building__campus')
+    tasks = []
+    for s in qs:
+        r = s.rack
+        place = ' › '.join(x for x in ([r.building.campus.name, r.building.name, r.name] if r else []) if x)
+        if r and s.start_u:
+            place += f' {s.start_u}U'
+        tasks.append({
+            'id': f'srv-{s.id}', 'type': 'setup', 'type_label': '셋업',
+            'sub': statuses.get(s.status, s.status), 'state_label': statuses.get(s.status, s.status),
+            'title': s.hostname or s.model_name or f'장비 #{s.id}',
+            'who': '', 'status': SETUP_COL[s.status],
+            'date': f'도입 {s.setup_year}' if s.setup_year else '',
+            'place': place or '랙 미지정', 'note': ' · '.join(x for x in [s.model_name if s.hostname else '', s.description] if x),
+            'link': '', 'due': '', 'blocked': False, 'why': '',
+            'open': ({'view': 'rack', 'campus_id': r.building.campus_id, 'building_id': r.building_id,
+                      'rack_id': r.id, 'server_id': s.id} if r else None),
+            'createdAt': None, 'updatedAt': None,
+        })
+    return tasks
+
+
+def _reviews():
+    labels = dict(ReviewCase.STATUS_CHOICES)
+    tasks = []
+    for c in ReviewCase.objects.select_related('created_by'):
+        stage = ReviewCase.STATUS_STAGE.get(c.status, 'PROGRESS')
+        tasks.append({
+            'id': f'rev-{c.id}', 'type': 'review', 'type_label': '심의',
+            'sub': labels.get(c.status, c.status), 'state_label': labels.get(c.status, c.status),
+            'title': c.title, 'who': c.created_by.username if c.created_by else '',
+            'status': REVIEW_COL[stage],
+            'date': f'{c.year}년 심의' if c.year else '',
+            'place': ' · '.join(x for x in [c.line, c.product] if x),
+            'note': c.note, 'link': '', 'due': '', 'blocked': False, 'why': '',
+            'open': {'view': 'reviews', 'id': c.id, 'year': c.year, 'stage': stage},
+            'createdAt': _ms(c.created_at), 'updatedAt': _ms(c.updated_at),
+        })
+    return tasks
+
+
+def _itam():
+    today = timezone.localdate()
+    inc, logs = _incidents(today)
+    tasks = inc + _setup() + _reviews()
+    summary = {t['key']: {c['key']: 0 for c in ITAM_COLUMNS} for t in ITAM_TYPES}
+    for t in tasks:
+        summary[t['type']][t['status']] += 1
+    return {
+        'source': 'itam', 'source_label': f'ITAM 실데이터 · 완료는 {today.year}년 건만',
+        'columns': ITAM_COLUMNS, 'types': ITAM_TYPES, 'members': [],
+        'summary': summary, 'tasks': tasks, 'logs': logs,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 테스트용 사본 (팀 작업 보드)
+# ---------------------------------------------------------------------------
+SAMPLE_COLUMNS = [
     {'key': 'todo', 'label': '할 일'},
     {'key': 'doing', 'label': '진행 중'},
     {'key': 'review', 'label': '리뷰'},
     {'key': 'done', 'label': '완료'},
 ]
-STATUS_KEYS = {c['key'] for c in COLUMNS}
-SAMPLE_FILE = Path(__file__).resolve().parent / 'sample_board.json'
 
 
 def _sample():
     data = json.loads(SAMPLE_FILE.read_text(encoding='utf-8'))
+    keys = {c['key'] for c in SAMPLE_COLUMNS}
     tasks = []
     for t in data.get('tasks', []):
-        status = t.get('status') if t.get('status') in STATUS_KEYS else 'todo'
         tasks.append({
-            'id': str(t.get('id', '')), 'title': t.get('title', ''), 'who': t.get('who', ''),
-            'status': status, 'due': t.get('due', ''), 'link': t.get('link', ''), 'note': t.get('note', ''),
-            'blocked': bool(t.get('blocked')), 'why': t.get('why', ''),
+            'id': str(t.get('id', '')), 'type': 'team', 'type_label': '팀 작업', 'sub': '', 'state_label': '',
+            'title': t.get('title', ''), 'who': t.get('who', ''),
+            'status': t.get('status') if t.get('status') in keys else 'todo', 'due': t.get('due', ''),
+            'date': '', 'place': '', 'link': t.get('link', ''), 'note': t.get('note', ''),
+            'blocked': bool(t.get('blocked')), 'why': t.get('why', ''), 'open': None,
             'createdAt': t.get('createdAt'), 'updatedAt': t.get('updatedAt'),
         })
     logs = sorted((l for l in data.get('logs', []) if l.get('text')), key=lambda l: l.get('at') or 0, reverse=True)
+    summary = {'team': {c['key']: sum(1 for t in tasks if t['status'] == c['key']) for c in SAMPLE_COLUMNS}}
     return {
-        'source': data.get('source', 'sample'),
-        'source_label': data.get('source_label', '테스트 데이터'),
-        'snapshot_at': data.get('snapshot_at'),
-        'members': data.get('members', []),
-        'tasks': tasks,
+        'source': 'sample', 'source_label': data.get('source_label', '테스트 데이터'),
+        'columns': SAMPLE_COLUMNS, 'types': [{'key': 'team', 'label': '팀 작업'}],
+        'members': data.get('members', []), 'summary': summary, 'tasks': tasks,
         'logs': [{'id': str(l.get('id', '')), 'taskId': l.get('taskId', ''), 'who': l.get('who', ''),
                   'text': l['text'], 'at': l.get('at')} for l in logs],
     }
 
 
-# 출처 이름 → 보드 만드는 함수. 나중에 'itam': ITAM 유지보수·심의건 집계 를 더한다.
-SOURCES = {'sample': _sample}
-DEFAULT_SOURCE = 'sample'
+SOURCES = {'itam': _itam, 'sample': _sample}
+DEFAULT_SOURCE = 'itam'
 
 
 @api('GET')
 def board(request):
-    out = SOURCES[DEFAULT_SOURCE]()
-    out['columns'] = COLUMNS
+    src = request.GET.get('source') or DEFAULT_SOURCE
+    if src not in SOURCES:
+        raise ValidationError('알 수 없는 출처입니다.')
+    out = SOURCES[src]()
     out['readonly'] = True
     return JsonResponse(out)
