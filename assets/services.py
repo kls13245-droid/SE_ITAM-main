@@ -498,6 +498,22 @@ def import_field_assets(raw: bytes, dry_run=False):
     created = updated = kept = 0
     errors, duplicates = [], []
     seen = {}  # 이 파일에서 이미 나온 (호스트명, 현장) → 행 번호
+    # 줄마다 조회하지 않도록 처음에 한 번 읽어 둔다 (가져오는 동안 만들거나 바꾼 장비도 아래에서 같이 고쳐 둠)
+    by_mid, by_host = {}, {}  # monday ID → 장비, 호스트명(소문자) → 장비 목록
+
+    def index(a):
+        if a.monday_item_id:
+            by_mid[a.monday_item_id] = a
+        by_host.setdefault(a.hostname.lower(), []).append(a)
+
+    def unindex_host(a):
+        same = by_host.get(a.hostname.lower(), [])
+        if a in same:
+            same.remove(a)
+
+    for a in FieldAsset.objects.all():
+        index(a)
+    placed = rack_servers_by_field_asset()
     with transaction.atomic():
         for line_no, cols in enumerate(rows[1:], start=2):
             item = {}
@@ -522,15 +538,17 @@ def import_field_assets(raw: bytes, dry_run=False):
                 values["imported_at"] = now
 
                 mid = item.get("monday_item_id") or None
-                existing = FieldAsset.objects.filter(monday_item_id=mid).first() if mid else None
+                existing = by_mid.get(mid) if mid else None
                 if existing:
                     if existing.locally_modified:
                         kept += 1  # ITAM에서 고친 장비는 그대로 둔다
                     else:
+                        unindex_host(existing)
                         for k, v in values.items():
                             setattr(existing, k, v)
                         existing.save()
-                        sync_rack_server(existing)
+                        by_host.setdefault(existing.hostname.lower(), []).append(existing)
+                        sync_rack_server(existing, placed)
                         updated += 1
                     continue
 
@@ -542,7 +560,7 @@ def import_field_assets(raw: bytes, dry_run=False):
                                            "reason": f"파일 안 {seen[key]}행과 같은 현장·호스트명"})
                         continue
                     seen[key] = line_no
-                    same = [a for a in FieldAsset.objects.filter(hostname__iexact=values["hostname"].strip())
+                    same = [a for a in by_host.get(values["hostname"].strip().lower(), [])
                             if dup_key(a.hostname, a.site_group) == key]
                     if same:
                         duplicates.append({"line": line_no, "hostname": values["hostname"], "site_group": where,
@@ -550,7 +568,7 @@ def import_field_assets(raw: bytes, dry_run=False):
                         continue
                     values["locally_modified"] = True  # monday와 무관하게 ITAM에서 등록한 장비
 
-                FieldAsset.objects.create(monday_item_id=mid, **values)
+                index(FieldAsset.objects.create(monday_item_id=mid, **values))
                 created += 1
             except ValidationError as e:
                 errors.append({"line": line_no, "hostname": item.get("hostname", ""), "error": str(e)})
@@ -792,13 +810,16 @@ def rack_link(server):
     }
 
 
-def sync_rack_server(asset):
+def sync_rack_server(asset, placed=None):
     """현장 장비의 호스트명·모델·상태·S/N·IP를 연결된 랙 장비에 반영. 연결된 랙 장비가 없으면 아무것도 안 함.
 
     랙 위치·크기·전력·LAN 등 랙에서만 관리하는 값은 건드리지 않는다.
     호스트명은 같은 건물에 이미 같은 이름이 있으면 바꾸지 않는다.
+    placed: 미리 읽어 둔 rack_servers_by_field_asset() 결과 (CSV 가져오기처럼 여러 장비를 한꺼번에 반영할 때 줄마다 조회하지 않도록).
     """
-    server = rack_servers_by_field_asset({asset.id}).get(asset.id)
+    if placed is None:
+        placed = rack_servers_by_field_asset({asset.id})
+    server = placed.get(asset.id)
     if not server:
         return None
     specs = dict(server.specs or {})

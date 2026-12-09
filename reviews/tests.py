@@ -764,6 +764,27 @@ class CisCodeAdminTest(ReviewBase):
     def test_bad_history_kind(self):
         self.assertEqual(self.c.get('/api/reviews/master/history/?kind=x').status_code, 400)
 
+    def test_history_queries_constant(self):
+        """2026-12-09 최적화: 이력 줄마다 앞 이력을 따로 조회하지 않는다 (줄이 늘어도 쿼리 수 같음)"""
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        def edit(n, start):
+            for i in range(start, start + n):
+                p = PartCode.objects.create(name=f'Q{i}', key=f'code_Q{i}', cis_code='Q430-000001')
+                p.cis_code = 'Q430-000002'
+                p.save()
+            with CaptureQueriesContext(connection) as q:
+                items = self.c.get('/api/reviews/master/history/?kind=codes').json()['items']
+            return len(q), items
+
+        few, _ = edit(2, 0)
+        many, items = edit(20, 100)
+        self.assertEqual(few, many)
+        upd = [h for h in items if h['type'] == 'Updated']
+        self.assertEqual(len(upd), 22)
+        self.assertEqual(upd[0]['changes'], [{'field': 'CIS 코드', 'old': 'Q430-000001', 'new': 'Q430-000002'}])
+
     def test_missing_codes_from_cases(self):
         """심의건에서 'CIS 확인'이 뜨는 SW·OS 품목은 CIS 코드 관리에 '품목 없음'으로 나오고, 추가하면 사라진다"""
         PartCode.objects.create(name='R660', key='code_R660', cis_code='Q430-100000')

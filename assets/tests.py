@@ -854,3 +854,67 @@ class MoveServerTest(BaseTest):
         self.assertEqual(self.post(f'/api/server/{self.svc.id}/move/', {'rack_id': self.r2.id}).status_code, 400)
         self.assertEqual(self.post(f'/api/server/{self.svc.id}/move/', {'rack_id': 99999, 'start_u': 1}).status_code, 404)
         self.assertEqual(Client().post(f'/api/server/{self.svc.id}/move/', '{}', content_type='application/json').status_code, 401)
+
+
+class QueryCountTest(FieldAssetTest):
+    """2026-12-09 최적화: 줄·이력 수가 늘어도 쿼리가 줄마다 더 나가지 않아야 한다."""
+    HEAD = FieldAssetTest.CSV.split('\n')[0] + '\n'
+
+    def csv_rows(self, n, start=0, mid=True, host='h'):
+        return self.HEAD + ''.join(f"{(1000 + i) if mid else ''},{host}{i},G,X,,가동,,,,,,,,,,,,,,,,\n"
+                                   for i in range(start, start + n))
+
+    def test_import_queries_per_row(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from .services import import_field_assets
+        counts = {}
+        for n in (10, 40):
+            FieldAsset.objects.all().delete()
+            with CaptureQueriesContext(connection) as q:
+                r = import_field_assets(self.csv_rows(n).encode())
+            self.assertEqual(r['created'], n)
+            counts[n] = len(q)
+        self.assertLessEqual(counts[40] - counts[10], 30 * 2)  # 새 장비 한 대 = 저장 + 변경 이력, 2개 이하
+
+    def test_import_tracks_rows_added_or_renamed_in_same_file(self):
+        """미리 읽어 둔 목록도 가져오는 동안 바뀐 것을 반영해야 한다 (예전 줄마다 조회하던 결과와 같게)"""
+        text = self.HEAD + ('1,web01,G,X,,가동,,,,,,,,,,,,,,,,\n'   # monday ID로 새로 만듦
+                            '1,web02,G,X,,가동,,,,,,,,,,,,,,,,\n'   # 같은 ID → 위 장비를 고침 (이름 web02)
+                            ',web01,G,X,,가동,,,,,,,,,,,,,,,,\n'    # web01은 이제 없음 → 새로 추가
+                            ',WEB02,g,X,,가동,,,,,,,,,,,,,,,,\n')   # 대소문자만 다른 web02 → 중복
+        r = self.upload_field(text).json()
+        self.assertEqual((r['created'], r['updated'], len(r['duplicates'])), (2, 1, 1))
+        self.assertEqual(sorted(FieldAsset.objects.values_list('hostname', flat=True)), ['web01', 'web02'])
+
+    def test_import_still_syncs_rack_server(self):
+        self.upload_field(self.csv_rows(3))
+        a = FieldAsset.objects.get(monday_item_id='1001')
+        s = ServerAsset.objects.create(rack=self.rack, hostname='h1', start_u=5, field_asset=a)
+        self.upload_field(self.csv_rows(3, host='new'))
+        s.refresh_from_db()
+        self.assertEqual(s.hostname, 'new1')
+
+    def test_server_history_queries_constant(self):
+        s = ServerAsset.objects.create(rack=self.rack, hostname='h', start_u=1)
+        racks = [Rack.objects.create(building=self.building, name=f'R{i}') for i in range(3)]
+
+        def change(k):
+            from django.db import connection
+            from django.test.utils import CaptureQueriesContext
+            for i in range(k):
+                s.rack = racks[i % 3]
+                s.save()
+                h = s.history.first()
+                h.history_user = User.objects.first()
+                h.save()
+            with CaptureQueriesContext(connection) as q:
+                r = self.c.get(f'/api/server/history/{s.id}/')
+            self.assertEqual(r.status_code, 200)
+            return len(q), r.json()
+
+        few, _ = change(2)
+        many, data = change(8)
+        self.assertEqual(few, many)
+        self.assertIn('랙', [c['field'] for c in data[0]['changes']])
+        self.assertNotEqual(data[0]['user'], 'System')
