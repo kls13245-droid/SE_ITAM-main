@@ -7,7 +7,8 @@
     키 = '<구매 사양 줄 id>#<대 순번>' (수량 n인 줄 → n대). 사양이 바뀌어 키가 사라지면 그 편집값은 무시한다.
 
 규칙 (DB 재설계 공유 노트 4장 15번)
-  - 장비: 신규 서버·스토리지·NW 줄 + ETC 유형 KVM·SAN. ETC Rack·PDU는 SPEC 칸으로. 기존 장비는 넣지 않는다.
+  - 장비: 서버·스토리지·NW 줄 + ETC 유형 KVM·SAN. ETC Rack·PDU는 SPEC 칸으로.
+    기존 장비도 같은 랙에 있으므로 넣는다 (2026-12-10, 'existing' 표시). [별첨] LAN/IP 필요 사항(Infra 신청 정보)도 기존 + 신규 합계.
   - 자동 배치: 스위치·SAN은 맨 위부터 아래로, 스토리지는 U1부터 위로, 그 위에 GPU 서버, 그 위에 일반 서버,
     KVM은 랙 가운데(42U → U22), 엔트리급(CTR·CLT)은 KVM 바로 아래. 자리가 없으면 다음 랙.
   - LAN·IP: NIC 수량 2 이상 → LAN 2 · P.IP 1, 엔트리급(HPE DL20·Dell R360 등) → LAN 1 · P.IP 1, 서버 Private 2.
@@ -86,8 +87,9 @@ def parse_rack_spec(spec_text):
 
 def rack_specs(items):
     """ETC Rack 줄(수량 = 랙 수)과 PDU 줄에서 랙 SPEC. 줄이 없으면 기본값 42U 1개"""
-    racks = [it for it in items if it.get('block') == 'etc' and text(it.get('kind')).upper() == 'RACK'
-             and it.get('origin') != 'existing']
+    racks = [it for it in items if it.get('block') == 'etc' and text(it.get('kind')).upper() == 'RACK']
+    if any(it.get('origin') != 'existing' for it in racks):   # 새 랙을 사면 그 랙, 아니면 기존 랙 Spec (2026-12-10)
+        racks = [it for it in racks if it.get('origin') != 'existing']
     pdus = [it for it in items if it.get('block') == 'etc' and text(it.get('kind')).upper() == 'PDU']
     out = []
     for it in racks:
@@ -118,14 +120,14 @@ def spec_text(r):
 
 
 def devices(items):
-    """구매 사양 줄 → 랙 장비 목록 (자동값 포함). 기존 장비·License·Rack·PDU는 뺀다"""
+    """구매 사양 줄 → 랙 장비 목록 (자동값 포함). License·Rack·PDU는 뺀다. 기존 장비는 existing=True"""
     from . import spec
     calc = spec.compute(items) if items else {'rows': []}
     calc_of = {id(it): c for it, c in zip(items, calc['rows'])}
     out, warnings = [], []
     for it in items:
         block, d = it.get('block'), it.get('data') or {}
-        if it.get('origin') == 'existing' or block == 'license':
+        if block == 'license':
             continue
         kind_txt = text(it.get('kind')).upper()
         if block == 'server':
@@ -164,6 +166,7 @@ def devices(items):
             out.append({
                 'key': f"{it.get('id')}#{i}", 'item_id': it.get('id'), 'host': names[i], 'model': text(it.get('model')),
                 'maker': text(it.get('maker')), 'kind': kind, 'block': block, 'project': it.get('project'),
+                'existing': it.get('origin') == 'existing',
                 'auto_size': size,
                 'auto': {'lan': lan, 'pip': 1 if lan else 0, 'ha': 0, 'vm': vm, 'priv': PRIVATE[kind]},
                 'why': {'lan': why_lan, 'pip': '회선 수와 관계없이 서비스 IP 1개' if lan else 'LAN 없음',
@@ -408,7 +411,8 @@ def write_sheet(ws, lay, product_of=None, vms_of=None):
         for d in devs:
             v = d['val']
             row = ('DEV', d['u'] + d['size'] - 1, d['size'], product_of(d), d['host'], v['w'], v['lan'], v['pip'],
-                   v['ha'] + v['vm'], v['priv'], d['kind'], d['model'], '\n'.join(vms_of(d)) or None, order[d['key']])
+                   v['ha'] + v['vm'], v['priv'], d['kind'], d['model'], '\n'.join(vms_of(d)) or None, order[d['key']],
+                   '기존' if d.get('existing') else None)
             for c, val in enumerate(row, 1):
                 ws.cell(r, c, val)
             r += 1

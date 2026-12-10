@@ -16,6 +16,9 @@ const NET_STYLE = {
   san: 'border-orange-500', mir: 'border-slate-900',
 };
 const NET_TEXT = { act: 'text-red-600', stb: 'text-red-600', mgmt: 'text-slate-600', san: 'text-orange-600', mir: 'text-slate-900' };
+// 스토리지 라벨 끝 줄 (reviews/hwarch.usable_line과 같은 규칙): 숫자만 쓰면 TB, 비면 자리 글 ooTB (2026-12-10)
+const usableLine = (v) => { const t = String(v || '').replace(/\s/g, ''); return `(Usable ${!t ? 'ooTB' : /^\d+(\.\d+)?$/.test(t) ? `${t}TB` : t})`; };
+const devLines = (d) => (d.kind === 'storage' ? [...d.lines, usableLine(d.usable)] : d.lines);
 const FILL = { 신규: 'bg-sky-100', 증설: 'bg-green-100', 해지: 'bg-slate-300', 투자없음: 'bg-white' };
 
 export default function HwPane({ c, showToast, onDirty }) {
@@ -29,7 +32,7 @@ export default function HwPane({ c, showToast, onDirty }) {
   const [busy, setBusy] = useState('load');
   const [error, setError] = useState('');
   const url = `/api/reviews/${c.id}/diagrams/hw/`;
-  const snap = (r, d, sp) => JSON.stringify([r.map(x => [x.key, x.status, x.nets, x.row]), d.map(x => [x.key, x.status, x.nets, x.row]), sp]);
+  const snap = (r, d, sp) => JSON.stringify([r.map(x => [x.key, x.status, x.nets, x.row]), d.map(x => [x.key, x.status, x.nets, x.row, x.usable || '']), sp]);
 
   const take = useCallback((d) => {
     setLay(d.layout); setRows(d.layout.boxes); setDevs(d.layout.devices); setSplit(d.layout.split || 'auto');
@@ -74,7 +77,7 @@ export default function HwPane({ c, showToast, onDirty }) {
   const back = () => { if (!undo.length) return; const p = JSON.parse(undo[undo.length - 1]); setUndo(u => u.slice(0, -1)); setRows(p.rows); setDevs(p.devs); setSplit(p.split || 'auto'); };
   const payload = () => ({
     order: rows.map(x => x.key), dorder: devs.map(x => x.key), ...(split !== 'auto' ? { split } : {}),
-    boxes: Object.fromEntries([...rows, ...devs].map(x => [x.key, { status: x.status, nets: x.nets, row: x.row }])),
+    boxes: Object.fromEntries([...rows, ...devs].map(x => [x.key, { status: x.status, nets: x.nets, row: x.row, ...(x.kind === 'storage' ? { usable: x.usable || '' } : {}) }])),
   });
   const save = async () => {
     setBusy('save');
@@ -137,9 +140,16 @@ export default function HwPane({ c, showToast, onDirty }) {
                 {[...rows.map(x => [false, x]), ...devs.map(x => [true, x])].map(([isDev, x], i) => {
                   const edSt = x.status !== x.auto.status;
                   const edRow = x.row !== x.auto.row;
+                  const edUs = isDev && x.kind === 'storage' && (x.usable || '') !== (x.auto.usable || '');
                   return (
                     <tr key={x.key} className={`border-t border-slate-100 ${isDev && i === rows.length ? 'border-t-2 border-slate-300' : ''}`}>
-                      <td className="px-2 py-1.5"><div className="font-bold text-slate-800 whitespace-nowrap">{x.title}</div><div className="text-xs text-slate-500 whitespace-nowrap">{x.lines.join(' ')}{x.qty > 1 ? ` · ${x.qty}대` : ''}</div></td>
+                      <td className="px-2 py-1.5"><div className="font-bold text-slate-800 whitespace-nowrap">{x.title}</div><div className="text-xs text-slate-500 whitespace-nowrap">{x.lines.join(' ')}{x.qty > 1 ? ` · ${x.qty}대` : ''}</div>
+                        {isDev && x.kind === 'storage' && (
+                          <label className="mt-1 flex items-center gap-1 text-xs text-slate-600 whitespace-nowrap" title="구매 사양 디스크 줄에서 계산. 모르면 PPT에 '(Usable ooTB)'로 나갑니다">Usable
+                            <input value={x.usable || ''} onChange={e => edit(true, x.key, b => ({ ...b, usable: e.target.value }))} placeholder="예: 48TB"
+                              className={`w-28 border rounded-md px-1.5 py-0.5 ${!x.usable ? 'bg-yellow-50 border-yellow-300' : edUs ? 'ring-2 ring-amber-300' : 'border-slate-200'}`} />
+                            {!x.usable && <span className="text-amber-600">미입력 → ooTB</span>}
+                          </label>)}</td>
                       <td className="px-2 text-center whitespace-nowrap">{!isDev && <>
                         <button onClick={() => move(x.key, -1)} disabled={i === 0} className="p-1 rounded hover:bg-slate-100 disabled:opacity-30" title="왼쪽으로"><ChevronLeft size={14} /></button>
                         <button onClick={() => move(x.key, 1)} disabled={i === rows.length - 1} className="p-1 rounded hover:bg-slate-100 disabled:opacity-30" title="오른쪽으로"><ChevronRight size={14} /></button></>}</td>
@@ -161,7 +171,7 @@ export default function HwPane({ c, showToast, onDirty }) {
                         </td>
                       ))}
                       <td className="px-2 text-xs text-slate-500 text-center">{isDev ? '' : (x.vmhosts.reduce((a, h) => a + h.vms.length, 0) || '-')}</td>
-                      <td className="px-1">{(edSt || edRow || JSON.stringify(x.nets) !== JSON.stringify(x.auto.nets)) &&
+                      <td className="px-1">{(edSt || edRow || edUs || JSON.stringify(x.nets) !== JSON.stringify(x.auto.nets)) &&
                         <button onClick={() => edit(isDev, x.key, b => ({ ...b, ...clone(b.auto) }))} title="자동값으로" className="p-1 rounded text-slate-400 hover:bg-slate-100"><RotateCcw size={13} /></button>}</td>
                     </tr>
                   );
@@ -256,7 +266,7 @@ function Band({ row, servers, devices, label, onDrop }) {
               className={`w-[14%] flex flex-col items-center cursor-grab ${over === d.key ? 'outline-2 outline-dashed outline-violet-500' : ''}`}>
               <DevIcon kind={d.kind} />
               <div className={`max-w-full border border-slate-400 ${FILL[d.status]} text-center text-[10px] leading-tight px-2 py-0.5`}>
-                <div className="font-bold truncate">{d.title}</div>{d.lines.map((l, i) => <div key={i} className="truncate">{l}</div>)}
+                <div className="font-bold truncate">{d.title}</div>{devLines(d).map((l, i) => <div key={i} className={`truncate ${l === '(Usable ooTB)' ? 'text-amber-600' : ''}`}>{l}</div>)}
                 {d.qty > 1 && d.kind !== 'storage' && <div>x {d.qty}</div>}
               </div>
             </div>
