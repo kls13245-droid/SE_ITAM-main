@@ -9,7 +9,8 @@
 규칙 (DB 재설계 공유 노트 4장 15번)
   - 장비: 서버·스토리지·NW 줄 + ETC 유형 KVM·SAN. ETC Rack·PDU는 SPEC 칸으로.
     기존 장비도 같은 랙에 있으므로 넣는다 (2026-12-10, 'existing' 표시). [별첨] LAN/IP 필요 사항(Infra 신청 정보)도 기존 + 신규 합계.
-  - 자동 배치: 스위치·SAN은 맨 위부터 아래로, 스토리지는 U1부터 위로, 그 위에 GPU 서버, 그 위에 일반 서버,
+  - 자동 배치: 기존 장비를 먼저 같은 규칙으로 놓고 신규는 남은 자리에 (기존 위에 쌓음, 2026-12-10).
+    스위치·SAN은 맨 위부터 아래로, 스토리지는 U1부터 위로, 그 위에 GPU 서버, 그 위에 일반 서버,
     KVM은 랙 가운데(42U → U22), 엔트리급(CTR·CLT)은 KVM 바로 아래. 자리가 없으면 다음 랙.
   - LAN·IP: NIC 수량 2 이상 → LAN 2 · P.IP 1, 엔트리급(HPE DL20·Dell R360 등) → LAN 1 · P.IP 1, 서버 Private 2.
   - 전력: 정해진 산출 기준이 없어 크기·GPU별 일괄 값 (POWER).
@@ -233,11 +234,13 @@ def layout(items, data=None, product=''):
     mid = lambda top, h: list(range(top // 2 + 1, top - h + 2)) + list(range(top // 2, 0, -1))   # noqa: E731
     below_kvm = lambda top, h: list(range(top // 2, 0, -1)) + list(range(top // 2 + 1, top - h + 2))  # noqa: E731
     rest = [d for d in devs if d['u'] is None]
-    for kinds, order in ((('switch',), down), (('storage',), up), (('kvm',), mid), (('ctr',), below_kvm),
-                         (('gpu',), up), (('server',), up)):
-        for d in rest:
-            if d['kind'] in kinds:
-                place(d, order)
+    # 기존 장비는 이미 랙에 달려 있으므로 먼저 놓고, 신규는 그 위(빈 자리)에 쌓는다 (2026-12-10)
+    for group in ([d for d in rest if d.get('existing')], [d for d in rest if not d.get('existing')]):
+        for kinds, order in ((('switch',), down), (('storage',), up), (('kvm',), mid), (('ctr',), below_kvm),
+                             (('gpu',), up), (('server',), up)):
+            for d in group:
+                if d['kind'] in kinds:
+                    place(d, order)
     for d in unplaced:
         warnings.append(f"빈 자리가 없어 '{d['host']}'을(를) 랙에 넣지 못했습니다.")
 
