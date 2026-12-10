@@ -627,6 +627,12 @@ def merge(original_path, generated_path, out_path, engine_log, skip=()):
         merge_lanip(orig, gen, engine_log, log)
     except Exception as e:
         log.append(f'[오류] LAN/IP 필요 사항 바꿔 끼우기: {e!r} (원본 그대로)')
+    try:   # 원본에 남은 쪽의 소제목 굵기도 맞춤 (2026-12-10)
+        sub = []
+        make_ppt.bold_subheads(orig, sub)
+        log += [s.replace('[완료]', '[바꿈] 원본 쪽') for s in sub]
+    except Exception as e:
+        log.append(f'[오류] 소제목 굵게: {e!r}')
     try:   # 바꿔 끼운 뒤(원본 단가·금액을 살린 뒤) 아직 빈 칸만 노란색
         make_ppt.mark_todo(orig, log, sigs=ORIG_SIGNATURES)
     except Exception as e:

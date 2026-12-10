@@ -3859,3 +3859,79 @@ class SofficePath1209Test(TestCase):
         with mock.patch.dict('os.environ', {'ITAM_SOFFICE': ''}), mock.patch('glob.glob', return_value=[]), \
                 mock.patch('shutil.which', side_effect=lambda n: '/usr/bin/soffice' if n == 'soffice' else None):
             self.assertEqual(services.soffice_path(), '/usr/bin/soffice')
+
+
+class SubheadFormat1210Test(TestCase):
+    """PPT 소제목 모양 (2026-12-10): 소제목 굵게, 수량 산정 근거 EOS 줄 중복·굵기, LAN/IP 소제목 왼쪽 정렬"""
+
+    def test_bold_subheads(self):
+        from pptx import Presentation
+        from pptx.util import Inches
+        from .engine import make_ppt
+        prs = Presentation()
+        sl = prs.slides.add_slide(prs.slide_layouts[6])
+
+        def box(parts):
+            tb = sl.shapes.add_textbox(Inches(0.5), Inches(1), Inches(6), Inches(0.4))
+            p = tb.text_frame.paragraphs[0]
+            for t, b in parts:
+                r = p.add_run()
+                r.text = t
+                r.font.bold = b
+            return p
+        heads = [box([('▣ ', False), ('과제 내용', False)]),
+                 box([('■ ', True), ('ADMS27 ', None), ('HW ', True), ('자원 현황', True)]),
+                 box([('■ ', None), ('ADMS27 SW ', None), ('자원 현황', None)]),
+                 box([('■ ADMS27 : 증설', None)]),
+                 box([('■ Infra 신청 정보', None)])]
+        cost = box([('■비용 ', True), ('000', None), ('원', True)])          # 값이 섞인 줄은 그대로
+        body = box([('  - 서버 : 2ea', False)])
+        log = []
+        self.assertEqual(make_ppt.bold_subheads(prs, log), 5)
+        for p in heads:
+            self.assertTrue(all(r.font.bold for r in p.runs), p.runs[0].text)
+        self.assertEqual([r.font.bold for r in cost.runs], [True, None, True])
+        self.assertFalse(body.runs[0].font.bold)
+        self.assertEqual(make_ppt.bold_subheads(prs, log), 0)               # 이미 굵으면 다시 세지 않음
+
+    def test_qty_eos_once_and_thin(self):
+        from pptx import Presentation
+        from pptx.util import Inches
+        from .engine import make_ppt
+        items = aegis_items()
+        wb = spec.build_workbook('AMADEUS', items, spec.Master(), rack_data={}, product='AMD')
+        sh = make_ppt.Sheet(wb[make_ppt.SRC_SHEET])
+        prs = Presentation()
+        sl = prs.slides.add_slide(prs.slide_layouts[5])
+        sl.shapes.title.text = 'Ⅱ. 추진 계획 – 3. 자원 현황 (HW, NW)'
+        sl.shapes.add_textbox(Inches(0.5), Inches(5), Inches(8), Inches(1)).text_frame.text = '■ 수량 산정 근거 (AEGIS)'
+        sl.shapes.add_textbox(Inches(0.5), Inches(6.5), Inches(2), Inches(0.3)).text_frame.text = '※ 서버 EOS, EOSL 미정'
+        sl.shapes.add_textbox(Inches(2.5), Inches(6.6), Inches(2), Inches(0.3)).text_frame.text = 'EOS, EOSL 계획 표기'
+        log = []
+        make_ppt.fill_qty_basis(prs, wb, sh, make_ppt.CpuDB(wb), log, 'AMADEUS')
+        texts = [s.text_frame.text for s in sl.shapes if s.has_text_frame]
+        self.assertNotIn('※ 서버 EOS, EOSL 미정', texts)                    # 겹치던 템플릿 글상자 지움
+        self.assertIn('EOS, EOSL 계획 표기', texts)                           # 검토 메모는 그대로
+        self.assertEqual(sum(t.count('EOSL 미정') for t in texts), 1)
+        tgt = next(s for s in sl.shapes if s.has_text_frame and '수량 산정 근거' in s.text_frame.text)
+        eos = next(p for p in tgt.text_frame.paragraphs if 'EOSL 미정' in ''.join(r.text for r in p.runs))
+        self.assertFalse(any(r.font.bold for r in eos.runs))                  # 설명 줄은 가는 글씨
+        self.assertTrue(tgt.text_frame.paragraphs[0].runs[0].font.bold)
+
+    def test_lanip_subhead_left_bold(self):
+        from pptx import Presentation
+        from pptx.enum.text import PP_ALIGN
+        from .engine import make_ppt
+        prs = Presentation()
+        prs.slide_width, prs.slide_height = 12192000, 6858000
+        sl = prs.slides.add_slide(prs.slide_layouts[5])
+        sl.shapes.title.text_frame.text = '[별첨] AEGIS LAN/IP 필요 사항'
+        wb = spec.build_workbook('AMADEUS', aegis_items(), spec.Master(), rack_data={}, product='AMD')
+        make_ppt.fill_lanip(prs, wb, [], 'AMADEUS')
+        sub = next(s for s in sl.shapes if s.has_text_frame and s.text_frame.text == '■ Infra 신청 정보')
+        p = sub.text_frame.paragraphs[0]
+        self.assertEqual(p.alignment, PP_ALIGN.LEFT)
+        self.assertTrue(p.runs[0].font.bold)
+        self.assertEqual(p.runs[0].font.size.pt, 16)
+        self.assertTrue(sub.text_frame.word_wrap)
+        self.assertLess(sub.left, prs.slide_width * 0.06)

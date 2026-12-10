@@ -43,7 +43,7 @@ from pptx.oxml.ns import qn
 # ===========================================================================
 # 설정 (필요하면 여기만 수정)
 # ===========================================================================
-SCRIPT_VERSION = "2026-12-09 (구성도 AS-IS·쪽 나눔·자사SW)"  # 완료 창 첫 줄에 표시. 어떤 버전이 실행됐는지 확인용
+SCRIPT_VERSION = "2026-12-10 (소제목 굵게·EOS 중복·LAN/IP 소제목)"  # 완료 창 첫 줄에 표시. 어떤 버전이 실행됐는지 확인용
 SRC_SHEET = "구매 사양"
 CPU_SHEET = "CPU 호환 모델"
 
@@ -70,6 +70,16 @@ TITLE_RULES = [
     r"^\s*■\s*(?P<n>[A-Za-z][\w\-+]*)\s*(?::.*)?$",                               # ■ DMM25 / ■ DM : 신규 서버 도입 / ■ BATCH+ / ■ AMADEUS_가상화
     r"^\s*\[별첨\]\s*(?:[A-Z0-9]{2,4}\s+)?(?P<n>\S+)\s+(?:Rack\s*실장도|LAN/IP)",  # [별첨] (C1R) DM25 Rack 실장도
     r"^\s*Ⅰ\.\s*과제\s*개요\s*[–-]\s*3\.\s*(?P<n>\S+)\s*구성\s*$",              # Ⅰ. 과제 개요 – 3. DMM25 구성
+]
+# 굵게 맞출 소제목 (2026-12-10): 템플릿·원본 PPT마다 소제목 굵기가 제각각이고(▣ 과제 내용 b=0 등),
+#   업무명을 바꿔 넣은 글자(■ ADMS27 HW 자원 현황의 'ADMS27')는 가는 글씨로 남아 쪽마다 달랐다.
+#   이 규칙에 맞는 문단은 글자 전체를 굵게. 비용 내역 쪽 '■비용 000원 …'처럼 값이 섞인 줄은 규칙에 없어 그대로
+SUBHEAD_BOLD = [
+    r"^\s*▣\s*\S",                                        # ▣ ADMS27 / ▣ 과제 내용 (과제 개요)
+    r"^\s*■\s*(?:\S+\s+)?[HS]W\s*자원\s*현황\s*$",          # ■ ADMS27 HW 자원 현황
+    r"^\s*■\s*수량\s*산정\s*근거",                          # ■ 수량 산정 근거 (ADMS27)
+    r"^\s*■\s*[A-Za-z][\w\-+]*\s*(?::.*)?$",               # ■ ADMS27 / ■ ADMS27 : 증설 (아키텍처)
+    r"^\s*■\s*(?:\S+\s+)?Infra\s*신청\s*정보",              # ■ Infra 신청 정보 (별첨 LAN/IP)
 ]
 # 위 규칙에 걸려도 업무명이 아닌 단어 (바꾸지 않음)
 TITLE_STOPWORDS = {"DBMS", "HW", "SW", "NW"}
@@ -1441,6 +1451,26 @@ def fill_summary(prs, background, content, log, slides=None):
     log.append(f"[완료] 과제 상세 추진 배경 → '{background}' · 추진 내용 → '{content}' ({cnt}곳)")
 
 
+def bold_subheads(prs, log=None):
+    """SUBHEAD_BOLD에 맞는 소제목 문단을 글자 전체 굵게 (2026-12-10). 표 칸은 건드리지 않음"""
+    pats = [re.compile(p) for p in SUBHEAD_BOLD]
+    cnt = 0
+    for slide in prs.slides:
+        for shp in _iter_text_shapes(slide.shapes):
+            for para in shp.text_frame.paragraphs:
+                text = "".join(r.text for r in para.runs)
+                if not any(p.match(text) for p in pats):
+                    continue
+                if all(r.font.bold for r in para.runs if r.text):
+                    continue
+                for r in para.runs:
+                    r.font.bold = True
+                cnt += 1
+    if log is not None and cnt:
+        log.append(f"[완료] 소제목 굵게 맞춤 ({cnt}곳)")
+    return cnt
+
+
 # NOWRAP_TEXTS에 해당하는 문구만 있는 도형은 자동 줄바꿈 해제
 def fix_nowrap(prs):
     for slide in prs.slides:
@@ -2722,6 +2752,7 @@ def _rack_target(prs, no):
 
 
 QTY_TITLE = re.compile(r"수량\s*산정\s*근거")
+QTY_EOS_DUP = re.compile(r"^\s*※[^\n]*EOS\s*,?\s*EOSL[^\n]*미정\s*$")
 
 
 def _qty_lines(wb, sh, cpu_db, task):
@@ -2843,7 +2874,15 @@ def fill_qty_basis(prs, wb, sh, cpu_db, log, task=""):
                 parts += [((" + " if i else "") + f"{b} ", None), (str(q), blue), ("ea", None)]
         para(parts, 14)
     para([("", None)], 10)
-    para([(f"      ※ {' / '.join(models)} : EOS, EOSL 미정", None)], 12, bold=True)
+    para([(f"      ※ {' / '.join(models)} : EOS, EOSL 미정", None)], 12)   # 설명 줄은 가는 글씨 (2026-12-10)
+    # 템플릿에 따로 있던 '※ 서버 EOS, EOSL 미정' 글상자는 위 줄과 같은 내용이라 겹쳐 보였다 → 지움 (2026-12-10)
+    #   녹색 검토 메모('EOS, EOSL 계획 표기')처럼 ※로 시작하지 않는 글상자는 그대로
+    for sh in list(slide.shapes):
+        if sh is tgt or sh.shape_id == tgt.shape_id or not sh.has_text_frame:
+            continue
+        if QTY_EOS_DUP.match(sh.text_frame.text):
+            sh._element.getparent().remove(sh._element)
+            log.append("[정리] 수량 산정 근거: 같은 내용의 'EOS, EOSL 미정' 글상자를 지움")
     idx = list(prs.slides).index(slide) + 1
     log.append(f"[완료] 수량 산정 근거: 서버 {sum(t for _, t, _ in rows)}대 → 슬라이드 {idx}" + (" (새 쪽)" if new else ""))
 
@@ -2938,9 +2977,18 @@ def fill_lanip(prs, wb, log, task=""):
     title = f"[별첨] {task} LAN/IP 필요 사항".replace("  ", " ")
     _set_title(slide, title, new, LANIP_TITLE, H)
     if not any(sh.has_text_frame and sh.text_frame.text.strip().startswith("■") for sh in slide.shapes):
-        sub = slide.shapes.add_textbox(int(W * 0.05), int(H * 0.14), int(W * 0.5), int(H * 0.05))
-        sub.text_frame.text = "■ Infra 신청 정보"
-        sub.text_frame.paragraphs[0].runs[0].font.size = Pt(14)
+        # 다른 별첨 쪽 소제목(■ 非표준 장비 사용 사유)과 같은 자리·모양: 왼쪽 정렬, 16pt 굵게 (2026-12-10)
+        #   예전에는 크기 자동 맞춤·줄바꿈 없음 글상자라 글자가 넓은 상자 가운데로 몰려 보였다
+        from pptx.enum.text import PP_ALIGN, MSO_AUTO_SIZE
+        sub = slide.shapes.add_textbox(int(W * 0.048), int(H * 0.1325), int(W * 0.5), int(H * 0.042))
+        tf = sub.text_frame
+        tf.word_wrap = True
+        tf.auto_size = MSO_AUTO_SIZE.NONE
+        tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
+        tf.text = "■ Infra 신청 정보"
+        tf.paragraphs[0].alignment = PP_ALIGN.LEFT
+        tf.paragraphs[0].runs[0].font.size = Pt(16)
+        tf.paragraphs[0].runs[0].font.bold = True
     n = len(rows) + 1
     top, avail = int(H * 0.2), int(H * 0.77)
     row_h = min(int(H * 0.034), avail // n)
@@ -4024,6 +4072,10 @@ def run(excel_path, template_path, out_path=None, mark=True):
         fill_lanip(prs, wb, log, task)
     except Exception as e:
         log.append(f"[오류] LAN/IP 필요 사항: {e!r}")
+    try:
+        bold_subheads(prs, log)
+    except Exception as e:
+        log.append(f"[오류] 소제목 굵게: {e!r}")
     try:
         if mark:
             mark_todo(prs, log)
