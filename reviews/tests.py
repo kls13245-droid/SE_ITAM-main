@@ -2903,7 +2903,8 @@ class RackLayoutTest(TestCase):
     def test_auto_layout_matches_aegis(self):
         lay = self.lay({'units': {'4#0': {'pip': 2}}})
         by = {d['host']: d for d in lay['devices']}
-        self.assertNotIn('OLD', by)                                           # 기존 장비 제외
+        self.assertTrue(by['OLD']['existing'])                                # 기존 장비도 랙에 (2026-12-10)
+        self.assertEqual(by['OLD']['u'], 17)
         self.assertEqual([by[h]['u'] for h in ('DELL 10G Switch', 'SAN Switch (1/2)', 'SAN Switch (2/2)')], [42, 41, 40])
         self.assertEqual((by['P4M-AGS-X20']['u'], by['P4M-AGS-DL-01']['u'], by['P4M-AGS-DL-02']['u']), (1, 3, 5))
         self.assertEqual((by['KVM']['u'], by['P4M-AGS-CTR']['u']), (22, 21))
@@ -2911,14 +2912,14 @@ class RackLayoutTest(TestCase):
         self.assertEqual(by['P4M-AGS-CTR']['val']['lan'], 1)                  # 엔트리급 1회선
         self.assertEqual(by['P4M-AGS-DL-01']['val']['lan'], 0)                # NIC 없음
         self.assertEqual((by['P4M-AGS-MST-A']['val']['vm'], by['P4M-AGS-MST-S']['val']['vm']), (3, 2))   # VM 5개를 나눔
-        self.assertEqual(lay['totals']['w'], 6270)
-        self.assertEqual((lay['totals']['lan'], lay['totals']['pip'], lay['totals']['priv']), (21, 12, 31))
+        self.assertEqual(lay['totals']['w'], 6270 + 330)                     # + 기존 OLD 1U
+        self.assertEqual((lay['totals']['lan'], lay['totals']['pip'], lay['totals']['priv']), (21, 12, 31 + 2))
         rk = lay['racks'][0]
         self.assertEqual(rk['size_text'], '42U x 600 x 1075 mm ( H x W x D)')
         self.assertIn('7040W * 4EA', rk['pdu_text'])
         self.assertEqual(rk['pdu_capacity'], 14080)
         power = next(t for t in lay['summary'] if t['key'] == 'power')
-        self.assertEqual(power['rows'][0], {'label': 'AGS 1U Server, Control PC', 'per': 330, 'count': 11, 'total': 3630})
+        self.assertEqual(power['rows'][0], {'label': 'AGS 1U Server, Control PC', 'per': 330, 'count': 12, 'total': 3960})   # + 기존 OLD
 
     def test_edits_fixed_position_and_size(self):
         lay = self.lay({'units': {'7#0': {'u': 30}, '9#0': {'size': 3}}})
@@ -2957,7 +2958,7 @@ class RackLayoutTest(TestCase):
             wb.save(f'{d}/in.xlsx')
             Path(f'{d}/tpl.pptx').write_bytes(blank_template())
             _, log = make_ppt.run(f'{d}/in.xlsx', f'{d}/tpl.pptx', f'{d}/out.pptx')
-            self.assertTrue(any(line.startswith('[완료] 랙 실장도: 랙 1 장비 18대') for line in log), log)
+            self.assertTrue(any(line.startswith('[완료] 랙 실장도: 랙 1 장비 19대') for line in log), log)
             prs = Presentation(f'{d}/out.pptx')
             tables = [sh.table for sl in prs.slides for sh in sl.shapes if sh.has_table]
             self.assertTrue(any(t.cell(0, 2).text == 'HOST' and len(t.rows) == 44 for t in tables))
@@ -2977,7 +2978,7 @@ class RackApiTest(ReviewBase):
         r = self.c.get(self.url)
         self.assertEqual(r.status_code, 200, r.content)
         lay = r.json()['layout']
-        self.assertEqual(lay['totals']['w'], 6270)
+        self.assertEqual(lay['totals']['w'], 6270 + 330)   # 기존 OLD 포함 (2026-12-10)
         self.assertEqual(r.json()['versions'], [])
         db = next(d for d in lay['devices'] if d['host'] == 'P4M-AGS-DB-A')
         self.assertEqual(db['product'], 'AGS')
@@ -3955,3 +3956,92 @@ class SubheadFormat1210Test(TestCase):
         self.assertEqual(p.runs[0].font.size.pt, 16)
         self.assertTrue(sub.text_frame.word_wrap)
         self.assertLess(sub.left, prs.slide_width * 0.06)
+
+
+class StorageUsable1210Test(TestCase):
+    """HW 구성도 스토리지 라벨: 모델 아래 usable. 모르면 '(Usable ooTB)', 화면에서 입력 (2026-12-10)"""
+    def st(self, disks, **kw):
+        return {'id': 1, 'block': 'storage', 'name': 'ADMS-Unity', 'maker': 'DELL', 'model': 'Unity380H', 'qty': 1,
+                'data': {'disks': disks}, **kw}
+
+    def dev(self, items, data=None):
+        from . import hwarch
+        return next(d for d in hwarch.layout(items, data)['devices'] if d['kind'] == 'storage')
+
+    def test_auto_and_blank(self):
+        from . import hwarch
+        # 단위가 섞이면 TB로 합: 800GB*(7-2)*0.5 = 2000GB = 2TB, 6TB*(12-2)*0.8 = 48TB → 50TB
+        self.assertEqual(self.dev([dict(x, id=i) for i, x in enumerate(SAMPLE_ITEMS)])['usable'], '50TB')
+        self.assertEqual(self.dev([self.st([{'type': 'SATA', 'size': 6, 'unit': 'TB', 'count': 12, 'ratio': 0.8}])])['usable'], '48TB')
+        # 디스크 정보가 없거나 가용율을 모르면 빈 값 → 줄은 ooTB
+        for disks in ([], [{'type': 'SATA', 'size': 6, 'unit': 'TB', 'count': 12}]):
+            d = self.dev([self.st(disks)])
+            self.assertEqual(d['usable'], '')
+            self.assertEqual(hwarch.usable_line(d['usable']), '(Usable ooTB)')
+        self.assertEqual(hwarch.usable_line('32.3'), '(Usable 32.3TB)')
+        self.assertEqual(hwarch.usable_line('500 GB'), '(Usable 500GB)')
+
+    def test_edit_sheet_and_ppt(self):
+        from openpyxl import Workbook
+        from pptx import Presentation as P
+        from . import hwarch
+        items = [self.st([]), dict(server('DB-A'), id=2)]
+        # 입력값 저장: 자동값과 같으면 버리고, 스토리지가 아닌 장비의 usable은 버림
+        clean = hwarch.clean_data({'boxes': {'dev:1': {'usable': '40TB'}, 'DB-A': {'usable': '1'}}}, items)
+        self.assertEqual(clean, {'boxes': {'dev:1': {'usable': '40TB'}}})
+        self.assertEqual(hwarch.clean_data({'boxes': {'dev:1': {'usable': ''}}}, items), {})
+        for data, want in ((None, '(Usable ooTB)'), (clean, '(Usable 40TB)')):
+            ws = Workbook().active
+            hwarch.write_sheet(ws, hwarch.layout(items, data))
+            row = next(r for r in ws.iter_rows(values_only=True) if r[0] == 'DEV')
+            self.assertEqual(row[2:4], ('DELL Unity380H', want))
+            # 엔진이 라벨 끝 줄에 그림
+            wb = Workbook()
+            hwarch.write_sheet(wb.create_sheet(hwarch.SHEET), hwarch.layout(items, data))
+            prs = P(io.BytesIO(_arch_template()))
+            make_ppt.fill_hw_config(prs, make_ppt.read_hw_config(wb), [])
+            self.assertIn(want, make_ppt._el_text(prs.slides[1].shapes._spTree))
+
+
+class RackExisting1210Test(TestCase):
+    """랙 실장도·LAN/IP 별첨(Infra 신청 정보)에 기존 장비도 넣고 기존 + 신규 합계 (2026-12-10)"""
+    def items(self):
+        old = lambda i, n, **kw: dict(server(n, nics=[{'model': '10G 2Port', 'qty': 2}]), id=i, origin='existing', **kw)  # noqa: E731
+        return [old(1, 'MANL-ADMS-DB'), old(2, 'MANL-ADMS-SVC'),
+                dict(old(3, 'MANL-ADMS-CTR'), model='DL20 Gen11'),
+                {'id': 4, 'block': 'storage', 'name': 'ADMS-Unity', 'maker': 'DELL', 'model': 'Unity380H', 'qty': 1,
+                 'origin': 'existing', 'data': {}},
+                {'id': 5, 'block': 'nw', 'kind': '25G L2 Switch', 'name': 'L2', 'maker': 'DELL', 'model': 'S5224F', 'qty': 1,
+                 'origin': 'existing', 'data': {}},
+                dict(server('MANL-ADMS-DB-S', nics=[{'model': '10G 2Port', 'qty': 2}]), id=6),
+                dict(server('MANL-ADMS-SVC-S', nics=[{'model': '10G 2Port', 'qty': 2}]), id=7)]
+
+    def test_layout_and_ppt(self):
+        from openpyxl import Workbook
+        from pptx import Presentation as P
+        from . import rack
+        items = self.items()
+        lay = rack.layout(items, {}, 'ADMS27')
+        hosts = {d['host']: d for d in lay['devices']}
+        self.assertEqual(set(hosts), {'MANL-ADMS-DB', 'MANL-ADMS-SVC', 'MANL-ADMS-CTR', 'ADMS-Unity', 'L2',
+                                      'MANL-ADMS-DB-S', 'MANL-ADMS-SVC-S'})
+        self.assertTrue(all(hosts[h]['u'] for h in hosts))                      # 모두 랙에 놓임
+        self.assertTrue(hosts['MANL-ADMS-DB']['existing'])
+        self.assertFalse(hosts['MANL-ADMS-DB-S']['existing'])
+        self.assertEqual(lay['totals']['lan'], 2 * 4 + 1)                       # 서버 4대 2회선 + CTR 1회선
+        wb = Workbook()
+        rack.write_sheet(wb.create_sheet(make_ppt.RACK_SHEET), lay)
+        racks, _ = make_ppt.read_rack(wb)
+        self.assertEqual(sum(d['existing'] for d in racks[0]['devs']), 5)
+        prs = P()
+        log = []
+        make_ppt.fill_rack(prs, wb, log, 'ADMS27')
+        text_ = ''.join(make_ppt._el_text(s.shapes._spTree) for s in prs.slides)
+        self.assertIn('MANL-ADMS-DB', text_.replace('MANL-ADMS-DB-S', ''))
+        prs2 = P()
+        make_ppt.fill_lanip(prs2, wb, log, 'ADMS27')
+        lan_txt = ''.join(make_ppt._el_text(s.shapes._spTree) for s in prs2.slides)
+        for h in ('MANL-ADMS-DB-S', 'MANL-ADMS-SVC-S', 'MANL-ADMS-CTR'):
+            self.assertIn(h, lan_txt)
+        self.assertIn('MANL-ADMS-SVC', lan_txt.replace('MANL-ADMS-SVC-S', ''))   # 기존 서버도 표에
+        self.assertTrue(any(x.startswith('[완료] LAN/IP 필요 사항: LAN 9 · P.IP 5') for x in log), log)   # 기존 4 + 신규 4 + CTR 1

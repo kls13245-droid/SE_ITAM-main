@@ -288,7 +288,7 @@ function RackSheet({ rack, devs, sel, setSel, moveTo, edit }) {
         const ed = (f) => d.edited.includes(f);
         const active = sel === d.key ? 'bg-indigo-100' : '';
         return [
-          <div key={`h${d.key}`} style={{ ...span, gridColumn: 4 }} className={`${cell} ${active} px-1`} title={d.model}>{d.host}</div>,
+          <div key={`h${d.key}`} style={{ ...span, gridColumn: 4 }} className={`${cell} ${active} px-1`} title={d.model}>{d.host}{d.existing && <span className="ml-1 text-[10px] text-slate-500" title="기존 장비 (랙 실장도·LAN/IP 별첨에 신규와 함께 들어갑니다)">(기존)</span>}</div>,
           ...VALUE_COLS.map(([f], i) => (
             <div key={`${f}${d.key}`} style={{ ...span, gridColumn: 5 + i }} className={`${cell} ${ed(f) ? 'bg-amber-100' : active}`}>
               <NumInput value={d.val[f]} onCommit={(v) => edit(d.key, f, v)} label={`${d.host} ${f}`} />
@@ -340,7 +340,7 @@ function Detail({ dev, racks, edit, moveTo }) {
   const fieldVal = (f) => (f === 'size' ? dev.size : dev.val[f]);
   return (
     <div className="bg-white rounded-xl border border-slate-200 p-4">
-      <div className="text-base font-bold text-slate-800">{dev.host}</div>
+      <div className="text-base font-bold text-slate-800">{dev.host}{dev.existing && <span className="ml-1 text-xs font-normal text-slate-500">기존 장비</span>}</div>
       <div className="text-xs text-slate-500 mb-3">{[dev.maker, dev.model, `${dev.size}U`].filter(Boolean).join(' · ')}</div>
       <div className="flex items-center gap-2 mb-3 text-sm">
         <Btn onClick={() => moveTo(dev, dev.u + 1)} title="한 칸 위로"><ChevronUp size={14} /></Btn>

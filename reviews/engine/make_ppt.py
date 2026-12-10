@@ -2616,7 +2616,8 @@ def read_rack(wb):
                                 "priv": row[9], "kind": str(row[10] or "server"),
                                 "model": str(row[11] or "") if len(row) > 11 else "",
                                 "vms": [v for v in str(row[12] or "").split("\n") if v.strip()] if len(row) > 12 else [],
-                                "ord": int(row[13]) if len(row) > 13 and row[13] is not None else 0})
+                                "ord": int(row[13]) if len(row) > 13 and row[13] is not None else 0,
+                                "existing": len(row) > 14 and str(row[14] or "").strip() == "기존"})
         elif tag in ("SUMROW", "SUMTOTAL"):
             sums.setdefault(str(row[1]), {"rows": [], "total": None, "unit": str(row[6] or "")})
             if tag == "SUMROW":
@@ -2935,6 +2936,7 @@ def fill_lanip(prs, wb, log, task=""):
     """[별첨] LAN/IP 필요 사항: '랙 실장' 시트 값(LAN·P.IP·V.IP·Private)을 제품·호스트·VM별 표로 (2026-12-08)"""
     from pptx.util import Pt
     racks, _ = read_rack(wb)
+    # 기존 장비도 포함해 기존 + 신규를 함께 합계 (2026-12-10)
     devs = sorted((d for rk in racks for d in rk["devs"]), key=lambda d: d["ord"])
     if not devs:
         return

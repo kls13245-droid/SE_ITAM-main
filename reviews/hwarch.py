@@ -5,6 +5,7 @@
   - 상태(박스 색): 신규·증설·해지·투자없음. 기본은 신규, 기존 장비는 투자없음
   - 망 연결(세로선): 서비스 Active·서비스 Standby·관리용(위쪽 선), SAN·미래로(아래쪽 선)
       기본: Active = 랙 실장도 LAN이 있는 서버, Standby = LAN 2회선, 관리용 = 모두, SAN = HBA가 있는 서버, 미래로 = 모두
+  - 스토리지 라벨: 모델 아래 '(Usable 48TB)'. 구매 사양에서 모르면 '(Usable ooTB)'로 쓰고 화면에서 직접 입력 (2026-12-10)
   - VM: '리소스 산정' 탭 VM 이름을 서버 아래에 (엑셀 '리소스 산정' 시트와 같은 값)
   - 스토리지·SAN 스위치·L2 스위치: 아래 줄에 상자로 (스토리지·SAN 스위치 = SAN, 스위치 = 미래로)
   - 구역(2026-12-09): 기존 장비는 AS-IS 줄, 신규는 TO-BE 줄 ('구분/구성' 표의 두 줄). 화면에서 끌어 옮기거나 고를 수 있음
@@ -12,6 +13,8 @@
   - 저장 형식(ReviewDiagram kind='hw'): {'order': [서버 키], 'dorder': [장비 키], 'boxes': {키: {status, nets, row}}}  (고친 값만)
   - 엑셀 'HW 구성' 시트(A열 꼬리표) → 엔진 fill_hw_config가 TO-BE 줄을 다시 그림
 """
+import re
+
 from .spec import text, num, clean_num
 
 SHEET = 'HW 구성'
@@ -21,7 +24,8 @@ NET_KEYS = [k for k, _ in NETS]
 SPLITS = ('one', 'two')   # AS-IS·TO-BE 쪽: 한 쪽 / 두 쪽 (없으면 자동: 장비가 많을 때만 나눔)
 ROWS = ['asis', 'tobe']
 ROW_LABEL = {'asis': 'AS-IS', 'tobe': 'TO-BE'}
-FIELDS = ('status', 'nets', 'row')
+FIELDS = ('status', 'nets', 'row', 'usable')
+USABLE_BLANK = 'ooTB'   # 스토리지 usable을 모를 때 PPT에 쓰는 자리 글 (사용자가 채움, 2026-12-10)
 DEV_NETS = {'storage': ['san'], 'san': ['san'], 'switch': ['mir']}
 
 
@@ -101,14 +105,11 @@ def auto_items(items, res_data=None, master=None):
             continue
         name = text(it.get('name')) or text(it.get('model'))
         c = calc_of[id(it)]
+        usable = ''
         if kind == 'storage':
-            usable = ''
-            ds = c.get('disks') or []
-            if ds and ds[0].get('usable'):
-                unit = text(((it.get('data') or {}).get('disks') or [{}])[0].get('unit'))
-                usable = f"{text(ds[0]['usable'])}{unit}"
+            usable = _auto_usable(it, c)
             lines = [f'{name} Storage' if 'STORAGE' not in name.upper() else name,
-                     f"{text(it.get('maker'))} {text(it.get('model'))}".strip()] + ([f'(Usable {usable})'] if usable else [])
+                     f"{text(it.get('maker'))} {text(it.get('model'))}".strip()]
         else:
             lines = [name or ('SAN Switch' if kind == 'san' else 'Switch'), f"{text(it.get('maker'))} {text(it.get('model'))}".strip()]
         key = f"dev:{it.get('id')}"
@@ -116,8 +117,33 @@ def auto_items(items, res_data=None, master=None):
                      # 기존 스토리지 + 디스크 증설 = 증설 (2026-12-09)
                      'status': '증설' if c.get('origin') == 'mixed' else '투자없음' if it.get('origin') == 'existing' else '신규',
                      'nets': {k: k in DEV_NETS[kind] for k in NET_KEYS},
-                     'row': 'asis' if it.get('origin') == 'existing' else 'tobe'})
+                     'row': 'asis' if it.get('origin') == 'existing' else 'tobe', 'usable': usable})
     return boxes, devs
+
+
+def _auto_usable(it, c):
+    """스토리지 usable 자동값: 구매 사양 디스크 줄(DAE 제외)의 usable 합 (단위별). 하나라도 모르면 ''"""
+    ds = [(dc, dk) for dc, dk in zip(c.get('disks') or [], (it.get('data') or {}).get('disks') or []) if not dc.get('dae')]
+    if not ds or any(num(dc.get('usable')) is None for dc, _ in ds):
+        return ''
+    from .spec import _size_gb
+    units = {(text(dk.get('unit')) or 'TB').upper() for _, dk in ds}
+    if len(units) == 1:   # 단위가 같으면 그 단위로 합
+        return f"{clean_num(round(sum(num(dc['usable']) for dc, _ in ds), 1))}{units.pop()}"
+    gb = sum(_size_gb(dc['usable'], text(dk.get('unit')) or 'TB') for dc, dk in ds)   # 섞이면 TB로 (1TB = 1000GB, 구매 사양과 같은 규칙)
+    return f'{clean_num(round(gb / 1000, 1))}TB'
+
+
+def usable_text(v):
+    """usable 입력값 → 글. 숫자만 쓰면 TB를 붙임, 비면 자리 글 ooTB"""
+    s = text(v).replace(' ', '')
+    if not s:
+        return USABLE_BLANK
+    return f'{s}TB' if re.fullmatch(r'\d+(\.\d+)?', s) else s
+
+
+def usable_line(v):
+    return f'(Usable {usable_text(v)})'
 
 
 def _clean_entry(v):
@@ -130,6 +156,8 @@ def _clean_entry(v):
         e['nets'] = {k: bool(v['nets'].get(k)) for k in NET_KEYS}
     if v.get('row') in ROWS:
         e['row'] = v['row']
+    if isinstance(v.get('usable'), str):
+        e['usable'] = text(v['usable'])[:40]
     return e
 
 
@@ -149,8 +177,10 @@ def clean_data(data, items=None, res_data=None):
             a = auto.get(k)
             if a is None:
                 continue
+            if a.get('kind') != 'storage':
+                e.pop('usable', None)
             for f in list(e):
-                if e[f] == a[f]:
+                if e[f] == a.get(f):
                     e.pop(f)
         if e:
             out_boxes[k] = e
@@ -189,9 +219,9 @@ def layout(items, data=None, res_data=None, master=None):
 
     def apply(a):
         e = edits.get(a['key']) or {}
-        b = dict(a, **{f: e[f] for f in FIELDS if f in e})
-        b['edited'] = sorted(f for f in FIELDS if f in e)
-        b['auto'] = {f: a[f] for f in FIELDS}
+        b = dict(a, **{f: e[f] for f in FIELDS if f in e and f in a})
+        b['edited'] = sorted(f for f in FIELDS if f in e and f in a)
+        b['auto'] = {f: a[f] for f in FIELDS if f in a}
         return b
     known = set(by) | set(dby)
     return {'boxes': [apply(by[k]) for k in order], 'devices': [apply(dby[k]) for k in dorder],
@@ -215,7 +245,7 @@ def write_sheet(ws, lay):
 
     def put(tag, b, kind=''):
         nonlocal r
-        lines = b['lines'] + ['', '']
+        lines = b['lines'] + ([usable_line(b.get('usable'))] if kind == 'storage' else []) + ['', '']
         vals = [tag, b['title'], lines[0] or None, lines[1] or None, b['qty'], b['status']] + \
             [1 if b['nets'].get(k) else 0 for k in NET_KEYS] + [kind or None, ROW_LABEL.get(b.get('row'), 'TO-BE')]
         for i, v in enumerate(vals, 1):
