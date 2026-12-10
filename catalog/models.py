@@ -164,3 +164,41 @@ class ModelSpecLink(models.Model):
 
     def __str__(self):
         return f'{self.maker} {self.model}'
+
+
+# ---------------------------------------------------------------------------
+# 모델 수명 주기 (2026-12-09): monday 'SE파트 - H/W EOL 및 EOSL' 보드를 대신한다
+#   - 제조사가 모델 단위로 발표하는 EOL(판매 종료)·EOSL(기술지원 종료)을 모델마다 한 줄로 둔다.
+#   - 장비는 모델 이름으로 따라간다 (장비마다 날짜를 적지 않음).
+#   - 날짜를 바꿀 때는 사유를 받아 변경 이력(history_change_reason)에 남긴다.
+#   - S/W(OS·가상화 버전)의 지원 종료도 분류 'software'로 같은 표에 둔다.
+# ---------------------------------------------------------------------------
+class ModelLifecycle(models.Model):
+    CATEGORY_CHOICES = [
+        ('server', '서버'), ('storage', '스토리지'), ('gpu', 'GPU'), ('switch', '스위치'),
+        ('software', 'S/W'), ('etc', '기타'),
+    ]
+    # 발표 상태: 날짜가 비어 있을 때 '아직 발표 없음'과 '아직 안 적음'을 구분한다
+    ANNOUNCE_CHOICES = [('announced', '발표됨'), ('none', '미발표'), ('unknown', '미확인')]
+
+    category = models.CharField(max_length=10, choices=CATEGORY_CHOICES, verbose_name="분류")
+    maker = models.CharField(max_length=50, verbose_name="제조사")
+    model = models.CharField(max_length=150, verbose_name="모델")
+    eol_date = models.DateField(null=True, blank=True, verbose_name="EOL (판매 종료)")
+    eosl_date = models.DateField(null=True, blank=True, verbose_name="EOSL (기술지원 종료)")
+    announce = models.CharField(max_length=10, choices=ANNOUNCE_CHOICES, default='unknown', verbose_name="발표 상태")
+    successor = models.ForeignKey('self', on_delete=models.SET_NULL, null=True, blank=True,
+                                  related_name='predecessors', verbose_name="대체 모델")
+    source = models.CharField(max_length=255, blank=True, verbose_name="출처 (제조사 공지 링크·문서)")
+    checked_on = models.DateField(null=True, blank=True, verbose_name="마지막 확인일")
+    note = models.TextField(blank=True, verbose_name="메모")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="수정 시각")
+    history = HistoricalRecords()
+
+    class Meta:
+        ordering = ['category', 'maker', 'model']
+        unique_together = [('category', 'maker', 'model')]
+        verbose_name = verbose_name_plural = "모델 수명 주기 (EOL·EOSL)"
+
+    def __str__(self):
+        return f"{self.maker} {self.model}"

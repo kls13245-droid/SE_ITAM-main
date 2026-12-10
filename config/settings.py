@@ -74,6 +74,7 @@ INSTALLED_APPS = [
     'receiving',
     'workboard',
     'core',
+    'lifecycle',
 ]
 
 MIDDLEWARE = [
