@@ -11,6 +11,8 @@
   - 엑셀 'SW 구성' 시트(A열 꼬리표)를 엔진 fill_sw_config가 읽어 그 쪽을 다시 그림
   - 구역(2026-12-09): 기존 서버는 AS-IS(쪽 위), 신규는 TO-BE(쪽 아래). 박스마다 'row'로 바꿀 수 있음
     (2026-12-10) TO-BE 칸 = AS-IS 박스를 그대로 내리고 + 신규 박스 (기존이 있으면 신규는 연한 파랑 바탕)
+  - 같은 용도 합치기(2026-12-10): 신규 'X-S'와 기존 'X'·'X-A'는 TO-BE에서 한 박스 'X-A/S' (OS·프로그램이 같을 때, VM 이어 붙임).
+    다르면 기존 바로 옆에. 박스마다 'pair'(합침 여부)를 고칠 수 있음 (HW 구성도와 같은 규칙)
   - 직접 넣은 박스(2026-12-09): 서버 없이 S/W만 사는 심의건 등. data['extra'] = [{key: 'm:번호', 박스 칸...}]
 """
 import re
@@ -23,7 +25,7 @@ SW_LABEL = {   # SW-수량산정 제품 키 → 박스 글 (위→아래 순서�
     'oracle_ee': 'Oracle Enter. 19C', 'oracle_se': 'Oracle Std. 19C', 'mssql': 'MS-SQL 2022',
     'vsphere': 'VMware vSphere Standard',
 }
-BOX_FIELDS = ('title', 'os', 'programs', 'vms', 'public', 'private', 'row')
+BOX_FIELDS = ('title', 'os', 'programs', 'vms', 'public', 'private', 'row')   # + 'pair'(합침 여부, 후보가 있는 박스만, 2026-12-10)
 SPLITS = ('one', 'two')   # AS-IS·TO-BE 쪽: 한 쪽 / 두 쪽 (없으면 자동: 장비가 많을 때만 나눔)
 ROWS = ('asis', 'tobe')
 MAX_BOXES, MAX_PROGRAMS, MAX_VMS = 40, 20, 20
@@ -113,6 +115,8 @@ def _clean_box(v):
             e[f] = v[f]
     if v.get('row') in ROWS:
         e['row'] = v['row']
+    if isinstance(v.get('pair'), bool):
+        e['pair'] = v['pair']
     return e
 
 
@@ -157,7 +161,7 @@ def clean_data(data, items=None, res_data=None, case_title='', product='', proje
             if a is None:
                 continue
             for f in list(e):
-                if e[f] == a[f]:
+                if f != 'pair' and e[f] == a.get(f):
                     e.pop(f)
         if e:
             boxes[k] = e
@@ -215,7 +219,7 @@ def layout(items, data=None, res_data=None, case_title='', product='', projects=
         e = edits.get(k) or {}
         b = dict(a, **{f: e[f] for f in BOX_FIELDS if f in e})
         b['edited'] = sorted(f for f in BOX_FIELDS if f in e)
-        b['auto'] = {f: a[f] for f in BOX_FIELDS}
+        b['auto'] = {f: a.get(f) for f in BOX_FIELDS}
         b.setdefault('manual', False)
         boxes.append(b)
     stale = [k for k in edits if k not in by_key]
@@ -224,6 +228,18 @@ def layout(items, data=None, res_data=None, case_title='', product='', projects=
     for b in boxes:   # 과제가 하나면 모두 한 틀, 과제를 모르는 박스는 첫 틀
         b['group'] = b['group'] if b['group'] in keys and len(keys) > 1 else keys[0]
     boxes.sort(key=lambda b: keys.index(b['group']))   # 틀 순서대로 (틀 안 순서는 그대로)
+    for b in boxes:   # 같은 용도 기존 박스가 있는 신규 박스: 합침 후보 (기본 = OS·프로그램이 같으면 합침)
+        o = _pair_target(b, boxes)
+        b.pop('pair_with', None)
+        if o is None:
+            b.pop('pair', None)
+            b['auto'].pop('pair', None)
+            continue
+        b['pair_with'] = o['title']
+        b['auto']['pair'] = _same_sw(b, o)
+        b['pair'] = (edits.get(b['key']) or {}).get('pair', b['auto']['pair'])
+        if b['pair'] != b['auto']['pair']:
+            b['edited'] = sorted(b['edited'] + ['pair'])
     titles = data.get('titles') or {}
     for f in frames:
         f['title'] = titles.get(f['key']) or (data.get('title') if f['key'] == '' and data.get('title') else f['auto_title'])
@@ -232,6 +248,57 @@ def layout(items, data=None, res_data=None, case_title='', product='', projects=
     return {'title': frames[0]['title'] if frames else default_title(case_title, product),
             'auto_title': default_title(case_title, product), 'boxes': boxes, 'frames': frames, 'stale': stale,
             'moved': bool(data.get('order')), 'split': data.get('split') if data.get('split') in SPLITS else 'auto'}
+
+
+def _role(title):
+    from .engine.make_ppt import _role_key
+    return _role_key(title or '')
+
+
+def _same_sw(a, b):
+    return text(a.get('os')) == text(b.get('os')) and list(a.get('programs') or []) == list(b.get('programs') or [])
+
+
+def _pair_target(n, boxes, used=()):
+    """신규 박스 n('X-S')과 같은 용도·같은 틀의 기존 박스('X' 또는 'X-A'). 없으면 None"""
+    if n.get('row') == 'asis':
+        return None
+    rk = _role(n['title'])
+    if not rk or rk[1] != 'AS' or rk[2] != 'S':
+        return None
+    for o in boxes:
+        if o.get('row') != 'asis' or o['key'] in used or o.get('group') != n.get('group'):
+            continue
+        ro = _role(o['title'])
+        if (ro[0] if ro and ro[1] == 'AS' and ro[2] == 'A' else o['title']).upper() == rk[0].upper():
+            return o
+    return None
+
+
+def tobe_boxes(boxes):
+    """TO-BE 칸 박스: 기존(순서 그대로) 뒤에 같은 용도 신규를 바로 붙이거나(다름·합침 끔) 한 박스 'X-A/S'로 합치고, 나머지 신규는 끝에.
+    박스마다 mark: '' = 기존, '추가' = 신규, '증설' = 합친 박스"""
+    old = [b for b in boxes if b.get('row') == 'asis']
+    new = [b for b in boxes if b.get('row') != 'asis']
+    after, used, taken = {}, set(), set()
+    for n in new:
+        o = _pair_target(n, old, used)
+        if o is not None:
+            after[o['key']] = n
+            used.add(o['key'])
+            taken.add(n['key'])
+    out = []
+    for o in old:
+        n = after.get(o['key'])
+        if n is not None and n.get('pair'):
+            out.append(dict(o, key=f"{o['key']}+{n['key']}", title=f"{_role(n['title'])[0]}-A/S", mark='증설',
+                            vms=list(o['vms']) + list(n['vms']), public=o['public'] or n['public'],
+                            private=o['private'] or n['private'], merged=[o['key'], n['key']]))
+        else:
+            out.append(dict(o, mark=''))
+            if n is not None:
+                out.append(dict(n, mark='추가'))
+    return out + [dict(n, mark='추가') for n in new if n['key'] not in taken]
 
 
 def edited_count(data):
@@ -245,23 +312,27 @@ def write_sheet(ws, lay):
     head = PatternFill('solid', fgColor='DDEBF7')
     ws['A1'], ws['B1'] = 'TITLE', lay['title']
     ws['B1'].font = Font(bold=True, size=12)
-    ws['A2'], ws['B2'], ws['C2'], ws['D2'], ws['E2'], ws['F2'] = '꼬리표', '이름 (박스·프로그램·VM)', 'Public', 'Private', 'OS', '구역'
-    for c in 'ABCDEF':
+    ws['A2'], ws['B2'], ws['C2'], ws['D2'], ws['E2'], ws['F2'], ws['G2'] = '꼬리표', '이름 (박스·프로그램·VM)', 'Public', 'Private', 'OS', '구역', '표시'
+    for c in 'ABCDEFG':
         ws[f'{c}2'].fill = head
         ws[f'{c}2'].font = Font(bold=True)
     r = 3
     frame_of = {k: f for f in lay.get('frames') or [] for k in f['boxes']}
     cur = None
-    for b in lay['boxes']:
-        f = frame_of.get(b['key'])
-        if f is not None and f is not cur:   # 바깥 틀(과제·제품) 시작
+    # (2026-12-10) AS-IS 박스와 TO-BE 박스를 따로 적음: TO-BE = 기존을 그대로 내리고 같은 용도 신규는 붙이거나 합침 (tobe_boxes)
+    keys = [f['key'] for f in lay.get('frames') or []]
+    olds = [dict(b, mark='') for b in lay['boxes'] if b.get('row') == 'asis']
+    tobe = sorted(tobe_boxes(lay['boxes']), key=lambda b: keys.index(b['group']) if b.get('group') in keys else 0)
+    for b, row in [(b, 'AS-IS') for b in olds] + [(b, 'TO-BE') for b in tobe]:
+        f = frame_of.get((b.get('merged') or [b['key']])[0])
+        if f is not None and (f, row) != cur:   # 바깥 틀(과제·제품) 시작 (AS-IS·TO-BE 따로)
             ws[f'A{r}'], ws[f'B{r}'] = 'FRAME', f['title']
             ws[f'B{r}'].font = Font(bold=True, color='1F3FD0')
-            cur = f
+            cur = (f, row)
             r += 1
         ws[f'A{r}'], ws[f'B{r}'] = 'BOX', b['title']
         ws[f'C{r}'], ws[f'D{r}'], ws[f'E{r}'] = 1 if b['public'] else 0, 1 if b['private'] else 0, b['os'] or None
-        ws[f'F{r}'] = 'AS-IS' if b.get('row') == 'asis' else 'TO-BE'
+        ws[f'F{r}'], ws[f'G{r}'] = row, b.get('mark') or None
         ws[f'B{r}'].font = Font(bold=True)
         r += 1
         for vm in b['vms']:
@@ -273,6 +344,8 @@ def write_sheet(ws, lay):
         for p in b['programs']:
             ws[f'A{r}'], ws[f'B{r}'] = 'PRG', p
             r += 1
+    ws[f'A{r}'], ws[f'B{r}'], ws[f'C{r}'] = 'OPT', 'tobe', 'full'   # 엔진: TO-BE 박스를 시트 그대로
+    r += 1
     if lay.get('split') in SPLITS:
         ws[f'A{r}'], ws[f'B{r}'], ws[f'C{r}'] = 'OPT', 'split', lay['split']
     ws.column_dimensions['A'].width = 8
