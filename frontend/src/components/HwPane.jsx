@@ -53,12 +53,15 @@ export default function HwPane({ c, showToast, onDirty }) {
     setRows(l => { const i = l.findIndex(x => x.key === key); const j = i + d; if (j < 0 || j >= l.length) return l; const n = [...l]; [n[i], n[j]] = [n[j], n[i]]; return n; });
   };
   // 미리 보기에서 끌어 놓기: 같은 종류(서버·장비)끼리 순서를 바꾸고, 다른 줄(AS-IS/TO-BE)에 놓으면 구역도 바뀜 (2026-12-09)
+  //  TO-BE 줄에는 기존 장비도 같이 그려지므로(2026-12-10) 장비 위에 놓으면 그 장비의 구역을 따름
   const dropTo = (fromKey, toKey, row) => {
     const isDev = fromKey.startsWith('dev:');
     const list = isDev ? devs : rows;
     const i = list.findIndex(x => x.key === fromKey);
     if (i < 0) return;
     if (toKey && toKey.startsWith('dev:') !== isDev) toKey = null;
+    const target = toKey && list.find(x => x.key === toKey);
+    if (target) row = target.row;
     push();
     const n = [...list];
     const [m] = n.splice(i, 1);
@@ -104,7 +107,7 @@ export default function HwPane({ c, showToast, onDirty }) {
     <>
       <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-slate-200">
         <div className="text-xs text-slate-500 mr-auto max-w-[760px]">
-          서버 묶음·모델·사양은 구매 사양에서 자동입니다. 기존 장비는 AS-IS 줄, 신규는 TO-BE 줄에 놓입니다.
+          서버 묶음·모델·사양은 구매 사양에서 자동입니다. 기존 장비는 AS-IS 줄에 놓이고 TO-BE 줄에도 그대로 내려오며, 신규 장비는 TO-BE 줄에 더해집니다.
           그림에서 장비를 끌어 순서·줄을 바꾸고, 표에서 상태(박스 색)와 망 연결(세로선)을 고치세요. 저장하면 PPT HW 구성도를 이 값으로 다시 그립니다.
         </div>
         <label className="inline-flex items-center gap-1 text-xs text-slate-600" title="서버가 많아 한 쪽에 넣기 어려우면 AS-IS·TO-BE를 한 쪽씩 그립니다">AS-IS·TO-BE
@@ -143,7 +146,7 @@ export default function HwPane({ c, showToast, onDirty }) {
                       <td className="px-2 text-center">
                         <select value={x.row} onChange={e => edit(isDev, x.key, b => ({ ...b, row: e.target.value }))}
                           className={`border rounded-md px-2 py-1 text-sm ${edRow ? 'ring-2 ring-amber-300' : 'border-slate-200'}`}>
-                          <option value="asis">AS-IS</option><option value="tobe">TO-BE</option>
+                          <option value="asis">기존 (AS-IS·TO-BE)</option><option value="tobe">신규 (TO-BE만)</option>
                         </select>
                       </td>
                       <td className="px-2 text-center">
@@ -165,7 +168,7 @@ export default function HwPane({ c, showToast, onDirty }) {
                 })}
               </tbody>
             </table>
-            <p className="text-xs text-slate-500 px-3 py-2">구역 자동: 기존 장비 = AS-IS, 신규 = TO-BE. 망 자동: Active = 랙 실장도 LAN이 있는 서버, Standby = LAN 2회선, 관리용·미래로 = 모두, SAN = HBA가 있는 서버. 노란 칸 = 고친 값.</p>
+            <p className="text-xs text-slate-500 px-3 py-2">구역 자동: 기존 장비 = AS-IS와 TO-BE 모두, 신규 = TO-BE에만. 상태 색은 TO-BE 줄에 칠합니다(AS-IS 줄은 지금 모습이라 흰색). 망 자동: Active = 랙 실장도 LAN이 있는 서버, Standby = LAN 2회선, 관리용·미래로 = 모두, SAN = HBA가 있는 서버. 노란 칸 = 고친 값.</p>
           </div>
           <div className="w-[400px] shrink-0"><Versions versions={versions} cur={JSON.stringify(payload())} onPick={pickVersion} /></div>
         </div>
@@ -186,13 +189,16 @@ function Preview({ rows, devs, nets, onDrop }) {
         <div className="grid grid-cols-[72px_1fr] bg-[#c7d7ee] text-xs font-bold text-slate-700 text-center">
           <div className="py-1 border-r border-white">구분</div><div className="py-1">구성</div>
         </div>
-        {['asis', 'tobe'].map(row => (
-          <Band key={row} row={row} servers={rows.filter(x => x.row === row)} devices={devs.filter(x => x.row === row)} label={label} onDrop={onDrop} />
-        ))}
+        {/* AS-IS = 기존 장비(지금 모습, 흰색) / TO-BE = 기존 장비를 그대로 내리고 + 신규 장비 (2026-12-10) */}
+        <Band row="asis" servers={rows.filter(x => x.row === 'asis').map(asNow)} devices={devs.filter(x => x.row === 'asis').map(asNow)} label={label} onDrop={onDrop} />
+        <Band row="tobe" servers={[...rows.filter(x => x.row === 'asis'), ...rows.filter(x => x.row !== 'asis')]}
+          devices={[...devs.filter(x => x.row === 'asis'), ...devs.filter(x => x.row !== 'asis')]} label={label} onDrop={onDrop} />
       </div>
     </div>
   );
 }
+
+const asNow = (x) => ({ ...x, status: '투자없음' });
 
 function Band({ row, servers, devices, label, onDrop }) {
   const [over, setOver] = useState(null);

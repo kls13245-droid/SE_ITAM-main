@@ -3238,6 +3238,7 @@ def read_sw_config(wb):
 
 
 SW_GROUP_ASIS, SW_GROUP_TOBE = "ITAM SW AS-IS", "ITAM SW TO-BE"
+SW_ADDED_FILL = "E6F4FB"   # TO-BE에서 기존 박스와 같이 있을 때 추가(신규) 박스 바탕
 AS_IS_LABEL = re.compile(r"^\[?\s*AS\s*-?\s*IS\s*\]?$", re.I)
 TO_BE_LABEL = re.compile(r"^\[?\s*TO\s*-?\s*BE\s*\]?$", re.I)
 
@@ -3307,9 +3308,13 @@ def fill_sw_config(prs, cfg, log, task=""):
     all_frames = [f for f in cfg.get("frames") or [{"title": cfg["title"], "boxes": cfg["boxes"]}] if f["boxes"]]
     part = lambda asis: [dict(f, boxes=[b for b in f["boxes"] if bool(b.get("asis")) == asis]) for f in all_frames]  # noqa: E731
     asis_frames = [f for f in part(True) if f["boxes"]]
-    tobe_frames = [f for f in part(False) if f["boxes"]]
     n_a = sum(len(f["boxes"]) for f in asis_frames)
-    n_t = sum(len(f["boxes"]) for f in tobe_frames)
+    n_t = sum(len(f["boxes"]) for f in part(False))
+    # TO-BE = AS-IS 박스를 그대로 내려 그리고 + 추가(신규) 박스 (2026-12-10). 기존 박스가 같이 있으면 추가 박스는 연한 파랑 바탕
+    mark = bool(n_a)
+    tobe_frames = [dict(f, boxes=[b for b in f["boxes"] if b.get("asis")]
+                        + [dict(b, added=mark) for b in f["boxes"] if not b.get("asis")]) for f in all_frames]
+    tobe_frames = [f for f in tobe_frames if f["boxes"]]
     nos = [idx + 1]
     if asis_frames and tobe_frames and _split_pages((cfg.get("opts") or {}).get("split"), n_a, n_t, SW_SPLIT_AT):
         # 서버가 많으면 AS-IS·TO-BE를 한 쪽씩 (2026-12-09): 이 쪽 = AS-IS, 바로 뒤 복사한 쪽 = TO-BE
@@ -3443,7 +3448,7 @@ def _draw_sw(slide, area, frames, task, name=SW_GROUP_TOBE):
         y = y_bottom
         for p in reversed(progs):
             y -= bh
-            write(rect(x, y, w, bh), p, size, bold=True)
+            write(rect(x, y, w, bh, fill="FFFFFF"), p, size, bold=True)
             y -= gap
         return y
 
@@ -3486,7 +3491,7 @@ def _draw_sw(slide, area, frames, task, name=SW_GROUP_TOBE):
     for b, x in order:
         wt = max(1, len(b["vms"]))
         w = unit * wt
-        rect(x, top, w, bottom - top, lw=1.25)
+        rect(x, top, w, bottom - top, lw=1.25, fill=SW_ADDED_FILL if b.get("added") else None)
         title_on_line(x + w / 2, top, b["title"], max(7.0, 12 * fs), SW_BLUE, w + gap * 0.8)   # 이름은 박스 사이 틈까지 써도 됨
         pad = min(w * 0.05, unit * 0.05)
         progs = b["programs"] + ([b["os"]] if b["os"] else [])
@@ -3643,10 +3648,16 @@ def fill_hw_config(prs, cfg, log):
     servers, devices = cfg["servers"], cfg["devices"]
     a_srv, a_dev = [x for x in servers if x.get("asis")], [x for x in devices if x.get("asis")]
     t_srv, t_dev = [x for x in servers if not x.get("asis")], [x for x in devices if not x.get("asis")]
+    n_new = len(t_srv)
+    # TO-BE = AS-IS 장비를 그대로 내려 그리고 + 추가(신규) 장비 (2026-12-10). 상태 색(증설·해지 등)은 TO-BE에서만,
+    # AS-IS 줄은 지금 모습이라 모두 '투자없음'(흰색)으로
+    t_srv, t_dev = a_srv + t_srv, a_dev + t_dev
+    a_srv = [dict(x, status="투자없음") for x in a_srv]
+    a_dev = [dict(x, status="투자없음") for x in a_dev]
     gen = _id_gen(slide)
     nos = [idx + 1]
     split = (a_srv or a_dev) and (t_srv or t_dev) and not new and areas.get("asis") is not None \
-        and _split_pages((cfg.get("opts") or {}).get("split"), len(a_srv), len(t_srv), HW_SPLIT_AT)
+        and _split_pages((cfg.get("opts") or {}).get("split"), len(a_srv), n_new, HW_SPLIT_AT)
     if split:   # 서버가 많으면 AS-IS·TO-BE를 한 쪽씩 (2026-12-09): 이 쪽 = AS-IS, 바로 뒤 복사한 쪽 = TO-BE
         for e in areas.get("asis_shapes") or []:
             if e.getparent() is not None:
