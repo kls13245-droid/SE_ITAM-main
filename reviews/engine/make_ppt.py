@@ -3652,8 +3652,11 @@ def fill_hw_config(prs, cfg, log):
     t_srv, t_dev = [x for x in servers if not x.get("asis")], [x for x in devices if not x.get("asis")]
     n_new = len(t_srv)
     # TO-BE = AS-IS 장비를 그대로 내려 그리고 + 추가(신규) 장비 (2026-12-10). 상태 색(증설·해지 등)은 TO-BE에서만,
-    # AS-IS 줄은 지금 모습이라 모두 '투자없음'(흰색)으로
-    t_srv, t_dev = a_srv + t_srv, a_dev + t_dev
+    # AS-IS 줄은 지금 모습이라 모두 '투자없음'(흰색)으로. 시트가 TO-BE 줄을 따로 적었으면(OPT tobe=full) 그대로 씀
+    if (cfg.get("opts") or {}).get("tobe") == "full":
+        n_new = max(0, len(t_srv) - len(a_srv))
+    else:
+        t_srv, t_dev = a_srv + t_srv, a_dev + t_dev
     a_srv = [dict(x, status="투자없음") for x in a_srv]
     a_dev = [dict(x, status="투자없음") for x in a_dev]
     gen = _id_gen(slide)

@@ -19,6 +19,29 @@ const NET_TEXT = { act: 'text-red-600', stb: 'text-red-600', mgmt: 'text-slate-6
 // 스토리지 라벨 끝 줄 (reviews/hwarch.usable_line과 같은 규칙): 숫자만 쓰면 TB, 비면 자리 글 ooTB (2026-12-10)
 const usableLine = (v) => { const t = String(v || '').replace(/\s/g, ''); return `(Usable ${!t ? 'ooTB' : /^\d+(\.\d+)?$/.test(t) ? `${t}TB` : t})`; };
 const devLines = (d) => (d.kind === 'storage' ? [...d.lines, usableLine(d.usable)] : d.lines);
+// 같은 용도 합치기 (reviews/hwarch.tobe_servers와 같은 규칙, 2026-12-10)
+//  신규 'X-S' ↔ 기존 'X' 또는 'X-A': pair면 TO-BE에서 한 박스 'X-A/S'(대수 합, 망 합, 상태 신규→증설), 아니면 기존 바로 옆
+const roleS = (t) => { const m = /^(.+?)[-_=]\s*([AS])$/i.exec(String(t).trim()); return m ? [m[1].trim(), m[2].toUpperCase()] : null; };
+const pairTarget = (n, olds, used) => {
+  const r = roleS(n.title);
+  if (n.row === 'asis' || !r || r[1] !== 'S') return null;
+  return olds.find(o => { if (used.has(o.key)) return false; const ro = roleS(o.title); return ((ro && ro[1] === 'A') ? ro[0] : o.title).toUpperCase() === r[0].toUpperCase(); }) || null;
+};
+function tobeServers(rows) {
+  const olds = rows.filter(x => x.row === 'asis'), news = rows.filter(x => x.row !== 'asis');
+  const after = {}, used = new Set(), taken = new Set();
+  news.forEach(n => { const o = pairTarget(n, olds, used); if (o) { after[o.key] = n; used.add(o.key); taken.add(n.key); } });
+  const out = [];
+  olds.forEach(o => {
+    const n = after[o.key];
+    if (n && n.pair) {
+      const nets = Object.fromEntries(Object.keys({ ...o.nets, ...n.nets }).map(k => [k, !!(o.nets[k] || n.nets[k])]));
+      out.push({ ...o, key: `${o.key}+${n.key}`, title: `${roleS(n.title)[0]}-A/S`, qty: o.qty + n.qty, status: n.status === '신규' ? '증설' : n.status,
+        nets, vmhosts: [...(o.vmhosts || []), ...(n.vmhosts || [])], merged: [o.key, n.key] });
+    } else { out.push(o); if (n) out.push(n); }
+  });
+  return [...out, ...news.filter(n => !taken.has(n.key))];
+}
 const FILL = { 신규: 'bg-sky-100', 증설: 'bg-green-100', 해지: 'bg-slate-300', 투자없음: 'bg-white' };
 
 export default function HwPane({ c, showToast, onDirty }) {
@@ -32,7 +55,7 @@ export default function HwPane({ c, showToast, onDirty }) {
   const [busy, setBusy] = useState('load');
   const [error, setError] = useState('');
   const url = `/api/reviews/${c.id}/diagrams/hw/`;
-  const snap = (r, d, sp) => JSON.stringify([r.map(x => [x.key, x.status, x.nets, x.row]), d.map(x => [x.key, x.status, x.nets, x.row, x.usable || '']), sp]);
+  const snap = (r, d, sp) => JSON.stringify([r.map(x => [x.key, x.status, x.nets, x.row, x.pair]), d.map(x => [x.key, x.status, x.nets, x.row, x.usable || '']), sp]);
 
   const take = useCallback((d) => {
     setLay(d.layout); setRows(d.layout.boxes); setDevs(d.layout.devices); setSplit(d.layout.split || 'auto');
@@ -77,7 +100,7 @@ export default function HwPane({ c, showToast, onDirty }) {
   const back = () => { if (!undo.length) return; const p = JSON.parse(undo[undo.length - 1]); setUndo(u => u.slice(0, -1)); setRows(p.rows); setDevs(p.devs); setSplit(p.split || 'auto'); };
   const payload = () => ({
     order: rows.map(x => x.key), dorder: devs.map(x => x.key), ...(split !== 'auto' ? { split } : {}),
-    boxes: Object.fromEntries([...rows, ...devs].map(x => [x.key, { status: x.status, nets: x.nets, row: x.row, ...(x.kind === 'storage' ? { usable: x.usable || '' } : {}) }])),
+    boxes: Object.fromEntries([...rows, ...devs].map(x => [x.key, { status: x.status, nets: x.nets, row: x.row, ...(x.kind === 'storage' ? { usable: x.usable || '' } : {}), ...('pair' in (x.auto || {}) ? { pair: !!x.pair } : {}) }])),
   });
   const save = async () => {
     setBusy('save');
@@ -139,7 +162,7 @@ export default function HwPane({ c, showToast, onDirty }) {
               <tbody>
                 {[...rows.map(x => [false, x]), ...devs.map(x => [true, x])].map(([isDev, x], i) => {
                   const edSt = x.status !== x.auto.status;
-                  const edRow = x.row !== x.auto.row;
+                  const edRow = x.row !== x.auto.row || (!isDev && 'pair' in x.auto && !!x.pair !== !!x.auto.pair);
                   const edUs = isDev && x.kind === 'storage' && (x.usable || '') !== (x.auto.usable || '');
                   return (
                     <tr key={x.key} className={`border-t border-slate-100 ${isDev && i === rows.length ? 'border-t-2 border-slate-300' : ''}`}>
@@ -158,6 +181,12 @@ export default function HwPane({ c, showToast, onDirty }) {
                           className={`border rounded-md px-2 py-1 text-sm ${edRow ? 'ring-2 ring-amber-300' : 'border-slate-200'}`}>
                           <option value="asis">기존 (AS-IS·TO-BE)</option><option value="tobe">신규 (TO-BE만)</option>
                         </select>
+                        {!isDev && x.pair_with && x.row !== 'asis' && (
+                          <label className={`mt-1 flex items-center justify-center gap-1 text-[11px] whitespace-nowrap ${x.pair !== x.auto.pair ? 'text-amber-700' : 'text-slate-600'}`}
+                            title={`TO-BE에서 기존 ${x.pair_with}와 한 박스(A/S)로 그립니다. 끄면 바로 옆에 따로 그립니다`}>
+                            <input type="checkbox" checked={!!x.pair} onChange={e => edit(false, x.key, b => ({ ...b, pair: e.target.checked }))} className="accent-violet-600" />
+                            {x.pair_with}와 한 박스{x.auto.pair ? '' : ' (사양 다름)'}
+                          </label>)}
                       </td>
                       <td className="px-2 text-center">
                         <select value={x.status} onChange={e => edit(isDev, x.key, b => ({ ...b, status: e.target.value }))}
@@ -201,7 +230,7 @@ function Preview({ rows, devs, nets, onDrop }) {
         </div>
         {/* AS-IS = 기존 장비(지금 모습, 흰색) / TO-BE = 기존 장비를 그대로 내리고 + 신규 장비 (2026-12-10) */}
         <Band row="asis" servers={rows.filter(x => x.row === 'asis').map(asNow)} devices={devs.filter(x => x.row === 'asis').map(asNow)} label={label} onDrop={onDrop} />
-        <Band row="tobe" servers={[...rows.filter(x => x.row === 'asis'), ...rows.filter(x => x.row !== 'asis')]}
+        <Band row="tobe" servers={tobeServers(rows)}
           devices={[...devs.filter(x => x.row === 'asis'), ...devs.filter(x => x.row !== 'asis')]} label={label} onDrop={onDrop} />
       </div>
     </div>
@@ -237,7 +266,7 @@ function Band({ row, servers, devices, label, onDrop }) {
         {servers.map((x, i) => {
           const k = Math.min(Math.max(x.qty, 1), 6);
           return (
-            <div key={x.key} {...drag(x.key)} {...dropOn(x.key)} title="끌어서 순서·줄 바꾸기"
+            <div key={x.key} {...drag(x.merged ? x.merged[0] : x.key)} {...dropOn(x.merged ? x.merged[0] : x.key)} title={x.merged ? '기존·신규를 한 박스로 그림 (표에서 끌 수 있음)' : '끌어서 순서·줄 바꾸기'}
               className={`absolute flex flex-col items-center cursor-grab ${over === x.key ? 'outline-2 outline-dashed outline-violet-500' : ''}`}
               style={{ left: `${1 + slot * i + slot * 0.04}%`, width: `${slot * 0.92}%`, top: '4%', bottom: '4%' }}>
               <div className="relative w-full" style={{ height: '15%' }}>

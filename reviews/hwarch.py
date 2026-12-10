@@ -6,6 +6,8 @@
   - 망 연결(세로선): 서비스 Active·서비스 Standby·관리용(위쪽 선), SAN·미래로(아래쪽 선)
       기본: Active = 랙 실장도 LAN이 있는 서버, Standby = LAN 2회선, 관리용 = 모두, SAN = HBA가 있는 서버, 미래로 = 모두
   - 스토리지 라벨: 모델 아래 '(Usable 48TB)'. 구매 사양에서 모르면 '(Usable ooTB)'로 쓰고 화면에서 직접 입력 (2026-12-10)
+  - 같은 용도 합치기 (2026-12-10): 신규 'X-S'와 기존 'X'(또는 'X-A')는 TO-BE에서 한 박스 'X-A/S'로 (사양 라벨이 같을 때,
+    서버 그림은 대수만큼, 상태는 증설). 사양이 다르면 합치지 않고 기존 바로 옆에. 박스마다 'pair'(합침 여부)를 고칠 수 있음
   - VM: '리소스 산정' 탭 VM 이름을 서버 아래에 (엑셀 '리소스 산정' 시트와 같은 값)
   - 스토리지·SAN 스위치·L2 스위치: 아래 줄에 상자로 (스토리지·SAN 스위치 = SAN, 스위치 = 미래로)
   - 구역(2026-12-09): 기존 장비는 AS-IS 줄, 신규는 TO-BE 줄 ('구분/구성' 표의 두 줄). 화면에서 끌어 옮기거나 고를 수 있음
@@ -24,7 +26,7 @@ NET_KEYS = [k for k, _ in NETS]
 SPLITS = ('one', 'two')   # AS-IS·TO-BE 쪽: 한 쪽 / 두 쪽 (없으면 자동: 장비가 많을 때만 나눔)
 ROWS = ['asis', 'tobe']
 ROW_LABEL = {'asis': 'AS-IS', 'tobe': 'TO-BE'}
-FIELDS = ('status', 'nets', 'row', 'usable')
+FIELDS = ('status', 'nets', 'row', 'usable', 'pair')
 USABLE_BLANK = 'ooTB'   # 스토리지 usable을 모를 때 PPT에 쓰는 자리 글 (사용자가 채움, 2026-12-10)
 DEV_NETS = {'storage': ['san'], 'san': ['san'], 'switch': ['mir']}
 
@@ -118,7 +120,63 @@ def auto_items(items, res_data=None, master=None):
                      'status': '증설' if c.get('origin') == 'mixed' else '투자없음' if it.get('origin') == 'existing' else '신규',
                      'nets': {k: k in DEV_NETS[kind] for k in NET_KEYS},
                      'row': 'asis' if it.get('origin') == 'existing' else 'tobe', 'usable': usable})
+    for b in boxes:   # 같은 용도 기존 서버가 있는 신규 박스: 합침 후보 (2026-12-10)
+        o = _pair_target(b, boxes)
+        if o is not None:
+            b['pair_with'] = o['title']
+            b['pair'] = b['lines'] == o['lines']   # 사양 라벨이 같으면 기본으로 합침
     return boxes, devs
+
+
+def _role(title):
+    from .engine.make_ppt import _role_key
+    return _role_key(title)
+
+
+def _pair_target(n, boxes, used=()):
+    """신규 박스 n('X-S')과 같은 용도의 기존 박스('X' 또는 'X-A'). 없으면 None"""
+    if n.get('row') == 'asis':
+        return None
+    rk = _role(n['title'])
+    if not rk or rk[1] != 'AS' or rk[2] != 'S':
+        return None
+    base = rk[0].upper()
+    for o in boxes:
+        if o.get('row') != 'asis' or o['key'] in used:
+            continue
+        ro = _role(o['title'])
+        ob = ro[0] if ro and ro[1] == 'AS' and ro[2] == 'A' else o['title']
+        if ob.upper() == base:
+            return o
+    return None
+
+
+def tobe_servers(boxes):
+    """TO-BE 줄 서버 순서·묶음: 기존 박스(순서 그대로) 뒤에 같은 용도 신규를 바로 붙이거나(사양 다름·합침 끔) 한 박스로 합치고,
+    나머지 신규는 끝에. 합친 박스 = 'X-A/S', 대수 합, 망 연결 합, VM 이어 붙임, 상태 = 신규이면 증설"""
+    old = [b for b in boxes if b.get('row') == 'asis']
+    new = [b for b in boxes if b.get('row') != 'asis']
+    after, used, taken = {}, set(), set()
+    for n in new:
+        o = _pair_target(n, old, used)
+        if o is not None:
+            after[o['key']] = n
+            used.add(o['key'])
+            taken.add(n['key'])
+    out = []
+    for o in old:
+        n = after.get(o['key'])
+        if n is not None and n.get('pair'):
+            base = _role(n['title'])[0]
+            out.append(dict(o, key=f"{o['key']}+{n['key']}", title=f'{base}-A/S', qty=o['qty'] + n['qty'],
+                            status='증설' if n['status'] == '신규' else n['status'],
+                            nets={k: bool(o['nets'].get(k) or n['nets'].get(k)) for k in NET_KEYS},
+                            vmhosts=list(o.get('vmhosts') or []) + list(n.get('vmhosts') or []), merged=[o['key'], n['key']]))
+        else:
+            out.append(o)
+            if n is not None:
+                out.append(n)
+    return out + [n for n in new if n['key'] not in taken]
 
 
 def _auto_usable(it, c):
@@ -158,6 +216,8 @@ def _clean_entry(v):
         e['row'] = v['row']
     if isinstance(v.get('usable'), str):
         e['usable'] = text(v['usable'])[:40]
+    if isinstance(v.get('pair'), bool):
+        e['pair'] = v['pair']
     return e
 
 
@@ -179,6 +239,8 @@ def clean_data(data, items=None, res_data=None):
                 continue
             if a.get('kind') != 'storage':
                 e.pop('usable', None)
+            if 'pair' not in a:
+                e.pop('pair', None)
             for f in list(e):
                 if e[f] == a.get(f):
                     e.pop(f)
@@ -243,16 +305,18 @@ def write_sheet(ws, lay):
         c.font = Font(bold=True)
     r = 2
 
-    def put(tag, b, kind=''):
+    def put(tag, b, kind='', row='TO-BE'):
         nonlocal r
         lines = b['lines'] + ([usable_line(b.get('usable'))] if kind == 'storage' else []) + ['', '']
         vals = [tag, b['title'], lines[0] or None, lines[1] or None, b['qty'], b['status']] + \
-            [1 if b['nets'].get(k) else 0 for k in NET_KEYS] + [kind or None, ROW_LABEL.get(b.get('row'), 'TO-BE')]
+            [1 if b['nets'].get(k) else 0 for k in NET_KEYS] + [kind or None, row]
         for i, v in enumerate(vals, 1):
             ws.cell(r, i, v)
         r += 1
-    for b in lay['boxes']:
-        put('SRV', b)
+    # (2026-12-10) AS-IS 줄과 TO-BE 줄을 따로 적음: TO-BE = 기존을 그대로 내리고 같은 용도 신규는 붙이거나 합침 (tobe_servers)
+    srv_rows = [(b, 'AS-IS') for b in lay['boxes'] if b.get('row') == 'asis'] + [(b, 'TO-BE') for b in tobe_servers(lay['boxes'])]
+    for b, row in srv_rows:
+        put('SRV', b, row=row)
         for vh in b['vmhosts']:
             ws.cell(r, 1, 'VMH')
             ws.cell(r, 2, vh['host'])
@@ -261,8 +325,13 @@ def write_sheet(ws, lay):
                 ws.cell(r, 1, 'VM')
                 ws.cell(r, 2, vm)
                 r += 1
-    for d in lay['devices']:
-        put('DEV', d, d['kind'])
+    olds = [d for d in lay['devices'] if d.get('row') == 'asis']
+    for d, row in [(d, 'AS-IS') for d in olds] + [(d, 'TO-BE') for d in olds + [d for d in lay['devices'] if d.get('row') != 'asis']]:
+        put('DEV', d, d['kind'], row)
+    ws.cell(r, 1, 'OPT')   # 엔진: TO-BE 줄을 시트 그대로 (AS-IS를 다시 붙이지 않음)
+    ws.cell(r, 2, 'tobe')
+    ws.cell(r, 3, 'full')
+    r += 1
     if lay.get('split') in SPLITS:
         ws.cell(r, 1, 'OPT')
         ws.cell(r, 2, 'split')

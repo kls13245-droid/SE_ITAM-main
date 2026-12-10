@@ -4047,3 +4047,54 @@ class RackExisting1210Test(TestCase):
             self.assertIn(h, lan_txt)
         self.assertIn('MANL-ADMS-SVC', lan_txt.replace('MANL-ADMS-SVC-S', ''))   # 기존 서버도 표에
         self.assertTrue(any(x.startswith('[완료] LAN/IP 필요 사항: LAN 9 · P.IP 5') for x in log), log)   # 기존 4 + 신규 4 + CTR 1
+
+
+class HwPair1210Test(TestCase):
+    """HW 구성도: 기존 'X' + 신규 'X-S' 같은 용도·같은 사양 → TO-BE 한 박스 'X-A/S' (2026-12-10)"""
+    def items(self, svc_mem='DDR5 32'):
+        nic = [{'model': '10G 2Port', 'qty': 2}]
+        old = lambda i, n, **kw: dict(server(n, nics=nic, **kw), id=i, origin='existing')  # noqa: E731
+        return [old(1, 'MANL-ADMS-DB'), old(2, 'MANL-ADMS-SVC'), old(3, 'MANL-ADMS-CTR'),
+                dict(server('MANL-ADMS-DB-S', nics=nic), id=6), dict(server('MANL-ADMS-SVC-S', nics=nic, mem=svc_mem), id=7),
+                dict(server('MANL-ADMS-NEW', nics=nic), id=8)]
+
+    def test_merge_and_side_by_side(self):
+        from . import hwarch
+        lay = hwarch.layout(self.items(svc_mem='DDR5 64'))
+        by = {b['title']: b for b in lay['boxes']}
+        self.assertEqual((by['MANL-ADMS-DB-S']['pair_with'], by['MANL-ADMS-DB-S']['pair']), ('MANL-ADMS-DB', True))
+        self.assertEqual((by['MANL-ADMS-SVC-S']['pair_with'], by['MANL-ADMS-SVC-S']['pair']), ('MANL-ADMS-SVC', False))   # 사양 다름
+        self.assertNotIn('pair_with', by['MANL-ADMS-NEW'])
+        t = hwarch.tobe_servers(lay['boxes'])
+        self.assertEqual([(b['title'], b['qty'], b['status']) for b in t],
+                         [('MANL-ADMS-DB-A/S', 2, '증설'), ('MANL-ADMS-SVC', 1, '투자없음'), ('MANL-ADMS-SVC-S', 1, '신규'),
+                          ('MANL-ADMS-CTR', 1, '투자없음'), ('MANL-ADMS-NEW', 1, '신규')])
+        # 합침 끄기 → 기존 바로 옆
+        clean = hwarch.clean_data({'boxes': {'MANL-ADMS-DB-S': {'pair': False}}}, self.items(svc_mem='DDR5 64'))
+        self.assertEqual(clean, {'boxes': {'MANL-ADMS-DB-S': {'pair': False}}})
+        t = hwarch.tobe_servers(hwarch.layout(self.items(svc_mem='DDR5 64'), clean)['boxes'])
+        self.assertEqual([b['title'] for b in t][:2], ['MANL-ADMS-DB', 'MANL-ADMS-DB-S'])
+
+    def test_sheet_and_ppt(self):
+        from openpyxl import Workbook
+        from pptx import Presentation as P
+        from . import hwarch
+        wb = Workbook()
+        hwarch.write_sheet(wb.create_sheet(hwarch.SHEET), hwarch.layout(self.items()))
+        cfg = make_ppt.read_hw_config(wb)
+        self.assertEqual(cfg['opts']['tobe'], 'full')
+        self.assertEqual([s['title'] for s in cfg['servers'] if s['asis']], ['MANL-ADMS-DB', 'MANL-ADMS-SVC', 'MANL-ADMS-CTR'])
+        self.assertEqual([(s['title'], s['qty']) for s in cfg['servers'] if not s['asis']],
+                         [('MANL-ADMS-DB-A/S', 2), ('MANL-ADMS-SVC-A/S', 2), ('MANL-ADMS-CTR', 1), ('MANL-ADMS-NEW', 1)])
+        prs = P(io.BytesIO(_arch_template()))
+        log = []
+        make_ppt.fill_hw_config(prs, cfg, log)
+        sl = prs.slides[1]
+        tbl = next(sh for sh in sl.shapes if sh.has_table)
+        mid = tbl.top + tbl.table.rows[0].height + tbl.table.rows[1].height
+        tobe = sorted((g.left, g.name, sum(1 for x in g.shapes if x.shape_type == 1 and x.fill.type == 1 and str(x.fill.fore_color.rgb) == 'D9D9D9'))
+                      for g in sl.shapes if g.shape_type == 6 and g.top >= mid)
+        self.assertEqual([(n, k) for _, n, k in tobe],
+                         [('HW MANL-ADMS-DB-A/S', 2), ('HW MANL-ADMS-SVC-A/S', 2), ('HW MANL-ADMS-CTR', 1), ('HW MANL-ADMS-NEW', 1)])   # 서버 그림 2대
+        lab = next(g for g in sl.shapes if g.shape_type == 6 and g.name == 'HW MANL-ADMS-DB-A/S')
+        self.assertIn('D9F2D0', {str(x.fill.fore_color.rgb) for x in lab.shapes if x.shape_type == 1 and x.fill.type == 1})   # 증설 색
