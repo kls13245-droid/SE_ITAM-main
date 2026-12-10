@@ -12,7 +12,27 @@ import { clone } from './diagramUtil';
  *  - 저장하면 'PPT·엑셀 만들기'에서 엑셀 'SW 구성' 시트 → 엔진 fill_sw_config가 그 쪽을 다시 그린다
  *  - 2026-12-09: 기존 서버는 AS-IS(쪽 위), 신규는 TO-BE. 'SW 박스 추가'로 서버 없이도 박스를 직접 넣음 (S/W만 구매)
  */
-const FIELDS = ['title', 'os', 'programs', 'vms', 'public', 'private', 'row'];
+const FIELDS = ['title', 'os', 'programs', 'vms', 'public', 'private', 'row', 'pair'];
+// 같은 용도 합치기 (reviews/swarch.tobe_boxes와 같은 규칙, 2026-12-10)
+//  신규 'X-S' ↔ 기존 'X'·'X-A'(같은 틀): pair면 TO-BE에서 한 박스 'X-A/S'(VM 이어 붙임, 망 합), 아니면 기존 바로 옆
+const roleS = (t) => { const m = /^(.+?)[-_=]\s*([AS])$/i.exec(String(t || '').trim()); return m ? [m[1].trim(), m[2].toUpperCase()] : null; };
+const pairTarget = (n, boxes, used = new Set()) => {
+  const r = roleS(n.title);
+  if (n.row === 'asis' || !r || r[1] !== 'S') return null;
+  return boxes.find(o => { if (o.row !== 'asis' || used.has(o.key) || o.group !== n.group) return false; const ro = roleS(o.title); return ((ro && ro[1] === 'A') ? ro[0] : o.title).toUpperCase() === r[0].toUpperCase(); }) || null;
+};
+function tobeBoxes(boxes) {
+  const olds = boxes.filter(b => b.row === 'asis'), news = boxes.filter(b => b.row !== 'asis');
+  const after = {}, used = new Set(), taken = new Set();
+  news.forEach(n => { const o = pairTarget(n, olds, used); if (o) { after[o.key] = n; used.add(o.key); taken.add(n.key); } });
+  const mark = olds.length > 0, out = [];
+  olds.forEach(o => {
+    const n = after[o.key];
+    if (n && n.pair) out.push({ ...o, key: `${o.key}+${n.key}`, title: `${roleS(n.title)[0]}-A/S`, vms: [...o.vms, ...n.vms], public: o.public || n.public, private: o.private || n.private, merged: [o.key, n.key], grown: true });
+    else { out.push(o); if (n) out.push({ ...n, added: mark }); }
+  });
+  return [...out, ...news.filter(n => !taken.has(n.key)).map(n => ({ ...n, added: mark }))];
+}
 
 export default function SwPane({ c, showToast, onDirty }) {
   const [lay, setLay] = useState(null);
@@ -162,9 +182,8 @@ function Preview({ frames, titles, boxes, sel, setSel, dropOn }) {
   return (
     <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto divide-y divide-sky-200">
       {['asis', 'tobe'].map(row => {
-        // TO-BE = AS-IS 박스를 그대로 내리고 + 추가(신규) 박스 (2026-12-10). 기존 박스가 있으면 추가 박스는 연한 파랑
-        const old = boxes.filter(b => b.row === 'asis');
-        const bs = row === 'asis' ? old : [...old, ...boxes.filter(b => b.row !== 'asis').map(b => ({ ...b, added: old.length > 0 }))];
+        // TO-BE = AS-IS 박스를 그대로 내리고 + 추가(신규) 박스, 같은 용도 신규는 합치거나 바로 옆 (2026-12-10)
+        const bs = row === 'asis' ? boxes.filter(b => b.row === 'asis') : tobeBoxes(boxes);
         return (
           <div key={row} className="grid grid-cols-[76px_1fr]">
             <div className="flex items-center justify-center text-sm font-bold text-slate-700">[ {row === 'asis' ? 'AS-IS' : 'TO-BE'} ]</div>
@@ -188,13 +207,13 @@ function PreviewRow({ frames, titles, boxes, sel, setSel, dropOn }) {
         <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-white px-3 text-blue-700 text-base whitespace-nowrap">{titles[f.key]}</div>
         <div className="flex gap-3 items-stretch">
           {boxes.filter(b => b.group === f.key).map(b => (
-            <div key={b.key} style={{ flex: Math.max(1, b.vms.length), minWidth: 96 * Math.max(1, b.vms.length) }} title={b.title}
-              draggable onDragStart={e => { e.dataTransfer.setData('text/plain', b.key); e.dataTransfer.effectAllowed = 'move'; setSel(b.key); }}
+            <div key={b.key} style={{ flex: Math.max(1, b.vms.length), minWidth: 96 * Math.max(1, b.vms.length) }} title={b.merged ? `${b.title} (기존·신규 합친 박스)` : b.title}
+              draggable onDragStart={e => { const k = b.merged ? b.merged[0] : b.key; e.dataTransfer.setData('text/plain', k); e.dataTransfer.effectAllowed = 'move'; setSel(k); }}
               onDragOver={e => { e.preventDefault(); setOver(b.key); }} onDragLeave={() => setOver(o => (o === b.key ? null : o))}
-              onDrop={e => { e.preventDefault(); setOver(null); dropOn(e.dataTransfer.getData('text/plain'), b.key); }}
+              onDrop={e => { e.preventDefault(); setOver(null); dropOn(e.dataTransfer.getData('text/plain'), b.merged ? b.merged[0] : b.key); }}
               className={`flex flex-col items-center cursor-grab ${over === b.key ? 'outline-2 outline-dashed outline-violet-400' : ''}`}>
-              <button onClick={() => setSel(b.key)}
-                className={`relative w-full border border-slate-800 mt-3 pt-5 px-1.5 pb-1.5 min-h-[300px] flex flex-col justify-end gap-1 text-left ${b.added ? 'bg-sky-50' : ''} ${sel === b.key ? 'outline outline-3 outline-amber-400' : 'hover:bg-violet-50/40'}`}>
+              <button onClick={() => setSel(b.merged ? b.merged[1] : b.key)}
+                className={`relative w-full border border-slate-800 mt-3 pt-5 px-1.5 pb-1.5 min-h-[300px] flex flex-col justify-end gap-1 text-left ${sel === b.key || b.merged?.includes(sel) ? 'outline outline-3 outline-amber-400' : 'hover:bg-violet-50/40'}`}>
                 <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 bg-white px-1 text-[11px] text-blue-700 whitespace-nowrap max-w-full truncate">{b.title}</span>
                 {b.vms.length > 0 && (
                   <div className="flex gap-1 flex-1 mb-1">
@@ -249,6 +268,12 @@ function BoxEditor({ box, idx, count, change, move, suggest, onRemove }) {
           <option value="asis">기존 (AS-IS·TO-BE)</option><option value="tobe">신규 (TO-BE만)</option>
         </select>
       </Field>
+      {box.pair_with && box.row !== 'asis' && (
+        <label className={`flex items-center gap-1.5 text-sm ${box.pair !== box.auto.pair ? 'text-amber-700' : 'text-slate-700'}`}
+          title="TO-BE에서 기존 박스와 한 박스(A/S)로 그립니다. 끄면 바로 옆에 따로 그립니다">
+          <input type="checkbox" checked={!!box.pair} onChange={e => set('pair', e.target.checked)} />
+          TO-BE에서 기존 <b>{box.pair_with}</b>와 한 박스{box.auto.pair ? '' : ' (OS·프로그램 다름)'}
+        </label>)}
       <Field label="박스 이름" on={ed('title')}><input value={box.title} onChange={e => set('title', e.target.value)} className={inp(ed('title'))} /></Field>
       <Field label="OS (맨 아래)" on={ed('os')}><input value={box.os} onChange={e => set('os', e.target.value)} className={inp(ed('os'))} /></Field>
       <div className="flex gap-4 text-sm">

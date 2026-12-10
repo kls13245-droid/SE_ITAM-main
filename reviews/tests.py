@@ -3509,14 +3509,14 @@ class BugFix1209Test(ReviewBase):
         self.assertIn('FFFFFF', {str(c) for c in fills(a_db)})
         self.assertFalse({'CFEEFD', 'D9F2D0'} & {str(c) for c in fills(a_db)})
         self.assertIn('CFEEFD', {str(c) for c in fills(groups['HW WEB01/02'])})
-        # SW: TO-BE 칸에 기존 박스(DB-A/S)도 같이, 추가 박스는 연한 파랑 바탕
+        # SW: TO-BE 칸에 기존 박스(DB-A/S)도 같이 (박스 색은 칠하지 않음)
         sw_g = {sh.name: sh for sh in sw_slide.shapes if sh.shape_type == 6}
         tobe_txt = make_ppt._el_text(sw_g[make_ppt.SW_GROUP_TOBE]._element)
         self.assertIn('DB-A/S', tobe_txt)
         self.assertIn('WEB01/02', tobe_txt)
         self.assertNotIn('WEB01/02', make_ppt._el_text(sw_g[make_ppt.SW_GROUP_ASIS]._element))
-        self.assertIn(make_ppt.SW_ADDED_FILL, {str(x.fill.fore_color.rgb) for x in sw_g[make_ppt.SW_GROUP_TOBE].shapes
-                                               if x.shape_type == 1 and x.fill.type == 1})
+        self.assertFalse({'E6F4FB', 'E2F5DC'} & {str(x.fill.fore_color.rgb) for x in sw_g[make_ppt.SW_GROUP_TOBE].shapes
+                                                 if x.shape_type == 1 and x.fill.type == 1})
 
     def test_split_pages(self):
         """(추가 1번) AS-IS·TO-BE 한 쪽씩"""
@@ -4098,3 +4098,43 @@ class HwPair1210Test(TestCase):
                          [('HW MANL-ADMS-DB-A/S', 2), ('HW MANL-ADMS-SVC-A/S', 2), ('HW MANL-ADMS-CTR', 1), ('HW MANL-ADMS-NEW', 1)])   # 서버 그림 2대
         lab = next(g for g in sl.shapes if g.shape_type == 6 and g.name == 'HW MANL-ADMS-DB-A/S')
         self.assertIn('D9F2D0', {str(x.fill.fore_color.rgb) for x in lab.shapes if x.shape_type == 1 and x.fill.type == 1})   # 증설 색
+
+
+class SwPair1210Test(TestCase):
+    """SW 구성도: 기존 'X' + 신규 'X-S' 같은 용도·같은 OS·프로그램 → TO-BE 한 박스 'X-A/S' (2026-12-10)"""
+    def items(self, svc_sw=None):
+        old = lambda i, n, **kw: dict(server(n, **kw), id=i, origin='existing')  # noqa: E731
+        return [old(1, 'MANL-ADMS-DB', sw={'oracle_se': 1}), old(2, 'MANL-ADMS-SVC'),
+                dict(server('MANL-ADMS-DB-S', sw={'oracle_se': 1}), id=6),
+                dict(server('MANL-ADMS-SVC-S', **({'sw': svc_sw} if svc_sw else {})), id=7)]
+
+    def test_merge_sheet_and_ppt(self):
+        from openpyxl import Workbook
+        from pptx import Presentation as P
+        from . import swarch
+        lay = swarch.layout(self.items(svc_sw={'mssql': 1}))
+        by = {b['title']: b for b in lay['boxes']}
+        self.assertEqual((by['MANL-ADMS-DB-S']['pair_with'], by['MANL-ADMS-DB-S']['pair']), ('MANL-ADMS-DB', True))
+        self.assertEqual((by['MANL-ADMS-SVC-S']['pair_with'], by['MANL-ADMS-SVC-S']['pair']), ('MANL-ADMS-SVC', False))   # 프로그램 다름
+        self.assertEqual([(b['title'], b['mark']) for b in swarch.tobe_boxes(lay['boxes'])],
+                         [('MANL-ADMS-DB-A/S', '증설'), ('MANL-ADMS-SVC', ''), ('MANL-ADMS-SVC-S', '추가')])
+        wb = Workbook()
+        swarch.write_sheet(wb.create_sheet(swarch.SHEET), lay)
+        cfg = make_ppt.read_sw_config(wb)
+        self.assertEqual(cfg['opts']['tobe'], 'full')
+        self.assertEqual([b['title'] for b in cfg['boxes'] if b['asis']], ['MANL-ADMS-DB', 'MANL-ADMS-SVC'])
+        prs = P(io.BytesIO(_arch_template()))
+        log = []
+        make_ppt.fill_sw_config(prs, cfg, log, 'ADMS')
+        g = {sh.name: sh for sh in prs.slides[0].shapes if sh.shape_type == 6}
+        tobe = make_ppt._el_text(g[make_ppt.SW_GROUP_TOBE]._element)
+        self.assertIn('MANL-ADMS-DB-A/S', tobe)
+        self.assertNotIn('MANL-ADMS-DB-S', tobe)
+        self.assertIn('MANL-ADMS-SVC-S', tobe)
+        fills = {str(x.fill.fore_color.rgb) for x in g[make_ppt.SW_GROUP_TOBE].shapes if x.shape_type == 1 and x.fill.type == 1}
+        self.assertFalse({'E6F4FB', 'E2F5DC', 'CFEEFD', 'D9F2D0'} & fills)   # SW는 HW 상태 색을 쓰지 않음
+        self.assertNotIn('A/S', make_ppt._el_text(g[make_ppt.SW_GROUP_ASIS]._element))
+        # 합침 끄기 → 기존 바로 옆
+        data = swarch.clean_data({'boxes': {'MANL-ADMS-DB-S': {'pair': False}}}, self.items())
+        t = swarch.tobe_boxes(swarch.layout(self.items(), data)['boxes'])
+        self.assertEqual([b['title'] for b in t][:2], ['MANL-ADMS-DB', 'MANL-ADMS-DB-S'])
