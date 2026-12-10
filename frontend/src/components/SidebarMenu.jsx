@@ -23,13 +23,13 @@ const DEFAULT_LAYOUT = {
 
 // 메뉴 정의: key → 표시 이름, 아이콘, 선택됐을 때 색
 const MENU = {
-  field: { label: '서버 현황', icon: MapPin, active: 'bg-orange-500/20 text-orange-300', iconActive: 'text-orange-400' },
-  incidents: { label: '장애·유지보수 보고', icon: AlertTriangle, active: 'bg-red-500/20 text-red-300', iconActive: 'text-red-400' },
-  reviews: { label: 'ADB 심의', icon: FileText, active: 'bg-violet-500/20 text-violet-300', iconActive: 'text-violet-400' },
-  master: { label: '기준정보', icon: Library, active: 'bg-teal-500/20 text-teal-300', iconActive: 'text-teal-400' },
-  receiving: { label: '발주·납품 비교', icon: PackageCheck, active: 'bg-emerald-500/20 text-emerald-300', iconActive: 'text-emerald-400' },
-  lifecycle: { label: '수명·라이선스', icon: CalendarClock, active: 'bg-indigo-500/20 text-indigo-300', iconActive: 'text-indigo-400' },
-  workboard: { label: '작업 보드', icon: SquareKanban, active: 'bg-sky-500/20 text-sky-300', iconActive: 'text-sky-400' },
+  field: { label: '서버 현황', icon: MapPin, active: 'bg-orange-500/20 text-orange-300', iconActive: 'text-orange-400', accent: 'text-orange-500' },
+  incidents: { label: '장애·유지보수 보고', icon: AlertTriangle, active: 'bg-red-500/20 text-red-300', iconActive: 'text-red-400', accent: 'text-rose-500' },
+  reviews: { label: 'ADB 심의', icon: FileText, active: 'bg-violet-500/20 text-violet-300', iconActive: 'text-violet-400', accent: 'text-violet-600' },
+  master: { label: '기준정보', icon: Library, active: 'bg-teal-500/20 text-teal-300', iconActive: 'text-teal-400', accent: 'text-teal-600' },
+  receiving: { label: '발주·납품 비교', icon: PackageCheck, active: 'bg-emerald-500/20 text-emerald-300', iconActive: 'text-emerald-400', accent: 'text-emerald-600' },
+  lifecycle: { label: '수명·라이선스', icon: CalendarClock, active: 'bg-indigo-500/20 text-indigo-300', iconActive: 'text-indigo-400', accent: 'text-indigo-600' },
+  workboard: { label: '작업 보드', icon: SquareKanban, active: 'bg-sky-500/20 text-sky-300', iconActive: 'text-sky-400', accent: 'text-sky-600' },
 };
 
 // 저장된 배치를 지금 있는 메뉴에 맞춘다 (없어진 메뉴는 빼고, 새 메뉴는 마지막 그룹에 추가)
@@ -52,7 +52,7 @@ const move = (arr, from, to) => {
   return a;
 };
 
-export default function SidebarMenu({ activeView, onOpen, showToast, variant = 'side' }) {
+export default function SidebarMenu({ activeView, onOpen, showToast, variant = 'side', tabClass }) {
   const [layout, setLayout] = useState(() => normalize(DEFAULT_LAYOUT));
   const [draft, setDraft] = useState(null); // 편집 중인 배치
   const [drag, setDrag] = useState(null); // { g, i } 끌고 있는 메뉴
@@ -196,15 +196,14 @@ export default function SidebarMenu({ activeView, onOpen, showToast, variant = '
   return (
     <div className="flex flex-wrap items-center gap-0.5 min-w-0">
       {shown.map((g, gi) => [
-        gi > 0 && <span key={`d${gi}`} aria-hidden="true" className="w-px h-5 bg-slate-700 mx-1.5" />,
+        gi > 0 && <span key={`d${gi}`} aria-hidden="true" className="w-px h-4 bg-slate-200 mx-1.5" />,
         ...g.items.map(key => {
           const m = MENU[key];
           const Icon = m.icon;
           const on = activeView === key;
           return (
-            <button key={key} onClick={() => onOpen(key)} title={g.name || undefined}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm whitespace-nowrap ${on ? `${m.active} font-semibold` : 'text-slate-300 hover:bg-slate-800 hover:text-white'}`}>
-              <Icon size={16} className={on ? m.iconActive : 'text-slate-500'} />
+            <button key={key} onClick={() => onOpen(key)} title={g.name || undefined} className={tabClass(on)}>
+              <Icon size={15} className={on ? m.accent : 'text-slate-400'} />
               {m.label}
             </button>
           );
@@ -212,8 +211,8 @@ export default function SidebarMenu({ activeView, onOpen, showToast, variant = '
       ])}
       <div className="relative">
         <button onClick={() => (editing ? setDraft(null) : setDraft({ groups: layout.groups.map(g => ({ ...g, items: [...g.items] })) }))}
-          className={`p-2 rounded-lg ${editing ? 'bg-slate-800 text-white' : 'text-slate-500 hover:text-white hover:bg-slate-800'}`} title="메뉴 편집 (그룹·순서)" aria-label="메뉴 편집">
-          <Settings2 size={16} />
+          className={`p-2 rounded-lg ${editing ? 'bg-slate-100 text-slate-900' : 'text-slate-400 hover:text-slate-900 hover:bg-slate-100'}`} title="메뉴 편집 (그룹·순서)" aria-label="메뉴 편집">
+          <Settings2 size={15} />
         </button>
         {editing && (
           <div className="absolute left-0 top-full mt-2 w-80 max-h-[75vh] overflow-y-auto bg-slate-900 text-slate-300 border border-slate-700 rounded-xl shadow-2xl p-3 z-[60]">

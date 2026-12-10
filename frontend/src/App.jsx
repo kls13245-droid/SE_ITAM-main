@@ -208,7 +208,7 @@ export default function App() {
 
   const dashboardStats = useMemo(() => {
     let totalServers = 0; let operCount = 0; let maintCount = 0; let idleCount = 0; let waitCount = 0;
-    let totalU = 0; let usedU = 0; const maintList = [];
+    let totalU = 0; let usedU = 0; const maintList = []; const waitList = []; const idleList = [];
 
     siteData.forEach(campus => {
       campus.buildings?.forEach(building => {
@@ -218,8 +218,8 @@ export default function App() {
             totalServers++; usedU += (server.size_u || 1);
             if (server.status === 'OPER') operCount++;
             else if (server.status === 'MAINT') { maintCount++; maintList.push({ ...server, locationPath: `${campus.name} > ${building.name} > ${rack.name}`, campus, building, rack }); }
-            else if (server.status === 'IDLE') idleCount++;
-            else if (server.status === 'WAIT') waitCount++;
+            else if (server.status === 'IDLE') { idleCount++; idleList.push({ ...server, locationPath: `${campus.name} > ${building.name} > ${rack.name}`, campus, building, rack }); }
+            else if (server.status === 'WAIT') { waitCount++; waitList.push({ ...server, locationPath: `${campus.name} > ${building.name} > ${rack.name}`, campus, building, rack }); }
           });
         });
       });
@@ -228,7 +228,7 @@ export default function App() {
     return { 
       totalServers, operCount, maintCount, idleCount, waitCount, totalU, usedU, 
       operRate: totalServers > 0 ? Math.round((operCount / totalServers) * 100) : 0, 
-      uUsageRate: totalU > 0 ? Math.round((usedU / totalU) * 100) : 0, maintList 
+      uUsageRate: totalU > 0 ? Math.round((usedU / totalU) * 100) : 0, maintList, waitList, idleList
     };
   }, [siteData]);
 
@@ -945,10 +945,13 @@ export default function App() {
           onOpenSite={openSite}
           onLogout={handleLogout}
           showToast={showToast}
+          user={currentUser}
+          assetCount={loading ? null : dashboardStats.totalServers}
           onOpen={(key) => { setView(key); setSearchTerm(''); if (key === 'reviews') setReviewPick(null); }}
           search={(<>
-            <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none"><Search size={16} className={searchTerm ? 'text-blue-500' : 'text-slate-400'} /></div>
-            <input type="text" placeholder="전체 검색 (장비·S/N·IP · 장애 · 심의 · 납품 · PJT 코드)" title="랙 장비·서버 현황·장애·유지보수·ADB 심의·발주·납품 비교·기준정보를 함께 찾습니다" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full bg-slate-100 border border-slate-200 rounded-full py-2 pl-11 pr-4 text-sm focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-inner" />
+            <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none"><Search size={15} className={searchTerm ? 'text-slate-800' : 'text-slate-400'} /></div>
+            <input id="globalSearchInput" type="text" placeholder="전체 검색 (장비·S/N·IP · 장애 · 심의 · 납품 · PJT 코드)" title="랙 장비·서버 현황·장애·유지보수·ADB 심의·발주·납품 비교·기준정보를 함께 찾습니다" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full bg-slate-100/80 hover:bg-slate-100 focus:bg-white border border-transparent focus:border-slate-300 rounded-xl py-2 pl-10 pr-14 text-[13px] text-slate-800 placeholder-slate-400 outline-none focus:ring-4 focus:ring-slate-900/5 transition-all" />
+            {!searchTerm && <kbd className="hidden sm:block absolute right-2.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 text-[10px] font-mono text-slate-400 bg-white border border-slate-200 rounded-md pointer-events-none">Ctrl K</kbd>}
             {searchTerm && (
               <div className="absolute top-full left-0 right-0 mt-2 bg-white rounded-xl shadow-2xl border border-slate-200 overflow-hidden max-h-[400px] overflow-y-auto animate-in fade-in">
                 {globalSearchResults.total + fieldSearchResults.total + otherGroups.length > 0 ? (
@@ -1074,7 +1077,10 @@ export default function App() {
               onPlaced={() => fetchSiteData(true)} onOpenRack={openRackFromField} />
           ) : view === 'dashboard' ? (
             <Dashboard stats={dashboardStats} onOpenStatus={openStatusDrillDown} onOpenReviews={openReviews}
-              onOpenIncidents={() => { setView('incidents'); setSearchTerm(''); }} showToast={showToast} />
+              onOpenIncidents={() => { setView('incidents'); setSearchTerm(''); }} showToast={showToast}
+              onOpenReceiving={() => { setView('receiving'); setSearchTerm(''); }}
+              onOpenReview={(id) => { setReviewPick(null); setSearchFocus((f) => ({ view: 'reviews', id, n: (f?.n || 0) + 1 })); setView('reviews'); setSearchTerm(''); }}
+              onOpenServer={(s) => handleGlobalSearchSelect({ server: s, campus: s.campus, building: s.building, rack: s.rack })} />
           ) : !selectedBuilding ? (
             <div className="flex-1 flex items-center justify-center text-slate-500 text-sm">
               {loading ? '불러오는 중...' : siteData.some(c => c.buildings?.length) ? '위에서 캠퍼스와 건물을 고르세요.' : '건물이 없습니다. 위의 「+ 캠퍼스」·「+ 건물」로 만드세요.'}
