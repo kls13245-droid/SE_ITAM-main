@@ -3495,8 +3495,28 @@ class BugFix1209Test(ReviewBase):
         self.assertEqual(sorted(groups), ['HW DB-A/S', 'HW L2', 'HW WEB01/02'])
         self.assertTrue(any(x.shape_type == 9 for x in groups['HW WEB01/02'].shapes))   # 세로 망 선이 그룹 안에
         self.assertGreater(len(groups['HW L2'].shapes), 2)                             # 스위치 그림 + 라벨
-        db = groups['HW DB-A/S']
-        self.assertLess(db.top, tbl.rows[0].height + tbl.rows[1].height + next(sh for sh in hw_slide.shapes if sh.has_table).top)
+        # (2026-12-10) 기존 장비는 AS-IS 줄과 TO-BE 줄 모두에, 신규는 TO-BE 줄에만
+        mid = tbl.rows[0].height + tbl.rows[1].height + next(sh for sh in hw_slide.shapes if sh.has_table).top
+        tops = lambda n: sorted(sh.top < mid for sh in hw_slide.shapes if sh.shape_type == 6 and sh.name == n)  # noqa: E731
+        self.assertEqual(tops('HW DB-A/S'), [False, True])   # AS-IS 1 + TO-BE 1
+        self.assertEqual(tops('HW WEB01/02'), [False])       # TO-BE만
+        # TO-BE 줄에서 서버 순서 = 기존 → 신규
+        tobe = sorted((sh.left, sh.name) for sh in hw_slide.shapes if sh.shape_type == 6 and sh.top >= mid and sh.name != 'HW L2')
+        self.assertEqual([n for _, n in tobe], ['HW DB-A/S', 'HW WEB01/02'])
+        # AS-IS 줄은 지금 모습(흰색), TO-BE 줄 신규 = 신규 색
+        fills = lambda g: {x.fill.fore_color.rgb for x in g.shapes if x.shape_type == 1 and x.fill.type == 1}  # noqa: E731
+        a_db = next(sh for sh in hw_slide.shapes if sh.shape_type == 6 and sh.name == 'HW DB-A/S' and sh.top < mid)
+        self.assertIn('FFFFFF', {str(c) for c in fills(a_db)})
+        self.assertFalse({'CFEEFD', 'D9F2D0'} & {str(c) for c in fills(a_db)})
+        self.assertIn('CFEEFD', {str(c) for c in fills(groups['HW WEB01/02'])})
+        # SW: TO-BE 칸에 기존 박스(DB-A/S)도 같이, 추가 박스는 연한 파랑 바탕
+        sw_g = {sh.name: sh for sh in sw_slide.shapes if sh.shape_type == 6}
+        tobe_txt = make_ppt._el_text(sw_g[make_ppt.SW_GROUP_TOBE]._element)
+        self.assertIn('DB-A/S', tobe_txt)
+        self.assertIn('WEB01/02', tobe_txt)
+        self.assertNotIn('WEB01/02', make_ppt._el_text(sw_g[make_ppt.SW_GROUP_ASIS]._element))
+        self.assertIn(make_ppt.SW_ADDED_FILL, {str(x.fill.fore_color.rgb) for x in sw_g[make_ppt.SW_GROUP_TOBE].shapes
+                                               if x.shape_type == 1 and x.fill.type == 1})
 
     def test_split_pages(self):
         """(추가 1번) AS-IS·TO-BE 한 쪽씩"""

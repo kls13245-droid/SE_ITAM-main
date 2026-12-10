@@ -119,7 +119,7 @@ export default function SwPane({ c, showToast, onDirty }) {
     <>
       <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-slate-200">
         <div className="text-xs text-slate-500 mr-auto max-w-[720px]">
-          서버 박스는 구매 사양 서버를 역할별로 묶어 만듭니다 (기존 서버 = AS-IS, 신규 = TO-BE). 서버 없이 S/W만 사면 'SW 박스 추가'로 넣으세요. 그림에서 박스를 고르고 오른쪽에서 프로그램·VM·망 선을 고치세요. 순서는 박스를 끌어 놓거나 오른쪽 ‹ › 버튼으로 바꿉니다.
+          서버 박스는 구매 사양 서버를 역할별로 묶어 만듭니다 (기존 서버 = AS-IS에 두고 TO-BE에도 그대로, 신규 = TO-BE에 추가). 서버 없이 S/W만 사면 'SW 박스 추가'로 넣으세요. 그림에서 박스를 고르고 오른쪽에서 프로그램·VM·망 선을 고치세요. 순서는 박스를 끌어 놓거나 오른쪽 ‹ › 버튼으로 바꿉니다.
           프로그램은 위→아래 순서로 쌓이고 OS는 맨 아래입니다. VM 이름은 '리소스 산정' 탭에서 가져옵니다.
         </div>
         <label className="inline-flex items-center gap-1 text-xs text-slate-600" title="서버가 많아 한 쪽에 넣기 어려우면 AS-IS·TO-BE를 한 쪽씩 그립니다">AS-IS·TO-BE
@@ -162,7 +162,9 @@ function Preview({ frames, titles, boxes, sel, setSel, dropOn }) {
   return (
     <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto divide-y divide-sky-200">
       {['asis', 'tobe'].map(row => {
-        const bs = boxes.filter(b => (b.row || 'tobe') === row);
+        // TO-BE = AS-IS 박스를 그대로 내리고 + 추가(신규) 박스 (2026-12-10). 기존 박스가 있으면 추가 박스는 연한 파랑
+        const old = boxes.filter(b => b.row === 'asis');
+        const bs = row === 'asis' ? old : [...old, ...boxes.filter(b => b.row !== 'asis').map(b => ({ ...b, added: old.length > 0 }))];
         return (
           <div key={row} className="grid grid-cols-[76px_1fr]">
             <div className="flex items-center justify-center text-sm font-bold text-slate-700">[ {row === 'asis' ? 'AS-IS' : 'TO-BE'} ]</div>
@@ -192,7 +194,7 @@ function PreviewRow({ frames, titles, boxes, sel, setSel, dropOn }) {
               onDrop={e => { e.preventDefault(); setOver(null); dropOn(e.dataTransfer.getData('text/plain'), b.key); }}
               className={`flex flex-col items-center cursor-grab ${over === b.key ? 'outline-2 outline-dashed outline-violet-400' : ''}`}>
               <button onClick={() => setSel(b.key)}
-                className={`relative w-full border border-slate-800 mt-3 pt-5 px-1.5 pb-1.5 min-h-[300px] flex flex-col justify-end gap-1 text-left ${sel === b.key ? 'outline outline-3 outline-amber-400' : 'hover:bg-violet-50/40'}`}>
+                className={`relative w-full border border-slate-800 mt-3 pt-5 px-1.5 pb-1.5 min-h-[300px] flex flex-col justify-end gap-1 text-left ${b.added ? 'bg-sky-50' : ''} ${sel === b.key ? 'outline outline-3 outline-amber-400' : 'hover:bg-violet-50/40'}`}>
                 <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 bg-white px-1 text-[11px] text-blue-700 whitespace-nowrap max-w-full truncate">{b.title}</span>
                 {b.vms.length > 0 && (
                   <div className="flex gap-1 flex-1 mb-1">
@@ -244,7 +246,7 @@ function BoxEditor({ box, idx, count, change, move, suggest, onRemove }) {
       </div>
       <Field label="구역" on={ed('row')}>
         <select value={box.row || 'tobe'} onChange={e => set('row', e.target.value)} className={inp(ed('row'))}>
-          <option value="asis">AS-IS (기존)</option><option value="tobe">TO-BE (신규)</option>
+          <option value="asis">기존 (AS-IS·TO-BE)</option><option value="tobe">신규 (TO-BE만)</option>
         </select>
       </Field>
       <Field label="박스 이름" on={ed('title')}><input value={box.title} onChange={e => set('title', e.target.value)} className={inp(ed('title'))} /></Field>
