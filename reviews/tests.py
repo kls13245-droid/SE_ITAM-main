@@ -2898,13 +2898,12 @@ class RackLayoutTest(TestCase):
 
     def lay(self, data=None):
         from . import rack
-        return rack.layout(aegis_items(), data, 'AGS')
+        # AEGIS 원본 실장도와 비교: 기존 장비 견본(OLD)은 빼고 (기존 장비 배치는 RackExisting1210Test)
+        return rack.layout([it for it in aegis_items() if it.get('name') != 'OLD'], data, 'AGS')
 
     def test_auto_layout_matches_aegis(self):
         lay = self.lay({'units': {'4#0': {'pip': 2}}})
         by = {d['host']: d for d in lay['devices']}
-        self.assertTrue(by['OLD']['existing'])                                # 기존 장비도 랙에 (2026-12-10)
-        self.assertEqual(by['OLD']['u'], 17)
         self.assertEqual([by[h]['u'] for h in ('DELL 10G Switch', 'SAN Switch (1/2)', 'SAN Switch (2/2)')], [42, 41, 40])
         self.assertEqual((by['P4M-AGS-X20']['u'], by['P4M-AGS-DL-01']['u'], by['P4M-AGS-DL-02']['u']), (1, 3, 5))
         self.assertEqual((by['KVM']['u'], by['P4M-AGS-CTR']['u']), (22, 21))
@@ -2912,14 +2911,14 @@ class RackLayoutTest(TestCase):
         self.assertEqual(by['P4M-AGS-CTR']['val']['lan'], 1)                  # 엔트리급 1회선
         self.assertEqual(by['P4M-AGS-DL-01']['val']['lan'], 0)                # NIC 없음
         self.assertEqual((by['P4M-AGS-MST-A']['val']['vm'], by['P4M-AGS-MST-S']['val']['vm']), (3, 2))   # VM 5개를 나눔
-        self.assertEqual(lay['totals']['w'], 6270 + 330)                     # + 기존 OLD 1U
-        self.assertEqual((lay['totals']['lan'], lay['totals']['pip'], lay['totals']['priv']), (21, 12, 31 + 2))
+        self.assertEqual(lay['totals']['w'], 6270)
+        self.assertEqual((lay['totals']['lan'], lay['totals']['pip'], lay['totals']['priv']), (21, 12, 31))
         rk = lay['racks'][0]
         self.assertEqual(rk['size_text'], '42U x 600 x 1075 mm ( H x W x D)')
         self.assertIn('7040W * 4EA', rk['pdu_text'])
         self.assertEqual(rk['pdu_capacity'], 14080)
         power = next(t for t in lay['summary'] if t['key'] == 'power')
-        self.assertEqual(power['rows'][0], {'label': 'AGS 1U Server, Control PC', 'per': 330, 'count': 12, 'total': 3960})   # + 기존 OLD
+        self.assertEqual(power['rows'][0], {'label': 'AGS 1U Server, Control PC', 'per': 330, 'count': 11, 'total': 3630})
 
     def test_edits_fixed_position_and_size(self):
         lay = self.lay({'units': {'7#0': {'u': 30}, '9#0': {'size': 3}}})
@@ -4027,6 +4026,9 @@ class RackExisting1210Test(TestCase):
                                       'MANL-ADMS-DB-S', 'MANL-ADMS-SVC-S'})
         self.assertTrue(all(hosts[h]['u'] for h in hosts))                      # 모두 랙에 놓임
         self.assertTrue(hosts['MANL-ADMS-DB']['existing'])
+        # 기존 장비가 먼저 (스토리지 U1-2, 기존 서버 U3·U4), 신규 서버는 그 위 U5·U6
+        self.assertEqual([hosts[h]['u'] for h in ('ADMS-Unity', 'MANL-ADMS-DB', 'MANL-ADMS-SVC', 'MANL-ADMS-DB-S', 'MANL-ADMS-SVC-S')],
+                         [1, 3, 4, 5, 6])
         self.assertFalse(hosts['MANL-ADMS-DB-S']['existing'])
         self.assertEqual(lay['totals']['lan'], 2 * 4 + 1)                       # 서버 4대 2회선 + CTR 1회선
         wb = Workbook()
