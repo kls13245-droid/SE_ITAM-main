@@ -128,6 +128,9 @@ def copy_sheet(src, dst):
     for k, rd in src.row_dimensions.items():
         nd = dst.row_dimensions[k]
         nd.height, nd.hidden, nd.outlineLevel = rd.height, rd.hidden, rd.outlineLevel
+    for cf in src.conditional_formatting:   # 조건부 서식 (스토리지 usable 부족 빨간 칸 등)
+        for rule in cf.rules:
+            dst.conditional_formatting.add(str(cf.sqref), rule)
     dst.freeze_panes = src.freeze_panes
     dst.sheet_view.showGridLines = src.sheet_view.showGridLines
     dst.sheet_state = src.sheet_state
@@ -186,6 +189,20 @@ def _apply_inputs(ws, snap):
                 cell.value = v
                 moved += 1
     return moved, skipped, sum(1 for s in snap if s not in sigs)
+
+
+def carry_resource_inputs(base_bytes, wb):
+    """바탕 엑셀(수정본)의 '리소스 산정' 아래 표 노란 칸 값을 새로 만든 통합 문서 wb에 옮김 (PPT 엔진용 엑셀에도, 2026-12-11)
+    → 사람이 채운 스토리지 필요량·여유율이 '수량 산정 근거' 쪽에 나옴. 옮긴 칸 수"""
+    if spec.RESOURCE_SHEET not in wb.sheetnames:
+        return 0
+    try:
+        base = openpyxl.load_workbook(io.BytesIO(base_bytes))
+    except Exception:
+        return 0
+    if spec.RESOURCE_SHEET not in base.sheetnames:
+        return 0
+    return _apply_inputs(wb[spec.RESOURCE_SHEET], _snapshot_inputs(base[spec.RESOURCE_SHEET]))[0]
 
 
 def merge_excel(base_bytes, new_wb):
@@ -658,3 +675,27 @@ def apply(case, edit, keys, user=None):
             + ', '.join(f"{c['target']} {c['label']}" for c in picked[:20]) + (f' 외 {len(picked) - 20}건' if len(picked) > 20 else ''))
         edit.save(update_fields=['log'])
     return len(picked), compare(case, edit)
+
+
+def pending(case):
+    """만들기 전 확인 (2026-12-11): 마지막으로 만든 뒤 올린 수정본(종류별 최신)에 ITAM 값과 다른 칸이 남아 있으면 목록.
+    그대로 만들면 ITAMS 표·시트는 ITAM 값으로 다시 만들어지므로(수동으로 고친 값이 덮임) 사용자가 먼저 확인하게 한다.
+    한 번 만들고 나면(확인하고 진행했으면) 그 수정본은 다시 묻지 않는다."""
+    last = case.outputs.filter(kind='gen').order_by('-created_at').values_list('created_at', flat=True).first()
+    edits = case.outputs.filter(kind='edit').order_by('-created_at')
+    if last is not None:
+        edits = edits.filter(created_at__gt=last)
+    out, seen = [], set()
+    for e in edits:
+        kind = 'pptx' if e.pptx else 'xlsx'
+        if kind in seen:
+            continue
+        seen.add(kind)
+        rep = compare(case, e)
+        rows = [c for c in rep['changes'] if c.get('can_apply')]
+        if rows:
+            out.append({'output_id': e.id, 'version': rep.get('version') or e.version, 'file_kind': kind,
+                        'count': len(rows), 'conflicts': sum(1 for c in rows if c['status'] == 'conflict'),
+                        'changes': [{k: c.get(k) for k in ('group', 'target', 'label', 'after', 'current', 'status')}
+                                    for c in rows[:30]]})
+    return out

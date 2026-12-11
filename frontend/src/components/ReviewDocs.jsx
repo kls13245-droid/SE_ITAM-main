@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, apiJson, jsonBody, API_BASE_URL } from '../api/client';
 import RevisionDiff from './RevisionDiff';
+import GenerateConfirm from './GenerateConfirm';
 import ReviewPreview from './ReviewPreview';
 import DiagramEditor from './DiagramEditor';
 import QuoteEditor from './QuoteEditor';
@@ -439,12 +440,19 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
   // 견적 비교 (2026-12-11): 업체 견적서를 심의 구조로 나눠 비교·채택 → 비용 표 단가·금액
   const [quotes, setQuotes] = useState(false);
   const closeQuotes = useCallback(() => setQuotes(false), []);
-  const generate = async () => {
+  // 만들기 전 확인 (2026-12-11): 마지막으로 만든 뒤 올린 수정본에 ITAM과 다른 값이 있으면 먼저 보여 줌
+  const [pendingGen, setPendingGen] = useState(null);
+  const generate = async (skipCheck = false) => {
     setBusy('generate');
     // 화면 입력: 저장하지 않은 변경이 있으면 먼저 저장
     if (formMode && editorRef.current?.isDirty()) {
       try { await editorRef.current.save(); } catch (err) { showToast(err.message, 'error'); setBusy(''); return; }
     }
+    if (!skipCheck) {
+      const p = await apiJson(`/api/reviews/${c.id}/revision/pending/`).then(d => d.pending).catch(() => []);
+      if (p.length) { setPendingGen(p); setBusy(''); return; }
+    }
+    setPendingGen(null);
     apiJson(`/api/reviews/${c.id}/generate/`, { method: 'POST' })
       .then(d => {
         onChanged(d.case); setOpenLog(d.output.id);
@@ -566,7 +574,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
             className={`${btn} px-4 py-2.5 bg-white border-violet-300 text-violet-700 hover:bg-violet-50 text-base font-bold`}>
             <Eye size={18} /> 미리 보기
           </button>
-          <button onClick={generate} disabled={!!busy || !hasTemplate || (formMode ? false : !c.has_source)}
+          <button onClick={() => generate()} disabled={!!busy || !hasTemplate || (formMode ? false : !c.has_source)}
             className={`${btn} px-5 py-2.5 bg-violet-600 border-violet-600 text-white hover:bg-violet-700 text-base font-bold shrink-0`}>
             {busy === 'generate' ? <Loader2 size={18} className="animate-spin" /> : <Presentation size={18} />} PPT·엑셀 만들기
           </button>
@@ -576,6 +584,8 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
         {preview && <ReviewPreview c={c} beforeLoad={beforePreview} onClose={closePreview} />}
         {diagram && <DiagramEditor c={c} beforeLoad={beforePreview} onClose={closeDiagram} showToast={showToast} />}
         {quotes && <QuoteEditor c={c} beforeLoad={beforePreview} onClose={closeQuotes} showToast={showToast} />}
+        {pendingGen && <GenerateConfirm pending={pendingGen} onClose={() => setPendingGen(null)} onProceed={() => generate(true)}
+          onOpenDiff={(p) => { setPendingGen(null); setRevision({ output: { id: p.output_id, version: p.version }, report: null }); }} />}
         {revision && <RevisionDiff caseId={c.id} output={revision.output} initialReport={revision.report} onClose={closeRevision}
           onApplied={afterApply} showToast={showToast} beforeApply={beforePreview} />}
       </div>

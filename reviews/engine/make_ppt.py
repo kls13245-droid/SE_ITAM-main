@@ -2873,13 +2873,147 @@ def _qty_lines(wb, sh, cpu_db, task):
     return head, rows, models
 
 
-def fill_qty_basis(prs, wb, sh, cpu_db, log, task=""):
-    """'수량 산정 근거' 쪽 (자원 현황 HW 다음): 서버 역할별 수량 (2026-12-08). 스토리지 산정 근거는 다음 단계"""
+STO_TITLE = re.compile(r"^■\s*Storage\s*용량\s*산정\s*근거")
+STO_COLS = {"필요용량": "need", "여유율": "margin", "SingleDiskSize(GB)": "size", "NumberofDisks": "count",
+            "가용율": "ratio", "usableCapacity": "usable", "압축률": "comp"}
+_PLUS = re.compile(r"^=\s*\(?\s*([\d.]+(?:\s*\+\s*[\d.]+)*)\s*\)?\s*$")
+
+
+def _num(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    try:
+        return float(str(v).replace(",", "").replace("%", "").strip())
+    except ValueError:
+        return None
+
+
+def _plus_parts(v):
+    """'=695+7692' 같은 더하기 수식 → [695, 7692]. 숫자면 [숫자]. 그 밖은 None"""
+    n = _num(v)
+    if n is not None:
+        return [n]
+    m = _PLUS.match(str(v or ""))
+    return [float(x) for x in re.split(r"\s*\+\s*", m.group(1))] if m else None
+
+
+def _storage_disk_types(sh):
+    """구매 사양 스토리지 줄 → {장비명: [(디스크 종류, 크기 GB)]} (리소스 산정 표 줄의 'Disk'/'SSD' 이름용)"""
+    out, cur, r, last = {}, None, 3, max(sh.last_row(3), sh.last_row(10))   # 추가 디스크 줄은 C열이 빔
+    while r <= last:
+        t = str(sh.val(r, 2) or "").strip().upper()
+        if t:
+            cur = sh.s(r, 3) if ("스토리지" in t or "STORAGE" in t) and "SWITCH" not in t and "스위치" not in t else None
+        if cur is not None and str(sh.val(r, 10) or "").strip():
+            m = re.match(r"\s*([\d.]+)\s*(TB|GB)?", str(sh.val(r, 10)), re.I)
+            if m:
+                gb = float(m.group(1)) * (1 if (m.group(2) or "").upper() == "GB" else 1000)   # 단위 없으면 머리글 '디스크(TB)'대로 TB
+                out.setdefault(cur, []).append((sh.txt(r, 8).upper(), gb))
+        r += 1
+    return out
+
+
+def _disk_word(dtype):
+    t = (dtype or "").upper()
+    if t.startswith("SSD"):
+        return "SSD"
+    if t.startswith("NVME"):
+        return "NVMe"
+    if t.startswith(("FLASH", "DFM")):
+        return "Flash"
+    return "Disk"
+
+
+def _cap(gb, tb_digits=2, gb_unit=True):
+    """GB 값 → '31.75TB' / '695GB'. 1000GB 이상은 TB(1000 단위, 디스크 크기와 같음)"""
+    if gb is None:
+        return None
+    if gb >= 1000 or not gb_unit:
+        v = round(gb / 1000, tb_digits)
+        return (f"{v:.{tb_digits}f}".rstrip("0").rstrip(".") if tb_digits else str(int(round(gb / 1000)))) + "TB"
+    return f"{gb:.0f}GB"
+
+
+def _sto_lines(wb, fwb, sh):
+    """'수량 산정 근거' 스토리지 줄 (2026-12-11): 리소스 산정 시트 'Storage 용량 산정 근거' 표의 디스크 줄마다
+      [(스토리지 이름, 사용 가능 TB, 디스크 이름, 크기, 개수, 가용율%, 최종 필요량, [필요량...], 여유율%)]
+    값 모드(wb)에서 비면(ITAM이 만든 엑셀은 수식 계산값이 없음) 수식 모드(fwb)를 직접 계산한다.
+    필요량·여유율은 사람이 채우는 노란 칸 → 비어 있으면 None (슬라이드에는 oo)"""
+    if RESOURCE_SHEET not in wb.sheetnames:
+        return []
+    wv = wb[RESOURCE_SHEET]
+    wf = fwb[RESOURCE_SHEET] if fwb is not None and RESOURCE_SHEET in fwb.sheetnames else None
+
+    def cell(r, c):
+        v = wv.cell(r, c).value
+        if v is None and wf is not None:
+            v = wf.cell(r, c).value
+        return v
+    start = next((r for r in range(1, wv.max_row + 1) if STO_TITLE.match(str(wv.cell(r, 2).value or "").strip())), None)
+    if start is None:
+        return []
+    types = _storage_disk_types(sh) if sh is not None else {}
+    out, cols, name, r = [], None, "", start + 1
+    while r <= wv.max_row:
+        b = str(wv.cell(r, 2).value or "").strip()
+        if b.startswith("■"):
+            break
+        if b == "구분":
+            cols = {}
+            for c in range(2, wv.max_column + 1):
+                k = re.sub(r"\s", "", str(wv.cell(r + 1, c).value or ""))
+                if k in STO_COLS and STO_COLS[k] not in cols:
+                    cols[STO_COLS[k]] = c
+            r += 2
+            continue
+        if not cols or "size" not in cols:
+            r += 1
+            continue
+        d = str(wv.cell(r, 4).value or "").strip()
+        if d:
+            name = d
+        size = _num(cell(r, cols["size"]))
+        if size is None:   # 합계 줄·빈 줄
+            r += 1
+            continue
+        cnt = _plus_parts(cell(r, cols["count"])) if "count" in cols else None
+        count = sum(cnt) if cnt else None
+        ratio = _num(cell(r, cols["ratio"])) if "ratio" in cols else None
+        usable = _num(cell(r, cols["usable"])) if "usable" in cols else None
+        if ratio is not None and ratio > 1.5:
+            ratio /= 100
+        if usable is None and ratio is not None and count:
+            usable = size * (count - 2) * ratio            # 엑셀 수식과 같음: 크기 × (개수 - 2) × 가용율
+        if ratio is None and usable is not None and count:
+            ratio = usable / (size * count)                # usable을 직접 넣은 줄: 가용율 = usable ÷ Total
+        need = _plus_parts(cell(r, cols["need"])) if "need" in cols else None
+        margin = _num(cell(r, cols["margin"])) if "margin" in cols else None
+        if margin is not None and margin > 1:
+            margin /= 100
+        final = sum(need) / (1 - (margin or 0)) if need and (margin or 0) < 1 else None
+        dtype = next((t for t, gb in types.get(name, []) if abs(gb - size) < 0.5), "")
+        # usable 부족 (2026-12-11): 최종 필요량(플래시는 압축률을 넣었으면 × 압축률 = 예상 사용량) > usable → 모자란 GB
+        comp = _num(cell(r, cols["comp"])) if "comp" in cols else None
+        if comp is not None and comp > 1.5:
+            comp /= 100
+        used = final * comp if final is not None and comp else final
+        short = used - usable if used is not None and usable is not None and used > usable + 1e-6 else None
+        out.append((name, usable, _disk_word(dtype), size, count, ratio, final, need, margin, short))
+        r += 1
+    return out
+
+
+def fill_qty_basis(prs, wb, sh, cpu_db, log, task="", fwb=None):
+    """'수량 산정 근거' 쪽 (자원 현황 HW 다음): 서버 역할별 수량 (2026-12-08) + 스토리지 산정 (2026-12-11)
+    fwb: 같은 엑셀을 수식 모드로 연 것 (값 모드에서 비는 수식 칸 계산용, 없어도 됨)"""
     from pptx.util import Pt, Emu
     data = _qty_lines(wb, sh, cpu_db, task)
-    if not data:
+    sto = _sto_lines(wb, fwb, sh)
+    if not data and not sto:
         return
-    head, rows, models = data
+    head, rows, models = data if data else (task, [], [])
     W, H = prs.slide_width, prs.slide_height
     slide, tgt, new = None, None, False
     for sl in prs.slides:
@@ -2941,8 +3075,42 @@ def fill_qty_basis(prs, wb, sh, cpu_db, log, task=""):
             for i, (b, q) in enumerate(roles):
                 parts += [((" + " if i else "") + f"{b} ", None), (str(q), blue), ("ea", None)]
         para(parts, 14)
+    # 스토리지 (2026-12-11, 분석실 ADMS27 수정본 양식):
+    #   - 스토리지 : 53TB = Disk 6TB * 13ea * 가용율 80% > 최종 필요량 39.69TB(필요량 31.75TB * 여유율 20%)
+    #   사용 가능 용량은 빨강, 숫자는 파랑. 필요량이 여러 개(=695+7692)면 '695GB + 7692GB'. 빈 노란 칸은 oo
+    red = _rgb("FF0000")
+    names = list(dict.fromkeys(n for n, *_ in sto))
+    pad = "                    "
+    shorts = []
+    for i, (nm, usable, word, size, count, ratio, final, need, margin, short) in enumerate(sto):
+        first = i == 0 or nm != sto[i - 1][0]
+        lead = (f"  - 스토리지{f' ({nm})' if len(names) > 1 else ''} : " if first else pad)
+        u = _cap(usable, 0 if usable is not None and usable >= 10000 else 1, gb_unit=False) if usable is not None else "ooTB"
+        parts = [(lead, None), (u[:-2], red), (u[-2:] + " = " + word + " ", None)]
+        sz = _cap(size, 2, gb_unit=size < 100)   # 디스크 크기는 TB로 (800GB → 0.8TB, 수정본 양식)
+        parts += [(sz[:-2], blue), (sz[-2:] + " * ", None), (f"{count:g}" if count else "oo", blue), ("ea * 가용율 ", None),
+                  (f"{ratio * 100:.0f}" if ratio is not None else "oo", blue), ("% > 최종 필요량 ", None)]
+        fin = _cap(final, 2, gb_unit=False) if final is not None else "ooTB"
+        parts += [(fin[:-2], blue), (fin[-2:] + "(필요량 ", None)]
+        if short is not None:   # usable 부족: 최종 필요량 숫자를 노란 형광으로 (직접 확인할 곳)
+            shorts.append((len(parts) - 2, i))
+            shorts[-1] = (shorts[-1], f"{nm} {word} {_cap(size, 2, gb_unit=size < 100)}: 최종 필요량 {fin}"
+                          f"{' (압축 후 예상 ' + _cap(usable + short, 2, gb_unit=False) + ')' if final and usable + short != final else ''}"
+                          f" > usable {u} (부족 {_cap(short, 2, gb_unit=False)})")
+        if need:
+            caps = [_cap(n) for n in need] if len(need) == 1 else [f"{n:.0f}GB" for n in need]
+            for k, cp in enumerate(caps):
+                parts += [(" + " if k else "", None), (cp[:-2], blue), (cp[-2:], None)]
+        else:
+            parts += [("oo", blue), ("TB", None)]
+        parts += [(" * 여유율 ", None), (f"{(margin or 0) * 100:.0f}" if need or margin is not None else "oo", blue), ("%)", None)]
+        p_ = para(parts, 14)
+        for (k, row), _msg in shorts:
+            if row == i:
+                _highlight(p_.runs[k])
     para([("", None)], 10)
-    para([(f"      ※ {' / '.join(models)} : EOS, EOSL 미정", None)], 12)   # 설명 줄은 가는 글씨 (2026-12-10)
+    if models:
+        para([(f"      ※ {' / '.join(models)} : EOS, EOSL 미정", None)], 12)   # 설명 줄은 가는 글씨 (2026-12-10)
     # 템플릿에 따로 있던 '※ 서버 EOS, EOSL 미정' 글상자는 위 줄과 같은 내용이라 겹쳐 보였다 → 지움 (2026-12-10)
     #   녹색 검토 메모('EOS, EOSL 계획 표기')처럼 ※로 시작하지 않는 글상자는 그대로
     for sh in list(slide.shapes):
@@ -2952,7 +3120,12 @@ def fill_qty_basis(prs, wb, sh, cpu_db, log, task=""):
             sh._element.getparent().remove(sh._element)
             log.append("[정리] 수량 산정 근거: 같은 내용의 'EOS, EOSL 미정' 글상자를 지움")
     idx = list(prs.slides).index(slide) + 1
-    log.append(f"[완료] 수량 산정 근거: 서버 {sum(t for _, t, _ in rows)}대 → 슬라이드 {idx}" + (" (새 쪽)" if new else ""))
+    for _, msg in shorts:
+        log.append(f"[확인] 스토리지 usable 부족 → {msg}. 디스크 수량·필요량을 확인해 주세요 (슬라이드 노란 표시)")
+    empty = sum(1 for x in sto if not x[7])
+    log.append(f"[완료] 수량 산정 근거: 서버 {sum(t for _, t, _ in rows)}대"
+               + (f" · 스토리지 {len(sto)}줄" + (f" (필요량 빈 줄 {empty}개는 oo)" if empty else "") if sto else "")
+               + f" → 슬라이드 {idx}" + (" (새 쪽)" if new else ""))
 
 
 LANIP_TITLE = re.compile(r"LAN\s*/\s*IP\s*필요")
@@ -4135,7 +4308,11 @@ def run(excel_path, template_path, out_path=None, mark=True):
             log.append(f"[오류] {key}: {e!r}")
 
     try:
-        fill_qty_basis(prs, wb, sh, cpu_db, log, task)
+        try:   # 수식 칸(사용 가능 용량·개수 '=5+15'·필요량 '=695+7692') 계산용
+            fwb = openpyxl.load_workbook(excel_path)
+        except Exception:
+            fwb = None
+        fill_qty_basis(prs, wb, sh, cpu_db, log, task, fwb)
     except Exception as e:
         log.append(f"[오류] 수량 산정 근거: {e!r}")
     if out_path is None:

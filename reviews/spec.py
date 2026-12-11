@@ -12,6 +12,7 @@ import math
 import re
 
 import openpyxl
+from openpyxl.formatting.rule import FormulaRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import column_index_from_string, get_column_letter
 
@@ -1317,6 +1318,7 @@ RES_FIRST_ROW = 8
 # 서버 리소스: 사용자가 채우는 칸 (호스트 줄 / VM GUEST 줄)
 RES_HOST_INPUT = ('C', 'I', 'J', 'K', 'L', 'M', 'N', 'R', 'W', 'X', 'Y', 'AD', 'AE', 'AF', 'AG', 'AH', 'AI', 'AL', 'AM')
 RES_GUEST_INPUT = ('C', 'E', 'I', 'J', 'K', 'L', 'M', 'N', 'S', 'W', 'X', 'Y', 'AA')
+STO_MARGIN = 0.2   # Storage 용량 산정 근거 여유율 기본값 (매크로 엑셀 V2.1과 같음)
 STO_SUB = ('저장기간\n(Day)', '필요\n용량', '여유율', '필요 용량\n(여유율)')
 # 'CASE2. 작성 가이드' 시트의 DB서버 Storage 표 (경로, 도입용량 GB, 상세 내용)
 DB_GUIDE_ROWS = (
@@ -1653,7 +1655,14 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None):
                 ws[f'{c_cnt}{r}'].font = Font(name='맑은 고딕', size=9, color='FF0000')
             for cc in (c_size, c_cnt, c_buy, c_use, 'G', 'I'):
                 ws[f'{cc}{r}'].number_format = '#,##0'
+            ws[f'H{r}'] = STO_MARGIN   # 여유율 기본 20% (노란 칸, 고칠 수 있음) → 최종 필요량 = 필요량 ÷ 0.8 = ×1.25 (2026-12-11)
             ws[f'H{r}'].number_format = '0%'
+            # usable 부족 경고 (2026-12-11): 최종 필요량(플래시는 압축률을 넣으면 예상 사용량)이 usable보다 크면 빨간 칸
+            need = f'IF(AND(ISNUMBER(J{r}),ISNUMBER(K{r})),K{r},I{r})' if flash else f'I{r}'
+            ws.conditional_formatting.add(
+                f'I{r}' + (f' K{r}' if flash else ''),
+                FormulaRule(formula=[f'AND(ISNUMBER({need}),ISNUMBER({c_use}{r}),{need}>{c_use}{r})'],
+                            font=Font(color='C00000', bold=True), fill=PatternFill('solid', fgColor='F8CBAD')))
             r += 1
         end = r - 1
         for mc, v in (('B', 'Storage'), ('C', label), ('D', it.get('name') or it.get('model') or '')):
