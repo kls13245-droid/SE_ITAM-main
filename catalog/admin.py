@@ -1,7 +1,7 @@
 from django.contrib import admin
 from simple_history.admin import SimpleHistoryAdmin
 
-from .models import CpuSpec, MasterList, ModelLifecycle, ModelSpecLink, PartCode, ServerSlotSpec, ValueAlias
+from .models import CpuSpec, DirectPrice, MasterList, ModelLifecycle, ModelSpecLink, PartCode, ServerSlotSpec, ValueAlias
 
 
 @admin.register(PartCode)
@@ -48,3 +48,8 @@ class ModelLifecycleAdmin(SimpleHistoryAdmin):
     list_display = ('category', 'maker', 'model', 'eol_date', 'eosl_date', 'announce', 'successor')
     list_filter = ('category', 'announce')
     search_fields = ('maker', 'model')
+
+
+@admin.register(DirectPrice)
+class DirectPriceAdmin(SimpleHistoryAdmin):
+    list_display = ('key', 'unit_price', 'unit_note', 'base_date', 'updated_at')

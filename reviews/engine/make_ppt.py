@@ -760,6 +760,35 @@ def build_비용(sh, cpu_db):
     def code(r, name):
         return sh.txt(r, cis[name]) if name in cis else ""
 
+    # 채택 견적 금액 열 (ITAMS 견적 비교, 2026-12-11): 머리글 'XXX 견적금액'. 값 = 그 줄 전체 금액(원)
+    price_keys = [("SERVER", "svr"), ("CPU", "cpu"), ("RAM", "ram"), ("DISK1", "disk1"), ("DISK2", "disk2"),
+                  ("GPU", "gpu"), ("워런티", "war"), ("STORAGE", "sto"), ("ETC", "etc"), ("SW", "sw")]
+    price_col = {}
+    for c in range(15, sh.max_col + 1):
+        k = re.sub(r"[\s\-/]", "", f"{sh.txt(1, c)}{sh.txt(2, c)}").upper()
+        if k.endswith("견적금액"):
+            for pat, name in price_keys:
+                if k == f"{pat}견적금액" and name not in price_col:
+                    price_col[name] = c
+
+    def price(r, name):
+        if name not in price_col:
+            return None
+        v = sh.val(r, price_col[name])
+        return None if v in (None, "") else sh.num(r, price_col[name])
+
+    # 줄 금액을 단가·금액 칸(6·7번)에 넣는다. 단가 = 금액 ÷ (표 수량 × 장비 행 수량)
+    def with_price(cells, amount, rows=1.0):
+        if amount is None:
+            return cells
+        try:
+            q = float(str(cells[5]).replace(",", "") or 1) * (rows or 1)
+        except ValueError:
+            q = rows or 1
+        cells[6] = f"{(amount / q if q else amount):,.0f}"
+        cells[7] = f"{amount:,.0f}"
+        return cells
+
     # 비용 표 한 줄(12칸) 생성. c9(CIS 값)이 '표준/비표준' 또는 두 자리 이하 숫자면 10번째 칸, 그 외는 9번째 칸에 넣음
     def item(cat, eq, manuf, prod, spec, qty, c9):
         cells = [cat, eq, manuf, prod, spec, qty, "", "", "", "", "", ""]
@@ -807,11 +836,13 @@ def build_비용(sh, cpu_db):
         if "서버" in t_type or "SERVER" in t_type:
             grow_s = red_rows   # 기존 서버 부품 증설: 본체·CPU·워런티 없이 증설 부품 행만 (2026-12-09)
             if not grow_s:
-                buf.append(item("HW", eq, manuf, f"{model} - Mainboard", model, "1", code(r, "svr")))
+                g_qty = sh.num(r, 7) or 1
+                buf.append(with_price(item("HW", eq, manuf, f"{model} - Mainboard", model, "1", code(r, "svr")),
+                                      price(r, "svr"), g_qty))
                 speed, core = cpu_speed_core(sh, cpu_db, r)
-                buf.append(item("HW", eq, manuf, f"{model} - CPU",
-                                f"{sh.txt(r, 10)} ({core}Core {speed}Ghz)" if sh.txt(r, 10) else "-",
-                                sh.txt(r, 13), code(r, "cpu")))
+                buf.append(with_price(item("HW", eq, manuf, f"{model} - CPU",
+                                           f"{sh.txt(r, 10)} ({core}Core {speed}Ghz)" if sh.txt(r, 10) else "-",
+                                           sh.txt(r, 13), code(r, "cpu")), price(r, "cpu"), g_qty))
             # O열부터 첫 CIS 열 앞까지 부품 사양 열을 읽어 1행 대분류(MEMORY/DISK/GPU)에 따라 줄 추가
             #   행마다 두 번째 디스크 열은 DISK2 CIS, 나머지는 DISK1 CIS 사용
             #   아래 행(유형 칸 빈칸)에 이어서 적힌 추가 부품도 같은 서버의 줄로 추가
@@ -837,13 +868,17 @@ def build_비용(sh, cpu_db):
                         if t and t != "-":
                             spec = f"{t} {spec}"
                     q = sh.txt(rr, c + 1) or "1"
+                    gq = sh.num(r, 7) or 1
                     if "MEMORY" in g:
-                        buf.append(item("HW", eq, manuf, f"{model} - Memory", mem_gb(spec), q, code(rr, "ram")))
+                        buf.append(with_price(item("HW", eq, manuf, f"{model} - Memory", mem_gb(spec), q, code(rr, "ram")),
+                                              price(rr, "ram"), gq))
                     elif "DISK" in g:
-                        buf.append(item("HW", eq, manuf, f"{model} - Disk", spec, q,
-                                        code(rr, "disk2" if disk_idx == 2 else "disk1")))
+                        dk = "disk2" if disk_idx == 2 else "disk1"
+                        buf.append(with_price(item("HW", eq, manuf, f"{model} - Disk", spec, q, code(rr, dk)),
+                                              price(rr, dk), gq))
                     elif "GPU" in g:
-                        buf.append(item("HW", eq, manuf, f"{model} - GPU", f"NVIDIA {spec}", q, code(rr, "gpu")))
+                        buf.append(with_price(item("HW", eq, manuf, f"{model} - GPU", f"NVIDIA {spec}", q, code(rr, "gpu")),
+                                              price(rr, "gpu"), gq))
                     elif (COST_NIC_HBA or grow_s) and ("NIC" in g or "HBA" in g):
                         buf.append(item("HW", eq, manuf, f"{model} - {'NIC' if 'NIC' in g else 'HBA'}", spec, q, ""))
                 if is_add:   # 증설 부품: 제품명 끝 '(증설)'
@@ -852,24 +887,28 @@ def build_비용(sh, cpu_db):
             if extra_rows:
                 jump = extra_rows[-1]
             if not grow_s:
-                buf.append(item("HW", eq, manuf, f"{model} - Service", "WARRANTY 5yr", "1", code(r, "war")))
+                buf.append(with_price(item("HW", eq, manuf, f"{model} - Service", "WARRANTY 5yr", "1", code(r, "war")),
+                                      price(r, "war"), sh.num(r, 7) or 1))
 
         elif ("스토리지" in t_type or "STORAGE" in t_type) and "SWITCH" not in t_type:
             # 기존 스토리지에 디스크 증설(변경(증설)): 본체·워런티 없이 증설 디스크 줄만, 빨간 글씨 (2026-12-09)
             grow, ac = origin_at(sh, r, oc) == "변경(증설)", disk_add_col(sh)
             if not grow:
-                buf.append(item("HW", eq, manuf, "Controller", model, "1", code(r, "sto")))
+                buf.append(with_price(item("HW", eq, manuf, "Controller", model, "1", code(r, "sto")),
+                                      price(r, "sto"), sh.num(r, 7) or 1))
             nr = r
             while nr == r or (not str(sh.val(nr, 2) or "").strip() and sh.txt(nr, 10)):
                 if not grow or (ac and sh.txt(nr, ac)):
                     dae = sh.txt(nr, 8).upper() == "DAE"   # 스토리지 줄 안 DAE(디스크 선반)
                     name_ = ("DAE" if dae else "Disk") + (" (증설)" if grow else "")
-                    buf.append(item("HW", eq, manuf, name_,
-                                    sh.txt(nr, 10) if dae else f"{sh.txt(nr, 8)} {sh.txt(nr, 10)}".strip(),
-                                    sh.txt(nr, 11), "" if dae else code(nr, "disk1")))
+                    buf.append(with_price(item("HW", eq, manuf, name_,
+                                               sh.txt(nr, 10) if dae else f"{sh.txt(nr, 8)} {sh.txt(nr, 10)}".strip(),
+                                               sh.txt(nr, 11), "" if dae else code(nr, "disk1")),
+                                          None if dae else price(nr, "disk1"), sh.num(r, 7) or 1))
                 nr += 1
             if not grow:
-                buf.append(item("HW", eq, manuf, "Service", "WARRANTY 5yr", "1", code(r, "war")))
+                buf.append(with_price(item("HW", eq, manuf, "Service", "WARRANTY 5yr", "1", code(r, "war")),
+                                      price(r, "war"), sh.num(r, 7) or 1))
             red_rows = grow
             if nr > r + 1:
                 jump = nr - 1
@@ -877,15 +916,16 @@ def build_비용(sh, cpu_db):
         elif t_task in ("ETC", "NW"):
             q = sh.num(r, 7)
             if not (COST_SKIP_ZERO_QTY and q <= 0):
-                buf.append(item("HW" if t_task == "ETC" else "NW", eq, manuf, model, sh.s(r, 9),
-                                qty_str(q), code(r, "etc")))
+                buf.append(with_price(item("HW" if t_task == "ETC" else "NW", eq, manuf, model, sh.s(r, 9),
+                                           qty_str(q), code(r, "etc")), price(r, "etc")))
         else:
             q = sh.num(r, 7)
             own = t_type == "자사SW" and sh.val(r, 7) in (None, "")   # 자사SW 수량 비움: 수량 칸 빈칸으로 넣음
             if own or not (COST_SKIP_ZERO_QTY and q <= 0):
                 ed = sh.s(r, 10)   # 에디션이 OS 이름이면 사양 = 'For Linux' (RoseHA 등, 분석실 ADMS27 v0.3 수정본, 2026-12-11)
                 spec_ = f"For {ed}" if ed.upper() in ("LINUX", "WINDOWS") else sh.s(r, 4)
-                buf.append(item("SW", eq, manuf, model, spec_, "" if own else qty_str(q), code(r, "sw")))
+                buf.append(with_price(item("SW", eq, manuf, model, spec_, "" if own else qty_str(q), code(r, "sw")),
+                                      price(r, "sw")))
 
         # 구분이 바뀌면 이전 구분의 소계 행을 먼저 넣고, 현재 장비의 줄 묶음을 한 블록으로 추가
         if buf:

@@ -222,3 +222,131 @@ class ClockFix(models.Model):
     class Meta:
         ordering = ['-created_at']
         verbose_name = verbose_name_plural = "시각 정정 기록"
+
+
+# ---------------------------------------------------------------------------
+# 견적 (2026-12-11 강재규): H/W SPEC 산정 → 견적요청 → 조정 → … → 확정 → 심의
+#   견적요청 한 번 = 회차(QuoteRound). 회차마다 공급사 견적서(Quote)를 올려 심의 구조로 나눠 비교하고 하나를 채택한다.
+#   비용 표에는 채택 견적이 있는 가장 최근 회차를 쓴다.
+# ---------------------------------------------------------------------------
+from .quote_storage import quote_storage  # noqa: E402
+
+
+class QuoteRound(models.Model):
+    STAGE_CHOICES = [('SPEC', 'SPEC 산정'), ('REVIEW', '심의 중')]
+
+    case = models.ForeignKey(ReviewCase, on_delete=models.CASCADE, related_name='quote_rounds', verbose_name="심의건")
+    no = models.PositiveIntegerField(verbose_name="회차")
+    stage = models.CharField(max_length=10, choices=STAGE_CHOICES, default='SPEC', verbose_name="단계")
+    # 회차를 만들 때의 구매 사양 줄 사본 (services.item_dict 모양). "몇 차 사양으로 받은 견적인지" 보존
+    spec_snapshot = models.JSONField(default=list, blank=True, verbose_name="구매 사양 사본")
+    requested_on = models.DateField(null=True, blank=True, verbose_name="견적 요청일")
+    note = models.TextField(blank=True, verbose_name="메모")
+    created_by = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name='+', verbose_name="만든 사람")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="만든 시각")
+    history = HistoricalRecords()
+
+    class Meta:
+        ordering = ['case', 'no']
+        unique_together = [('case', 'no')]
+        verbose_name = verbose_name_plural = "견적 회차"
+
+    def __str__(self):
+        return f"{self.case} {self.no}차"
+
+
+class Quote(models.Model):
+    """공급사 견적서 한 건 (엑셀 시트 하나)"""
+    round = models.ForeignKey(QuoteRound, on_delete=models.CASCADE, related_name='quotes', verbose_name="회차")
+    vendor = models.CharField(max_length=100, blank=True, verbose_name="공급사")
+    maker = models.CharField(max_length=30, blank=True, verbose_name="서버 제조사 (HPE·DELL)")
+    quote_no = models.CharField(max_length=100, blank=True, verbose_name="견적 번호")
+    quote_date = models.DateField(null=True, blank=True, verbose_name="견적일")
+    file = models.FileField(storage=quote_storage, upload_to='%Y/', blank=True, verbose_name="원본 견적서")
+    file_name = models.CharField(max_length=255, blank=True, verbose_name="원본 파일 이름")
+    sheet = models.CharField(max_length=100, blank=True, verbose_name="시트")
+    fmt = models.CharField(max_length=20, blank=True, verbose_name="양식 (tobedone·tni)")
+    conditions = models.JSONField(default=dict, blank=True, verbose_name="기본 조건 (납기·결제·유효기간·보증)")
+    total_supply = models.FloatField(null=True, blank=True, verbose_name="견적서 합계 (공급가)")
+    read_total = models.FloatField(null=True, blank=True, verbose_name="읽은 줄 합계 (공급가)")
+    adopted = models.BooleanField(default=False, verbose_name="채택")
+    uploaded_by = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='+', verbose_name="올린 사람")
+    uploaded_at = models.DateTimeField(auto_now_add=True, verbose_name="올린 시각")
+    note = models.TextField(blank=True, verbose_name="메모")
+    history = HistoricalRecords()
+
+    class Meta:
+        ordering = ['round', 'id']
+        verbose_name = verbose_name_plural = "견적서"
+
+    def __str__(self):
+        return f"{self.round} {self.vendor} {self.sheet}".strip()
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if self.adopted:   # 채택은 회차마다 하나
+            Quote.objects.filter(round_id=self.round_id, adopted=True).exclude(pk=self.pk).update(adopted=False)
+
+
+class QuoteGroup(models.Model):
+    """견적서 안의 묶음 (서버 1종 ×n대, Rack 묶음, 스토리지 등). 구역 머리(section)는 자식이 각자 독립."""
+    KIND_CHOICES = [('server', '서버'), ('item', '품목 묶음'), ('section', '구역')]
+
+    quote = models.ForeignKey(Quote, on_delete=models.CASCADE, related_name='groups', verbose_name="견적서")
+    order = models.PositiveIntegerField(default=0, verbose_name="순서")
+    label = models.CharField(max_length=150, blank=True, verbose_name="묶음 이름 (P/N 칸)")
+    desc = models.CharField(max_length=500, blank=True, verbose_name="내역")
+    qty = models.FloatField(default=1, verbose_name="수량")
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES, default='item', verbose_name="종류")
+    spec_items = models.ManyToManyField(SpecItem, blank=True, related_name='quote_groups', verbose_name="매핑한 구매 사양 줄")
+
+    class Meta:
+        ordering = ['quote', 'order', 'id']
+        verbose_name = verbose_name_plural = "견적 묶음"
+
+    def __str__(self):
+        return f"{self.label} ×{self.qty:g}"
+
+
+class QuoteLine(models.Model):
+    """견적서 원본 한 줄 (Mainboard 합산 전 그대로)"""
+    CATEGORY_CHOICES = [
+        ('mainboard', 'Mainboard'), ('cpu', 'CPU'), ('memory', 'Memory'), ('disk', 'Disk'), ('gpu', 'GPU'),
+        ('service', 'Service'), ('controller', 'Controller'), ('item', '품목'), ('os', 'OS'), ('oracle', 'Oracle'),
+        ('note', '설명'),
+    ]
+    quote = models.ForeignKey(Quote, on_delete=models.CASCADE, related_name='lines', verbose_name="견적서")
+    group = models.ForeignKey(QuoteGroup, on_delete=models.CASCADE, null=True, blank=True, related_name='lines',
+                              verbose_name="묶음")
+    # 서버 묶음 밖 교체 부품(예: 삼성 Parts)을 붙일 서버 묶음
+    target_group = models.ForeignKey(QuoteGroup, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+                                     verbose_name="교체 부품 대상 묶음")
+    order = models.PositiveIntegerField(default=0, verbose_name="순서")
+    row = models.PositiveIntegerField(default=0, verbose_name="엑셀 행")
+    label = models.CharField(max_length=50, blank=True, verbose_name="A열 글자")
+    part_no = models.CharField(max_length=100, blank=True, verbose_name="P/N")
+    desc = models.CharField(max_length=500, blank=True, verbose_name="내역")
+    qty = models.FloatField(null=True, blank=True, verbose_name="수량")
+    unit_supply = models.FloatField(null=True, blank=True, verbose_name="공급 단가")
+    amount_supply = models.FloatField(null=True, blank=True, verbose_name="공급 합계")
+    unit_list = models.FloatField(null=True, blank=True, verbose_name="소비자 단가")
+    amount_list = models.FloatField(null=True, blank=True, verbose_name="소비자 합계")
+    per_unit = models.BooleanField(default=False, verbose_name="금액이 대당 (투비던 서버 부품)")
+    head = models.BooleanField(default=False, verbose_name="묶음 머리 줄 (합계에 넣지 않음)")
+    category = models.CharField(max_length=12, choices=CATEGORY_CHOICES, blank=True, verbose_name="분류")
+    auto_category = models.CharField(max_length=12, blank=True, verbose_name="자동 분류")
+    spec_item = models.ForeignKey(SpecItem, on_delete=models.SET_NULL, null=True, blank=True,
+                                  related_name='quote_lines', verbose_name="매핑한 구매 사양 줄")
+    # 부품별 가격 추이용 (규칙은 나중에): 같은 부품이면 같은 열쇠, 부품 1개 공급가
+    part_key = models.CharField(max_length=150, blank=True, db_index=True, verbose_name="부품 열쇠")
+    unit_part_price = models.FloatField(null=True, blank=True, verbose_name="부품 1개 공급가")
+    warn = models.CharField(max_length=200, blank=True, verbose_name="확인")
+
+    class Meta:
+        ordering = ['quote', 'order', 'id']
+        verbose_name = verbose_name_plural = "견적 줄"
+
+    def __str__(self):
+        return f"{self.part_no or self.label} {self.desc[:40]}"

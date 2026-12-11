@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FileText, Plus, Upload, Download, Presentation, FileSpreadsheet, Trash2, Save, Search,
-  AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Loader2, X, Pencil, CheckCircle2, RotateCcw, Eye, Server, CopyPlus,
+  AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Loader2, X, Pencil, CheckCircle2, RotateCcw, Eye, Server, CopyPlus, Receipt,
 } from 'lucide-react';
 import { apiJson, jsonBody, API_BASE_URL } from '../api/client';
 import ReviewPreview from './ReviewPreview';
 import DiagramEditor from './DiagramEditor';
+import QuoteEditor from './QuoteEditor';
 import { btn, btnGhost, btnPrimary, input, upload, projectColor, pickLabel } from './reviewUi';
 import FileButton from './FileButton';
 import SpecEditor from './SpecEditor';
@@ -400,6 +401,9 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
   // 구성도 편집 (랙 실장도, 2026-12-08): 화면 입력 구매 사양으로 자동 배치하고 고친 값만 저장
   const [diagram, setDiagram] = useState(false);
   const closeDiagram = useCallback(() => setDiagram(false), []);
+  // 견적 비교 (2026-12-11): 업체 견적서를 심의 구조로 나눠 비교·채택 → 비용 표 단가·금액
+  const [quotes, setQuotes] = useState(false);
+  const closeQuotes = useCallback(() => setQuotes(false), []);
   const generate = async () => {
     setBusy('generate');
     // 화면 입력: 저장하지 않은 변경이 있으면 먼저 저장
@@ -501,6 +505,11 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
                 : 'PC용 InvestPPT와 같은 방식으로 PPT와 배포용 엑셀(매크로 제거)을 만듭니다.')}
           </p>
           <div className="flex items-center gap-2 shrink-0">
+          <button onClick={() => setQuotes(true)} disabled={!!busy || !formMode || !c.item_count}
+            title={formMode ? '업체 견적서를 올려 심의 기준(CIS 부품 + Mainboard)으로 나눠 비교하고 채택합니다 (PPT 비용 표 단가·금액에 반영)' : '화면에서 입력한 구매 사양에서만 쓸 수 있습니다'}
+            className={`${btn} px-4 py-2.5 bg-white border-slate-300 text-slate-700 hover:bg-slate-50 text-base font-bold`}>
+            <Receipt size={18} /> 견적
+          </button>
           <button onClick={() => setDiagram(true)} disabled={!!busy || !formMode || !c.item_count}
             title={formMode ? '랙 실장도를 자동 배치하고 장비 위치·값을 고칩니다 (PPT·엑셀 만들기에 반영)' : '화면에서 입력한 구매 사양에서만 쓸 수 있습니다'}
             className={`${btn} px-4 py-2.5 bg-white border-slate-300 text-slate-700 hover:bg-slate-50 text-base font-bold`}>
@@ -520,6 +529,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
         {copying && <CopyCase c={c} v={copying} setV={setCopying} showToast={showToast} onDone={(n) => { setCopying(null); onCopied?.(n); }} />}
         {preview && <ReviewPreview c={c} beforeLoad={beforePreview} onClose={closePreview} />}
         {diagram && <DiagramEditor c={c} beforeLoad={beforePreview} onClose={closeDiagram} showToast={showToast} />}
+        {quotes && <QuoteEditor c={c} beforeLoad={beforePreview} onClose={closeQuotes} showToast={showToast} />}
       </div>
 
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm">

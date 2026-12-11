@@ -222,6 +222,11 @@ FRONTEND_URL = os.environ.get('FRONTEND_URL', '/')
 # 서버를 옮기거나 백업할 때 db.sqlite3와 함께 이 폴더도 챙겨야 한다.
 MEDIA_ROOT = Path(os.environ.get('DJANGO_MEDIA_ROOT', (DATA_DIR or BASE_DIR) / 'media'))
 MEDIA_URL = '/media/'
+# 올린 파일 보관 최상위 폴더 (2026-12-11 강재규): 기능마다 이 아래 폴더를 만들어 저장한다.
+#   배포 때 경로가 바뀌면 환경 변수 ITAM_ADDFILES_ROOT 만 바꾼다. MEDIA 밖이라 로그인한 API로만 내려받음
+ADDFILES_ROOT = Path(os.environ.get('ITAM_ADDFILES_ROOT', '/home/mirero/ITAM_ADDFILES'))
+# 견적서 원본: ADDFILES_ROOT/estimate/<연도>/ (따로 옮기려면 ITAM_QUOTE_FILES_ROOT)
+QUOTE_FILES_ROOT = Path(os.environ.get('ITAM_QUOTE_FILES_ROOT', ADDFILES_ROOT / 'estimate'))
 
 # 화면에서 템플릿을 올리지 않았을 때 쓸 투자심의 PPT 템플릿 경로 (선택)
 REVIEW_PPT_TEMPLATE = os.environ.get('REVIEW_PPT_TEMPLATE', '')

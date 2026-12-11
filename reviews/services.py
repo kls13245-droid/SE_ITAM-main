@@ -1144,13 +1144,21 @@ def rack_product(case):
 def rack_args(case):
     """build_workbook에 넘길 구성도 편집 인수 (랙 실장도·리소스 산정·SW 아키텍처)"""
     return {'rack_data': diagram_data(case, 'rack'), 'product': rack_product(case), 'line': case.line,
-            'res_data': diagram_data(case, 'res'), 'sw_data': diagram_data(case, 'sw'), 'hw_data': diagram_data(case, 'hw')}
+            'res_data': diagram_data(case, 'res'), 'sw_data': diagram_data(case, 'sw'), 'hw_data': diagram_data(case, 'hw'),
+            'prices': quote_prices(case)}
     # HW·SW 아키텍처는 저장하지 않아도 자동값으로 그림 (저장 전엔 적용이 안 되던 것, 2026-12-08)
 
 
 def user_args(case):
     """사람이 보는 엑셀(내려받기·배포용·미리 보기): 리소스 산정 값만 넣고 엔진 전용 시트는 만들지 않음 (2026-12-08)"""
-    return {'product': rack_product(case), 'line': case.line, 'res_data': diagram_data(case, 'res')}
+    return {'product': rack_product(case), 'line': case.line, 'res_data': diagram_data(case, 'res'),
+            'prices': quote_prices(case)}
+
+
+def quote_prices(case):
+    """채택 견적 금액 (견적 비교, 2026-12-11) → PPT 비용 표 단가·금액"""
+    from .quote_service import cost_prices
+    return cost_prices(case)
 
 
 def diagram_versions(case, kind, count_fn):
