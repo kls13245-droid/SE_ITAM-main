@@ -1,6 +1,8 @@
-# SE_ITAM
+# MiSM (Mirero Service Management)
 
-IT 자산 관리 시스템 (Django + React)
+SE 서비스 관리 시스템 (Django + React). 옛 이름 ITAM — 2026-12-11 MiSM으로 변경.
+
+> 이름만 바뀌었습니다. 저장소 이름(SE_ITAM-main), 서비스 이름(`itam`), 환경 변수(`ITAM_*`), DB 이름, 경로(`/etc/itam/…`)는 그대로입니다.
 
 ## 실행
 
