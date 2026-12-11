@@ -2812,7 +2812,8 @@ class ResourceSheetTest(TestCase):
         self.assertEqual(ws[f'J{top - 1}'].value, 'SingleDisk\n Size(GB)')        # SSD+SATA 섞임: 압축률 없음
         self.assertEqual([ws[f'E{top + i}'].value for i in range(2)], ['(SSD 800GB)', '(SATA 6TB)'])
         self.assertEqual([(ws[f'J{top + i}'].value, ws[f'K{top + i}'].value) for i in range(2)], [(800, 7), (6000, 12)])
-        self.assertAlmostEqual(ws[f'M{top + 1}'].value, round(6 * 10 * 0.8 / (6 * 12), 4))
+        self.assertAlmostEqual(ws[f'M{top + 1}'].value, 0.8)                         # (2026-12-11) 가용율 = 구매 사양 값 (RAID 2개 제외 기준)
+        self.assertEqual(ws[f'N{top + 1}'].value, f'=IFERROR(J{top + 1}*(K{top + 1}-2)*M{top + 1},"")')
         self.assertEqual(ws[f'I{top + 2}'].value, f'=SUM(I{top}:I{top + 1})')       # 합계 줄
         self.assertTrue(any(str(rng).startswith(f'D{top}:D{top + 1}') for rng in ws.merged_cells.ranges))
 
@@ -4233,3 +4234,89 @@ class PptFeedback1211Test(TestCase):
         txt = ''.join(make_ppt._el_text(s.shapes._spTree) for s in prs.slides)
         self.assertIn('- Virtual IP', txt)
         self.assertNotIn('Backbone GBIC', txt)
+
+
+class ExcelFormula1211Test(TestCase):
+    """usable 직접 입력 → 가용율 역계산, 배포용 엑셀 수식 (심의위원 검토용, 2026-12-11)"""
+    def items(self):
+        st = {'block': 'storage', 'name': 'ADMS-Unity', 'maker': 'DELL', 'model': 'Unity380H', 'qty': 1, 'origin': 'existing',
+              'data': {'disks': [{'type': 'SSD', 'size': 800, 'unit': 'GB', 'count': 7, 'purpose': 'DB 저장용', 'usable_in': 14, 'usable_unit': 'TB'},
+                                 {'type': 'SATA', 'size': 6, 'unit': 'TB', 'count': 13, 'purpose': 'DATA 저장용', 'usable_in': 53.13, 'usable_unit': 'TB'},
+                                 {'type': 'SSD', 'size': 800, 'unit': 'GB', 'count': 15, 'add': True, 'purpose': 'DB 저장용'}]}}
+        srv = dict(server('DB-S', os_name='RHEL 9.5', cpu_qty=1, mem='DDR5 32', mem_qty=2,
+                          disks=[{'type': 'NVMe', 'size': 3.2, 'unit': 'TB', 'qty': 2}]), id=1)
+        lic = {'block': 'license', 'kind': 'OS', 'maker': 'RedHat', 'model': 'RedHatLinux 구독', 'qty': None, 'origin': 'new',
+               'data': {'version': '9.5', 'edition': 'Enterprise', 'basis': 'rhel'}}
+        return [srv, st, lic]
+
+    def test_usable_back_calc(self):
+        c = spec.compute(self.items())['rows'][1]['disks']
+        self.assertAlmostEqual(c[0]['ratio'], round(14000 / (800 * 22), 4))   # 가용율 = usable ÷ Total (SSD 기존 7 + 증설 15)
+        self.assertEqual((c[0]['usable'], c[2]['usable']), (14000, None))            # 묶음 usable은 첫 줄에
+        self.assertAlmostEqual(c[1]['ratio'], round(53.13 / (6 * 13), 4))
+
+    def test_purchase_sheet(self):
+        for dist in (False, True):
+            ws = spec.build_workbook('ADMS27', self.items(), spec.Master(), dist=dist)[make_ppt.SRC_SHEET]
+            r0 = next(r for r in range(1, ws.max_row + 1) if ws[f'C{r}'].value == 'ADMS-Unity')
+            self.assertEqual([ws[f'H{r0 + i}'].value for i in range(3)], ['SSD', 'SSD', 'SATA'])   # 같은 종류 붙여서
+            self.assertIn(f'L{r0}:L{r0 + 1}', {str(m) for m in ws.merged_cells.ranges})
+            self.assertEqual(ws[f'N{r0}'].value, 14)
+            if dist:
+                self.assertEqual(ws[f'I{r0}'].value, f'=J{r0}*K{r0}')
+                self.assertEqual(ws[f'L{r0}'].value, f'=IFERROR(N{r0}*1000/SUM(I{r0}:I{r0 + 1}),"")')
+                srv_r = next(r for r in range(1, ws.max_row + 1) if ws[f'C{r}'].value == 'DB-S')
+                self.assertEqual(ws[f'N{srv_r}'].value, f'=32*P{srv_r}')
+                self.assertEqual(ws[f'Q{srv_r}'].value, f'=S{srv_r}*T{srv_r}')
+                lic_r = next(r for r in range(1, ws.max_row + 1) if ws[f'F{r}'].value == 'RedHatLinux 구독')
+                self.assertTrue(str(ws[f'G{lic_r}'].value).startswith("='SW-수량산정'!"))
+            else:
+                self.assertAlmostEqual(ws[f'L{r0}'].value, round(14000 / 17600, 4))   # 엔진용은 값
+
+    def test_dist_values_match(self):
+        """배포용 엑셀 수식을 LibreOffice로 계산한 값 = 엔진용 엑셀 값"""
+        from .services import recalc_values
+        wb_v = spec.build_workbook('ADMS27', self.items(), spec.Master())
+        wb_f = spec.build_workbook('ADMS27', self.items(), spec.Master(), dist=True)
+        vals = recalc_values(wb_f)
+        if vals is None:
+            self.skipTest('LibreOffice 없음')
+        for name in (make_ppt.SRC_SHEET, spec.SW_SHEET):
+            wf, wv, calc = wb_f[name], wb_v[name], vals[name]
+            for row in wf.iter_rows():
+                for cell in row:
+                    if isinstance(cell.value, str) and cell.value.startswith('=') and 'SW-수량산정' not in cell.value:
+                        got, want = calc[cell.coordinate].value, wv[cell.coordinate].value
+                        if isinstance(want, (int, float)):
+                            self.assertAlmostEqual(float(got), float(want), places=3, msg=f'{name}!{cell.coordinate} {cell.value}')
+        src = wb_f[make_ppt.SRC_SHEET]
+        lic_r = next(r for r in range(1, src.max_row + 1) if src[f'F{r}'].value == 'RedHatLinux 구독')
+        self.assertEqual(vals[make_ppt.SRC_SHEET][f'G{lic_r}'].value, 1)            # RHEL 1소켓 → 1
+        rs = wb_f[spec.RESOURCE_SHEET]
+        d = [str(rs[f'D{r}'].value or '') for r in range(1, rs.max_row + 1)]
+        top = d.index('ADMS-Unity') + 1
+        rv = vals[spec.RESOURCE_SHEET]
+        self.assertEqual((rs[f'K{top}'].value, rs[f'N{top}'].value), ('=7+15', 14000))
+        self.assertAlmostEqual(rv[f'M{top}'].value, 14000 / 17600, places=4)        # usable ÷ Purchasing Capacity
+        self.assertAlmostEqual(rv[f'M{top + 1}'].value, 53130 / 78000, places=4)
+
+
+class UsableImport1211Test(TestCase):
+    def test_round_trip_usable_input(self):
+        """usable을 직접 넣은 심의건: 배포용 엑셀(수식)을 그대로 다시 올려도 usable·묶음이 살아남"""
+        import io as io_
+        from .services import _fill_formula_values, recalc_values
+        import openpyxl as ox
+        wb = spec.build_workbook('ADMS27', ExcelFormula1211Test().items(), spec.Master(), dist=True)
+        if recalc_values(wb) is None:
+            self.skipTest('LibreOffice 없음')
+        buf = io_.BytesIO()
+        wb.save(buf)
+        data = buf.getvalue()
+        values = _fill_formula_values(ox.load_workbook(io_.BytesIO(data), data_only=True), ox.load_workbook(io_.BytesIO(data)))
+        items, _ = spec.read_items(values, ox.load_workbook(io_.BytesIO(data)))
+        st = next(it for it in items if it['block'] == 'storage')
+        self.assertEqual([(d['type'], d.get('usable_in')) for d in st['data']['disks'][:2]], [('SSD', 14), ('SSD', None)])
+        c = spec.compute(items)['rows'][items.index(st)]['disks']
+        self.assertAlmostEqual(c[0]['ratio'], round(14000 / 17600, 4))   # SSD 묶음 (기존 7 + 증설 15)
+        self.assertAlmostEqual(spec.num(c[2]['usable']), 53.13, places=2)   # SATA: 가용율 80.5%로 읽어도 usable 같음
