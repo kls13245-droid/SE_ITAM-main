@@ -202,3 +202,22 @@ class ModelLifecycle(models.Model):
 
     def __str__(self):
         return f"{self.maker} {self.model}"
+
+
+class DirectPrice(models.Model):
+    """직접 구매 단가 (2026-12-11 강재규): Windows Server·Oracle 등 우리가 직접 사는 라이선스.
+    업체 견적에 OEM 줄이 없으면 이 단가 × 사양 수량을 비용 표에 넣는다. key = reviews.spec.SW_PRODUCTS 키"""
+    key = models.CharField(max_length=30, unique=True, verbose_name="제품 키 (win_vl·win_dsp·oracle_ee …)")
+    unit_price = models.FloatField(null=True, blank=True, verbose_name="단가 (원, 공급가)")
+    unit_note = models.CharField(max_length=50, blank=True, verbose_name="단위 (예: 2Core당 1 Copy)")
+    base_date = models.DateField(null=True, blank=True, verbose_name="기준일")
+    note = models.CharField(max_length=255, blank=True, verbose_name="메모")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="수정 시각")
+    history = HistoricalRecords()
+
+    class Meta:
+        ordering = ['key']
+        verbose_name = verbose_name_plural = "직접 구매 단가"
+
+    def __str__(self):
+        return f"{self.key} {self.unit_price or ''}"
