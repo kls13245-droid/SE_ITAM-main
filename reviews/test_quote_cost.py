@@ -63,3 +63,15 @@ class QuoteCostTest(SimpleTestCase):
     def test_no_prices_unchanged(self):
         _, rows = cost_rows(None)
         self.assertTrue(all(r[6] == '' and r[7] == '' for r in rows))
+
+
+class QuoteDistHiddenTest(SimpleTestCase):
+    def test_dist_hides_price_columns(self):
+        wb = spec.build_workbook('견적 테스트', ITEMS, spec.Master(), dist=True, prices=PRICES)
+        buf = io.BytesIO()
+        wb.save(buf)
+        ws = openpyxl.load_workbook(io.BytesIO(buf.getvalue()))['구매 사양']
+        from openpyxl.utils import column_index_from_string as ci
+        hidden = lambda i: any(d.hidden and d.min <= i <= d.max for d in ws.column_dimensions.values())  # noqa: E731
+        self.assertFalse(hidden(ci('AE')))
+        self.assertTrue(all(hidden(ci(col)) for col, _ in spec.PRICE_COLS.values()))
