@@ -9,6 +9,8 @@ import {
 import RackDiagram from './components/RackDiagram';
 import Login from './components/Login';
 import TopNav from './components/TopNav';
+import ComingSoon from './components/ComingSoon';
+import { ALL_VIEWS, COMING_SOON } from './components/navConfig';
 import SiteTabs from './components/SiteTabs';
 import RackBoard from './components/RackBoard';
 import MoveElsewhere from './components/MoveElsewhere';
@@ -37,7 +39,7 @@ const SEARCH_GROUP_STYLE = {
 };
 
 // 주소(#/메뉴)로 열 수 있는 화면 = 상단 메뉴들 (브라우저 뒤로가기용)
-const SCREEN_VIEWS = new Set(['dashboard', 'topology', 'field', 'reviews', 'quotes', 'master', 'incidents', 'receiving', 'workboard', 'lifecycle']);
+const SCREEN_VIEWS = new Set(ALL_VIEWS); // 메뉴 구조(navConfig.js)에 있는 화면 키 전부
 
 export default function App() {
   const [siteData, setSiteData] = useState([]);
@@ -73,7 +75,7 @@ export default function App() {
 
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showImport, setShowImport] = useState(false);
-  const [view, setView] = useState('dashboard'); // 'dashboard' (대시보드, 첫 화면) | 'topology' (사이트 현황) | 'field' (현장 장비) | 'reviews' (ADB 심의) | 'master' (기준정보) | 'incidents' (장애·유지보수 보고) | 'receiving' (발주·납품 비교) | 'workboard' (작업 보드) | 'lifecycle' (수명·라이선스)
+  const [view, setView] = useState('dashboard'); // 화면 키. 메뉴 위치는 components/navConfig.js (예: 'dashboard' 홈, 'quotes' 견적서, 'receiving' 발주·납품 비교, 'swlicense' S/W 라이선스, 'po'·'intake'·'stock' 준비 중)
   const [fieldAssets, setFieldAssets] = useState([]); // 전체 검색용 현장 장비 목록
   const [fieldFocusId, setFieldFocusId] = useState(null); // 검색에서 고른 현장 장비
   const [currentUser, setCurrentUser] = useState({ username: '', isAdmin: false });
@@ -1009,13 +1011,14 @@ export default function App() {
       <div className="flex-1 flex flex-col overflow-hidden min-w-0">
         <TopNav
           activeView={view}
-          onGoHome={goHome}
-          onOpenSite={openSite}
           onLogout={handleLogout}
-          showToast={showToast}
           user={currentUser}
           assetCount={loading ? null : dashboardStats.totalServers}
-          onOpen={(key) => { setView(key); setSearchTerm(''); if (key === 'reviews') setReviewPick(null); }}
+          onOpen={(key) => {
+            if (key === 'dashboard') return goHome();
+            if (key === 'topology') return openSite();
+            setView(key); setSearchTerm(''); if (key === 'reviews') setReviewPick(null);
+          }}
           search={(<>
             <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none"><Search size={15} className={searchTerm ? 'text-slate-800' : 'text-slate-400'} /></div>
             <input id="globalSearchInput" type="text" placeholder="전체 검색 (장비·S/N·IP · 장애 · 심의 · 납품 · PJT 코드)" title="랙 장비·서버 현황·장애·유지보수·ADB 심의·발주·납품 비교·기준정보를 함께 찾습니다" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full bg-slate-100/80 hover:bg-slate-100 focus:bg-white border border-transparent focus:border-slate-300 rounded-xl py-2 pl-10 pr-14 text-[13px] text-slate-800 placeholder-slate-400 outline-none focus:ring-4 focus:ring-slate-900/5 transition-all" />
@@ -1127,7 +1130,11 @@ export default function App() {
             <Receiving key={searchFocus?.view === 'receiving' ? searchFocus.n : 'recv'} showToast={showToast} askDelete={askDelete}
               focusCode={searchFocus?.view === 'receiving' ? searchFocus.code : null} />
           ) : view === 'lifecycle' ? (
-            <Lifecycle showToast={showToast} askDelete={askDelete} />
+            <Lifecycle showToast={showToast} askDelete={askDelete} onOpenLicenses={() => setView('swlicense')} />
+          ) : view === 'swlicense' ? (
+            <Lifecycle key="sw" only="licenses" showToast={showToast} askDelete={askDelete} />
+          ) : COMING_SOON[view] ? (
+            <ComingSoon {...COMING_SOON[view]} />
           ) : view === 'workboard' ? (
             <WorkBoard onOpen={(o) => {
               if (o.view === 'reviews') openReviews(o.year != null ? { year: o.year, stage: o.stage } : null);

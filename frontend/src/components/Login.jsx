@@ -34,8 +34,8 @@ export default function Login({ loginForm, setLoginForm, loginError, onSubmit })
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4 sm:p-8 font-sans">
       <div className="w-full max-w-[520px] bg-white rounded-3xl border border-slate-200/80 shadow-[0_20px_60px_-20px_rgba(15,23,42,0.18)]">
         <div className="p-8 sm:p-12 flex flex-col">
-          {/* 기존 로고에서 흰 ITAM만 검정으로 바꾼 그림 (흰 카드 위라 바탕 없이) */}
-          <img src={`${import.meta.env.BASE_URL}mirero-itam-logo-dark.png`} alt="MIRERO ITAM" className="mb-8 h-14 w-auto self-start" />
+          {/* 회사 로고(mirero) 아래 MiSM을 검정으로 넣은 그림 (흰 카드 위라 바탕 없이). 어두운 바탕용은 mirero-mism-logo.png */}
+          <img src={`${import.meta.env.BASE_URL}mirero-mism-logo-dark.png`} alt="mirero MiSM" className="mb-8 h-14 w-auto self-start" />
           <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900">시스템 로그인</h1>
           <p className="text-[15px] text-slate-500 mt-2">사내 인프라 자산 및 유지보수 통합 포털에 접속합니다.</p>
 
