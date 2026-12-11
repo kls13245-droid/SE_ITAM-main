@@ -151,6 +151,6 @@ def put_values(ws, r, vals, kinds):
             continue
         if kind == 'p':
             ws[f'{col}{r}'] = v / 100
-            ws[f'{col}{r}'].number_format = '0%'
+            ws[f'{col}{r}'].number_format = '0.0%'   # 24.3%처럼 (2026-12-10)
         else:
             ws[f'{col}{r}'] = v

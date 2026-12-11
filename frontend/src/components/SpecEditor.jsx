@@ -985,7 +985,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
       <Section onAdd={() => add('storage')} label="스토리지" count={of('storage').length}>
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-100"><tr>
-            {projHead('storage')}{['', '기존/신규', '장비명', '용도', '제조사', '모델', '수량', '디스크 구분', '디스크: 종류', '크기', '단위', '개수', '가용율', 'Total / Usable', '', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+            {projHead('storage')}{['', '기존/신규', '장비명', '용도', '제조사', '모델', '수량', '디스크 구분', '디스크: 종류', '크기', '단위', '개수', '가용율', 'Total / Usable', '디스크 용도', '', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
             {of('storage').map(it => {
@@ -1027,6 +1027,8 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                   <td className={td}><Inp v={dk.ratio} on={v => setDisk(k, i, 'ratio', v)} w="w-14" ph="0.8" /></td>
                   </>}
                   <td className={td}><span title="Usable = 크기 × (개수 - 2) × 가용율" className={`text-xs whitespace-nowrap ${cc.disks?.[i]?.add ? 'text-red-600 font-bold' : 'text-slate-500'}`}>{fmt(cc.disks?.[i]?.total)} / {fmt(cc.disks?.[i]?.usable)} {dk.unit}{cc.disks?.[i]?.add ? ' 증설' : ''}</span></td>
+                  {/* 디스크 용도: 엑셀 '리소스 산정' 스토리지 표의 용도 칸 (예: SSD = DB 저장용, SATA = DATA 저장용, 2026-12-11) */}
+                  <td className={td}>{dk.dae ? null : <Inp v={dk.purpose} on={v => setDisk(k, i, 'purpose', v)} w="w-32" ph="예: DB 저장용" />}</td>
                   <td className={`${td} whitespace-nowrap`}>
                     {i === disks.length - 1 && <button title="디스크 줄 추가" onClick={() => addDisk(k)} className="p-1 text-slate-400 hover:text-blue-600"><Plus size={13} /></button>}
                     {disks.length > 1 && <button title="디스크 줄 삭제" onClick={() => removeDisk(k, i)} className="p-1 text-slate-400 hover:text-red-600"><Trash2 size={12} /></button>}

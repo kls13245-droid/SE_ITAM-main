@@ -2803,16 +2803,64 @@ class ResourceSheetTest(TestCase):
         self.assertTrue(all(ws[f'E{g}'].value is None for g in guests))   # 이름 칸만
         self.assertEqual(ws[f'T{guests[0]}'].value, f'=IFERROR($R${r}/$Q${r}*S{guests[0]},"")')
 
-    def test_storage_tables_by_disk_type(self):
+    def test_storage_one_table_row_per_disk(self):
+        """(2026-12-10) 스토리지마다 표 하나, 디스크 종류마다 한 줄. 디스크가 섞이면 압축률 칸 없음"""
         ws = spec.build_workbook('DMS25', self.items, self.master)[spec.RESOURCE_SHEET]
         d = [str(v or '') for v in self.rows(ws, 'D')]
-        ssd = d.index('ADMS-Unity\n(SSD 800GB)') + 1
-        sata = d.index('ADMS-Unity\n(SATA 6TB)') + 1
-        self.assertEqual(ws[f'J{ssd - 1}'].value, '압축률')                         # 플래시: 압축률 칸
-        self.assertEqual((ws[f'L{ssd}'].value, ws[f'M{ssd}'].value), (800, 7))
-        self.assertEqual(ws[f'J{sata - 1}'].value, 'SingleDisk\n Size(GB)')        # HDD: 압축률 없음
-        self.assertEqual((ws[f'J{sata}'].value, ws[f'K{sata}'].value), (6000, 12))   # 6TB → 6000GB
-        self.assertAlmostEqual(ws[f'M{sata}'].value, round(6 * 10 * 0.8 / (6 * 12), 4))
+        self.assertEqual(d.count('ADMS-Unity'), 1)                                   # 표 하나
+        top = d.index('ADMS-Unity') + 1
+        self.assertEqual(ws[f'J{top - 1}'].value, 'SingleDisk\n Size(GB)')        # SSD+SATA 섞임: 압축률 없음
+        self.assertEqual([ws[f'E{top + i}'].value for i in range(2)], ['(SSD 800GB)', '(SATA 6TB)'])
+        self.assertEqual([(ws[f'J{top + i}'].value, ws[f'K{top + i}'].value) for i in range(2)], [(800, 7), (6000, 12)])
+        self.assertAlmostEqual(ws[f'M{top + 1}'].value, round(6 * 10 * 0.8 / (6 * 12), 4))
+        self.assertEqual(ws[f'I{top + 2}'].value, f'=SUM(I{top}:I{top + 1})')       # 합계 줄
+        self.assertTrue(any(str(rng).startswith(f'D{top}:D{top + 1}') for rng in ws.merged_cells.ranges))
+
+    def test_storage_same_disk_added_one_row(self):
+        """(2026-12-10) 기존 SSD 5 + 증설 SSD 15 (같은 종류·용량) → 한 줄, 개수 '=5+15', 비고 '기존 5 + 증설 15'"""
+        st = {'block': 'storage', 'name': 'ADMS-Unity', 'maker': 'DELL', 'model': 'Unity380H', 'qty': 1, 'origin': 'existing',
+              'data': {'disks': [{'type': 'SSD', 'size': 800, 'unit': 'GB', 'count': 5, 'ratio': 0.8, 'purpose': 'DB 저장용'},
+                                 {'type': 'SSD', 'size': 800, 'unit': 'GB', 'count': 15, 'ratio': 0.8, 'add': True, 'purpose': 'DB 저장용'},
+                                 {'type': 'SATA', 'size': 6, 'unit': 'TB', 'count': 13, 'ratio': 0.8, 'purpose': 'DATA 저장용'}]}}
+        ws = spec.build_workbook('ADMS27', [st], self.master)[spec.RESOURCE_SHEET]
+        d = [str(v or '') for v in self.rows(ws, 'D')]
+        top = d.index('ADMS-Unity') + 1
+        self.assertEqual(ws[f'K{top}'].value, '=5+15')
+        self.assertEqual(ws[f'O{top}'].value, '기존 5 + 증설 15')
+        self.assertEqual(ws[f'O{top}'].font.color.rgb, '00FF0000')
+        # (2026-12-11) 용도 = 구매 사양 디스크 줄의 '디스크 용도' (합친 줄은 한 번만)
+        self.assertEqual([ws[f'E{top + i}'].value for i in range(2)], ['DB 저장용', 'DATA 저장용'])
+        self.assertIsNone(ws[f'E{top + 2}'].value)                                  # 다음은 합계 줄
+        # 화면 저장 때 디스크 용도가 남음
+        from .services import _clean_data
+        self.assertEqual([d.get('purpose') for d in _clean_data('storage', st['data'])['disks']], ['DB 저장용', 'DB 저장용', 'DATA 저장용'])
+
+    def test_titles_one_line(self):
+        """(2026-12-10) 제목·안내 글은 B~I를 합쳐 한 줄 (B열이 좁아 세로로 접히던 것)"""
+        ws = spec.build_workbook('DMS25', self.items, self.master)[spec.RESOURCE_SHEET]
+        b = [str(v or '') for v in self.rows(ws, 'B')]
+        r = b.index('■ 디스크 도입 용량 산정 기준') + 1
+        merged = {str(x) for x in ws.merged_cells.ranges}
+        self.assertIn(f'B{r}:I{r}', merged)
+        self.assertIn(f'B{r + 1}:I{r + 1}', merged)                                  # '흰색 영역은 수정 금지'
+        self.assertFalse(ws[f'B{r}'].alignment.wrap_text)
+
+    def test_preview_percent_and_formula_values(self):
+        """(2026-12-10) 엑셀 미리 보기: % 서식은 24.3%, 수식은 계산값 (LibreOffice가 있을 때)"""
+        from openpyxl import Workbook
+        from .services import sheet_preview, recalc_values, _preview_value
+        self.assertEqual(_preview_value(0.243, '0.0%'), '24.3%')
+        self.assertEqual(_preview_value(0.7, '0%'), '70%')
+        wb = Workbook()
+        ws = wb.active
+        ws['A1'], ws['B1'], ws['C1'], ws['D1'] = 65, 0.243, 126, '=IFERROR(A1*B1/C1,"")'
+        ws['B1'].number_format = '0%'
+        ws['D1'].number_format = '0.0%'
+        vals = recalc_values(wb)
+        if vals is None:
+            self.skipTest('LibreOffice 없음')
+        row = [c['t'] for c in sheet_preview(ws, vals[ws.title])['rows'][0]]
+        self.assertEqual(row, ['65', '24%', '126', '12.5%'])
 
     def test_disk_db_and_vm_storage_frames(self):
         ws = spec.build_workbook('DMS25', self.items, self.master)[spec.RESOURCE_SHEET]

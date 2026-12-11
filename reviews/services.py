@@ -501,8 +501,8 @@ def _clean_data(block, data):
         return dict(out, **use)
     if block == 'storage':
         disks = data.get('disks') if isinstance(data.get('disks'), list) else []
-        # add: 기존 스토리지에 이번에 더하는 디스크 (용량 증설, 2026-12-09)
-        return dict({'disks': [{**{k: val(d.get(k)) for k in ('type', 'size', 'unit', 'count', 'ratio')},
+        # add: 기존 스토리지에 이번에 더하는 디스크 (용량 증설, 2026-12-09), purpose: 디스크 용도 (리소스 산정 '용도' 칸, 2026-12-11)
+        return dict({'disks': [{**{k: val(d.get(k)) for k in ('type', 'size', 'unit', 'count', 'ratio', 'purpose')},
                                 **({'add': True} if d.get('add') is True else {}),
                                 **({'dae': True} if d.get('dae') is True else {})}
                                for d in disks[:20] if isinstance(d, dict)]}, **use)
@@ -938,11 +938,16 @@ def preview_workbook(case):
         return openpyxl.load_workbook(io.BytesIO(f.read()), data_only=True)
 
 
-def _preview_value(v):
+def _preview_value(v, fmt=''):
     if v is None:
         return ''
     if isinstance(v, bool):
         return 'TRUE' if v else 'FALSE'
+    if isinstance(v, (int, float)) and '%' in (fmt or ''):   # 사용율 등 % 서식은 엑셀처럼 24.3% (0.243으로 보이던 것, 2026-12-10)
+        m = re.search(r'0\.(0+)%', fmt)
+        return f'{v * 100:.{len(m.group(1)) if m else 0}f}%'
+    if isinstance(v, (int, float)) and ',' in (fmt or ''):
+        return f'{v:,.0f}'
     if isinstance(v, float):
         return str(spec.clean_num(round(v, 4)))
     if hasattr(v, 'strftime'):
@@ -960,7 +965,29 @@ def _rgb(color):
     return None
 
 
-def sheet_preview(ws):
+def recalc_values(wb):
+    """수식 계산값: LibreOffice로 한 번 열어 저장한 사본을 data_only로 읽음 ({시트 이름: 시트}). LibreOffice가 없거나 실패하면 None
+    (openpyxl로 만든 엑셀은 수식 결과가 없어 미리 보기에 '=IFERROR(…)'가 글자로 보였음, 2026-12-10)"""
+    import openpyxl
+    import subprocess
+    exe = soffice_path()
+    if not exe:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        src, out = tmp / 'in.xlsx', tmp / 'out'
+        wb.save(src)
+        cmd = [exe, f'-env:UserInstallation=file://{tmp / "lo_profile"}', '--headless', '--norestore',
+               '--convert-to', 'xlsx', '--outdir', str(out), str(src)]
+        try:
+            subprocess.run(cmd, cwd=tmp, capture_output=True, timeout=120, check=False, env={**os.environ, 'HOME': str(tmp)})
+            vb = openpyxl.load_workbook(out / 'in.xlsx', data_only=True)
+        except Exception:
+            return None
+        return {n: vb[n] for n in vb.sheetnames}
+
+
+def sheet_preview(ws, values=None):
     """시트 → {name, rows: [[{t, cs?, rs?, b?, bg?, fg?}...]...], cut: 잘렸는지}. 숨긴 행·열은 빼고 병합은 칸 수로"""
     from openpyxl.utils import get_column_letter, range_boundaries
     max_r, max_c = ws.max_row or 0, ws.max_column or 0
@@ -1001,7 +1028,10 @@ def sheet_preview(ws):
                 continue
             rs, cs, src = span.get((r, c), (1, 1, None))
             cell = src or ws.cell(r, c)
-            d = {'t': _preview_value(cell.value)}
+            v = cell.value
+            if isinstance(v, str) and v.startswith('=') and values is not None:   # 수식 → 계산값
+                v = values.cell(cell.row, cell.column).value
+            d = {'t': _preview_value(v, cell.number_format)}
             if rs > 1:
                 d['rs'] = rs
             if cs > 1:
@@ -1028,7 +1058,8 @@ def preview_excel(case):
     names = [n for n in PREVIEW_SHEETS if n in wb.sheetnames and wb[n].sheet_state == 'visible']
     if not names:
         names = [n for n in wb.sheetnames if wb[n].sheet_state == 'visible'][:2]
-    return {'sheets': [sheet_preview(wb[n]) for n in names]}
+    vals = recalc_values(wb) if case.input_mode == 'FORM' else None   # 올린 엑셀은 이미 계산값으로 읽음
+    return {'sheets': [sheet_preview(wb[n], (vals or {}).get(n)) for n in names]}
 
 
 _A = '{http://schemas.openxmlformats.org/drawingml/2006/main}'
