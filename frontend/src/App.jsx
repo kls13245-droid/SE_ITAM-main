@@ -226,7 +226,7 @@ export default function App() {
             if (server.status === 'OPER') operCount++;
             else if (server.status === 'MAINT') { maintCount++; maintList.push({ ...server, locationPath: `${campus.name} > ${building.name} > ${rack.name}`, campus, building, rack }); }
             else if (server.status === 'IDLE') { idleCount++; idleList.push({ ...server, locationPath: `${campus.name} > ${building.name} > ${rack.name}`, campus, building, rack }); }
-            else if (server.status === 'WAIT') { waitCount++; waitList.push({ ...server, locationPath: `${campus.name} > ${building.name} > ${rack.name}`, campus, building, rack }); }
+            else if (['WAIT', 'SETUP', 'HOLD'].includes(server.status)) { waitCount++; waitList.push({ ...server, locationPath: `${campus.name} > ${building.name} > ${rack.name}`, campus, building, rack }); }
           });
         });
       });
@@ -892,7 +892,8 @@ export default function App() {
   const openStatusDrillDown = (statusCode) => {
     const list = [];
     siteData.forEach(c => c.buildings?.forEach(b => b.racks?.forEach(r => r.servers?.forEach(s => {
-      if (s.status === statusCode) list.push({ ...s, locationPath: `${c.name} > ${b.name} > ${r.name}`, campus: c, building: b, rack: r });
+      // '셋업 대기' 목록에는 셋업 진행·셋업 보류도 함께 (건수 카드와 맞춤)
+      if (s.status === statusCode || (statusCode === 'WAIT' && ['SETUP', 'HOLD'].includes(s.status))) list.push({ ...s, locationPath: `${c.name} > ${b.name} > ${r.name}`, campus: c, building: b, rack: r });
     }))));
     
     setDrillDownPage(1); 
@@ -900,16 +901,16 @@ export default function App() {
   };
 
   const getStatusColor = (status) => {
-    switch(status) { case 'OPER': return 'bg-emerald-50 text-emerald-700 border-emerald-200'; case 'MAINT': return 'bg-red-50 text-red-700 border-red-200'; case 'IDLE': return 'bg-slate-50 text-slate-600 border-slate-200'; case 'WAIT': return 'bg-amber-50 text-amber-700 border-amber-200'; default: return 'bg-slate-50 text-slate-600 border-slate-200'; }
+    switch(status) { case 'OPER': return 'bg-emerald-50 text-emerald-700 border-emerald-200'; case 'MAINT': return 'bg-red-50 text-red-700 border-red-200'; case 'IDLE': return 'bg-slate-50 text-slate-600 border-slate-200'; case 'WAIT': return 'bg-amber-50 text-amber-700 border-amber-200'; case 'SETUP': return 'bg-sky-50 text-sky-700 border-sky-200'; case 'HOLD': return 'bg-orange-50 text-orange-700 border-orange-200'; default: return 'bg-slate-50 text-slate-600 border-slate-200'; }
   };
   const getStatusLED = (status) => {
-    switch(status) { case 'OPER': return 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.8)]'; case 'MAINT': return 'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.9)] animate-pulse'; case 'IDLE': return 'bg-slate-400'; case 'WAIT': return 'bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.8)]'; default: return 'bg-slate-300'; }
+    switch(status) { case 'OPER': return 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.8)]'; case 'MAINT': return 'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.9)] animate-pulse'; case 'IDLE': return 'bg-slate-400'; case 'WAIT': return 'bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.8)]'; case 'SETUP': return 'bg-sky-500 shadow-[0_0_6px_rgba(14,165,233,0.8)]'; case 'HOLD': return 'bg-orange-500'; default: return 'bg-slate-300'; }
   };
   const getStatusIcon = (status) => {
     switch(status) { case 'OPER': return <Activity size={16} className="mr-1 text-emerald-600" />; case 'MAINT': return <AlertTriangle size={16} className="mr-1 text-red-600" />; case 'IDLE': return <Moon size={16} className="mr-1 text-slate-500" />; default: return <Server size={16} className="mr-1 text-amber-600" />; }
   };
   const getStatusText = (status) => {
-    switch(status) { case 'OPER': return '정상 운영'; case 'MAINT': return '장애/점검'; case 'IDLE': return '유휴 자산'; case 'WAIT': return '셋업 대기'; default: return '상태 미상'; }
+    switch(status) { case 'OPER': return '정상 운영'; case 'MAINT': return '장애/점검'; case 'IDLE': return '유휴 자산'; case 'WAIT': return '셋업 대기'; case 'SETUP': return '셋업 진행'; case 'HOLD': return '셋업 보류'; default: return '상태 미상'; }
   };
   const getAssetTypeIcon = (type, size = 16, className = "") => {
     if (type === 'switch') return <Network size={size} className={className} />;

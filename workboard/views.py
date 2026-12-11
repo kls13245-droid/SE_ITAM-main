@@ -12,13 +12,14 @@
 
 ITAM 상태 → 칸
   장애·유지보수 Incident.status   WAIT→대기, IN_PROGRESS→진행, HOLD→보류, DONE→완료(올해 완료일만)
-  셋업          ServerAsset.status WAIT(입고 대기)→대기, SETUP(셋업 진행)→진행   (운영·유휴·장애 장비는 작업이 아니라 뺀다)
+  셋업          ServerAsset.status WAIT(입고 대기)→대기, SETUP(셋업 진행)→진행, HOLD(셋업 보류)→보류,
+                OPER(납품/운영)→완료 — 단 올해 셋업을 마친 장비(setup_done_on)만. 운영 장비 전체·장애·유휴는 뺀다
   심의          ReviewCase.STATUS_STAGE  WAIT→대기, PROGRESS→진행, DONE→완료
 
 끌어 놓기로 상태 바꾸기 (2026-12-11, POST /api/workboard/move/ {id, status})
   카드마다 옮길 수 있는 칸(moves)을 같이 보낸다. 옮기면 원래 메뉴의 상태가 바뀐다.
   장애·유지보수  대기·진행·보류·완료 모두 (완료로 옮기면 완료일 = 오늘, 완료에서 빼면 완료일 지움 — 장애 화면과 같은 규칙)
-  셋업          대기(입고 대기) ↔ 진행(셋업 진행)만. 보류 상태가 없고, 완료(납품/운영)는 보드에서 사라지므로 랙 장비 화면에서
+  셋업          대기·진행·보류·완료 모두 (2026-12-11 박동인 요청). 완료 = 납품/운영 + 셋업 완료일 오늘, 다시 빼면 지움
   심의          진행(작성중) ↔ 완료(완료)만 — 심의 화면의 '완료'·'다시 작성' 버튼과 같음. 대기 상태는 아직 없음
 """
 import json
@@ -26,6 +27,7 @@ from datetime import datetime, time
 from pathlib import Path
 
 from django.db import transaction
+from django.db.models import Q
 from django.http import JsonResponse
 from django.utils import timezone
 
@@ -67,12 +69,12 @@ ITAM_TYPES = [
     {'key': 'review', 'label': '심의'},
 ]
 INCIDENT_COL = {'WAIT': 'wait', 'IN_PROGRESS': 'doing', 'HOLD': 'hold', 'DONE': 'done'}
-SETUP_COL = {'WAIT': 'wait', 'SETUP': 'doing'}
+SETUP_COL = {'WAIT': 'wait', 'SETUP': 'doing', 'HOLD': 'hold', 'OPER': 'done'}
 REVIEW_COL = {'WAIT': 'wait', 'PROGRESS': 'doing', 'DONE': 'done'}
 # 끌어 놓기: 칸 → 원래 메뉴의 상태 값. 여기 없는 칸으로는 옮길 수 없다.
 MOVE_TO = {
     'incident': {'wait': 'WAIT', 'doing': 'IN_PROGRESS', 'hold': 'HOLD', 'done': 'DONE'},
-    'setup': {'wait': 'WAIT', 'doing': 'SETUP'},
+    'setup': {'wait': 'WAIT', 'doing': 'SETUP', 'hold': 'HOLD', 'done': 'OPER'},
     'review': {'doing': 'DRAFT', 'done': 'DONE'},
 }
 MOVES = {k: list(v) for k, v in MOVE_TO.items()}
@@ -109,9 +111,11 @@ def _incidents(today):
     return tasks, logs
 
 
-def _setup():
+def _setup(today):
     statuses = dict(ServerAsset.STATUS_CHOICES)
-    qs = ServerAsset.objects.filter(status__in=SETUP_COL).select_related('rack__building__campus')
+    qs = ServerAsset.objects.filter(
+        Q(status__in=ServerAsset.SETUP_STAGE) | Q(status='OPER', setup_done_on__gte=today.replace(month=1, day=1))
+    ).select_related('rack__building__campus')
     tasks = []
     for s in qs:
         r = s.rack
@@ -123,7 +127,8 @@ def _setup():
             'sub': statuses.get(s.status, s.status), 'state_label': statuses.get(s.status, s.status),
             'title': s.hostname or s.model_name or f'장비 #{s.id}',
             'who': '', 'status': SETUP_COL[s.status],
-            'date': f'도입 {s.setup_year}' if s.setup_year else '',
+            'date': ' · '.join(x for x in [f'도입 {s.setup_year}' if s.setup_year else '',
+                                           f'셋업 완료 {_d(s.setup_done_on)}' if s.status == 'OPER' and s.setup_done_on else ''] if x),
             'place': place or '랙 미지정', 'note': ' · '.join(x for x in [s.model_name if s.hostname else '', s.description] if x),
             'link': '', 'due': '', 'blocked': False, 'why': '', 'moves': MOVES['setup'],
             'open': ({'view': 'rack', 'campus_id': r.building.campus_id, 'building_id': r.building_id,
@@ -155,7 +160,7 @@ def _reviews():
 def _itam():
     today = timezone.localdate()
     inc, logs = _incidents(today)
-    tasks = inc + _setup() + _reviews()
+    tasks = inc + _setup(today) + _reviews()
     summary = {t['key']: {c['key']: 0 for c in ITAM_COLUMNS} for t in ITAM_TYPES}
     for t in tasks:
         summary[t['type']][t['status']] += 1
@@ -235,11 +240,12 @@ def move(request):
             inc.save()
         elif kind == 'setup':
             srv = ServerAsset.objects.select_for_update().get(id=int(pk))
-            if srv.status not in SETUP_COL:
+            on_board = srv.status in ServerAsset.SETUP_STAGE or (srv.status == 'OPER' and srv.setup_done_on)
+            if not on_board:
                 raise ValidationError('이미 셋업 대상이 아닌 장비입니다. 새로고침해 주세요.')
             if srv.status != target:
                 srv.status = target
-                srv.save(update_fields=['status'])
+                srv.save()
         else:
             case = ReviewCase.objects.select_for_update().get(id=int(pk))
             stage = ReviewCase.STATUS_STAGE.get(case.status, 'PROGRESS')
