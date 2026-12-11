@@ -1,0 +1,130 @@
+import { useEffect, useMemo, useState } from 'react';
+import { GitCompare, Loader2, X, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { apiJson, jsonBody } from '../api/client';
+
+/*
+ * 수정본 바뀐 값 (2026-12-11, reviews/revision.py)
+ *  사람이 고친 PPT·엑셀(수정본)과 같은 버전 원본을 비교한 결과를 보여 주고, 고른 것만 ITAM에 반영한다.
+ *   - 원본: 그 버전을 만들 때 값 / 수정본: 사람이 고친 값 / 지금 ITAM: 지금 DB 값
+ *   - 충돌: 만든 뒤 ITAM에서도 그 칸을 바꿈 → 기본 선택 안 함
+ *   - 확인 필요: 반영 전 확인할 것이 있는 항목 (배포용 엑셀 License 합계 수량, 줄 삭제 등) → 기본 선택 안 함
+ */
+const STATUS = {
+  ok: ['반영 가능', 'bg-emerald-50 text-emerald-700 border-emerald-200'],
+  conflict: ['양쪽 변경', 'bg-red-50 text-red-600 border-red-200'],
+  gone: ['반영 불가', 'bg-slate-100 text-slate-500 border-slate-200'],
+};
+
+export default function RevisionDiff({ caseId, output, initialReport = null, onClose, onApplied, showToast, beforeApply }) {
+  const [report, setReport] = useState(initialReport);
+  const [picked, setPicked] = useState(() => new Set((initialReport?.changes || []).filter(c => c.pick).map(c => c.key)));
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (initialReport) return;
+    apiJson(`/api/reviews/${caseId}/revision/${output.id}/`)
+      .then(r => { setReport(r); setPicked(new Set(r.changes.filter(c => c.pick).map(c => c.key))); })
+      .catch(err => { showToast(err.message, 'error'); onClose(); });
+  }, [caseId, output.id, initialReport, showToast, onClose]);
+
+  const groups = useMemo(() => {
+    const g = {};
+    (report?.changes || []).forEach(c => { (g[c.group] = g[c.group] || []).push(c); });
+    return Object.entries(g);
+  }, [report]);
+
+  const toggle = (k) => setPicked(s => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+  const apply = async () => {
+    setBusy(true);
+    try {
+      if (beforeApply) await beforeApply();
+      const d = await apiJson(`/api/reviews/${caseId}/revision/${output.id}/apply/`, jsonBody('POST', { keys: [...picked] }));
+      showToast(`${d.applied}건을 ITAM에 반영했습니다.`);
+      setReport(d.report);
+      setPicked(new Set(d.report.changes.filter(c => c.pick).map(c => c.key)));
+      onApplied(d.case);
+    } catch (err) { showToast(err.message, 'error'); } finally { setBusy(false); }
+  };
+
+  const kindLabel = report?.file_kind === 'xlsx' ? '배포용 엑셀' : 'PPT';
+  return (
+    <div className="fixed inset-0 z-[90] bg-slate-900/40 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="수정본 바뀐 값">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[90vh] flex flex-col">
+        <div className="px-6 py-4 border-b border-slate-100 flex items-start gap-3">
+          <GitCompare size={20} className="text-amber-600 mt-0.5" />
+          <div className="flex-1 min-w-0">
+            <div className="text-lg font-bold text-slate-800">수정본 바뀐 값{output.version ? ` · v${output.version}` : ''} {kindLabel}</div>
+            <p className="text-sm text-slate-500 mt-0.5">
+              이 파일은 이미 다음 만들기의 바탕입니다. 사람이 고친 값 중 ITAM 데이터(구매 사양·리소스 산정)로 돌려놓을 것만 골라 반영하세요.
+              {report?.basis && <> 비교 기준: {report.basis}</>}
+            </p>
+          </div>
+          <button onClick={onClose} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100" aria-label="닫기"><X size={18} /></button>
+        </div>
+        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+          {!report ? <div className="py-10 text-center text-slate-400"><Loader2 className="inline animate-spin" /> 비교하는 중…</div> : (
+            <>
+              {report.notes.map((n, i) => (
+                <div key={i} className="text-sm text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">{n}</div>
+              ))}
+              {groups.map(([group, rows]) => (
+                <div key={group}>
+                  <div className="text-sm font-bold text-slate-700 mb-2">{group} ({rows.length})</div>
+                  <table className="w-full text-sm border border-slate-200 rounded-lg overflow-hidden">
+                    <thead className="bg-slate-50 text-xs text-slate-500">
+                      <tr>
+                        <th className="w-10 px-2 py-2" />
+                        <th className="px-2 py-2 text-left">대상</th>
+                        <th className="px-2 py-2 text-left">항목</th>
+                        <th className="px-2 py-2 text-left">원본</th>
+                        <th className="px-2 py-2 text-left">수정본</th>
+                        <th className="px-2 py-2 text-left">지금 ITAM</th>
+                        <th className="px-2 py-2 text-left w-24">상태</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map(c => {
+                        const [label, cls] = c.caution && c.status === 'ok' ? ['확인 필요', 'bg-amber-50 text-amber-700 border-amber-200'] : STATUS[c.status];
+                        return (
+                          <tr key={c.key} className="border-t border-slate-100 align-top">
+                            <td className="px-2 py-2 text-center">
+                              <input type="checkbox" className="w-4 h-4 accent-violet-600" disabled={!c.can_apply}
+                                checked={picked.has(c.key)} onChange={() => toggle(c.key)} aria-label={`${c.target} ${c.label} 반영`} />
+                            </td>
+                            <td className="px-2 py-2 font-medium text-slate-800">{c.target}</td>
+                            <td className="px-2 py-2 text-slate-600">{c.label}</td>
+                            <td className="px-2 py-2 text-slate-500 break-all">{c.before}</td>
+                            <td className="px-2 py-2 text-violet-700 font-medium break-all">{c.after}</td>
+                            <td className={`px-2 py-2 break-all ${c.status === 'conflict' ? 'text-red-600' : 'text-slate-500'}`}>{c.current}</td>
+                            <td className="px-2 py-2">
+                              <span className={`text-xs border rounded px-1.5 py-0.5 whitespace-nowrap ${cls}`}>{label}</span>
+                              {c.caution && <div className="text-xs text-amber-700 mt-1 flex gap-1"><AlertTriangle size={12} className="shrink-0 mt-0.5" />{c.caution}</div>}
+                              {c.status === 'conflict' && <div className="text-xs text-red-600 mt-1">만든 뒤 ITAM에서도 바뀐 칸입니다.</div>}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ))}
+              {report.changes.length === 0 && report.notes.length === 0 && (
+                <div className="py-8 text-center text-sm text-slate-400"><CheckCircle2 className="inline mr-1 text-emerald-500" size={16} />반영할 값이 없습니다.</div>
+              )}
+            </>
+          )}
+        </div>
+        <div className="px-6 py-4 border-t border-slate-100 flex items-center justify-between gap-3">
+          <p className="text-xs text-slate-500">반영해도 구매 사양 줄은 그대로 두고 값만 고칩니다 (랙 실장도·리소스 산정 등 구성도 편집값 유지).</p>
+          <div className="flex gap-2 shrink-0">
+            <button onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 text-sm">닫기</button>
+            <button onClick={apply} disabled={busy || picked.size === 0}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 text-white text-sm font-bold disabled:opacity-50">
+              {busy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />} 고른 {picked.size}건 ITAM에 반영
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -45,6 +45,10 @@ class ReviewCase(models.Model):
     source_ppt_name = models.CharField(max_length=255, blank=True, verbose_name="올린 PPT 파일 이름")
     # 바탕 PPT에서 뺄 쪽 (원본 PPT 슬라이드 id 목록, 미리 보기에서 고름, 2026-12-09)
     source_skip = models.JSONField(default=list, blank=True, verbose_name="바탕 PPT에서 뺄 쪽 (슬라이드 id)")
+    # 바탕 엑셀 (2026-12-11, 수정본 올리기): 사람이 고친 배포용 엑셀. 있으면 배포용 엑셀을 이 파일에 만들어 넣는다
+    #   ITAMS 시트(구매 사양·SW-수량산정·리소스 산정·과제)만 바꾸고 다른 시트와 리소스 산정 아래 표의 노란 칸 값은 그대로 둔다
+    base_excel = models.FileField(upload_to='reviews/base_excel/', blank=True, verbose_name="바탕 엑셀 (수정본)")
+    base_excel_name = models.CharField(max_length=255, blank=True, verbose_name="바탕 엑셀 파일 이름")
     created_by = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True,
                                    related_name='review_cases', verbose_name="작성자")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="작성 시각")
@@ -183,6 +187,9 @@ class ReviewOutput(models.Model):
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="만든 시각")
     # 심의건마다 만든 순서 버전 0.1, 0.2, … 1.0 … (파일 이름 '라인_제품_v0.3_날짜'에 씀, 2026-12-08)
     version = models.CharField(max_length=10, blank=True, verbose_name="버전")
+    # 만든 자료(gen) / 사람이 고쳐서 다시 올린 수정본(edit, 2026-12-11). 수정본의 version은 고친 원본의 버전
+    KIND_CHOICES = [('gen', '만든 자료'), ('edit', '수정본')]
+    kind = models.CharField(max_length=5, choices=KIND_CHOICES, default='gen', verbose_name="구분")
 
     class Meta:
         ordering = ['-created_at']

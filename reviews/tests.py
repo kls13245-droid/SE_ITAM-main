@@ -4320,3 +4320,211 @@ class UsableImport1211Test(TestCase):
         c = spec.compute(items)['rows'][items.index(st)]['disks']
         self.assertAlmostEqual(c[0]['ratio'], round(14000 / 17600, 4))   # SSD 묶음 (기존 7 + 증설 15)
         self.assertAlmostEqual(spec.num(c[2]['usable']), 53.13, places=2)   # SATA: 가용율 80.5%로 읽어도 usable 같음
+
+
+# ---------------------------------------------------------------------------
+# 수정본 올리기 (2026-12-11, reviews/revision.py)
+# ---------------------------------------------------------------------------
+def _dl(c, output_id, kind):
+    return b''.join(c.get(f'/api/reviews/outputs/{output_id}/{kind}/').streaming_content)
+
+
+def _set_cost_qty(prs, part, qty):
+    """비용 내역 표에서 '... - {part}' 줄의 수량 칸을 바꿈 (사람이 PPT에서 고친 것처럼)"""
+    for s in prs.slides:
+        for sh in s.shapes:
+            if sh.has_table:
+                for row in sh.table.rows:
+                    if len(row.cells) > 5 and row.cells[3].text.endswith(part):
+                        row.cells[5].text = str(qty)
+
+
+def _wb_bytes(wb):
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+class RevisionTest(ReviewBase):
+    def make_case(self, title='DMS'):
+        r = self.upload('/api/reviews/', make_irb_ppt(), name='원본.pptx', title=title)
+        self.assertEqual(r.status_code, 201, r.content)
+        return r.json()['id']
+
+    def setUp(self):
+        super().setUp()
+        # 비용 내역·추진 내용 표가 있는 PPT를 템플릿으로 (빈 템플릿이면 엔진이 표를 만들지 않음)
+        self.c.post('/api/reviews/template/', {'file': SimpleUploadedFile('template.pptx', make_irb_ppt())},
+                    HTTP_X_CSRFTOKEN=self.token)
+
+    def generate(self, case_id):
+        r = self.c.post(f'/api/reviews/{case_id}/generate/', HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 200, r.content)
+        return r.json()['output']
+
+    def test_ppt_revision_keeps_items_and_applies_picked(self):
+        cid = self.make_case()
+        db = SpecItem.objects.get(case_id=cid, name='DMS-DB-A')
+        ReviewDiagram.objects.create(case_id=cid, kind='rack', data={'units': {f'{db.id}#1': {'u': 10}}})
+        ids = sorted(SpecItem.objects.filter(case_id=cid).values_list('id', flat=True))
+        o1 = self.generate(cid)
+        # 만든 PPT 안에 심의건 id·버전이 숨어 있음
+        from . import ppt_embed
+        mark = ppt_embed.read(_dl(self.c, o1['id'], 'pptx'))
+        self.assertEqual((mark['case_id'], mark['version']), (cid, '0.1'))
+        self.assertIn(db.id, [it.get('id') for it in mark['items']])
+
+        prs = Presentation(io.BytesIO(_dl(self.c, o1['id'], 'pptx')))
+        _set_cost_qty(prs, 'Memory', 8)
+        prs.slides.add_slide(prs.slide_layouts[6]).shapes.add_textbox(0, 0, 100, 100).text_frame.text = '다른 파트 일정 수정본'
+        r = self.upload(f'/api/reviews/{cid}/revision/', _ppt_bytes(prs), name='v0.1_고침.pptx')
+        self.assertEqual(r.status_code, 200, r.content)
+        d = r.json()
+        self.assertEqual(d['output']['kind'], 'edit')
+        self.assertEqual(d['output']['version'], '0.1')
+        self.assertEqual(d['case']['source_ppt_name'], 'v0.1_고침.pptx')   # 바탕 PPT가 수정본으로
+        self.assertEqual(sorted(SpecItem.objects.filter(case_id=cid).values_list('id', flat=True)), ids)   # 줄은 그대로
+        ch = {c['path']: c for c in d['report']['changes']}
+        self.assertEqual(list(ch), ['data.mem_qty'])   # 표 읽기 손실(License 버전 등)은 원본과 같이 지워짐
+        self.assertEqual((ch['data.mem_qty']['before'], ch['data.mem_qty']['after'], ch['data.mem_qty']['status']), ('4', '8', 'ok'))
+        self.assertTrue(ch['data.mem_qty']['pick'])
+
+        out_id = d['output']['id']
+        r = self.json('post', f'/api/reviews/{cid}/revision/{out_id}/apply/', {'keys': [ch['data.mem_qty']['key']]})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['applied'], 1)
+        self.assertEqual(r.json()['report']['changes'], [])   # 반영 뒤에는 남은 것이 없음
+        self.assertEqual(SpecItem.objects.get(id=db.id).data['mem_qty'], 8)
+        self.assertEqual(sorted(SpecItem.objects.filter(case_id=cid).values_list('id', flat=True)), ids)
+        self.assertEqual(ReviewDiagram.objects.get(case_id=cid, kind='rack').data, {'units': {f'{db.id}#1': {'u': 10}}})
+        self.assertIn('[반영]', ReviewOutput.objects.get(id=out_id).log)
+
+        o2 = self.generate(cid)
+        self.assertEqual(o2['version'], '0.2')
+        self.assertNotIn('[오류]', o2['log'])   # 만든 PPT가 바탕이어도 LAN/IP 쪽을 바꿔 끼움
+        prs2 = Presentation(io.BytesIO(_dl(self.c, o2['id'], 'pptx')))
+        self.assertIn('다른 파트 일정 수정본', '\n'.join(_texts(prs2)))   # 사람이 더한 쪽은 그대로
+        outs = self.c.get(f'/api/reviews/{cid}/').json()['outputs']
+        self.assertEqual([(o['version'], o['kind']) for o in outs], [('0.2', 'gen'), ('0.1', 'edit'), ('0.1', 'gen')])
+        self.assertTrue(outs[1]['pptx_name'].endswith('_v0.1_' + outs[1]['created_at'][:10].replace('-', '') + '_수정본.pptx'))
+
+    def test_conflict_when_itam_also_changed(self):
+        cid = self.make_case()
+        o1 = self.generate(cid)
+        items = self.c.get(f'/api/reviews/{cid}/items/').json()['items']
+        for it in items:
+            if it['name'] == 'DMS-DB-A':
+                it['data']['mem_qty'] = 6   # 만든 뒤 ITAM에서도 고침
+        self.json('put', f'/api/reviews/{cid}/items/', {'items': items})
+        prs = Presentation(io.BytesIO(_dl(self.c, o1['id'], 'pptx')))
+        _set_cost_qty(prs, 'Memory', 8)
+        d = self.upload(f'/api/reviews/{cid}/revision/', _ppt_bytes(prs), name='고침.pptx').json()
+        c = next(c for c in d['report']['changes'] if c['path'] == 'data.mem_qty')
+        self.assertEqual((c['status'], c['current'], c['pick']), ('conflict', '6', False))
+
+    def test_other_case_file_needs_force(self):
+        a, b = self.make_case('A'), self.make_case('B')
+        o = self.generate(a)
+        data = _dl(self.c, o['id'], 'pptx')
+        r = self.upload(f'/api/reviews/{b}/revision/', data, name='a.pptx')
+        self.assertEqual(r.status_code, 409)
+        self.assertTrue(r.json()['mismatch'])
+        self.assertIn("'A'", r.json()['error'])
+        self.assertEqual(ReviewOutput.objects.filter(case_id=b).count(), 0)
+        r = self.upload(f'/api/reviews/{b}/revision/', data, name='a.pptx', force='1')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['report']['changes'], [])
+        self.assertTrue(any('다른 심의건' in n for n in r.json()['report']['notes']))
+
+    def test_file_without_mark_only_becomes_base(self):
+        cid = self.make_case()
+        r = self.upload(f'/api/reviews/{cid}/revision/', make_irb_ppt(), name='예전.pptx')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['output']['version'], '')
+        self.assertTrue(any('버전 표시' in n for n in r.json()['report']['notes']))
+        self.assertEqual(r.json()['case']['source_ppt_name'], '예전.pptx')
+        r = self.upload(f'/api/reviews/{cid}/revision/', b'x', name='a.docx')
+        self.assertEqual(r.status_code, 400)
+
+    def test_excel_revision_keeps_sheets_and_inputs_and_imports_resource(self):
+        cid = self.make_case()
+        o1 = self.generate(cid)
+        wb = openpyxl.load_workbook(io.BytesIO(_dl(self.c, o1['id'], 'xlsx')))
+        self.assertEqual(wb['_ITAM'].sheet_state, 'veryHidden')
+        ws = wb[spec.RESOURCE_SHEET]
+        self.assertEqual(ws['D8'].value, 'DMS-DB-A')
+        ws['C8'], ws['M8'] = 'OLD-DB', 0.45            # 서버 리소스 표 노란 칸 → 리소스 산정 탭으로 반영
+        disk = next(r for r in range(9, 30) if str(ws[f'B{r}'].value or '').startswith('DMS-DB-A'))
+        ws[f'F{disk}'] = 500                             # 디스크 표 노란 칸 → 바탕 엑셀에 그대로
+        wb.create_sheet('메모')['A1'] = '사람이 더한 시트'
+        r = self.upload(f'/api/reviews/{cid}/revision/', _wb_bytes(wb), name='v0.1_고침.xlsx')
+        self.assertEqual(r.status_code, 200, r.content)
+        d = r.json()
+        self.assertEqual(d['case']['base_excel_name'], 'v0.1_고침.xlsx')
+        ch = {c['path']: c for c in d['report']['changes']}
+        self.assertEqual(set(ch), {'host.C', 'host.M'})
+        self.assertEqual((ch['host.M']['after'], ch['host.M']['group']), ('45', '리소스 산정'))
+        r = self.json('post', f"/api/reviews/{cid}/revision/{d['output']['id']}/apply/", {'keys': [c['key'] for c in ch.values()]})
+        self.assertEqual(r.json()['applied'], 2)
+        sid = str(SpecItem.objects.get(case_id=cid, name='DMS-DB-A').id)
+        self.assertEqual(ReviewDiagram.objects.get(case_id=cid, kind='res').data, {'rows': {sid: {'host': {'C': 'OLD-DB', 'M': 45}}}})
+
+        o2 = self.generate(cid)
+        self.assertIn('[바탕] 배포용 엑셀 수정본(v0.1_고침.xlsx)', o2['log'])
+        self.assertIn('노란 칸 1칸', o2['log'])
+        wb2 = openpyxl.load_workbook(io.BytesIO(_dl(self.c, o2['id'], 'xlsx')))
+        self.assertEqual(wb2['메모']['A1'].value, '사람이 더한 시트')
+        ws2 = wb2[spec.RESOURCE_SHEET]
+        self.assertEqual((ws2['C8'].value, ws2['M8'].value, ws2[f'F{disk}'].value), ('OLD-DB', 0.45, 500))
+        self.assertEqual(revision_mark(wb2)['version'], '0.2')
+        self.assertEqual(wb2.active.title, spec.SRC_SHEET)
+        # 미리 보기 엑셀도 같은 바탕을 씀
+        from .services import preview_workbook
+        self.assertEqual(preview_workbook(ReviewCase.objects.get(id=cid))[spec.RESOURCE_SHEET][f'F{disk}'].value, 500)
+        # 바탕 엑셀 빼기
+        r = self.c.delete(f'/api/reviews/{cid}/base-excel/', HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.json()['base_excel_name'], '')
+        self.assertNotIn('[바탕] 배포용 엑셀', self.generate(cid)['log'])
+
+
+def revision_mark(wb):
+    from . import revision
+    return revision.read_excel_mark(wb)
+
+
+class RevisionUnitTest(TestCase):
+    def test_diff_items_add_remove_and_keys(self):
+        from .revision import _diff_items
+        a = dict(server('A'), id=None)
+        nw = {'block': 'nw', 'kind': '10G L2 Switch', 'name': 'SW1', 'maker': 'DELL', 'model': 'S4128F', 'qty': 1, 'data': {}}
+        lic = {'block': 'license', 'kind': 'OS', 'name': '', 'maker': 'RedHat', 'model': 'RHEL', 'qty': 1, 'data': {}}
+        cur = [dict(a, id=1), dict(nw, id=2), dict(lic, id=3)]
+        orig = [a, nw, lic]
+        edit = [a, dict(lic, qty=3), dict(nw, name='SW2')]   # SW1 지움, SW2 더함, License 수량
+        out = {(c['type'], c['target'], c['label']): c for c in _diff_items(orig, edit, cur, cur, 'xlsx')}
+        self.assertIn(('remove', 'SW1', '줄 삭제'), out)
+        self.assertIn(('add', 'SW2', '줄 추가'), out)
+        q = out[('field', 'RedHat RHEL', '수량')]
+        self.assertEqual((q['before'], q['after'], q['item_id']), ('1', '3', 3))
+        self.assertTrue(q['caution'])   # 배포용 엑셀 License 수량은 합계
+        self.assertTrue(out[('remove', 'SW1', '줄 삭제')]['caution'])
+
+    def test_merge_excel_replaces_own_sheets_only(self):
+        from .revision import merge_excel
+        base = openpyxl.Workbook()
+        base.active.title = spec.SRC_SHEET
+        base[spec.SRC_SHEET]['A1'] = '예전'
+        base.create_sheet('사람 시트')['A1'] = 'keep'
+        base.create_sheet(spec.PROJECT_SHEET)['A1'] = '예전 과제'
+        new = openpyxl.Workbook()
+        new.active.title = spec.SRC_SHEET
+        new[spec.SRC_SHEET]['A1'] = '새 값'
+        new[spec.SRC_SHEET].merge_cells('A2:C2')
+        new[spec.SRC_SHEET].column_dimensions.group('AF', 'XFD', hidden=True)
+        wb, log = merge_excel(_wb_bytes(base), new)
+        self.assertEqual(wb.sheetnames, [spec.SRC_SHEET, '사람 시트'])   # 이번에 안 만든 '과제' 시트는 지움
+        self.assertEqual(wb[spec.SRC_SHEET]['A1'].value, '새 값')
+        self.assertIn('A2:C2', [str(r) for r in wb[spec.SRC_SHEET].merged_cells.ranges])
+        self.assertTrue(wb[spec.SRC_SHEET].column_dimensions['AF'].hidden)
+        self.assertEqual(wb['사람 시트']['A1'].value, 'keep')
+        self.assertIn('그대로 둔 시트: 사람 시트', log[0])

@@ -37,7 +37,7 @@ def output_name(o, kind):
 
 def output_dict(o):
     return {
-        'id': o.id, 'ok': o.ok, 'log': o.log, 'created_at': _dt(o.created_at), 'version': o.version,
+        'id': o.id, 'ok': o.ok, 'log': o.log, 'created_at': _dt(o.created_at), 'version': o.version, 'kind': o.kind,
         'created_by': o.created_by.username if o.created_by else '',
         'pptx_name': output_name(o, 'pptx') if o.pptx else '',
         'xlsx_name': output_name(o, 'xlsx') if o.xlsx else '',
@@ -50,6 +50,7 @@ def case_dict(c, outputs=False):
         'id': c.id, 'source_name': c.source_name, 'has_source': bool(c.source_excel),
         'source_ppt_name': c.source_ppt_name if c.source_ppt else '',
         'source_skip': list(c.source_skip or []) if c.source_ppt else [],
+        'base_excel_name': c.base_excel_name if c.base_excel else '',
         'source_uploaded_at': _dt(c.source_uploaded_at), 'created_at': _dt(c.created_at),
         'updated_at': _dt(c.updated_at), 'created_by': c.created_by.username if c.created_by else '',
         'status_label': STATUS_LABELS.get(c.status, c.status),
@@ -229,6 +230,8 @@ def case_detail(request, case_id):
         case.source_excel.delete(save=False)
     if case.source_ppt:
         case.source_ppt.delete(save=False)
+    if case.base_excel:
+        case.base_excel.delete(save=False)
     case.delete()
     return JsonResponse({'success': True})
 
@@ -259,6 +262,66 @@ def case_source_ppt(request, case_id):
     case.source_skip = []
     case.save(update_fields=['source_ppt', 'source_ppt_name', 'source_skip', 'updated_at'])
     return JsonResponse(case_dict(case, outputs=True))
+
+
+@api('GET', 'DELETE')
+def case_base_excel(request, case_id):
+    """바탕 엑셀(수정본) 내려받기 / 빼기 (빼면 다음 만들기부터 배포용 엑셀을 새로 만든다, 2026-12-11)"""
+    case = ReviewCase.objects.get(id=case_id)
+    if request.method == 'GET':
+        return _file_response(case.base_excel)
+    if case.base_excel:
+        case.base_excel.delete(save=False)
+    case.base_excel_name = ''
+    case.save(update_fields=['base_excel', 'base_excel_name', 'updated_at'])
+    return JsonResponse(case_dict(case, outputs=True))
+
+
+# ---------------------------------------------------------------------------
+# 수정본 올리기 (2026-12-11): 고친 PPT·엑셀을 같은 심의건의 바탕으로 + 바뀐 값 골라 반영 (reviews/revision.py)
+# ---------------------------------------------------------------------------
+def _edit_output(case_id, output_id):
+    return ReviewOutput.objects.select_related('case').get(id=output_id, case_id=case_id, kind='edit')
+
+
+@api('POST')
+def case_revision(request, case_id):
+    """수정본 올리기 {file, force} → {case, output, report}. 다른 심의건 파일이면 409 (force=1이면 그래도 올림)"""
+    from . import revision
+    case = ReviewCase.objects.get(id=case_id)
+    f = request.FILES.get('file')
+    if not f:
+        raise ValidationError('올릴 파일을 골라 주세요.')
+    if f.size > 50 * 1024 * 1024:
+        raise ValidationError('파일이 너무 큽니다 (50MB 이하).')
+    user = request.user if request.user.is_authenticated else None
+    try:
+        out = revision.upload(case, f.read(), f.name, user, force=request.POST.get('force') in ('1', 'true'))
+    except revision.Mismatch as e:
+        return error(f'{e} 그래도 이 심의건의 바탕으로 쓸까요?', 409, mismatch=True)
+    case.refresh_from_db()
+    return JsonResponse({'case': case_dict(case, outputs=True), 'output': output_dict(out),
+                         'report': revision.compare(case, out)})
+
+
+@api('GET')
+def case_revision_report(request, case_id, output_id):
+    from . import revision
+    out = _edit_output(case_id, output_id)
+    return JsonResponse(revision.compare(out.case, out))
+
+
+@api('POST')
+def case_revision_apply(request, case_id, output_id):
+    """고른 변경 반영 {keys: [...]} → {applied, case, report}"""
+    from . import revision
+    out = _edit_output(case_id, output_id)
+    keys = body(request).get('keys')
+    if not isinstance(keys, list) or not keys:
+        raise ValidationError('반영할 항목을 골라 주세요.')
+    n, report = revision.apply(out.case, out, [str(k) for k in keys], request.user if request.user.is_authenticated else None)
+    case = ReviewCase.objects.get(id=case_id)
+    return JsonResponse({'applied': n, 'case': case_dict(case, outputs=True), 'report': report})
 
 
 @api('POST')

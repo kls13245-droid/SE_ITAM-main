@@ -21,10 +21,15 @@ CUSTOM_XML_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relation
 ITEM_FIELDS = ('block', 'kind', 'name', 'usage', 'maker', 'model', 'qty', 'origin', 'note', 'data')
 
 
-def payload(case_title, items, product='', line=''):
-    """넣을 값: 심의건 정보 + 구매 사양 줄 (id 등 DB 값은 빼고)"""
-    return {'v': VERSION, 'title': case_title or '', 'product': product or '', 'line': line or '',
-            'items': [{k: it.get(k) for k in ITEM_FIELDS} for it in items]}
+def payload(case_title, items, product='', line='', **extra):
+    """넣을 값: 심의건 정보 + 구매 사양 줄
+
+    extra (2026-12-11, 수정본 올리기): case_id·version(어느 심의건의 몇 버전인지), res(리소스 산정 편집값).
+    줄마다 DB id도 넣는다 → 수정본을 올리면 만든 뒤 ITAM에서 바뀐 값(충돌)을 줄 단위로 찾는다"""
+    out = {'v': VERSION, 'title': case_title or '', 'product': product or '', 'line': line or '',
+           'items': [{k: it.get(k) for k in ITEM_FIELDS} | ({'id': it['id']} if it.get('id') else {}) for it in items]}
+    out.update({k: v for k, v in extra.items() if v is not None})
+    return out
 
 
 def _is_ours(blob):

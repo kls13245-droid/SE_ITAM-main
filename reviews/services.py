@@ -734,8 +734,9 @@ def _check_ready(case):
     return use_form, tpl_path
 
 
-def _build_ppt(case, tmp, stem, stamp, use_form, tpl_path):
-    """tmp 폴더에 PPT를 만든다 (generate·미리 보기 공용). (PPT 경로, 실행 기록)을 돌려준다. 엔진 오류는 그대로 올린다"""
+def _build_ppt(case, tmp, stem, stamp, use_form, tpl_path, version=''):
+    """tmp 폴더에 PPT를 만든다 (generate·미리 보기 공용). (PPT 경로, 실행 기록)을 돌려준다. 엔진 오류는 그대로 올린다
+    version: 만든 자료 버전 (PPT 안에 심의건 id와 함께 숨겨 넣음 → 고친 PPT를 '수정본 올리기'로 올리면 알아봄, 2026-12-11)"""
     from .engine import make_ppt
     if use_form:
         src = build_spec_excel(case, tmp / f'{stem}.xlsx')
@@ -753,9 +754,9 @@ def _build_ppt(case, tmp, stem, stamp, use_form, tpl_path):
     except SystemExit as e:  # 시트 없음 등 엔진이 알려 주는 오류
         raise ValidationError(str(e))
     if use_form:   # 다음 심의 때 이 PPT를 올려도 표에 없는 값(NIC·HBA 등)을 살릴 수 있게 구매 사양을 숨겨 넣음
-        from . import ppt_embed
+        from . import ppt_embed, revision
         try:
-            ppt_embed.write(ppt_path, ppt_embed.payload(case.title, case_items(case), case.product, case.line))
+            ppt_embed.write(ppt_path, revision.mark_payload(case, version))
             log.append('[완료] 구매 사양을 PPT 안에 숨겨 넣음 (다음 심의 때 이 PPT를 올리면 NIC·HBA를 채움)')
         except Exception as e:
             log.append(f'[확인] 구매 사양을 PPT 안에 넣지 못함: {e!r} (PPT는 그대로 쓸 수 있음)')
@@ -788,8 +789,22 @@ def next_version(case):
 
 
 def output_name(o, kind):
-    """내려받는 파일 이름 (저장소가 같은 이름이면 붙이는 임의 글자 없이)"""
-    return f"{doc_name(o.case, timezone.localtime(o.created_at).strftime('%Y%m%d'), o.version)}.{kind}"
+    """내려받는 파일 이름 (저장소가 같은 이름이면 붙이는 임의 글자 없이). 수정본은 '_수정본'을 붙임 (2026-12-11)"""
+    tail = '_수정본' if getattr(o, 'kind', 'gen') == 'edit' else ''
+    return f"{doc_name(o.case, timezone.localtime(o.created_at).strftime('%Y%m%d'), o.version)}{tail}.{kind}"
+
+
+def _merge_base_excel(case, new_bytes, log):
+    """만든 배포용 엑셀(바이트)을 바탕 엑셀(수정본)에 넣은 바이트. 기록은 log에 덧붙임"""
+    import openpyxl
+    from . import revision
+    with case.base_excel.open('rb') as f:
+        base = f.read()
+    wb, notes = revision.merge_excel(base, openpyxl.load_workbook(io.BytesIO(new_bytes)))
+    log += [n.replace('배포용 엑셀 수정본', f'배포용 엑셀 수정본({case.base_excel_name})', 1) for n in notes]
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
 
 
 def generate(case, user=None):
@@ -801,7 +816,7 @@ def generate(case, user=None):
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         try:
-            ppt_path, log = _build_ppt(case, tmp, stem, stamp, use_form, tpl_path)
+            ppt_path, log = _build_ppt(case, tmp, stem, stamp, use_form, tpl_path, output.version)
         except ValidationError:
             raise
         except Exception:
@@ -817,8 +832,14 @@ def generate(case, user=None):
         dist = sorted(tmp.glob(f'{stem}_배포용_*.xlsx'))
         if use_form and dist:
             # 화면 입력이면 배포용 엑셀은 배포용 양식으로 다시 만든다 (License는 구매하는 줄만, 기존 장비는 회색)
-            spec.build_workbook(case.title, case_items(case), spec.Master.from_db(), dist=True,
-                               projects=ppt_projects(case), **user_args(case)).save(dist[-1])
+            wb = spec.build_workbook(case.title, case_items(case), spec.Master.from_db(), dist=True,
+                                     projects=ppt_projects(case), **user_args(case))
+            from . import revision
+            revision.write_excel_mark(wb, revision.mark_payload(case, output.version))   # 수정본을 올리면 알아보게 (2026-12-11)
+            wb.save(dist[-1])
+        if dist and case.base_excel:   # 바탕 엑셀(수정본)에 ITAMS 시트만 바꿔 넣음 (2026-12-11)
+            dist[-1].write_bytes(_merge_base_excel(case, dist[-1].read_bytes(), log))
+            output.log = '\n'.join(log)
         if dist:
             with open(dist[-1], 'rb') as f:
                 output.xlsx.save(f'{base}.xlsx', File(f), save=False)
@@ -956,8 +977,13 @@ def preview_workbook(case):
     if case.input_mode == 'FORM':
         if not case.spec_items.exists():
             raise ValidationError('구매 사양을 먼저 입력해 주세요.')
-        return spec.build_workbook(case.title, case_items(case), spec.Master.from_db(), dist=True,
-                                   projects=ppt_projects(case), **user_args(case))
+        wb = spec.build_workbook(case.title, case_items(case), spec.Master.from_db(), dist=True,
+                                 projects=ppt_projects(case), **user_args(case))
+        if case.base_excel:   # 바탕 엑셀(수정본)이 있으면 만든 자료와 같게 노란 칸 값을 옮긴 시트로 (2026-12-11)
+            buf = io.BytesIO()
+            wb.save(buf)
+            return openpyxl.load_workbook(io.BytesIO(_merge_base_excel(case, buf.getvalue(), [])))
+        return wb
     if not case.source_excel:
         raise ValidationError('먼저 구매 사양 엑셀을 올려 주세요.')
     with case.source_excel.open('rb') as f:
