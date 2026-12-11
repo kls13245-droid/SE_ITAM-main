@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FileText, Plus, Upload, Download, Presentation, FileSpreadsheet, Trash2, Save, Search,
   AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Loader2, X, Pencil, CheckCircle2, RotateCcw, Eye, Server, CopyPlus, Receipt,
+  FileUp, GitCompare,
 } from 'lucide-react';
-import { apiJson, jsonBody, API_BASE_URL } from '../api/client';
+import { apiFetch, apiJson, jsonBody, API_BASE_URL } from '../api/client';
+import RevisionDiff from './RevisionDiff';
 import ReviewPreview from './ReviewPreview';
 import DiagramEditor from './DiagramEditor';
 import QuoteEditor from './QuoteEditor';
@@ -351,6 +353,39 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
   const [openLog, setOpenLog] = useState(c.outputs?.[0]?.id ?? null);
   const editorRef = useRef(null);
   const formMode = c.input_mode !== 'EXCEL';
+  // 수정본 올리기 (2026-12-11): 만든 자료를 고친 PPT·엑셀을 같은 심의건의 바탕으로 두고, 바뀐 값은 골라서 ITAM에 반영
+  const [revision, setRevision] = useState(null);   // {output, report}
+  const [specKey, setSpecKey] = useState(0);        // 반영 뒤 구매 사양 표를 다시 불러옴
+  const uploadRevision = async (f, force = false) => {
+    setBusy('revision');
+    try {
+      if (formMode && editorRef.current?.isDirty()) await editorRef.current.save();
+      const fd = new FormData();
+      fd.append('file', f);
+      if (force) fd.append('force', '1');
+      const res = await apiFetch(`/api/reviews/${c.id}/revision/`, { method: 'POST', body: fd });
+      const d = await res.json().catch(() => ({}));
+      if (res.status === 409 && d.mismatch) {
+        setBusy('');
+        if (window.confirm(d.error)) uploadRevision(f, true);
+        return;
+      }
+      if (!res.ok) throw new Error(d.error || `서버 오류 (${res.status})`);
+      onChanged(d.case);
+      setOpenLog(d.output.id);
+      setRevision({ output: d.output, report: d.report });
+      showToast(`수정본을 바탕 ${f.name.toLowerCase().endsWith('.xlsx') ? '엑셀' : 'PPT'}로 두었습니다.`);
+    } catch (err) { showToast(err.message, 'error'); } finally { setBusy(''); }
+  };
+  const closeRevision = useCallback(() => setRevision(null), []);
+  const afterApply = useCallback((d) => { onChanged(d); setSpecKey(k => k + 1); }, [onChanged]);
+  const dropBaseExcel = () => {
+    if (!window.confirm('바탕 엑셀(수정본)을 뺄까요? 다음 만들기부터 배포용 엑셀을 새로 만듭니다.')) return;
+    setBusy('dropExcel');
+    apiJson(`/api/reviews/${c.id}/base-excel/`, { method: 'DELETE' })
+      .then(d => { onChanged(d); showToast('바탕 엑셀을 뺐습니다.'); })
+      .catch(err => showToast(err.message, 'error')).finally(() => setBusy(''));
+  };
 
   // 만든 자료 지우기 (2026-12-08): 파일·실행 기록이 모두 지워지고 되돌릴 수 없음
   const removeOutput = (o) => {
@@ -472,7 +507,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
           </div>
         </div>
         {formMode ? (
-          <SpecEditor ref={editorRef} c={c} showToast={showToast} onCaseChanged={onChanged} initialWarnings={initialWarnings} />
+          <SpecEditor key={specKey} ref={editorRef} c={c} showToast={showToast} onCaseChanged={onChanged} initialWarnings={initialWarnings} />
         ) : (
           <div className="flex flex-wrap items-center gap-3">
             <FileSpreadsheet size={20} className={c.has_source ? 'text-emerald-600' : 'text-slate-300'} />
@@ -491,9 +526,20 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
             <Presentation size={18} className="text-orange-500 shrink-0 mt-0.5" />
             <div className="min-w-0 flex-1">
               <div className="text-sm font-medium text-slate-800 truncate">바탕 PPT: {c.source_ppt_name}</div>
-              <div className="text-xs text-slate-500">올린 PPT에 ITAMS가 만드는 표와 구성도만 바꿔 끼우고, 다른 쪽과 단가·금액 등 손으로 넣은 값은 그대로 둡니다. 원본을 바꾸려면 구매 사양 화면에서 PPT를 다시 올려 주세요.</div>
+              <div className="text-xs text-slate-500">올린 PPT에 ITAMS가 만드는 표와 구성도만 바꿔 끼우고, 다른 쪽과 단가·금액 등 손으로 넣은 값은 그대로 둡니다. 만든 자료를 고쳤으면 아래 '만든 자료'의 '수정본 올리기'로 바탕을 바꿔 주세요.</div>
             </div>
             <button onClick={dropPpt} disabled={!!busy} className="text-xs text-slate-400 hover:text-slate-600 underline shrink-0">바탕 PPT 빼기</button>
+          </div>
+        )}
+        {c.base_excel_name && (
+          <div className="mt-3 p-3 rounded-lg bg-emerald-50 border border-emerald-100 flex items-start gap-3">
+            <FileSpreadsheet size={18} className="text-emerald-600 shrink-0 mt-0.5" />
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-medium text-slate-800 truncate">바탕 엑셀: {c.base_excel_name}</div>
+              <div className="text-xs text-slate-500">배포용 엑셀을 이 파일에 만들어 넣습니다. ITAMS 시트(구매 사양·SW-수량산정·리소스 산정)만 바꾸고, 사람이 더한 시트와 리소스 산정 아래 표(디스크·스토리지·DB)의 노란 칸 값은 그대로 둡니다.</div>
+            </div>
+            <a download href={`${API_BASE_URL}/api/reviews/${c.id}/base-excel/`} className="text-xs text-slate-400 hover:text-slate-600 underline shrink-0">내려받기</a>
+            <button onClick={dropBaseExcel} disabled={!!busy} className="text-xs text-slate-400 hover:text-slate-600 underline shrink-0">바탕 엑셀 빼기</button>
           </div>
         )}
         <div className="mt-5 pt-5 border-t border-slate-100 flex items-center justify-between gap-3">
@@ -530,21 +576,35 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
         {preview && <ReviewPreview c={c} beforeLoad={beforePreview} onClose={closePreview} />}
         {diagram && <DiagramEditor c={c} beforeLoad={beforePreview} onClose={closeDiagram} showToast={showToast} />}
         {quotes && <QuoteEditor c={c} beforeLoad={beforePreview} onClose={closeQuotes} showToast={showToast} />}
+        {revision && <RevisionDiff caseId={c.id} output={revision.output} initialReport={revision.report} onClose={closeRevision}
+          onApplied={afterApply} showToast={showToast} beforeApply={beforePreview} />}
       </div>
 
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm">
-        <div className="px-6 py-4 border-b border-slate-100 text-sm font-bold text-slate-700">만든 자료 ({c.outputs?.length || 0})</div>
+        <div className="px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-sm font-bold text-slate-700">만든 자료 ({c.outputs?.length || 0})</div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-slate-400 hidden md:inline">내려받은 PPT·배포용 엑셀을 고쳤으면 →</span>
+            <FileButton accept=".pptx,.xlsx" onPick={(f) => uploadRevision(f)} disabled={!!busy}
+              className={`${btn} bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100`}>
+              {busy === 'revision' ? <Loader2 size={14} className="animate-spin" /> : <FileUp size={14} />} 수정본 올리기
+            </FileButton>
+          </div>
+        </div>
         {(c.outputs || []).length === 0 ? <div className="p-6 text-center text-sm text-slate-400">아직 만든 자료가 없습니다.</div>
           : c.outputs.map(o => (
             <div key={o.id} className="px-6 py-3 border-b border-slate-50">
               <div className="flex flex-wrap items-center gap-2">
                 {o.ok ? <CheckCircle size={16} className="text-emerald-500" /> : <AlertTriangle size={16} className="text-amber-500" />}
                 {o.version && <span className="text-xs font-bold text-violet-700 bg-violet-50 border border-violet-200 rounded px-1.5 py-0.5">v{o.version}</span>}
+                {o.kind === 'edit' && <span className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded px-1.5 py-0.5">수정본</span>}
                 <span className="text-sm text-slate-700">{fmtDateTime(o.created_at)}</span>
                 <span className="text-xs text-slate-400">{o.created_by}</span>
                 <div className="ml-auto flex gap-2">
                   {o.pptx_name && <a download href={`${API_BASE_URL}/api/reviews/outputs/${o.id}/pptx/`} className={btnGhost} title={o.pptx_name}><Presentation size={14} className="text-orange-500" /> PPT</a>}
                   {o.xlsx_name && <a download href={`${API_BASE_URL}/api/reviews/outputs/${o.id}/xlsx/`} className={btnGhost} title={o.xlsx_name}><FileSpreadsheet size={14} className="text-emerald-600" /> 배포용 엑셀</a>}
+                  {o.kind === 'edit' && <button onClick={() => setRevision({ output: o, report: null })} className={btnGhost}
+                    title="원본과 비교해 사람이 바꾼 값을 보고, 골라서 ITAM에 반영합니다"><GitCompare size={14} className="text-amber-600" /> 바뀐 값</button>}
                   <button onClick={() => setOpenLog(openLog === o.id ? null : o.id)} className={btnGhost}>
                     실행 기록 {openLog === o.id ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                   </button>

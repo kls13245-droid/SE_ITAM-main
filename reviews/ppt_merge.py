@@ -504,7 +504,7 @@ def merge_lanip(orig, gen, engine_log, log):
     g = gen.slides[drawn[0] - 1]
     H = orig.slide_height
     o = next((sl for sl in orig.slides if any(sh.has_text_frame and make_ppt.LANIP_TITLE.search(sh.text_frame.text)
-                                              and sh.top < H * 0.2 for sh in sl.shapes)), None)
+                                              and (sh.top or 0) < H * 0.2 for sh in sl.shapes)), None)
     if o is not None:
         new = copy_slide_into(orig, g, o.slide_layout, _index(orig, o))
         if new is None:

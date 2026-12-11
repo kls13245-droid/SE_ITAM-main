@@ -717,8 +717,11 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
 
   const importExcel = (file) => {
     const src = file && /\.pptx$/i.test(file.name) ? 'PPT' : '엑셀';
-    const msg = src === 'PPT' ? '지금 입력한 구매 사양을 PPT 내용으로 바꾸고, 이 PPT를 내려받기 바탕(원본)으로 보관합니다. 계속할까요?'
-      : `지금 입력한 구매 사양을 ${src} 내용으로 바꿉니다. 계속할까요?`;
+    // 만든 자료를 고친 파일이면 '수정본 올리기'를 안내 (이 방법은 줄을 모두 새로 만들어 구성도 편집값이 끊김, 2026-12-11)
+    const tip = '\n\n※ 이 심의건에서 만든 자료를 고친 파일이면 취소하고, 아래 \'만든 자료\'의 \'수정본 올리기\'를 써 주세요. '
+      + '여기서 불러오면 구매 사양 줄을 모두 새로 만들어 랙 실장도·리소스 산정 등 구성도 편집값이 끊깁니다.';
+    const msg = (src === 'PPT' ? '지금 입력한 구매 사양을 PPT 내용으로 바꾸고, 이 PPT를 내려받기 바탕(원본)으로 보관합니다. 계속할까요?'
+      : `지금 입력한 구매 사양을 ${src} 내용으로 바꿉니다. 계속할까요?`) + (items.length ? tip : '');
     if ((items.length || src === 'PPT') && !window.confirm(msg)) return;
     setBusy('import');
     const fd = new FormData();
