@@ -8,7 +8,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ("core", "0002_site_office"),
-        ("reviews", "0022_quotes"),
+        ("reviews", "0023_revision_upload"),
     ]
 
     operations = [
