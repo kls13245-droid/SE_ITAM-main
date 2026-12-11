@@ -18,6 +18,7 @@ import { apiFetch, apiJson, jsonBody, loadCsrfToken, setCsrfToken } from './api/
 import ImportCsvModal from './components/ImportCsvModal';
 import FieldAssets from './components/FieldAssets';
 import ReviewDocs from './components/ReviewDocs';
+import QuoteList from './components/QuoteList';
 import MasterData from './components/MasterData';
 import IncidentReports from './components/IncidentReports';
 import Receiving from './components/Receiving';
@@ -36,7 +37,7 @@ const SEARCH_GROUP_STYLE = {
 };
 
 // 주소(#/메뉴)로 열 수 있는 화면 = 상단 메뉴들 (브라우저 뒤로가기용)
-const SCREEN_VIEWS = new Set(['dashboard', 'topology', 'field', 'reviews', 'master', 'incidents', 'receiving', 'workboard', 'lifecycle']);
+const SCREEN_VIEWS = new Set(['dashboard', 'topology', 'field', 'reviews', 'quotes', 'master', 'incidents', 'receiving', 'workboard', 'lifecycle']);
 
 export default function App() {
   const [siteData, setSiteData] = useState([]);
@@ -1133,6 +1134,8 @@ export default function App() {
               else if (o.view === 'rack') { setView('topology'); setSearchTerm(''); openRackFromField(o); }
               else { setView(o.view); setSearchTerm(''); }
             }} />
+          ) : view === 'quotes' ? (
+            <QuoteList showToast={showToast} />
           ) : view === 'reviews' ? (
             <ReviewDocs key={searchFocus?.view === 'reviews' ? searchFocus.n : 'rev'} showToast={showToast} askDelete={askDelete} pick={reviewPick} onPick={setReviewPick}
               focusId={searchFocus?.view === 'reviews' ? searchFocus.id : null} />

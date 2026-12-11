@@ -121,6 +121,10 @@ class QuoteMenuTest(TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(load_workbook(io.BytesIO(b''.join(r.streaming_content))).sheetnames, ['비교'])
 
+    def test_sheets_without_round(self):
+        r = self.client.post('/api/reviews/quote-sheets/', {'file': upload(make_tni_wb(True), 'tni.xlsx')})
+        self.assertEqual(r.json()['sheets'], ['ATOMS', 'ATOMS+Samsung Parts'])
+
     def test_spec_item_needed_helper(self):
         case = ReviewCase.objects.create(title='빈 건')
         with self.assertRaises(Exception):

@@ -277,3 +277,11 @@ def round_export(request, round_id):
     name = re.sub(r'[\\/:*?"<>|]', ' ', f'견적비교_{rnd.case.title}_{rnd.no}차.xlsx')
     return FileResponse(f, as_attachment=True, filename=name,
                         content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+
+@api('POST')
+def quote_sheets_any(request):
+    """회차 없이 견적서 시트 목록 (첫 IMPORT 전에 시트를 고르게)"""
+    f = request.FILES.get('file')
+    check_upload(f, ('.xlsx', '.xlsm'), '견적서 엑셀')
+    return JsonResponse({'sheets': quote_sheets(f)})
