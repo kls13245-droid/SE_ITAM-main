@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   MapPin, Search, Upload, Download, X, ExternalLink, AlertTriangle, CheckCircle,
-  Wrench, Wifi, ClipboardList, Server, ChevronUp, ChevronDown, Plus, Pencil, Trash2, LayoutGrid, ClipboardCheck,
+  Wrench, Wifi, ClipboardList, Server, ChevronUp, ChevronDown, Plus, Pencil, Trash2, LayoutGrid, ClipboardCheck, ListChecks,
 } from 'lucide-react';
 import { apiJson, jsonBody, API_BASE_URL } from '../api/client';
 import FieldAssetForm, { PMRecordForm, PMRecordList } from './FieldAssetForm';
@@ -63,6 +63,9 @@ export default function FieldAssets({ showToast, focusId, onFocusHandled, askDel
   const [placeState, setPlaceState] = useState(null); // { preview, busy } 랙 배치 확인 창
   const [checked, setChecked] = useState(() => new Set()); // 여러 대 한꺼번에 바꾸기용 선택
   const [bulkOpen, setBulkOpen] = useState(false);
+  // 선택한 서버만 목록에 보기 (2026-12-11): '현장 전체 선택'으로 고르면 켜져 스크롤로 찾지 않아도 됨. 선택이 비면 자동으로 꺼짐
+  const [onlyChecked, setOnlyChecked] = useState(false);
+  const showOnlyChecked = onlyChecked && checked.size > 0;
 
   const load = () => apiJson('/api/field-assets/')
     .then(setData)
@@ -148,7 +151,7 @@ export default function FieldAssets({ showToast, focusId, onFocusHandled, askDel
 
   const rows = useMemo(() => {
     const q = filters.q.trim().toLowerCase();
-    const list = items.filter(a =>
+    const list = showOnlyChecked ? items.filter(a => checked.has(a.id)) : items.filter(a =>
       QUICK_FILTERS[quick].test(a)
       && ['complex', 'product', 'site_group', 'status'].every(k => !filters[k] || a[k] === filters[k])
       && (!q || [a.hostname, a.serial_number, a.model_name, a.ipmi_ip, a.public_ip, a.private_ip, a.note, a.site_group]
@@ -163,7 +166,7 @@ export default function FieldAssets({ showToast, focusId, onFocusHandled, askDel
       return String(va).localeCompare(String(vb), 'ko', { numeric: true }) * dir
         || a.hostname.localeCompare(b.hostname, 'ko', { numeric: true });
     });
-  }, [items, quick, filters, sort]);
+  }, [items, quick, filters, sort, showOnlyChecked, checked]);
 
   const setFilter = (k, v) => setFilters(prev => ({ ...prev, [k]: v }));
   const resetFilters = () => { setFilters({ q: '', complex: '', product: '', site_group: '', status: '' }); setQuick('all'); };
@@ -214,6 +217,7 @@ export default function FieldAssets({ showToast, focusId, onFocusHandled, askDel
   const toggleSite = (site) => {
     const ids = siteIds(site);
     const all = siteAllChecked(site);
+    if (!all) setOnlyChecked(true); // 현장을 고르면 그 서버들만 목록에 보이게
     setChecked(prev => {
       const next = new Set(prev);
       ids.forEach(id => (all ? next.delete(id) : next.add(id)));
@@ -310,7 +314,10 @@ export default function FieldAssets({ showToast, focusId, onFocusHandled, askDel
         <span className="ml-auto flex items-center gap-3 text-[11px] text-slate-500">
           {LED_LEGEND.map(([c, label]) => <span key={label} className="inline-flex items-center gap-1"><span className="w-1.5 h-3 rounded-sm" style={{ background: c }} />{label}</span>)}
         </span>
-        <span className="text-xs text-slate-500"><b className="text-slate-800">{rows.length}</b> / {items.length}대</span>
+        <span className="text-xs text-slate-500">
+          {showOnlyChecked && <b className="text-blue-700 mr-1.5">선택한 서버만 보는 중 · 필터 잠시 꺼짐</b>}
+          <b className="text-slate-800">{rows.length}</b> / {items.length}대
+        </span>
       </div>
 
       {/* 선택한 서버 한꺼번에 바꾸기 */}
@@ -323,7 +330,12 @@ export default function FieldAssets({ showToast, focusId, onFocusHandled, askDel
           <button onClick={() => setBulkOpen(true)} className="px-3 py-1.5 rounded-lg bg-white text-blue-700 text-xs font-bold flex items-center hover:bg-blue-50">
             <ClipboardCheck size={14} className="mr-1.5" /> 한꺼번에 바꾸기 (PM 기록 · 정보)
           </button>
-          <button onClick={() => setChecked(new Set())} className="ml-auto text-xs font-bold text-blue-100 hover:text-white">선택 해제</button>
+          <button onClick={() => setOnlyChecked(v => !v)} aria-pressed={showOnlyChecked}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center border ${showOnlyChecked ? 'bg-blue-800 border-blue-300 text-white' : 'border-blue-300 text-white hover:bg-blue-500'}`}
+            title={showOnlyChecked ? '필터에 맞는 전체 목록으로 돌아갑니다 (선택은 그대로)' : '선택한 서버만 목록에 보입니다'}>
+            {showOnlyChecked ? <><X size={13} className="mr-1" /> 선택만 보기 끄기</> : <><ListChecks size={14} className="mr-1.5" /> 선택한 {checked.size}대만 보기</>}
+          </button>
+          <button onClick={() => { setChecked(new Set()); setOnlyChecked(false); }} className="ml-auto text-xs font-bold text-blue-100 hover:text-white">선택 해제</button>
         </div>
       )}
 
