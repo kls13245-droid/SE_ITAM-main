@@ -559,7 +559,9 @@ def _compute_one(items, master):
         c['origin'] = ('mixed' if c['qty'] else 'existing') if c['qty_existing'] else \
             ('existing' if pick == 'existing' and not c['qty'] else 'new')
         c['license'] = 'subscription' if '구독' in (it.get('model') or '') else 'Perpetual'
-        c['unit'] = SW_BY_KEY[basis]['unit'] if basis in SW_BY_KEY else ''
+        # 라이선스 단위: 쓴 수량 기준, 없으면(직접 입력) 제품·에디션의 기본 기준 단위 (RoseHA '이중화 구성 당 1 Copy', 2026-12-11)
+        ukey = basis if basis in SW_BY_KEY else (basis_of(it) or basis_for(it.get('model'), d.get('edition')))
+        c['unit'] = SW_BY_KEY[ukey]['unit'] if ukey in SW_BY_KEY else ''
         sw_name = ' '.join(x for x in (text(it.get('model')), text(d.get('version')), text(d.get('edition'))) if x)
         c['codes'] = {'sw': master.code(_code_key(sw_name, ' .-()'), sw_name) if sw_name else ''}
     return {'rows': rows, 'sw_total': sw_total, 'sw_existing': sw_existing,

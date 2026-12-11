@@ -3808,14 +3808,18 @@ class Expand1209Test(TestCase):
         hw = [r for b in make_ppt.build_HW(sh, make_ppt.CpuDB(wb))[0] for r in b]
         self.assertEqual(hw[0]['cells'][0], '변경(증설)')
         self.assertEqual(hw[0]['cells'][6:], ['1', '-', '증설', '1'])
-        self.assertTrue(hw[0]['cells'][4].endswith('SATA * 8, Usable 33.6 (증설)') or '(증설)' in hw[0]['cells'][4].split('\n')[2])
-        self.assertEqual((hw[0]['red'], hw[0]['red_lines']), ({0, 8}, {4: {2}}))
+        # (2026-12-11) 같은 종류·크기(기존 SATA 6TB 13 + 증설 8)는 한 줄 '6TB * 13 + 6TB * 8 (증설)', 그 줄이 빨강
+        self.assertTrue(hw[0]['cells'][4].split('\n')[1].startswith('6TB * 13 + 6TB * 8 (증설)'))
+        self.assertEqual(len(hw[0]['cells'][4].split('\n')), 2)
+        self.assertEqual((hw[0]['red'], hw[0]['red_lines']), ({0, 8}, {4: {1}}))
+        plan = [r['cells'] for b in make_ppt.build_추진내용(sh)[0] for r in b]
+        self.assertIn(['H/W', 'Storage 증설(DISK)', '1ea'], plan)
         cost = [r for b in make_ppt.build_비용(sh, make_ppt.CpuDB(wb))[0] for r in b if len(r['cells']) > 3]
         sto = [r['cells'][3] for r in cost if r['cells'][1] == 'ADMS-Unity']
         self.assertEqual(sto, ['Disk (증설)'])   # 본체·워런티 없이 증설 디스크만
         self.assertTrue(all(r['red'] for r in cost if r['cells'][1] == 'ADMS-Unity'))
         plan = [r for b in make_ppt.build_추진내용(sh)[0] for r in b]
-        self.assertIn(['H/W', 'Storage 증설', '1ea'], [r['cells'] for r in plan])
+        self.assertIn(['H/W', 'Storage 증설(DISK)', '1ea'], [r['cells'] for r in plan])   # (2026-12-11) 무엇을 증설했는지
         self.assertNotIn('Storage', [r['cells'][1] for r in plan])
 
     def test_ppt_red_runs(self):
@@ -4186,3 +4190,46 @@ class SwPair1210Test(TestCase):
         data = swarch.clean_data({'boxes': {'MANL-ADMS-DB-S': {'pair': False}}}, self.items())
         t = swarch.tobe_boxes(swarch.layout(self.items(), data)['boxes'])
         self.assertEqual([b['title'] for b in t][:2], ['MANL-ADMS-DB', 'MANL-ADMS-DB-S'])
+
+
+class PptFeedback1211Test(TestCase):
+    """분석실 ADMS27 v0.3 직접 수정본에서 옮긴 규칙 (2026-12-11)"""
+    def test_nic_ports_lan(self):
+        """같은 속도 NIC 포트 4개 이상 = Public (LAN 2·P.IP 1), 아니면 MIRERO 회선만 (속도가 다르면 합치지 않음)"""
+        from . import rack
+        srv = lambda i, n, nics: dict(server(n, nics=nics), id=i)  # noqa: E731
+        lay = rack.layout([srv(1, 'P4x1', [{'model': '10G 4Port', 'qty': '1'}]), srv(2, 'P2x2', [{'model': '10G 2Port', 'qty': 2}]),
+                           srv(3, 'P2x1', [{'model': '10G 2Port', 'qty': 1}]),
+                           srv(4, 'MIX', [{'model': '10G 2Port', 'qty': 1}, {'model': '1G 1Port', 'qty': 2}]),
+                           srv(5, 'G1x4', [{'model': '1G 4Port', 'qty': 1}])], {}, 'T')
+        by = {d['host']: (d['auto']['lan'], d['auto']['pip']) for d in lay['devices']}
+        self.assertEqual(by, {'P4x1': (2, 1), 'P2x2': (2, 1), 'P2x1': (0, 0), 'MIX': (0, 0), 'G1x4': (2, 1)})
+        why = {d['host']: d['why']['lan'] for d in lay['devices']}
+        self.assertEqual(why['MIX'], 'NIC 10G 2포트, 1G 2포트 → 같은 속도 4포트 미만, MIRERO 회선만')
+
+    def test_license_unit_and_cost_spec(self):
+        items = [{'block': 'license', 'kind': 'HA', 'maker': 'RoseDataSystems', 'model': 'RoseHA SAN', 'qty': 1, 'origin': 'new',
+                  'data': {'version': '10', 'edition': 'Linux', 'basis': 'roseha_linux'}}]
+        c = spec.compute(items)['rows'][0]
+        self.assertEqual(c['unit'], '이중화 구성 당 1 Copy')   # SW 수량 산정이 비어 직접 입력이어도 단위
+        wb = spec.build_workbook('ADMS', items, spec.Master())
+        sh = make_ppt.Sheet(wb[make_ppt.SRC_SHEET])
+        sw = [r['cells'] for b in make_ppt.build_SW(sh)[0] for r in b]
+        self.assertEqual(sw[0][6], '이중화 구성 당 1 Copy')
+        cost = [r['cells'] for b in make_ppt.build_비용(sh, make_ppt.CpuDB(wb))[0] for r in b if len(r['cells']) > 4]
+        self.assertEqual(next(x for x in cost if x[3] == 'RoseHA SAN')[4], 'For Linux')
+
+    def test_no_gbic_line(self):
+        """Backbone GBIC 줄은 넣지 않음 (사용자가 직접)"""
+        from openpyxl import Workbook
+        from pptx import Presentation as P
+        from . import rack
+        items = [dict(server('A', nics=[{'model': '10G 2Port', 'qty': 2}]), id=1),
+                 {'id': 2, 'block': 'nw', 'kind': '25G L2 Switch', 'name': 'L2', 'maker': 'DELL', 'model': 'S5224F', 'qty': 1, 'data': {}}]
+        wb = Workbook()
+        rack.write_sheet(wb.create_sheet(make_ppt.RACK_SHEET), rack.layout(items, {}, 'T'))
+        prs = P()
+        make_ppt.fill_lanip(prs, wb, [], 'T')
+        txt = ''.join(make_ppt._el_text(s.shapes._spTree) for s in prs.slides)
+        self.assertIn('- Virtual IP', txt)
+        self.assertNotIn('Backbone GBIC', txt)
