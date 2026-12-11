@@ -127,6 +127,7 @@ DirectPrice (직접 구매 단가, catalog 앱)
 
 ## 원본 파일 보관 (2026-12-11 강재규)
 - 웹에서 올린 견적서 원본은 **웹서버 `/home/mirero/ITAM_ADDFILES/estimate/<연도>/` 에 저장**. 로그인한 사용자만 화면·API로 내려받음. 공급사 직접 업로드 때도 같은 곳.
+- 올린 파일 보관은 앞으로 모두 `/home/mirero/ITAM_ADDFILES/` 아래 기능별 폴더로 (설정 `ADDFILES_ROOT`, 환경 변수 `ITAM_ADDFILES_ROOT`). 배포 때 최상위 경로는 바뀔 수 있음 → 코드에 경로를 박지 않고 설정 한 곳만 바꿈.
 - 참고: 지금 `backup-db.sh`는 DB만 백업하고 media 폴더(심의 원본 PPT·엑셀 포함)는 백업하지 않음 → 별도 결정.
 
 ## 나중 니즈: 부품별 가격 추이 (규칙 미정, 데이터 준비만)
