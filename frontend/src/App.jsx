@@ -35,6 +35,9 @@ const SEARCH_GROUP_STYLE = {
   master: { head: 'text-teal-600', hover: 'hover:bg-teal-50', go: 'text-teal-700' },
 };
 
+// 주소(#/메뉴)로 열 수 있는 화면 = 상단 메뉴들 (브라우저 뒤로가기용)
+const SCREEN_VIEWS = new Set(['dashboard', 'topology', 'field', 'reviews', 'master', 'incidents', 'receiving', 'workboard', 'lifecycle']);
+
 export default function App() {
   const [siteData, setSiteData] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -421,6 +424,69 @@ export default function App() {
     setSelectedServer(result.server);
     setIsEditing(false); setSearchTerm(''); setActivePort(null); setStatusModalInfo(null);
   };
+
+  // ── 브라우저 뒤로가기·앞으로가기 (2026-12-11) ──
+  // 화면 이동을 주소 끝(#/메뉴, 사이트 현황은 #/topology/건물/랙)에 적고, 메뉴가 바뀔 때만 브라우저 방문 기록에 남긴다.
+  // 예전에는 화면을 state로만 바꿔 기록이 하나도 쌓이지 않아, 뒤로가기를 누르면 ITAM을 벗어났다가 첫 화면(대시보드)으로 다시 열렸다.
+  // 새로고침해도 보던 메뉴·건물·랙이 그대로 열린다. 메뉴 안의 선택(열어 둔 심의건, 창 등)은 기록하지 않는다.
+  const screenHash = (v, b, r) => (v === 'topology' ? `#/topology${b ? `/${b}` : ''}${b && r ? `/${r}` : ''}` : `#/${v}`);
+  const curHash = screenHash(view, view === 'topology' ? selectedBuilding?.id : null, selectedRack?.id);
+  const curHashRef = useRef(curHash);
+  const hashReady = useRef(false);
+  const restoringHash = useRef(false); // 주소에서 화면을 되살리는 중이면 기록을 새로 쌓지 않고 주소만 맞춘다
+  const applyHash = () => {
+    const [, v, b, r] = window.location.hash.match(/^#\/([a-z]+)(?:\/(\d+))?(?:\/(\d+))?/) || [];
+    const nv = SCREEN_VIEWS.has(v) ? v : 'dashboard';
+    let campus = null; let building = null; let rack = null;
+    if (nv === 'topology' && b) {
+      campus = siteData.find(c => (c.buildings || []).some(x => String(x.id) === b));
+      building = campus?.buildings.find(x => String(x.id) === b) || null;
+      rack = building?.racks?.find(x => String(x.id) === r) || null;
+    }
+    const target = screenHash(nv, building?.id, rack?.id);
+    if (target === curHashRef.current) { if (window.location.hash !== target) window.history.replaceState(null, '', target); return; }
+    restoringHash.current = true;
+    setSearchTerm(''); setIsEditing(false); setActivePort(null); setSelectedServer(null); setStatusModalInfo(null);
+    setView(nv);
+    if (nv === 'topology') {
+      if (building) {
+        lastBuildingId.current = building.id;
+        setExpandedCampus(campus.id);
+        setSelectedBuilding({ ...building, campusName: campus.name });
+      } else setSelectedBuilding(null);
+      setSelectedRack(rack);
+    } else setSelectedRack(null);
+  };
+  const applyHashRef = useRef(applyHash);
+  // 최신 값을 ref에 (아래 효과들보다 먼저 돈다)
+  useEffect(() => { curHashRef.current = curHash; applyHashRef.current = applyHash; });
+  // 처음: 데이터를 다 불러온 뒤 주소에 적힌 화면을 연다 (주소가 비어 있으면 지금 화면을 주소에 적기만)
+  useEffect(() => {
+    if (!isAuthenticated || loading || hashReady.current) return;
+    hashReady.current = true;
+    if (window.location.hash.startsWith('#/')) applyHashRef.current();
+    else window.history.replaceState(null, '', curHashRef.current);
+  }, [isAuthenticated, loading]);
+  // 화면이 바뀌면 주소에 적기
+  useEffect(() => {
+    if (!hashReady.current) return;
+    if (restoringHash.current) {
+      restoringHash.current = false;
+      if (window.location.hash !== curHash) window.history.replaceState(null, '', curHash);
+      return;
+    }
+    if (window.location.hash === curHash) return;
+    // 메뉴가 바뀔 때만 기록을 쌓는다 → 뒤로가기는 항상 그전 메뉴로. 같은 메뉴 안(건물·랙 바꾸기)은 주소만 고친다(새로고침용)
+    const menuOf = (h) => (h.match(/^#\/([a-z]+)/) || [])[1];
+    if (menuOf(window.location.hash) === view) window.history.replaceState(null, '', curHash);
+    else window.history.pushState(null, '', curHash);
+  }, [curHash]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 뒤로가기·앞으로가기 (주소를 직접 고쳐도)
+  useEffect(() => {
+    const onPop = () => { if (hashReady.current) applyHashRef.current(); };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
 
   // ⭐️ 장비 실장 시 물리적 겹침 및 범위 초과를 방지하는 수학적 검증 함수
   const validateServerPlacement = (serverIdToIgnore, startU, sizeU) => {
