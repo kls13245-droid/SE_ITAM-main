@@ -145,7 +145,7 @@ def board(items):
 @api('GET', 'POST')
 def cases(request):
     if request.method == 'GET':
-        qs = ReviewCase.objects.select_related('created_by').prefetch_related('projects').annotate(
+        qs = ReviewCase.objects.select_related('created_by').prefetch_related('projects', 'pjts').annotate(
             output_count=Count('outputs', distinct=True), item_count=Count('spec_items', distinct=True))
         tpl_path, tpl_name = active_template()
         items = [case_dict(c) for c in qs]
