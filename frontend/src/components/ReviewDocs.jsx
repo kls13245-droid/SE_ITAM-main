@@ -12,7 +12,7 @@ import SpecEditor from './SpecEditor';
 
 /*
  * ADB 심의 (ADB-Doc)
- *  - 심의건: 전체 현황판(대기·진행·완료 건수)은 2026-12-09부터 대시보드에 있다 (ReviewStatusBoard).
+ *  - 심의건: 전체 현황판(ReviewStatusBoard)은 2026-12-10 대시보드에서 뺐다 (대시보드는 연도별 요약 카드). 지금 쓰는 곳 없음.
  *    대시보드에서 칸을 누르면 여기로 와서 그 칸의 심의건만 보인다 (위에 걸러 보기 표시, ✕로 해제). 구매 사양을 화면에서 입력하거나(SpecEditor) 엑셀을 올리고
  *    'PPT·엑셀 만들기'를 누르면 서버가 PPT와 배포용 엑셀을 만든다 (PC용 InvestPPT.exe와 같은 엔진)
  *  - CIS 코드·Part·PCIe 슬롯·선택 목록 같은 기준정보는 별도 '기준정보' 메뉴(MasterData.jsx)
