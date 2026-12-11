@@ -1,5 +1,6 @@
 """견적 API (2026-12-11 강재규). 모두 로그인 필요. 원본 견적서는 이 API로만 내려받는다."""
 import io
+import re
 from datetime import date
 
 from django.db import transaction
@@ -203,3 +204,84 @@ def price_rows_excel(request):
     f.seek(0)
     return FileResponse(f, as_attachment=True, filename='부품단가.xlsx',
                         content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+
+# ---------------------------------------------------------------------------
+# H/W SPEC 산정 › 견적서 메뉴 (2026-12-11): 견적 건 목록·신규 등록(PJT·제품)·IMPORT·EXPORT
+# ---------------------------------------------------------------------------
+def _quote_case_dict(c):
+    rnd = max(c.quote_rounds.all(), key=lambda r: r.no, default=None)
+    quotes = list(rnd.quotes.all()) if rnd else []
+    adopted = qs.adopted_quote(c)
+    adopted_d = None
+    if adopted:
+        s = qs.round_summary(adopted.round)
+        adopted_d = {'vendor': adopted.vendor, 'total': next(q['total'] for q in s['quotes'] if q['id'] == adopted.id)}
+    return {'id': c.id, 'title': c.title, 'line': c.line, 'product': c.product, 'year': c.year,
+            'pjts': [p.code for p in c.pjts.all()],
+            'round': {'no': rnd.no, 'stage_label': rnd.get_stage_display(), 'id': rnd.id} if rnd else None,
+            'quotes': [q.vendor for q in quotes], 'adopted': adopted_d, 'item_count': c.spec_items.count(),
+            'updated_at': c.updated_at.isoformat()}
+
+
+@api('GET', 'POST')
+def quote_cases(request):
+    from django.db.models import Q
+    from .views import case_dict, clean_case
+    if request.method == 'POST':
+        d = body(request)
+        fields = clean_case({k: d.get(k) for k in ('title', 'line', 'product', 'year')}, partial=True)
+        if not fields.get('title'):
+            raise ValidationError('업무명을 입력해 주세요.')
+        with transaction.atomic():
+            case = ReviewCase.objects.create(created_by=request.user, **fields)
+            codes = qs.set_pjts(case, d.get('pjts') or [])
+        out = case_dict(case)
+        out['pjts'] = codes
+        return JsonResponse(out, status=201)
+    q = (request.GET.get('q') or '').strip()
+    cases = ReviewCase.objects.filter(Q(pjts__isnull=False) | Q(quote_rounds__isnull=False)).distinct()
+    if q:
+        cases = cases.filter(Q(title__icontains=q) | Q(product__icontains=q) | Q(line__icontains=q)
+                             | Q(pjts__code__icontains=q)).distinct()
+    cases = cases.prefetch_related('pjts', 'quote_rounds__quotes').order_by('-updated_at')[:300]
+    return JsonResponse({'items': [_quote_case_dict(c) for c in cases]})
+
+
+@api('PUT')
+def case_pjts(request, case_id):
+    case = ReviewCase.objects.get(id=case_id)
+    return JsonResponse({'pjts': qs.set_pjts(case, body(request).get('pjts') or [])})
+
+
+@api('POST')
+def case_import(request, case_id):
+    """IMPORT: 견적서 올리기. 회차를 고르지 않으면 마지막 회차(없으면 지금 사양으로 1차 자동)"""
+    case = ReviewCase.objects.get(id=case_id)
+    f = request.FILES.get('file')
+    check_upload(f, ('.xlsx', '.xlsm'), '견적서 엑셀')
+    rid = request.POST.get('round')
+    rnd = QuoteRound.objects.get(id=rid, case=case) if rid else qs.ensure_round(case, request.user)
+    qs.add_quote(rnd, f, f.name, sheet=request.POST.get('sheet') or None, vendor=request.POST.get('vendor') or '',
+                 user=request.user)
+    return JsonResponse(qs.round_summary(rnd))
+
+
+@api('GET')
+def round_export(request, round_id):
+    rnd = QuoteRound.objects.select_related('case').get(id=round_id)
+    wb = qs.export_round(rnd)
+    f = io.BytesIO()
+    wb.save(f)
+    f.seek(0)
+    name = re.sub(r'[\\/:*?"<>|]', ' ', f'견적비교_{rnd.case.title}_{rnd.no}차.xlsx')
+    return FileResponse(f, as_attachment=True, filename=name,
+                        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+
+@api('POST')
+def quote_sheets_any(request):
+    """회차 없이 견적서 시트 목록 (첫 IMPORT 전에 시트를 고르게)"""
+    f = request.FILES.get('file')
+    check_upload(f, ('.xlsx', '.xlsm'), '견적서 엑셀')
+    return JsonResponse({'sheets': quote_sheets(f)})

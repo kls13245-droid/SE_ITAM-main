@@ -57,6 +57,7 @@ def case_dict(c, outputs=False):
         'stage': c.stage, 'stage_label': STAGE_LABELS[c.stage],
         # 과제(PJT): 2개 이상일 때만 목록이 있다. 비어 있으면 업무명·제품 하나로 된 심의건
         'projects': case_projects(c),
+        'pjts': [p.code for p in c.pjts.all()] if c.pk else [],   # PJT 코드 (견적서 메뉴, 2026-12-11)
     })
     if hasattr(c, 'item_count'):
         d['item_count'] = c.item_count
@@ -144,7 +145,7 @@ def board(items):
 @api('GET', 'POST')
 def cases(request):
     if request.method == 'GET':
-        qs = ReviewCase.objects.select_related('created_by').prefetch_related('projects').annotate(
+        qs = ReviewCase.objects.select_related('created_by').prefetch_related('projects', 'pjts').annotate(
             output_count=Count('outputs', distinct=True), item_count=Count('spec_items', distinct=True))
         tpl_path, tpl_name = active_template()
         items = [case_dict(c) for c in qs]

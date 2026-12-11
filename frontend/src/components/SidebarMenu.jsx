@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  MapPin, AlertTriangle, FileText, Library, PackageCheck, SquareKanban, CalendarClock, Settings2, Check, X, Plus, Trash2, ChevronUp, ChevronDown, GripVertical, RotateCcw,
+  MapPin, AlertTriangle, FileText, Receipt, Library, PackageCheck, SquareKanban, CalendarClock, Settings2, Check, X, Plus, Trash2, ChevronUp, ChevronDown, GripVertical, RotateCcw,
 } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 
@@ -14,6 +14,7 @@ import { apiJson, jsonBody } from '../api/client';
 const DEFAULT_LAYOUT = {
   groups: [
     { name: 'Field', items: ['field', 'incidents'] },
+    { name: 'H/W SPEC 산정', items: ['quotes'] },   // SPEC 산정 메뉴는 나중에 같은 그룹에 (2026-12-11)
     { name: 'Docs', items: ['reviews', 'master'] },
     { name: '입고·셋업', items: ['receiving'] },
     { name: '자산 수명', items: ['lifecycle'] },
@@ -25,6 +26,7 @@ const DEFAULT_LAYOUT = {
 const MENU = {
   field: { label: '서버 현황', icon: MapPin, active: 'bg-orange-500/20 text-orange-300', iconActive: 'text-orange-400', accent: 'text-orange-500' },
   incidents: { label: '장애·유지보수 보고', icon: AlertTriangle, active: 'bg-red-500/20 text-red-300', iconActive: 'text-red-400', accent: 'text-rose-500' },
+  quotes: { label: '견적서', icon: Receipt, active: 'bg-fuchsia-500/20 text-fuchsia-300', iconActive: 'text-fuchsia-400', accent: 'text-fuchsia-600' },
   reviews: { label: 'ADB 심의', icon: FileText, active: 'bg-violet-500/20 text-violet-300', iconActive: 'text-violet-400', accent: 'text-violet-600' },
   master: { label: '기준정보', icon: Library, active: 'bg-teal-500/20 text-teal-300', iconActive: 'text-teal-400', accent: 'text-teal-600' },
   receiving: { label: '발주·납품 비교', icon: PackageCheck, active: 'bg-emerald-500/20 text-emerald-300', iconActive: 'text-emerald-400', accent: 'text-emerald-600' },

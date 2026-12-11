@@ -20,7 +20,7 @@ const CAT_LABEL = {
 const COND = [['납기', '납기'], ['결제', '결제 조건'], ['유효기간', '유효기간'], ['보증', '무상보증']];
 const won = (v) => (v === null || v === undefined ? '' : Math.round(v).toLocaleString('ko-KR'));
 
-export default function QuoteEditor({ c, beforeLoad, onClose, showToast }) {
+export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedded = false }) {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
   const [rounds, setRounds] = useState([]);
@@ -53,12 +53,13 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast }) {
     return () => { off = true; };
   }, [rid, showToast]);
   useEffect(() => {
+    if (embedded) return undefined;
     const onKey = (e) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prev; };
-  }, [onClose]);
+  }, [onClose, embedded]);
 
   const run = async (key, fn, ok) => {
     setBusy(key);
@@ -74,14 +75,14 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast }) {
     run('round', async () => { await apiJson(`/api/reviews/quote-rounds/${rid}/`, { method: 'DELETE' }); setRid(null); setSum(null); await loadRounds(); }, '회차를 지웠습니다.');
   };
   const pickFile = (file) => run('sheets', async () => {
-    const d = await upload(`/api/reviews/quote-rounds/${rid}/sheets/`, file);
+    const d = await upload('/api/reviews/quote-sheets/', file);
     if (!d.sheets.length) throw new Error('견적서로 읽을 수 있는 시트가 없습니다. 투비던아이티·티앤아이 견적서 엑셀인지 확인해 주세요.');
     setPending({ file, sheets: d.sheets, sheet: d.sheets[0], vendor: '' });
   });
   const sendFile = () => run('upload', async () => {
-    const d = await upload(`/api/reviews/quote-rounds/${rid}/quotes/`, pending.file, { sheet: pending.sheet, vendor: pending.vendor });
-    setPending(null); setSum(d); await loadRounds(rid);
-  }, '견적서를 올려 심의 구조로 나눴습니다.');
+    const d = await upload(`/api/reviews/${c.id}/quotes/import/`, pending.file, { sheet: pending.sheet, vendor: pending.vendor, round: rid || '' });
+    setPending(null); setSum(d); await loadRounds(d.round.id);
+  }, '견적서를 IMPORT해 심의 구조로 나눴습니다.');
   const adopt = (q) => run(`adopt${q.id}`, async () => {
     setSum(await apiJson(`/api/reviews/quotes/${q.id}/adopt/`, jsonBody('POST', { adopted: !q.adopted })));
     await loadRounds(rid);
@@ -92,11 +93,43 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast }) {
   };
 
   const round = rounds.find(r => r.id === rid);
-  return createPortal(
-    <div className="fixed inset-0 z-[100] bg-slate-900/40 flex" role="dialog" aria-modal="true" aria-label="견적 비교">
-      <div className="m-3 flex-1 bg-white rounded-2xl shadow-2xl flex flex-col min-w-0 overflow-hidden">
+  const uploadCard = (
+                  <div className="min-w-[260px] bg-white rounded-xl border border-dashed border-slate-300 p-4 flex flex-col gap-2 justify-center">
+      {!pending ? (
+        <FileButton accept=".xlsx,.xlsm" onPick={pickFile} disabled={!!busy}
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-violet-600 text-white font-bold text-sm disabled:opacity-50">
+          {busy === 'sheets' ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />} IMPORT (견적서 올리기)
+        </FileButton>
+      ) : (
+        <>
+          <div className="text-sm font-bold text-slate-700 truncate" title={pending.file.name}>{pending.file.name}</div>
+          {pending.sheets.length > 1 && (
+            <label className="text-xs text-slate-500">시트 (안)
+              <select value={pending.sheet} onChange={e => setPending(p => ({ ...p, sheet: e.target.value }))}
+                className="mt-1 w-full border border-slate-200 rounded-lg px-2 py-1.5 text-sm">
+                {pending.sheets.map(s => <option key={s}>{s}</option>)}
+              </select>
+            </label>
+          )}
+          <label className="text-xs text-slate-500">공급사 (비우면 견적서에서 읽음)
+            <input value={pending.vendor} onChange={e => setPending(p => ({ ...p, vendor: e.target.value }))}
+              className="mt-1 w-full border border-slate-200 rounded-lg px-2 py-1.5 text-sm" placeholder="예: 투비던아이티" />
+          </label>
+          <div className="flex gap-2">
+            <button onClick={sendFile} disabled={!!busy} className="flex-1 px-3 py-1.5 rounded-lg bg-violet-600 text-white text-sm font-bold disabled:opacity-50">
+              {busy === 'upload' ? <Loader2 size={14} className="animate-spin inline" /> : 'IMPORT'}
+            </button>
+            <Btn onClick={() => setPending(null)}>취소</Btn>
+          </div>
+        </>
+      )}
+      <p className="text-xs text-slate-400">투비던아이티(HPE)·티앤아이(Dell) 견적서 엑셀. 원본은 서버에 연도별로 보관합니다.</p>
+    </div>
+  );
+  const body = (
+      <div className={embedded ? 'flex-1 bg-white rounded-2xl border border-slate-200 flex flex-col min-w-0 overflow-hidden' : 'm-3 flex-1 bg-white rounded-2xl shadow-2xl flex flex-col min-w-0 overflow-hidden'}>
         <div className="flex flex-wrap items-center gap-2 px-5 pt-3 border-b border-slate-200">
-          <div className="text-base font-bold text-slate-800 truncate mr-4 pb-2">견적 비교 · {c.title}</div>
+          {!embedded && <div className="text-base font-bold text-slate-800 truncate mr-4 pb-2">견적 비교 · {c.title}</div>}
           <div className="flex gap-1 mr-auto flex-wrap" role="tablist">
             {rounds.map(r => (
               <button key={r.id} role="tab" aria-selected={rid === r.id} onClick={() => { setRid(r.id); setLinesOf(null); }}
@@ -110,22 +143,33 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast }) {
               <Plus size={14} /> 새 회차
             </button>
           </div>
+          {rid && <a className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-bold border border-violet-300 text-violet-700 hover:bg-violet-50"
+            href={`${API_BASE_URL}/api/reviews/quote-rounds/${rid}/export/`} download title="이 회차 견적을 우리 기준(CIS 부품 + Mainboard)으로 정리한 엑셀">
+            <FileSpreadsheet size={14} /> EXPORT
+          </a>}
           <Btn onClick={() => setPrices(true)}><Wallet size={14} /> 직접 구매 단가</Btn>
           <a className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm border border-slate-200 text-slate-600 hover:bg-slate-50"
             href={`${API_BASE_URL}/api/reviews/quote-prices/excel/`} download title="올린 모든 견적서의 부품별 단가 (가격 추이용)">
             <FileSpreadsheet size={14} /> 부품 단가 엑셀
           </a>
-          <button onClick={onClose} title="닫기 (Esc)" className="p-2 mb-1 rounded-lg text-slate-500 hover:bg-slate-100"><X size={18} /></button>
+          {!embedded && <button onClick={onClose} title="닫기 (Esc)" className="p-2 mb-1 rounded-lg text-slate-500 hover:bg-slate-100"><X size={18} /></button>}
         </div>
         {error ? <Center><Warn>{error}</Warn></Center>
           : !ready ? <Center><Loader2 className="animate-spin text-violet-500" /> 구매 사양을 저장하는 중입니다…</Center>
-            : !rounds.length ? (
+            : !rounds.length && pending ? (
+              <Center><div className="w-[340px] text-left">{uploadCard}</div></Center>
+            ) : !rounds.length ? (
               <Center>
                 <div className="space-y-3">
-                  <div>아직 견적 회차가 없습니다. 견적요청을 보낸 시점의 구매 사양으로 1차 회차를 만들고 업체 견적서를 올려 주세요.</div>
+                  <div>아직 견적이 없습니다. 견적서를 IMPORT하면 지금 요청 사양으로 1차 회차가 만들어집니다.</div>
+                  {!c.item_count && <div className="text-amber-700">요청 사양(구매 사양)을 먼저 입력해 주세요.</div>}
                   <div className="flex gap-2 justify-center">
-                    <button onClick={() => newRound('SPEC')} className="px-4 py-2 rounded-lg bg-violet-600 text-white font-bold text-sm">1차 회차 만들기 (SPEC 산정)</button>
-                    <button onClick={() => newRound('REVIEW')} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 text-sm">심의 중 견적 변경</button>
+                    <FileButton accept=".xlsx,.xlsm" onPick={pickFile} disabled={!!busy || !c.item_count}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-600 text-white font-bold text-sm disabled:opacity-50">
+                      {busy === 'sheets' ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} IMPORT (견적서 올리기)
+                    </FileButton>
+                    <button onClick={() => newRound('SPEC')} disabled={!c.item_count} className="px-4 py-2 rounded-lg border border-violet-300 text-violet-700 text-sm disabled:opacity-50">빈 1차 회차만 만들기</button>
+                    <button onClick={() => newRound('REVIEW')} disabled={!c.item_count} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 text-sm disabled:opacity-50">심의 중 견적 변경</button>
                   </div>
                 </div>
               </Center>
@@ -142,37 +186,7 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast }) {
                     <QuoteCard key={q.id} q={q} busy={busy} onAdopt={() => adopt(q)} onDelete={() => delQuote(q)}
                       onLines={() => setLinesOf(linesOf === q.id ? null : q.id)} open={linesOf === q.id} />
                   ))}
-                  <div className="min-w-[260px] bg-white rounded-xl border border-dashed border-slate-300 p-4 flex flex-col gap-2 justify-center">
-                    {!pending ? (
-                      <FileButton accept=".xlsx,.xlsm" onPick={pickFile} disabled={!!busy}
-                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-violet-600 text-white font-bold text-sm disabled:opacity-50">
-                        {busy === 'sheets' ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />} 견적서 올리기
-                      </FileButton>
-                    ) : (
-                      <>
-                        <div className="text-sm font-bold text-slate-700 truncate" title={pending.file.name}>{pending.file.name}</div>
-                        {pending.sheets.length > 1 && (
-                          <label className="text-xs text-slate-500">시트 (안)
-                            <select value={pending.sheet} onChange={e => setPending(p => ({ ...p, sheet: e.target.value }))}
-                              className="mt-1 w-full border border-slate-200 rounded-lg px-2 py-1.5 text-sm">
-                              {pending.sheets.map(s => <option key={s}>{s}</option>)}
-                            </select>
-                          </label>
-                        )}
-                        <label className="text-xs text-slate-500">공급사 (비우면 견적서에서 읽음)
-                          <input value={pending.vendor} onChange={e => setPending(p => ({ ...p, vendor: e.target.value }))}
-                            className="mt-1 w-full border border-slate-200 rounded-lg px-2 py-1.5 text-sm" placeholder="예: 투비던아이티" />
-                        </label>
-                        <div className="flex gap-2">
-                          <button onClick={sendFile} disabled={!!busy} className="flex-1 px-3 py-1.5 rounded-lg bg-violet-600 text-white text-sm font-bold disabled:opacity-50">
-                            {busy === 'upload' ? <Loader2 size={14} className="animate-spin inline" /> : '올리기'}
-                          </button>
-                          <Btn onClick={() => setPending(null)}>취소</Btn>
-                        </div>
-                      </>
-                    )}
-                    <p className="text-xs text-slate-400">투비던아이티(HPE)·티앤아이(Dell) 견적서 엑셀. 원본은 서버에 연도별로 보관합니다.</p>
-                  </div>
+                  {uploadCard}
                 </div>
                 {linesOf && <LinesPane qid={linesOf} showToast={showToast} onChanged={loadSum} />}
                 {sum && sum.quotes.length > 0 && <CompareTable sum={sum} />}
@@ -182,7 +196,12 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast }) {
               </div>
             )}
       </div>
-      {prices && <DirectPrices onClose={() => { setPrices(false); loadSum(); }} showToast={showToast} />}
+  );
+  const pricesBox = prices && <DirectPrices onClose={() => { setPrices(false); loadSum(); }} showToast={showToast} />;
+  if (embedded) return <div className="flex-1 flex flex-col min-h-[600px]">{body}{pricesBox}</div>;
+  return createPortal(
+    <div className="fixed inset-0 z-[100] bg-slate-900/40 flex" role="dialog" aria-modal="true" aria-label="견적 비교">
+      {body}{pricesBox}
     </div>,
     document.body,
   );
@@ -210,7 +229,7 @@ function QuoteCard({ q, busy, onAdopt, onDelete, onLines, open }) {
       <div className="mt-3 flex gap-2">
         <Btn onClick={onLines}><ListTree size={13} /> {open ? '줄 닫기' : '줄 보기·고치기'}</Btn>
         <a className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm border border-slate-200 text-slate-600 hover:bg-slate-50"
-          href={`${API_BASE_URL}/api/reviews/quotes/${q.id}/file/`} download><Download size={13} /> 원본</a>
+          href={`${API_BASE_URL}/api/reviews/quotes/${q.id}/file/`} download title="업체가 보낸 견적서 원본 그대로"><Download size={13} /> DOWNLOAD</a>
         <button onClick={onDelete} disabled={!!busy} title="견적서 지우기" className="ml-auto p-1.5 text-slate-400 hover:text-red-600"><Trash2 size={14} /></button>
       </div>
     </div>
