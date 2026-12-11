@@ -21,6 +21,7 @@
 """
 import io
 import json
+import re
 from copy import copy, deepcopy
 from pathlib import Path
 
@@ -237,6 +238,40 @@ def kind_of(file_name):
     return KINDS.get(Path(file_name or '').suffix.lower())
 
 
+NAME_VERSION = re.compile(r'_v(\d+\.\d+)_\d{8}')
+UPLOAD_LOG = re.compile(r'^\[수정본\] (.+?) 올림', re.M)
+
+
+def _name_version(case, file_name, need_head):
+    """파일 이름의 버전 ('라인_제품_v0.3_20261211…' → '0.3'). need_head면 이 심의건의 이름 규칙으로 시작할 때만"""
+    from .services import doc_name
+    stem = Path(file_name or '').stem
+    m = NAME_VERSION.search(stem)
+    if not m:
+        return ''
+    head = doc_name(case, version='x').split('_vx_')[0]
+    if need_head and not stem.startswith(head + '_v'):
+        return ''
+    return m.group(1)
+
+
+def origin(case, mark, file_name):
+    """올린 파일이 어느 심의건 몇 버전에서 나왔는지: (구분, 버전)
+      ours   : 심의건 id가 이 심의건 (2026-12-11 이후 만든 자료)
+      legacy : 심의건 id가 없는 예전 표시(12/9~12/11 PPT, 구매 사양만) — 업무명이 같거나 파일 이름이 이 심의건 규칙이면,
+               또는 표시가 없는 파일인데 파일 이름이 이 심의건 규칙('라인_제품_v0.3_날짜')이면. 버전은 파일 이름에서
+      other  : 다른 심의건 id
+      unknown: 알 수 없음 (비교하지 않고 바탕으로만)"""
+    cid = (mark or {}).get('case_id')
+    if cid is not None:
+        return ('ours', str(mark.get('version') or '')[:10]) if cid == case.id else ('other', str(mark.get('version') or '')[:10])
+    if mark and (mark.get('title') or '') == case.title:
+        v = _name_version(case, file_name, need_head=False)
+    else:
+        v = _name_version(case, file_name, need_head=True)
+    return ('legacy', v) if v else ('unknown', '')
+
+
 def upload(case, data, file_name, user=None, force=False):
     """수정본을 바탕으로 두고 '수정본' 자료(ReviewOutput kind=edit)를 남긴다. 구매 사양·편집값은 그대로"""
     from .services import attach_ppt, doc_name
@@ -250,7 +285,8 @@ def upload(case, data, file_name, user=None, force=False):
         except Exception:
             raise ValidationError('PPT 파일을 열 수 없습니다. .pptx 파일인지 확인해 주세요.')
     mark = read_mark(data, kind)
-    if mark and mark.get('case_id') and mark['case_id'] != case.id and not force:
+    src, version = origin(case, mark, file_name)
+    if src == 'other' and not force:
         other = ReviewCase.objects.filter(id=mark['case_id']).first()
         raise Mismatch(f"다른 심의건('{other.title if other else mark.get('title') or '지운 심의건'}')"
                        f"{' v' + mark['version'] if mark.get('version') else ''}에서 만든 파일입니다.")
@@ -267,11 +303,13 @@ def upload(case, data, file_name, user=None, force=False):
         case.base_excel_name = name
         case.save(update_fields=['base_excel', 'base_excel_name', 'updated_at'])
         log.append('[바탕] 다음 PPT·엑셀 만들기부터 배포용 엑셀을 이 파일에 만들어 넣음 (ITAMS 시트만 바꾸고 다른 시트·노란 칸 값은 유지)')
-    version = str((mark or {}).get('version') or '')[:10]
-    if mark is None:
-        log.append('[확인] 버전 표시가 없는 파일이라(예전에 만든 자료 등) 바뀐 값은 비교하지 않음')
-    elif mark.get('case_id') != case.id:
+    if src == 'legacy':
+        log.append(f'[확인] 심의건 표시가 없는 예전 파일 → 파일 이름의 v{version}을 이 심의건 원본으로 보고 비교함')
+    elif src == 'unknown':
+        log.append('[확인] 어느 심의건·버전에서 만든 파일인지 알 수 없어(예전 파일·이름 바뀜) 바뀐 값은 비교하지 않음')
+    elif src == 'other':
         log.append('[확인] 다른 심의건에서 만든 파일을 바탕으로 씀 (바뀐 값은 비교하지 않음)')
+        version = ''
     out = ReviewOutput(case=case, created_by=user if user is not None and user.is_authenticated else None,
                        version=version, kind='edit', log='\n'.join(log))
     getattr(out, kind).save(f"{doc_name(case, version=version)}_수정본.{kind}", ContentFile(data), save=False)
@@ -521,19 +559,28 @@ def compare(case, edit):
     with getattr(edit, kind).open('rb') as f:
         data = f.read()
     mark = read_mark(data, kind)
-    if not mark:
-        report['notes'].append('버전 표시가 없는 파일이라 비교할 원본을 알 수 없습니다. 바탕으로만 씁니다.')
-        return report
-    if mark.get('case_id') != case.id:
+    m = UPLOAD_LOG.search(edit.log or '')   # 올릴 때 파일 이름 (저장 이름은 '…_수정본'으로 바뀜)
+    src, version = origin(case, mark, m.group(1) if m else '')
+    if src == 'other':
         report['notes'].append('다른 심의건에서 만든 파일이라 바뀐 값을 비교하지 않습니다. 바탕으로만 씁니다.')
         return report
+    version = version or edit.version
+    if src == 'unknown' and not version:
+        report['notes'].append("어느 버전에서 만든 파일인지 알 수 없어(예전 파일이거나 파일 이름의 '_v0.3_'이 바뀜) "
+                               '비교할 원본을 찾지 못했습니다. 바탕으로만 씁니다.')
+        return report
+    report['version'] = version
+    mark = mark or {}
+    if src == 'legacy':
+        report['notes'].append(f'12/11 이전에 만든 파일이라 파일 이름의 v{version}으로 원본을 찾았습니다.'
+                               + ('' if mark.get('items') else ' 만든 뒤 ITAM에서 바뀐 칸(양쪽 변경)은 확인하지 못합니다.'))
     if case.input_mode != 'FORM':
         report['notes'].append("구매 사양을 엑셀로 올린 심의건이라 바뀐 값은 반영하지 않습니다 (바탕으로만 씀). "
                                "'화면에서 입력'으로 바꾸면 비교할 수 있습니다.")
         return report
-    orig = case.outputs.filter(kind='gen', version=mark.get('version') or '').first()
+    orig = case.outputs.filter(kind='gen', version=version).first()
     if orig is None or not getattr(orig, kind):
-        report['notes'].append(f"비교할 원본(v{mark.get('version') or '?'} 만든 자료)이 지워져 바뀐 값을 찾을 수 없습니다. 바탕으로만 씁니다.")
+        report['notes'].append(f"비교할 원본(v{version} 만든 자료)이 지워져 바뀐 값을 찾을 수 없습니다. 바탕으로만 씁니다.")
         return report
     report['basis'] = f"v{orig.version} 만든 자료 ({timezone.localtime(orig.created_at).strftime('%Y-%m-%d %H:%M')})"
     with getattr(orig, kind).open('rb') as f:

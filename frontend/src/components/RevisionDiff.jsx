@@ -53,7 +53,7 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
         <div className="px-6 py-4 border-b border-slate-100 flex items-start gap-3">
           <GitCompare size={20} className="text-amber-600 mt-0.5" />
           <div className="flex-1 min-w-0">
-            <div className="text-lg font-bold text-slate-800">수정본 바뀐 값{output.version ? ` · v${output.version}` : ''} {kindLabel}</div>
+            <div className="text-lg font-bold text-slate-800">수정본 바뀐 값{(report?.version || output.version) ? ` · v${report?.version || output.version}` : ''} {kindLabel}</div>
             <p className="text-sm text-slate-500 mt-0.5">
               이 파일은 이미 다음 만들기의 바탕입니다. 사람이 고친 값 중 ITAM 데이터(구매 사양·리소스 산정)로 돌려놓을 것만 골라 반영하세요.
               {report?.basis && <> 비교 기준: {report.basis}</>}
