@@ -1,4 +1,4 @@
-"""작업 보드 (읽기 전용).
+"""작업 보드.
 
 출처 두 가지
   itam   (기본, 2026-12-09) ITAM 안의 장애·유지보수 / 셋업 / 심의건을 상태별로 모아 카드로 보여 준다.
@@ -14,18 +14,26 @@ ITAM 상태 → 칸
   장애·유지보수 Incident.status   WAIT→대기, IN_PROGRESS→진행, HOLD→보류, DONE→완료(올해 완료일만)
   셋업          ServerAsset.status WAIT(입고 대기)→대기, SETUP(셋업 진행)→진행   (운영·유휴·장애 장비는 작업이 아니라 뺀다)
   심의          ReviewCase.STATUS_STAGE  WAIT→대기, PROGRESS→진행, DONE→완료
+
+끌어 놓기로 상태 바꾸기 (2026-12-11, POST /api/workboard/move/ {id, status})
+  카드마다 옮길 수 있는 칸(moves)을 같이 보낸다. 옮기면 원래 메뉴의 상태가 바뀐다.
+  장애·유지보수  대기·진행·보류·완료 모두 (완료로 옮기면 완료일 = 오늘, 완료에서 빼면 완료일 지움 — 장애 화면과 같은 규칙)
+  셋업          대기(입고 대기) ↔ 진행(셋업 진행)만. 보류 상태가 없고, 완료(납품/운영)는 보드에서 사라지므로 랙 장비 화면에서
+  심의          진행(작성중) ↔ 완료(완료)만 — 심의 화면의 '완료'·'다시 작성' 버튼과 같음. 대기 상태는 아직 없음
 """
 import json
 from datetime import datetime, time
 from pathlib import Path
 
+from django.db import transaction
 from django.http import JsonResponse
 from django.utils import timezone
 
 from assets.models import ServerAsset
-from assets.views import api
+from assets.views import api, body
 from assets.services import ValidationError
 from incidents.models import Incident, IncidentLog
+from incidents.views import clean_incident
 from reviews.models import ReviewCase
 
 SAMPLE_FILE = Path(__file__).resolve().parent / 'sample_board.json'
@@ -61,6 +69,13 @@ ITAM_TYPES = [
 INCIDENT_COL = {'WAIT': 'wait', 'IN_PROGRESS': 'doing', 'HOLD': 'hold', 'DONE': 'done'}
 SETUP_COL = {'WAIT': 'wait', 'SETUP': 'doing'}
 REVIEW_COL = {'WAIT': 'wait', 'PROGRESS': 'doing', 'DONE': 'done'}
+# 끌어 놓기: 칸 → 원래 메뉴의 상태 값. 여기 없는 칸으로는 옮길 수 없다.
+MOVE_TO = {
+    'incident': {'wait': 'WAIT', 'doing': 'IN_PROGRESS', 'hold': 'HOLD', 'done': 'DONE'},
+    'setup': {'wait': 'WAIT', 'doing': 'SETUP'},
+    'review': {'doing': 'DRAFT', 'done': 'DONE'},
+}
+MOVES = {k: list(v) for k, v in MOVE_TO.items()}
 
 
 def _incidents(today):
@@ -79,7 +94,7 @@ def _incidents(today):
             'status': INCIDENT_COL.get(inc.status, 'doing'),
             'date': f"발생 {_d(inc.occurred_on)}" + (f" · 완료 {_d(inc.done_on)}" if inc.done_on else ''),
             'place': asset or '', 'note': '', 'link': '', 'due': '', 'blocked': False,
-            'why': '', 'open': {'view': 'incidents', 'id': inc.id},
+            'why': '', 'open': {'view': 'incidents', 'id': inc.id}, 'moves': MOVES['incident'],
             'createdAt': _ms(inc.created_at), 'updatedAt': _ms(inc.updated_at),
         })
     ids = [int(t['id'][4:]) for t in tasks]
@@ -110,7 +125,7 @@ def _setup():
             'who': '', 'status': SETUP_COL[s.status],
             'date': f'도입 {s.setup_year}' if s.setup_year else '',
             'place': place or '랙 미지정', 'note': ' · '.join(x for x in [s.model_name if s.hostname else '', s.description] if x),
-            'link': '', 'due': '', 'blocked': False, 'why': '',
+            'link': '', 'due': '', 'blocked': False, 'why': '', 'moves': MOVES['setup'],
             'open': ({'view': 'rack', 'campus_id': r.building.campus_id, 'building_id': r.building_id,
                       'rack_id': r.id, 'server_id': s.id} if r else None),
             'createdAt': None, 'updatedAt': None,
@@ -130,7 +145,7 @@ def _reviews():
             'status': REVIEW_COL[stage],
             'date': f'{c.year}년 심의' if c.year else '',
             'place': ' · '.join(x for x in [c.line, c.product] if x),
-            'note': c.note, 'link': '', 'due': '', 'blocked': False, 'why': '',
+            'note': c.note, 'link': '', 'due': '', 'blocked': False, 'why': '', 'moves': MOVES['review'],
             'open': {'view': 'reviews', 'id': c.id, 'year': c.year, 'stage': stage},
             'createdAt': _ms(c.created_at), 'updatedAt': _ms(c.updated_at),
         })
@@ -145,7 +160,7 @@ def _itam():
     for t in tasks:
         summary[t['type']][t['status']] += 1
     return {
-        'source': 'itam', 'source_label': f'ITAM 실데이터 · 완료는 {today.year}년 건만',
+        'source': 'itam', 'source_label': f'ITAM 실데이터 · 완료는 {today.year}년 건만', 'readonly': False,
         'columns': ITAM_COLUMNS, 'types': ITAM_TYPES, 'members': [],
         'summary': summary, 'tasks': tasks, 'logs': logs,
     }
@@ -178,7 +193,7 @@ def _sample():
     logs = sorted((l for l in data.get('logs', []) if l.get('text')), key=lambda l: l.get('at') or 0, reverse=True)
     summary = {'team': {c['key']: sum(1 for t in tasks if t['status'] == c['key']) for c in SAMPLE_COLUMNS}}
     return {
-        'source': 'sample', 'source_label': data.get('source_label', '테스트 데이터'),
+        'source': 'sample', 'source_label': data.get('source_label', '테스트 데이터'), 'readonly': True,
         'columns': SAMPLE_COLUMNS, 'types': [{'key': 'team', 'label': '팀 작업'}],
         'members': data.get('members', []), 'summary': summary, 'tasks': tasks,
         'logs': [{'id': str(l.get('id', '')), 'taskId': l.get('taskId', ''), 'who': l.get('who', ''),
@@ -195,6 +210,40 @@ def board(request):
     src = request.GET.get('source') or DEFAULT_SOURCE
     if src not in SOURCES:
         raise ValidationError('알 수 없는 출처입니다.')
-    out = SOURCES[src]()
-    out['readonly'] = True
-    return JsonResponse(out)
+    return JsonResponse(SOURCES[src]())
+
+
+@api('POST')
+def move(request):
+    """카드를 다른 칸으로 옮김 → 원래 메뉴(장애·유지보수 / 랙 장비 / 심의)의 상태를 바꾸고 보드를 다시 돌려준다."""
+    data = body(request)
+    tid, col = str(data.get('id') or ''), str(data.get('status') or '')
+    kind, _, pk = tid.partition('-')
+    kind = {'inc': 'incident', 'srv': 'setup', 'rev': 'review'}.get(kind)
+    if not kind or not pk.isdigit():
+        raise ValidationError('옮길 카드를 찾을 수 없습니다.')
+    target = MOVE_TO[kind].get(col)
+    if not target:
+        label = dict((c['key'], c['label']) for c in ITAM_COLUMNS).get(col, col)
+        type_label = dict((t['key'], t['label']) for t in ITAM_TYPES)[kind]
+        raise ValidationError(f"{type_label} 카드는 '{label}' 칸으로 옮길 수 없습니다.")
+    with transaction.atomic():
+        if kind == 'incident':
+            inc = Incident.objects.select_for_update().get(id=int(pk))
+            for k, v in clean_incident({'status': target}, partial=True, current=inc).items():
+                setattr(inc, k, v)
+            inc.save()
+        elif kind == 'setup':
+            srv = ServerAsset.objects.select_for_update().get(id=int(pk))
+            if srv.status not in SETUP_COL:
+                raise ValidationError('이미 셋업 대상이 아닌 장비입니다. 새로고침해 주세요.')
+            if srv.status != target:
+                srv.status = target
+                srv.save(update_fields=['status'])
+        else:
+            case = ReviewCase.objects.select_for_update().get(id=int(pk))
+            stage = ReviewCase.STATUS_STAGE.get(case.status, 'PROGRESS')
+            if REVIEW_COL.get(stage) != col:   # 같은 칸 안(예: 검토중 → 진행)은 그대로 둔다
+                case.status = target
+                case.save()
+    return JsonResponse(_itam())

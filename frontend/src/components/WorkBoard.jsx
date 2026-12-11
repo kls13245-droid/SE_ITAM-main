@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { SquareKanban, Search, X, ExternalLink, AlertTriangle, RefreshCw, Clock, MapPin, ArrowRight } from 'lucide-react';
-import { apiJson } from '../api/client';
+import { apiJson, jsonBody } from '../api/client';
 
 /*
- * 작업 보드 (읽기 전용).
+ * 작업 보드.
+ * ITAM 현황은 카드를 다른 칸으로 끌어 놓으면 원래 메뉴의 상태가 바뀐다 (2026-12-11, /api/workboard/move/).
+ * 카드마다 옮길 수 있는 칸(moves)은 서버가 정한다 (장애·유지보수 4칸 모두, 셋업 대기↔진행, 심의 진행↔완료).
  * /api/workboard/ 가 돌려주는 칸(columns)·종류(types)·카드(tasks)를 그대로 그린다.
  *  - ITAM 현황 (기본): 장애·유지보수 / 셋업 / 심의건을 대기·진행·보류·완료로. 카드에서 「ITAM에서 열기」로 해당 화면 이동
  *  - 팀 작업 사본 (테스트): 팀 작업 보드(Claude 아티팩트) 12/9 사본
@@ -76,6 +78,14 @@ export default function WorkBoard({ onOpen }) {
   const [onlyBlk, setOnlyBlk] = useState(false);
   const [allDone, setAllDone] = useState(false);
   const [openId, setOpenId] = useState(null);
+  const [drag, setDrag] = useState(null);      // 끌고 있는 카드
+  const [over, setOver] = useState(null);      // 놓으려는 칸
+  const [toast, setToast] = useState(null);    // {text, error}
+  useEffect(() => {
+    if (!toast) return undefined;
+    const h = setTimeout(() => setToast(null), toast.error ? 5000 : 2500);
+    return () => clearTimeout(h);
+  }, [toast]);
 
   const fetchBoard = (src) => apiJson(`/api/workboard/?source=${src}`)
     .then(d => { setData(d); setError(''); }).catch(err => setError(err.message));
@@ -142,14 +152,30 @@ export default function WorkBoard({ onOpen }) {
   const colLabel = (k) => columns.find(c => c.key === k)?.label || k;
   const goOpen = (t) => { if (t.open && onOpen) { setOpenId(null); onOpen(t.open); } };
 
+  // 끌어 놓기: 먼저 화면에서 옮겨 두고, 서버가 돌려준 보드로 바꾼다. 실패하면 되돌리고 이유를 보여 줌
+  const canDrop = (t, col) => !!t && !data.readonly && (t.moves || []).includes(col) && t.status !== col;
+  const moveCard = (t, col) => {
+    if (!canDrop(t, col)) return;
+    const before = data;
+    setData({ ...data, tasks: data.tasks.map(x => (x.id === t.id ? { ...x, status: col } : x)) });
+    apiJson('/api/workboard/move/', jsonBody('POST', { id: t.id, status: col }))
+      .then(d => { setData(d); setToast({ text: `'${t.title}' → ${colLabel(col)}` }); })
+      .catch(err => { setData(before); setToast({ text: err.message, error: true }); });
+  };
+  const endDrag = () => { setDrag(null); setOver(null); };
+
   const card = (t) => {
     const tl = logsByTask[t.id] || [];
     const last = tl[0];
     const dd = t.status === 'done' ? null : ddayText(t.due);
     const blk = t.blocked && t.status !== 'done';
+    const movable = !data.readonly && (t.moves || []).length > 1;
     return (
-      <button key={t.id} onClick={() => setOpenId(t.id)}
-        className={`w-full text-left bg-white rounded-xl border p-3 shadow-sm hover:border-blue-300 hover:shadow transition ${blk ? 'border-red-300 border-l-4 border-l-red-500' : 'border-slate-200'}`}>
+      <button key={t.id} onClick={() => setOpenId(t.id)} draggable={movable}
+        onDragStart={movable ? (e) => { setDrag(t); e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', t.id); } catch { /* 일부 브라우저 */ } } : undefined}
+        onDragEnd={endDrag}
+        title={movable ? '끌어서 다른 칸에 놓으면 상태가 바뀝니다' : undefined}
+        className={`w-full text-left bg-white rounded-xl border p-3 shadow-sm hover:border-blue-300 hover:shadow transition ${movable ? 'cursor-grab active:cursor-grabbing' : ''} ${drag?.id === t.id ? 'opacity-40' : ''} ${blk ? 'border-red-300 border-l-4 border-l-red-500' : 'border-slate-200'}`}>
         {(multiType || t.sub) && (
           <div className="flex flex-wrap items-center gap-1 mb-1.5">
             {multiType && <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${TYPE_STYLE[t.type] || TYPE_STYLE.team}`}>{t.type_label}</span>}
@@ -196,7 +222,7 @@ export default function WorkBoard({ onOpen }) {
           <div className="flex flex-wrap items-center gap-2 text-xs">
             {sourceTabs}
             <span className={`px-2.5 py-1 rounded-full font-semibold border ${data.source === 'sample' ? 'bg-amber-400/15 text-amber-300 border-amber-400/30' : 'bg-emerald-400/15 text-emerald-300 border-emerald-400/30'}`}>{data.source_label}</span>
-            <span className="px-2.5 py-1 rounded-full bg-white/10 text-slate-300">읽기 전용</span>
+            <span className="px-2.5 py-1 rounded-full bg-white/10 text-slate-300">{data.readonly ? '읽기 전용' : '카드를 끌어 상태 변경'}</span>
             <button onClick={load} className="p-1.5 rounded-lg hover:bg-white/10 text-slate-300" title="다시 불러오기" aria-label="다시 불러오기"><RefreshCw size={15} /></button>
           </div>
         </div>
@@ -277,14 +303,20 @@ export default function WorkBoard({ onOpen }) {
             const cut = c.key === 'done' && !allDone && total > DONE_LIMIT;
             if (cut) items = items.slice(0, DONE_LIMIT);
             const st = COL_STYLE[c.key] || COL_STYLE.todo;
+            const ok = drag && canDrop(drag, c.key);
+            const ring = !drag ? '' : ok ? (over === c.key ? 'ring-2 ring-blue-500 bg-blue-50' : 'ring-2 ring-blue-300') : (drag.status === c.key ? '' : 'opacity-50');
             return (
-              <section key={c.key} className="bg-slate-100 rounded-2xl p-2.5 flex flex-col gap-2 min-h-[200px]">
+              <section key={c.key} className={`bg-slate-100 rounded-2xl p-2.5 flex flex-col gap-2 min-h-[200px] transition ${ring}`}
+                onDragOver={ok ? (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (over !== c.key) setOver(c.key); } : undefined}
+                onDragLeave={ok ? (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(null); } : undefined}
+                onDrop={ok ? (e) => { e.preventDefault(); const t = drag; endDrag(); moveCard(t, c.key); } : undefined}>
                 <h3 className={`flex items-center gap-2 px-1.5 py-1 font-bold text-sm ${st.head}`}>
                   <span className={`w-2.5 h-2.5 rounded-full ${st.dot}`} />{c.label}
                   <span className="text-xs font-semibold text-slate-500 bg-white rounded-full px-2">{total}</span>
                 </h3>
                 {items.map(card)}
-                {!total && <div className="text-xs text-slate-400 text-center py-6 border border-dashed border-slate-300 rounded-xl">해당 건 없음</div>}
+                {!total && <div className="text-xs text-slate-400 text-center py-6 border border-dashed border-slate-300 rounded-xl">{ok ? '여기에 놓기' : '해당 건 없음'}</div>}
+                {drag && !ok && drag.status !== c.key && <div className="text-[11px] text-slate-500 text-center">{drag.type_label} 카드는 이 칸으로 옮길 수 없음</div>}
                 {cut && <button onClick={() => setAllDone(true)} className="text-xs text-slate-500 underline py-1.5">완료 {total - DONE_LIMIT}건 더 보기</button>}
               </section>
             );
@@ -316,6 +348,10 @@ export default function WorkBoard({ onOpen }) {
           </div>
         </aside>
       </div>
+
+      {toast && (
+        <div role="status" className={`fixed left-1/2 -translate-x-1/2 bottom-6 z-50 px-4 py-2.5 rounded-xl shadow-lg text-sm max-w-[90vw] ${toast.error ? 'bg-red-600 text-white' : 'bg-slate-900 text-white'}`}>{toast.text}</div>
+      )}
 
       {/* 카드 자세히 보기 */}
       {opened && (

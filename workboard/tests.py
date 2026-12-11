@@ -81,3 +81,83 @@ class WorkboardApiTest(TestCase):
         self.assertEqual(ats, sorted(ats, reverse=True))
         for l in d['logs']:
             self.assertTrue(not l['taskId'] or l['taskId'] in ids, l)
+
+
+class WorkboardMoveTest(TestCase):
+    """2026-12-11: 카드를 끌어 놓으면 원래 메뉴의 상태가 바뀐다."""
+
+    def setUp(self):
+        self.user = User.objects.create_user('se', password='pw')
+        self.c = Client()
+        self.c.login(username='se', password='pw')
+        Incident.objects.all().delete()
+        self.today = timezone.localdate()
+
+    def move(self, tid, status, code=200):
+        r = self.c.post('/api/workboard/move/', {'id': tid, 'status': status}, content_type='application/json')
+        self.assertEqual(r.status_code, code, r.content)
+        return r.json()
+
+    def card(self, d, tid):
+        return next(t for t in d['tasks'] if t['id'] == tid)
+
+    def test_login_required(self):
+        self.c.logout()
+        self.assertEqual(self.c.post('/api/workboard/move/', '{}', content_type='application/json').status_code, 401)
+
+    def test_incident_all_columns(self):
+        inc = Incident.objects.create(kind='FAULT', title='F/W 장애', status='WAIT', occurred_on=date(2026, 8, 7))
+        tid = f'inc-{inc.id}'
+        self.assertEqual(self.card(self.c.get('/api/workboard/').json(), tid)['moves'], ['wait', 'doing', 'hold', 'done'])
+        d = self.move(tid, 'doing')
+        self.assertEqual(self.card(d, tid)['status'], 'doing')
+        inc.refresh_from_db()
+        self.assertEqual(inc.status, 'IN_PROGRESS')
+        self.move(tid, 'hold')
+        inc.refresh_from_db()
+        self.assertEqual(inc.status, 'HOLD')
+        # 완료로 옮기면 완료일 = 오늘 (장애 화면과 같은 규칙), 다시 빼면 완료일 지움
+        self.move(tid, 'done')
+        inc.refresh_from_db()
+        self.assertEqual((inc.status, inc.done_on), ('DONE', self.today))
+        self.move(tid, 'wait')
+        inc.refresh_from_db()
+        self.assertEqual((inc.status, inc.done_on), ('WAIT', None))
+
+    def test_setup_only_wait_and_doing(self):
+        s = ServerAsset.objects.create(hostname='new-01', status='WAIT')
+        tid = f'srv-{s.id}'
+        self.move(tid, 'doing')
+        s.refresh_from_db()
+        self.assertEqual(s.status, 'SETUP')
+        self.assertIn('옮길 수 없습니다', self.move(tid, 'done', 400)['error'])
+        self.move(tid, 'hold', 400)
+        s.refresh_from_db()
+        self.assertEqual(s.status, 'SETUP')
+        s.status = 'OPER'
+        s.save()
+        self.move(tid, 'wait', 400)   # 이미 운영 장비가 된 것은 보드에서 바꾸지 않음
+        s.refresh_from_db()
+        self.assertEqual(s.status, 'OPER')
+
+    def test_review_doing_and_done(self):
+        case = ReviewCase.objects.create(title='AEGIS', status='REVIEW', year='2026')
+        tid = f'rev-{case.id}'
+        self.move(tid, 'doing')   # 같은 칸 → 그대로
+        case.refresh_from_db()
+        self.assertEqual(case.status, 'REVIEW')
+        self.move(tid, 'done')
+        case.refresh_from_db()
+        self.assertEqual(case.status, 'DONE')
+        self.move(tid, 'doing')   # '다시 작성'과 같음
+        case.refresh_from_db()
+        self.assertEqual(case.status, 'DRAFT')
+        self.move(tid, 'wait', 400)
+        self.move(tid, 'hold', 400)
+
+    def test_bad_requests(self):
+        self.move('x-1', 'doing', 400)
+        self.move('inc-abc', 'doing', 400)
+        self.move('inc-999', 'doing', 404)
+        inc = Incident.objects.create(kind='FAULT', title='a', status='WAIT', occurred_on=self.today)
+        self.move(f'inc-{inc.id}', 'nope', 400)
