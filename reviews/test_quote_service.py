@@ -182,3 +182,21 @@ class QuoteServiceTest(TestCase):
         q = self.add_tni()
         self.assertTrue(q.file.name.startswith(f'{q.uploaded_at.year}/'))
         self.assertTrue(q.file.path.startswith(TMP))
+
+
+@override_settings(QUOTE_FILES_ROOT=TMP)
+class QuoteToWorkbookTest(TestCase):
+    def test_adopted_quote_reaches_engine_workbook(self):
+        import openpyxl
+        from .services import build_spec_excel
+        case, ids = tni_case()
+        rnd = qs.create_round(case)
+        q = qs.add_quote(rnd, make_tni_wb(), 'tni.xlsx')
+        path = f'{TMP}/engine.xlsx'
+        build_spec_excel(case, path)
+        self.assertIsNone(openpyxl.load_workbook(path)['구매 사양']['AU1'].value)   # 채택 전: 열 없음
+        qs.adopt(q)
+        build_spec_excel(case, path)
+        ws = openpyxl.load_workbook(path)['구매 사양']
+        self.assertEqual(ws['AU1'].value, 'Server 견적금액')
+        self.assertIn(1_500_000, [ws.cell(r, 47).value for r in range(3, 12)])
