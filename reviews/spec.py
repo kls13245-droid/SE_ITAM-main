@@ -1256,14 +1256,22 @@ def _inputs(ws, r, cols):
         ws[f'{col}{r}'].fill = INPUT_FILL
 
 
+def _wide(ws, r, last='I'):
+    """제목·안내 글은 B~I를 합쳐 한 줄로 (B열이 좁아 글이 세로로 접히던 것, 2026-12-10)"""
+    ws.merge_cells(f'B{r}:{last}{r}')
+    ws[f'B{r}'].alignment = Alignment(horizontal='left', vertical='center', wrap_text=False)
+
+
 def _title(ws, r, text_):
     ws[f'B{r}'] = text_
     ws[f'B{r}'].font = TITLE_FONT
+    _wide(ws, r)
 
 
 def _note(ws, r):
     ws[f'B{r}'] = '흰색 영역은 수정 금지'
     ws[f'B{r}'].font = GUIDE_FONT
+    _wide(ws, r)
 
 
 def _add_run(runs, label, r1, r2):
@@ -1326,6 +1334,8 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None):
     ws['B1'].font = TITLE_FONT
     ws['B3'] = '1.  작성 Guide ※우측 메모 확인!'
     ws['B3'].font = TITLE_FONT
+    _wide(ws, 1)
+    _wide(ws, 3)
 
     # 1. 서버 리소스 (신규 서버만, 기준서버 HOST·사용률·VM 이름은 사용자가 채움)
     for r, cells in RES_HEAD.items():
@@ -1439,7 +1449,9 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None):
 
     r = max(r, memo_end + 2)   # 서버가 적어도 다음 표가 메모와 겹치지 않게
 
-    # 3. 스토리지 용량 산정 근거 (스토리지·디스크 종류마다 표 하나. 플래시(NVMe·SSD)는 압축률 칸이 있음)
+    # 3. 스토리지 용량 산정 근거 (2026-12-10: 스토리지마다 표 하나, 디스크 종류마다 한 줄 — 팀 작성 예시와 같은 배치)
+    #    줄마다 용도·저장기간·필요 용량·여유율은 사용자, 디스크 사이즈·개수·구매 용량·가용율·usable은 구매 사양에서.
+    #    모든 디스크가 플래시(NVMe·SSD)인 스토리지만 압축률·예상 사용량 칸 (디스크가 섞이면 없음)
     _title(ws, r, '■ Storage 용량 산정 근거')
     r += 1
     new_sto = [(it, c, lb) for it, c, lb in storages if c.get('origin') != 'existing']
@@ -1447,56 +1459,83 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None):
         ws[f'B{r}'] = '신규 스토리지 없음'
         r += 2
     for it, c, label in new_sto:
-        disks = (it.get('data') or {}).get('disks') or [{}]
-        for i, dk in enumerate(disks):
-            dc = c['disks'][i] if i < len(c['disks']) else {}
-            flash = text(dk.get('type')).upper().startswith(FLASH_DISKS)
-            sub = STO_SUB + (('압축률', '예상 \n사용량') if flash else ()) + \
-                ('SingleDisk\n Size(GB)', 'Number\nof Disks', 'Purchasing Capacity', '가용율', 'usable\nCapacity', '비고')
-            last = get_column_letter(5 + len(sub))
-            for col, v in (('B', '구분'), ('C', '업무명'), ('D', '장비명'), ('E', '용도'), ('F', '산정 근거')):
-                ws[f'{col}{r}'] = v
-            for k, h in enumerate(sub):
-                ws.cell(r + 1, 6 + k, h)
-            for m in (f'B{r}:B{r + 1}', f'C{r}:C{r + 1}', f'D{r}:D{r + 1}', f'E{r}:E{r + 1}', f'F{r}:{last}{r}'):
-                ws.merge_cells(m)
-            _box(ws, r, 'B', last, HEAD_FILL, True)
-            _box(ws, r + 1, 'B', last, HEAD_FILL, True)
-            r += 2
-            top = r
-            for _ in range(3):
-                ws[f'I{r}'] = f'=IF(G{r}="","",G{r}/(1-N(H{r})))'
-                _box(ws, r, 'B', last)
-                _inputs(ws, r, ('E', 'F', 'G', 'H'))
-                r += 1
-            end = r - 1
-            col = 'J'
-            if flash:   # 압축률은 사용자, 예상 사용량 = 필요 용량(여유율) 합계 × 압축률
-                ws[f'J{top}'].fill = INPUT_FILL
-                ws[f'K{top}'] = f'=IF(J{top}="","",SUM(I{top}:I{end})*J{top})'
-                col = 'L'
-            c_size, c_cnt, c_buy, c_av, c_use = (get_column_letter(column_index_from_string(col) + k) for k in range(5))
-            size_gb, count = _size_gb(dk.get('size'), dk.get('unit')), clean_num(num(dk.get('count')))
-            _put(ws, f'{c_size}{top}', size_gb)
-            _put(ws, f'{c_cnt}{top}', count)
-            ws[f'{c_buy}{top}'] = f'=IFERROR({c_size}{top}*{c_cnt}{top},"")'
-            usable_gb = _size_gb(dc.get('usable'), dk.get('unit'))
-            if usable_gb and size_gb and count:   # 가용율 = 구매 사양 usable ÷ 구매 용량
-                ws[f'{c_av}{top}'] = round(usable_gb / (size_gb * count), 4)
+        pairs = [(dk, c['disks'][i] if i < len(c['disks']) else {})
+                 for i, dk in enumerate((it.get('data') or {}).get('disks') or [{}]) if not is_dae(dk)] or [({}, {})]
+        # 같은 종류·같은 용량 디스크(기존 + 증설)는 한 줄로: 개수 '=5+15', 비고 '기존 5 + 증설 15' (2026-12-10)
+        groups = []
+        for dk, dc in pairs:
+            k = (text(dk.get('type')).upper(), num(dk.get('size')), text(dk.get('unit')).upper())
+            g = next((g for g in groups if g[0] == k and k[0]), None)
+            if g is None:
+                groups.append((k, [(dk, dc)]))
             else:
-                ws[f'{c_av}{top}'].fill = INPUT_FILL
-            ws[f'{c_av}{top}'].number_format = '0%'
-            ws[f'{c_use}{top}'] = f'=IFERROR({c_buy}{top}*{c_av}{top},"")'
-            merge_cols = (['J', 'K'] if flash else []) + [c_size, c_cnt, c_buy, c_av, c_use]
-            for mc in merge_cols:
+                g[1].append((dk, dc))
+        flash = all(text(dk.get('type')).upper().startswith(FLASH_DISKS) for dk, _ in pairs)
+        sub = STO_SUB + (('압축률', '예상 \n사용량') if flash else ()) + \
+            ('SingleDisk\n Size(GB)', 'Number\nof Disks', 'Purchasing Capacity', '가용율', 'usable\nCapacity', '비고')
+        last = get_column_letter(5 + len(sub))
+        for col, v in (('B', '구분'), ('C', '업무명'), ('D', '장비명'), ('E', '용도'), ('F', '산정 근거')):
+            ws[f'{col}{r}'] = v
+        for k, h in enumerate(sub):
+            ws.cell(r + 1, 6 + k, h)
+        for m in (f'B{r}:B{r + 1}', f'C{r}:C{r + 1}', f'D{r}:D{r + 1}', f'E{r}:E{r + 1}', f'F{r}:{last}{r}'):
+            ws.merge_cells(m)
+        _box(ws, r, 'B', last, HEAD_FILL, True)
+        _box(ws, r + 1, 'B', last, HEAD_FILL, True)
+        r += 2
+        top = r
+        col = 'L' if flash else 'J'
+        c_size, c_cnt, c_buy, c_av, c_use = (get_column_letter(column_index_from_string(col) + k) for k in range(5))
+        for _, members in groups:
+            dk = members[0][0]
+            counts = [clean_num(num(m.get('count'))) for m, _ in members]
+            ws[f'I{r}'] = f'=IF(G{r}="","",G{r}/(1-N(H{r})))'
+            _box(ws, r, 'B', last)
+            _inputs(ws, r, ('E', 'F', 'G', 'H'))
+            # 용도 = 구매 사양 디스크 줄의 '디스크 용도' (합친 줄은 이어서), 비었으면 디스크 종류를 적어 둠 (2026-12-11)
+            uses = list(dict.fromkeys(text(m.get('purpose')) for m, _ in members if text(m.get('purpose'))))
+            if uses:
+                ws[f'E{r}'] = ' / '.join(uses)
+            elif dk.get('type'):
+                ws[f'E{r}'] = f"({text(dk.get('type'))} {text(dk.get('size'))}{dk.get('unit') or ''})"
+            if flash:   # 압축률은 사용자, 예상 사용량 = 필요 용량(여유율) × 압축률
+                ws[f'J{r}'].fill = INPUT_FILL
+                ws[f'K{r}'] = f'=IF(J{r}="","",I{r}*J{r})'
+            size_gb = _size_gb(dk.get('size'), dk.get('unit'))
+            count = clean_num(sum(n for n in counts if n)) if any(counts) else None
+            if len(members) > 1 and all(counts):
+                ws[f'{c_cnt}{r}'] = '=' + '+'.join(str(n) for n in counts)
+                old = [n for (m, dc_), n in zip(members, counts) if not dc_.get('add')]
+                add = [n for (m, dc_), n in zip(members, counts) if dc_.get('add')]
+                note = ' + '.join(([f"기존 {'+'.join(map(str, old))}"] if old else []) + ([f"증설 {'+'.join(map(str, add))}"] if add else []))
+                ws[f'{last}{r}'] = note
+                ws[f'{last}{r}'].font = Font(name='맑은 고딕', size=9, color='FF0000') if add else ws[f'{last}{r}'].font
+            else:
+                _put(ws, f'{c_cnt}{r}', count)
+            _put(ws, f'{c_size}{r}', size_gb)
+            ws[f'{c_buy}{r}'] = f'=IFERROR({c_size}{r}*{c_cnt}{r},"")'
+            us = [_size_gb(d_.get('usable'), m.get('unit')) for m, d_ in members]
+            usable_gb = sum(us) if all(u is not None for u in us) else None
+            if usable_gb and size_gb and count:   # 가용율 = 구매 사양 usable ÷ 구매 용량
+                ws[f'{c_av}{r}'] = round(usable_gb / (size_gb * count), 4)
+            else:
+                ws[f'{c_av}{r}'].fill = INPUT_FILL
+            ws[f'{c_av}{r}'].number_format = '0.0%'
+            ws[f'{c_use}{r}'] = f'=IFERROR({c_buy}{r}*{c_av}{r},"")'
+            for cc in (c_size, c_cnt, c_buy, c_use, 'G', 'I'):
+                ws[f'{cc}{r}'].number_format = '#,##0'
+            ws[f'H{r}'].number_format = '0%'
+            r += 1
+        end = r - 1
+        for mc, v in (('B', 'Storage'), ('C', label), ('D', it.get('name') or it.get('model') or '')):
+            ws[f'{mc}{top}'] = v
+            if end > top:
                 ws.merge_cells(f'{mc}{top}:{mc}{end}')
-            for mc, v in (('B', 'Storage'), ('C', label),
-                          ('D', f"{it.get('name') or it.get('model') or ''}\n({text(dk.get('type'))} {text(dk.get('size'))}{dk.get('unit') or ''})")):
-                ws[f'{mc}{top}'] = v
-                ws.merge_cells(f'{mc}{top}:{mc}{end}')
-            ws[f'I{r}'] = f'=SUM(I{top}:I{end})'
-            ws[f'I{r}'].font = FONT_BOLD
-            r += 2
+        for cc in ('I', c_use):   # 합계: 필요 용량(여유율) · usable
+            ws[f'{cc}{r}'] = f'=SUM({cc}{top}:{cc}{end})'
+            ws[f'{cc}{r}'].font = FONT_BOLD
+            ws[f'{cc}{r}'].number_format = '#,##0'
+        r += 2
 
     # 4. DB서버 Storage (DBA가 채움) — 매크로 엑셀 'CASE2. 작성 가이드' 시트의 표와 메모를 그대로
     _title(ws, r, '■ DB서버 Storage (DBA 작성)')
@@ -1584,6 +1623,8 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None):
             ws.column_dimensions[col].width = widths[col]
         elif col in ('C', 'D', 'E', 'F', 'G', 'AP'):   # 아래 디스크·스토리지 표도 쓰는 열: 기본 너비 이상
             ws.column_dimensions[col].width = max(widths[col], fit.get(cc, 0) * 1.1 + 2)
+        elif col in ('H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P'):   # 스토리지 표 머리글(SingleDisk Size 등)이 접히지 않게 (2026-12-10)
+            ws.column_dimensions[col].width = max(10, fit.get(cc, 0) * 1.1 + 2)
         else:
             ws.column_dimensions[col].width = max(7, fit.get(cc, 0) * 1.1 + 2)
     if not has_vm:   # vCore·vCore Spec·VM 메모리는 VM이 있을 때만 쓰는 칸
