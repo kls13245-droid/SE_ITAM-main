@@ -306,6 +306,13 @@ def case_revision(request, case_id):
 
 
 @api('GET')
+def case_revision_pending(request, case_id):
+    """만들기 전 확인: 마지막으로 만든 뒤 올린 수정본 중 ITAM 값과 다른 칸 → {pending: [...]} (2026-12-11)"""
+    from . import revision
+    return JsonResponse({'pending': revision.pending(ReviewCase.objects.get(id=case_id))})
+
+
+@api('GET')
 def case_revision_report(request, case_id, output_id):
     from . import revision
     out = _edit_output(case_id, output_id)

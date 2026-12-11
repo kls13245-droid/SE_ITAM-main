@@ -3415,6 +3415,110 @@ class QtyBasisTest(TestCase):
         _ = sh
 
 
+class QtyBasisStorageTest(TestCase):
+    """수량 산정 근거 쪽 스토리지 줄 (2026-12-11, 분석실 ADMS27 수정본 양식)"""
+
+    def build(self, fill=True):
+        from pptx import Presentation
+        from .engine import make_ppt
+        items = [dict(server('MANL-ADMS-DB'), id=1), dict(server('MANL-ADMS-SVC'), id=2),
+                 {'id': 3, 'block': 'storage', 'kind': '스토리지', 'name': 'ADMS-STG', 'maker': 'DELL', 'model': 'PowerStore',
+                  'qty': 1, 'data': {'disks': [{'type': 'NL-SAS', 'size': 6, 'unit': 'TB', 'count': 13, 'ratio': 0.8},
+                                               {'type': 'SSD', 'size': 0.8, 'unit': 'TB', 'count': 22, 'usable_in': 14}]}}]
+        wb = spec.build_workbook('ADMS27', items, spec.Master())
+        ws = wb[spec.RESOURCE_SHEET]
+        start = next(r for r in range(1, ws.max_row + 1) if str(ws[f'B{r}'].value or '').startswith('■ Storage'))
+        rows = [r for r in range(start, start + 12) if ws[f'D{r}'].value or ws[f'E{r}'].value and ws[f'I{r}'].value]
+        data_rows = [r for r in range(start, start + 12) if str(ws[f'I{r}'].value or '').startswith('=IF(G')]
+        self.assertEqual(len(data_rows), 2)
+        if fill:   # 사람이 채우는 노란 칸: 필요량(GB)·여유율
+            ws[f'G{data_rows[0]}'], ws[f'H{data_rows[0]}'] = 31750, 0.2
+            ws[f'G{data_rows[1]}'], ws[f'H{data_rows[1]}'] = '=695+7692', 0.2
+        prs = Presentation()
+        for t in ('표지', 'Ⅱ. 추진 계획 – 3. 자원 현황 (HW, NW)', '끝'):
+            prs.slides.add_slide(prs.slide_layouts[5]).shapes.title.text = t
+        with tempfile.TemporaryDirectory() as d:
+            wb.save(f'{d}/a.xlsx')
+            prs.save(f'{d}/t.pptx')
+            _, log = make_ppt.run(f'{d}/a.xlsx', f'{d}/t.pptx', f'{d}/o.pptx')
+            out = Presentation(f'{d}/o.pptx')
+        _ = rows
+        box = next(s for s in out.slides[2].shapes if s.has_text_frame and '수량 산정 근거' in s.text_frame.text)
+        return box, log
+
+    def test_storage_lines_like_manual_slide(self):
+        box, log = self.build()
+        text = box.text_frame.text
+        self.assertIn('서버 : 2ea = MANL-ADMS-DB 1ea + MANL-ADMS-SVC 1ea', text)
+        # 6TB × (13 - 2) × 80% = 52.8 → 53TB, 31.75TB ÷ (1 - 20%) = 39.69TB
+        self.assertIn('- 스토리지 : 53TB = Disk 6TB * 13ea * 가용율 80% > 최종 필요량 39.69TB(필요량 31.75TB * 여유율 20%)', text)
+        # usable 직접 입력 14TB → 가용율 = 14 ÷ 17.6 = 80%, 필요량 두 개는 GB로 이어서
+        self.assertIn('14TB = SSD 0.8TB * 22ea * 가용율 80% > 최종 필요량 10.48TB(필요량 695GB + 7692GB * 여유율 20%)', text)
+        self.assertTrue(any('수량 산정 근거: 서버 2대 · 스토리지 2줄 → 슬라이드 3' in line for line in log), log)
+        # 색: 사용 가능 용량은 빨강, 숫자는 파랑
+        runs = [r for p in box.text_frame.paragraphs for r in p.runs]
+        self.assertEqual(str(next(r for r in runs if r.text == '53').font.color.rgb), 'FF0000')
+        self.assertEqual(str(next(r for r in runs if r.text == '39.69').font.color.rgb), '0000FF')
+
+    def test_usable_shortage_warning(self):
+        """최종 필요량 > usable → 슬라이드 숫자 노란 표시 + 실행 기록 [확인] + 엑셀 빨간 칸 (2026-12-11)"""
+        from pptx import Presentation
+        from .engine import make_ppt
+        from .revision import merge_excel
+        items = [{'id': 3, 'block': 'storage', 'kind': '스토리지', 'name': 'STG', 'maker': 'DELL', 'model': 'PowerStore',
+                  'qty': 1, 'data': {'disks': [{'type': 'NL-SAS', 'size': 6, 'unit': 'TB', 'count': 13, 'ratio': 0.8}]}},
+                 {'id': 4, 'block': 'storage', 'kind': '스토리지', 'name': 'FLASH', 'maker': 'DELL', 'model': 'PowerStore',
+                  'qty': 1, 'data': {'disks': [{'type': 'SSD', 'size': 1.92, 'unit': 'TB', 'count': 6, 'ratio': 0.8}]}}]
+        wb = spec.build_workbook('T', items, spec.Master())
+        ws = wb[spec.RESOURCE_SHEET]
+        rows = [r for r in range(1, ws.max_row + 1) if str(ws[f'I{r}'].value or '').startswith('=IF(G')]
+        self.assertEqual(len(rows), 2)
+        ws[f'G{rows[0]}'] = 50000            # × 1.25 = 62.5TB > usable 52.8TB → 부족 9.7TB
+        ws[f'G{rows[1]}'] = 8000             # × 1.25 = 10TB > usable 7.68TB, 그러나 압축률 0.5 → 예상 5TB (부족 아님)
+        ws[f'J{rows[1]}'] = 0.5
+        rules = {str(cf.sqref): cf.rules[0].formula[0] for cf in ws.conditional_formatting}
+        self.assertIn(f'I{rows[0]}', rules)
+        self.assertIn(f'I{rows[0]}>', rules[f'I{rows[0]}'])
+        self.assertTrue(any('K' in k for k in rules))   # 플래시는 예상 사용량 칸도
+        # 바탕 엑셀에 합쳐도 조건부 서식 유지
+        base = openpyxl.Workbook()
+        merged, _ = merge_excel(_wb_bytes(base), wb)
+        self.assertEqual(len(list(merged[spec.RESOURCE_SHEET].conditional_formatting)), len(rules))
+        prs = Presentation()
+        for t in ('표지', 'Ⅱ. 추진 계획 – 3. 자원 현황 (HW, NW)', '끝'):
+            prs.slides.add_slide(prs.slide_layouts[5]).shapes.title.text = t
+        with tempfile.TemporaryDirectory() as d:
+            wb.save(f'{d}/a.xlsx')
+            prs.save(f'{d}/t.pptx')
+            _, log = make_ppt.run(f'{d}/a.xlsx', f'{d}/t.pptx', f'{d}/o.pptx')
+            out = Presentation(f'{d}/o.pptx')
+        warn = [line for line in log if 'usable 부족' in line]
+        self.assertEqual(len(warn), 1, log)
+        self.assertIn('STG Disk 6TB: 최종 필요량 62.5TB > usable 53TB (부족 9.7TB)', warn[0])
+        box = next(s for s in out.slides[2].shapes if s.has_text_frame and '수량 산정 근거' in s.text_frame.text)
+        hl = [r.text for p in box.text_frame.paragraphs for r in p.runs
+              if r._r.rPr is not None and r._r.rPr.find(qn('a:highlight')) is not None]
+        self.assertEqual(hl, ['62.5'])
+
+    def test_default_margin_20_percent(self):
+        """여유율 기본 20% → 필요량만 넣으면 최종 필요량 = 필요량 × 1.25"""
+        from .engine import make_ppt
+        items = [{'id': 3, 'block': 'storage', 'kind': '스토리지', 'name': 'STG', 'maker': 'DELL', 'model': 'PowerStore',
+                  'qty': 1, 'data': {'disks': [{'type': 'NL-SAS', 'size': 6, 'unit': 'TB', 'count': 13, 'ratio': 0.8}]}}]
+        wb = spec.build_workbook('T', items, spec.Master())
+        ws = wb[spec.RESOURCE_SHEET]
+        row = next(r for r in range(1, ws.max_row + 1) if str(ws[f'I{r}'].value or '').startswith('=IF(G'))
+        self.assertEqual((ws[f'H{row}'].value, ws[f'H{row}'].number_format), (0.2, '0%'))
+        ws[f'G{row}'] = 10000
+        lines = make_ppt._sto_lines(wb, wb, make_ppt.Sheet(wb[make_ppt.SRC_SHEET]))
+        self.assertEqual(round(lines[0][6]), 12500)   # 10,000GB × 1.25
+
+    def test_empty_inputs_show_oo(self):
+        box, log = self.build(fill=False)   # 필요량만 비고 여유율은 기본 20%
+        self.assertIn('53TB = Disk 6TB * 13ea * 가용율 80% > 최종 필요량 ooTB(필요량 ooTB * 여유율 20%)', box.text_frame.text)
+        self.assertTrue(any('필요량 빈 줄 2개는 oo' in line for line in log), log)
+
+
 class OutputVersionTest(TestCase):
     def test_next_version_and_name(self):
         from .services import next_version, doc_name, output_name
@@ -4526,6 +4630,48 @@ class RevisionTest(ReviewBase):
         d = r.json()
         self.assertEqual([c['path'] for c in d['report']['changes']], ['data.mem_qty'])
         self.assertTrue(any('양쪽 변경' in n for n in d['report']['notes']))
+
+    def test_storage_inputs_in_base_excel_reach_engine(self):
+        """배포용 엑셀 수정본에 채운 스토리지 필요량·여유율 → PPT 엔진 엑셀 → 수량 산정 근거 스토리지 줄 (2026-12-11)"""
+        from .engine import make_ppt
+        from .services import build_spec_excel
+        cid = self.make_case()
+        o1 = self.generate(cid)
+        wb = openpyxl.load_workbook(io.BytesIO(_dl(self.c, o1['id'], 'xlsx')))
+        ws = wb[spec.RESOURCE_SHEET]
+        row = next(r for r in range(1, ws.max_row + 1) if str(ws[f'I{r}'].value or '').startswith('=IF(G'))
+        ws[f'G{row}'], ws[f'H{row}'] = 20000, 0.2
+        r = self.upload(f'/api/reviews/{cid}/revision/', _wb_bytes(wb), name='v0.1_고침.xlsx')
+        self.assertEqual(r.status_code, 200, r.content)
+        with tempfile.TemporaryDirectory() as d:
+            path = build_spec_excel(ReviewCase.objects.get(id=cid), Path(d) / 'e.xlsx')
+            vals = openpyxl.load_workbook(path, data_only=True)
+            self.assertEqual(vals[spec.RESOURCE_SHEET][f'G{row}'].value, 20000)
+            lines = make_ppt._sto_lines(vals, openpyxl.load_workbook(path), make_ppt.Sheet(vals[make_ppt.SRC_SHEET]))
+        self.assertEqual([(n, round(f / 1000, 2), w) for n, _, w, *_x, f, _need, _m, _short in lines], [('DMS-UNITY', 25.0, 'SSD')])
+
+    def test_pending_before_generate(self):
+        """만들기 전 확인: 수정본에 ITAM과 다른 값이 있으면 목록, 반영하거나 한 번 만들고 나면 비움 (2026-12-11)"""
+        cid = self.make_case()
+        o1 = self.generate(cid)
+        self.assertEqual(self.c.get(f'/api/reviews/{cid}/revision/pending/').json()['pending'], [])
+        prs = Presentation(io.BytesIO(_dl(self.c, o1['id'], 'pptx')))
+        _set_cost_qty(prs, 'Memory', 8)
+        out = self.upload(f'/api/reviews/{cid}/revision/', _ppt_bytes(prs), name='고침.pptx').json()['output']
+        p = self.c.get(f'/api/reviews/{cid}/revision/pending/').json()['pending']
+        self.assertEqual([(x['output_id'], x['file_kind'], x['count']) for x in p], [(out['id'], 'pptx', 1)])
+        self.assertEqual({k: p[0]['changes'][0][k] for k in ('target', 'label', 'after', 'current')},
+                         {'target': 'DMS-DB-A', 'label': '메모리 수', 'after': '8', 'current': '4'})
+        # 반영하면 다른 값이 없어짐
+        key = self.c.get(f"/api/reviews/{cid}/revision/{out['id']}/").json()['changes'][0]['key']
+        self.json('post', f"/api/reviews/{cid}/revision/{out['id']}/apply/", {'keys': [key]})
+        self.assertEqual(self.c.get(f'/api/reviews/{cid}/revision/pending/').json()['pending'], [])
+        # 다시 다른 값이 생겨도 그 뒤 한 번 만들고 나면(확인 후 진행) 다시 묻지 않음
+        _set_cost_qty(prs, 'Memory', 6)
+        self.upload(f'/api/reviews/{cid}/revision/', _ppt_bytes(prs), name='고침2.pptx')
+        self.assertEqual(len(self.c.get(f'/api/reviews/{cid}/revision/pending/').json()['pending']), 1)
+        self.generate(cid)
+        self.assertEqual(self.c.get(f'/api/reviews/{cid}/revision/pending/').json()['pending'], [])
 
 
 def revision_mark(wb):

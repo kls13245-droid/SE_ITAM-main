@@ -710,6 +710,10 @@ def build_spec_excel(case, path, for_engine=True):
         raise ValidationError('구매 사양을 먼저 입력해 주세요.')
     wb = spec.build_workbook(case.title, items, spec.Master.from_db(), projects=ppt_projects(case),
                              **(rack_args(case) if for_engine else user_args(case)))
+    if case.base_excel:   # 바탕 엑셀(수정본)의 노란 칸(스토리지 필요량·여유율 등)도 옮김 → 수량 산정 근거 쪽 (2026-12-11)
+        from . import revision
+        with case.base_excel.open('rb') as f:
+            revision.carry_resource_inputs(f.read(), wb)
     wb.save(path)
     return path
 
