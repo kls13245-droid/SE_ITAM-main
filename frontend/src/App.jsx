@@ -180,6 +180,7 @@ export default function App() {
       loadCsrfToken();
       localStorage.removeItem('itam_auth');
       localStorage.removeItem('itam_user');
+      setLoginForm({ username: '', password: '' }); // 로그아웃하면 입력칸을 비움 (아이디 저장을 켰으면 로그인 화면이 저장된 아이디만 다시 채움)
       setIsAuthenticated(false);
     });
   };
