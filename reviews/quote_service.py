@@ -1,0 +1,541 @@
+"""견적 회차·매핑·업체 비교·채택 (2026-12-11 강재규)
+
+- 회차(QuoteRound): 견적요청 한 번. 만들 때 구매 사양 줄 사본을 남긴다.
+- add_quote: 견적서 엑셀을 읽어(quote_read) 줄을 심의 구조로 나누고(quote_classify) 구매 사양 줄과 자동으로 짝짓는다.
+- round_summary: 요청 장비(사본 줄) × 항목 행마다 견적서별 금액, 경고. 화면 비교 표.
+- cost_prices: 채택 견적이 있는 가장 최근 회차의 금액 → PPT 비용 표 단가·금액 (spec.build_workbook prices).
+
+금액 규칙
+- 서버: 묶음 분류별 대당 금액 = Σ 줄 금액 ÷ (대당 줄이면 1, 아니면 묶음 수량) + 붙인 교체 부품 ÷ 그 묶음 수량.
+  매핑한 구매 사양 줄마다 대당 금액 × 줄 수량.
+- 스토리지: controller(본체·구성품 전부) / disk / service. 한 금액이면 controller에 전부, 경고.
+- ETC·NW·License: 매핑한 줄 금액 합.
+- OS·Oracle(직접 구매): 견적에 매핑된 줄(OEM)이 있으면 견적 금액, 없으면 DirectPrice 단가 × 사양 수량.
+"""
+import re
+
+from django.db import transaction
+from django.utils import timezone
+
+from assets.services import ValidationError
+from catalog.models import DirectPrice
+from receiving.delivery_pdf import specs_from_parts
+from receiving.services import same_model, spec_fields
+from receiving.spec_keys import _cpu, _disk, same_by_key
+from . import spec
+from .models import Quote, QuoteGroup, QuoteLine, QuoteRound, SpecItem
+from .quote_classify import classify, is_oem, part_key
+from .quote_read import read_quote
+from .services import case_items, item_dict
+
+SERVER_CATS = ('mainboard', 'cpu', 'memory', 'disk', 'gpu', 'service')
+STORAGE_CATS = ('controller', 'disk', 'service')
+LUMP_WARN = '스토리지 금액이 나뉘지 않음 — 업체에 분리 요청'
+DSP_WARN = '사양서는 DSP(OEM)인데 견적에 OEM 없음 — 직접 구매 단가로 넣음'
+VL_WARN = '사양서는 VL인데 견적에 OEM 있음'
+NO_DIRECT = '직접 구매 단가 미등록'
+DIRECT_KEYS = ('win_vl', 'win_dsp', 'rhel', 'oracle_ee', 'oracle_se', 'mssql')   # 직접 구매 단가를 둘 수 있는 제품
+SNAP_KEYS = ('id', 'block', 'kind', 'name', 'maker', 'model', 'qty', 'origin', 'data')
+
+
+# ---------------------------------------------------------------------------
+# 회차·견적서 등록
+# ---------------------------------------------------------------------------
+def create_round(case, user=None, stage='SPEC', note=''):
+    if stage not in dict(QuoteRound.STAGE_CHOICES):
+        raise ValidationError('단계 값이 올바르지 않습니다.')
+    last = case.quote_rounds.order_by('-no').first()
+    return QuoteRound.objects.create(case=case, no=(last.no + 1) if last else 1, stage=stage, note=note,
+                                     spec_snapshot=case_items(case), created_by=user, requested_on=timezone.localdate())
+
+
+def _maker(fmt):
+    return {'tobedone': 'HPE', 'tni': 'DELL'}.get(fmt, '')
+
+
+@transaction.atomic
+def add_quote(rnd, fileobj, file_name, sheet=None, vendor='', user=None):
+    from datetime import date
+    from django.core.files import File
+    q = read_quote(fileobj, sheet)
+    meta = q['meta']
+    quote = Quote(round=rnd, vendor=(vendor or meta['vendor'] or '').strip(), maker=_maker(q['fmt']),
+                  quote_no=meta['quote_no'], quote_date=date.fromisoformat(meta['quote_date']) if meta['quote_date'] else None,
+                  file_name=file_name, sheet=q['sheet'], fmt=q['fmt'], conditions=meta['conditions'],
+                  total_supply=meta['stated_total'], read_total=q['read_total'], uploaded_by=user)
+    quote.save()
+    if hasattr(fileobj, 'seek'):
+        fileobj.seek(0)
+    quote.file.save(file_name or 'quote.xlsx', File(fileobj, name=file_name or 'quote.xlsx'), save=True)
+    groups = {}
+    for g in q['groups']:
+        groups[g['key']] = QuoteGroup.objects.create(quote=quote, order=g['key'], label=g['label'][:150],
+                                                     desc=g['desc'][:500], qty=g['qty'] or 1, kind=g['kind'])
+    for i, ln in enumerate(q['lines']):
+        g = groups.get(ln['group'])
+        if ln['head']:
+            cat = ''
+        elif ln['note']:
+            cat = 'note'
+        else:
+            cat = classify(ln, g and g.kind, g and f'{g.label} {g.desc}')
+        qty = ln['qty'] or 0
+        QuoteLine.objects.create(
+            quote=quote, group=g, order=i, row=ln['row'], label=ln['label'][:50], part_no=ln['part_no'][:100],
+            desc=ln['desc'][:500], qty=ln['qty'], unit_supply=ln['unit_supply'], amount_supply=ln['amount_supply'],
+            unit_list=ln['unit_list'], amount_list=ln['amount_list'], per_unit=ln['per_unit'], head=ln['head'],
+            category=cat, auto_category=cat,
+            part_key=part_key(cat, ln)[:150] if cat and cat != 'note' else '',
+            unit_part_price=round(ln['amount_supply'] / qty, 2) if cat and cat != 'note' and qty else ln['unit_supply'])
+    auto_map(quote)
+    return quote
+
+
+# ---------------------------------------------------------------------------
+# 자동 매핑
+# ---------------------------------------------------------------------------
+def _live_items(rnd):
+    ids = [s['id'] for s in rnd.spec_snapshot]
+    return {o.id: o for o in SpecItem.objects.filter(id__in=ids, case_id=rnd.case_id)}
+
+
+def _purchasable(o):
+    return o.origin != 'existing'
+
+
+def _priced(ln):
+    return not ln.head and ln.category not in ('', 'note') and ln.amount_supply
+
+
+def _license_key(o):
+    d = o.data or {}
+    return spec.basis_of(item_dict(o)) or spec.basis_for(o.model, d.get('edition')) or ''
+
+
+def _item_match(o, text_):
+    """견적 줄(또는 묶음) 글자 ↔ ETC·NW·License·스토리지 사양 줄"""
+    up = (text_ or '').upper()
+    words = ' '.join(x for x in (o.kind, o.name, o.model) if x).upper()
+    if o.model and same_model(o.model, text_):
+        return True
+    if o.block == 'etc':
+        for w in ('KVM', 'RACK', 'PDU'):
+            if w in up and w in words:
+                return True
+        if 'PDU' in up and 'RACK' in words:   # PDU는 Rack 줄 Spec에 들어감
+            return True
+    if o.block == 'license':
+        if 'ROSE' in up and 'ROSE' in words:
+            return ('MIRROR' in up) == ('MIRROR' in words)
+        for w in ('VSPHERE', 'VCENTER', 'MSSQL', 'SQL SERVER'):
+            if w in up and w.split()[0] in words:
+                return True
+    return False
+
+
+def _os_match(o, ln):
+    key = _license_key(o)
+    up = ln.desc.upper()
+    if ln.category == 'oracle':
+        return key.startswith('oracle')
+    if 'WINDOWS' in up:
+        return key.startswith('win')
+    if 'RED HAT' in up or 'RHEL' in up or 'REDHAT' in up:
+        return key == 'rhel'
+    return False
+
+
+def auto_map(quote):
+    items = [o for o in _live_items(quote.round).values() if _purchasable(o)]
+    items.sort(key=lambda o: (o.order, o.id))
+    servers = [o for o in items if o.block == 'server']
+    lines = list(quote.lines.select_related('group').order_by('order'))
+    taken = set()
+    # 1) 서버 묶음 ↔ 서버 줄 (모델 + CPU 모델, 같은 사양이 여러 줄이면 묶음 수량만큼 순서대로)
+    for g in quote.groups.filter(kind='server').order_by('order'):
+        cpu = next((ln.part_key.split(':', 1)[1] for ln in lines if ln.group_id == g.id and ln.category == 'cpu'), '')
+        name = re.sub(r'\s+|서버|SERVER', '', (g.label or '').upper())
+
+        def fits(o, need_cpu=True):
+            ok_model = same_model(o.model, g.desc) or same_model(o.model, g.label)
+            ok_cpu = cpu and _cpu(str((o.data or {}).get('cpu') or '')) == cpu
+            return o.id not in taken and (ok_model or not o.model) and (ok_cpu or not need_cpu)
+        cands = [o for o in servers if fits(o)] or [o for o in servers if fits(o, False) and same_model(o.model, g.desc)]
+        if name:
+            cands.sort(key=lambda o: 0 if name and name in (o.name or '').upper().replace('-', '') else 1)
+        pick = cands[:int(g.qty or 1)]
+        g.spec_items.set(pick)
+        taken.update(o.id for o in pick)
+    others = [o for o in items if o.block != 'server']
+    # 2) 서버 밖 줄
+    group_hit = {}
+    for g in quote.groups.exclude(kind='server'):
+        if g.kind == 'item':
+            hit = next((o for o in others if _item_match(o, f'{g.label} {g.desc}')), None)
+            if hit:
+                group_hit[g.id] = hit
+    server_keys = {}
+    for ln in lines:
+        if ln.group and ln.group.kind == 'server' and ln.category in ('memory', 'disk'):
+            server_keys.setdefault(ln.part_key, set()).add(ln.group_id)
+    for ln in lines:
+        if not _priced(ln) or (ln.group and ln.group.kind == 'server' and ln.category not in ('os', 'oracle')):
+            continue
+        if ln.category in ('memory', 'disk'):        # 교체 부품 → 같은 부품을 가진 서버 묶음이 하나면 거기
+            gs = server_keys.get(ln.part_key, set())
+            if len(gs) == 1:
+                ln.target_group_id = next(iter(gs))
+                ln.warn = ''
+            else:
+                ln.warn = '교체 대상 서버 묶음을 골라 주세요'
+            ln.save(update_fields=['target_group', 'warn'])
+            continue
+        hit = None
+        if ln.category in ('os', 'oracle'):
+            hit = next((o for o in others if o.block == 'license' and _os_match(o, ln)), None)
+        elif ln.category == 'controller':
+            stos = [o for o in others if o.block == 'storage']
+            hit = next((o for o in stos if _item_match(o, ln.desc)), None) or (stos[0] if len(stos) == 1 else None)
+        else:
+            hit = next((o for o in others if _item_match(o, ln.desc)), None)
+        if not hit and ln.group_id in group_hit:
+            hit = group_hit[ln.group_id]
+        if hit:
+            ln.spec_item = hit
+            ln.save(update_fields=['spec_item'])
+
+
+# ---------------------------------------------------------------------------
+# 사용자가 고치기·채택
+# ---------------------------------------------------------------------------
+def _check_item(quote, spec_item_id):
+    if spec_item_id in (None, ''):
+        return None
+    o = SpecItem.objects.filter(id=spec_item_id, case_id=quote.round.case_id).first()
+    if not o:
+        raise ValidationError('이 심의건의 구매 사양 줄이 아닙니다.')
+    return o
+
+
+def set_line(line, category=None, spec_item_id=..., target_group_id=...):
+    if category is not None:
+        if category not in dict(QuoteLine.CATEGORY_CHOICES):
+            raise ValidationError('분류 값이 올바르지 않습니다.')
+        line.category = category
+    if spec_item_id is not ...:
+        line.spec_item = _check_item(line.quote, spec_item_id)
+    if target_group_id is not ...:
+        if target_group_id in (None, ''):
+            line.target_group = None
+        else:
+            g = QuoteGroup.objects.filter(id=target_group_id, quote_id=line.quote_id, kind='server').first()
+            if not g:
+                raise ValidationError('같은 견적서의 서버 묶음이 아닙니다.')
+            line.target_group = g
+            line.warn = ''
+    line.save()
+    return line
+
+
+def set_group(group, spec_item_ids):
+    group.spec_items.set([_check_item(group.quote, i) for i in spec_item_ids or []])
+    return group
+
+
+def adopt(quote):
+    quote.adopted = True
+    quote.save()
+
+
+def unadopt(quote):
+    quote.adopted = False
+    quote.save(update_fields=['adopted'])
+
+
+# ---------------------------------------------------------------------------
+# 금액 계산
+# ---------------------------------------------------------------------------
+def _num(v):
+    return spec.num(v) or 0
+
+
+def _line_cat(o):
+    """구매 사양 줄 → 비교 표 항목들"""
+    if o['block'] == 'server':
+        cats = list(SERVER_CATS)
+        if not (o.get('data') or {}).get('gpus'):
+            cats.remove('gpu')
+        return cats
+    if o['block'] == 'storage':
+        return list(STORAGE_CATS)
+    if o['block'] == 'license':
+        model = str(o.get('model') or '').upper()
+        if 'ORACLE' in model:
+            return ['oracle']
+        if 'WINDOWS' in model or 'REDHAT' in model.replace(' ', '') or 'RHEL' in model:
+            return ['os']
+    return ['item']
+
+
+def _disk_key(p):
+    return _disk(f"{p.get('size') or ''}{p.get('unit') or 'GB'} {p.get('type') or ''}")
+
+
+def _server_amounts(quote, lines, item):
+    """서버 묶음 → {구매 사양 줄 id: {분류: 대당 금액, 'disks': [대당 금액…], 'spec': {항목: 견적 사양}}}"""
+    out = {}
+    by_group = {}
+    for ln in lines:
+        gid = ln.target_group_id if ln.target_group_id else (ln.group_id if ln.group and ln.group.kind == 'server' else None)
+        if gid and _priced(ln) and ln.category not in ('os', 'oracle'):
+            by_group.setdefault(gid, []).append(ln)
+    for g in quote.groups.filter(kind='server').prefetch_related('spec_items'):
+        gq = g.qty or 1
+        unit = {c: 0.0 for c in SERVER_CATS}
+        disk_lines, parts = [], []
+        for ln in by_group.get(g.id, []):
+            own = ln.group_id == g.id
+            div = 1 if (own and ln.per_unit) else gq
+            amt = ln.amount_supply / div
+            cat = ln.category if ln.category in SERVER_CATS else 'mainboard'
+            unit[cat] += amt
+            if cat == 'disk':
+                disk_lines.append((ln, amt))
+            if own and cat in ('cpu', 'memory', 'disk', 'gpu'):
+                parts.append({'name': ln.desc, 'qty': (ln.qty or 0) / (1 if ln.per_unit else gq)})
+        for o in g.spec_items.all():
+            disks = spec.server_parts(o.data or {})['disks']
+            split = [0.0] * max(1, len(disks))
+            keys = [_disk_key(p) for p in disks]
+            for ln, amt in disk_lines:
+                k = ln.part_key.split(':', 1)[1] if ln.part_key.startswith('disk:') else None
+                split[keys.index(k) if k in keys else 0] += amt
+            out[o.id] = {**unit, 'disks': split, 'spec': specs_from_parts(parts), 'group': g}
+    return out
+
+
+def _quote_calc(quote, snap, live):
+    """견적서 하나의 금액 {구매 사양 줄 id: {분류: 금액(줄 전체), 'disks', 'sto_disks', source, check}} + 경고·매핑 안 된 줄"""
+    lines = list(quote.lines.select_related('group').all())
+    srv = _server_amounts(quote, lines, None)
+    res, warnings = {}, []
+    by_item = {}
+    for ln in lines:
+        if _priced(ln) and ln.spec_item_id and not ln.target_group_id \
+                and not (ln.group and ln.group.kind == 'server' and ln.category not in ('os', 'oracle')):
+            by_item.setdefault(ln.spec_item_id, []).append(ln)
+    direct = {d.key: d for d in DirectPrice.objects.all()}
+    for s in snap:
+        sid = s['id']
+        o = live.get(sid)
+        if s.get('origin') == 'existing':
+            continue
+        r = {'source': None, 'check': []}
+        if o is None:
+            r['check'].append('구매 사양 줄이 지워짐')
+            res[sid] = r
+            continue
+        qty = _num(o.qty) or 1
+        if o.block == 'server':
+            a = srv.get(sid)
+            if a:
+                for c in SERVER_CATS:
+                    r[c] = round(a[c] * qty, 2)
+                r['disks'] = [round(x * qty, 2) for x in a['disks']]
+                r['source'] = 'quote'
+                want = spec_fields('server', o.data or {})
+                for field, label in (('CPU', 'cpu'), ('메모리', 'memory'), ('디스크', 'disk'), ('GPU', 'gpu')):
+                    if field in want or field in a['spec']:
+                        if same_by_key(field, want.get(field, ''), a['spec'].get(field, '')) == 'changed':
+                            r.setdefault('checks', {}).setdefault(label, []).append(
+                                f"{field}: 요청 {want.get(field, '-')} / 견적 {a['spec'].get(field, '-')}")
+            else:
+                r['check'].append('견적 없음')
+        elif o.block == 'storage':
+            ls = by_item.get(sid, [])
+            if ls:
+                for c in STORAGE_CATS:
+                    r[c] = sum(ln.amount_supply for ln in ls if ln.category == c or (c == 'controller' and ln.category == 'item'))
+                if r['controller'] and not r['disk'] and not r['service']:
+                    r['check'].append(LUMP_WARN)
+                    if LUMP_WARN not in warnings:
+                        warnings.append(LUMP_WARN)
+                n = max(1, len((o.data or {}).get('disks') or []))
+                r['sto_disks'] = [r['disk']] + [0] * (n - 1)
+                r['source'] = 'quote'
+            else:
+                r['check'].append('견적 없음')
+        else:
+            ls = by_item.get(sid, [])
+            cat = _line_cat(item_dict(o))[0]
+            key = _license_key(o) if o.block == 'license' else ''
+            if ls:
+                r[cat] = sum(ln.amount_supply for ln in ls)
+                r['source'] = 'quote'
+                if key == 'win_vl' and any(is_oem({'desc': ln.desc}) for ln in ls):
+                    r['check'].append(VL_WARN)
+            elif o.block == 'license' and key in DIRECT_KEYS:
+                d = direct.get(key)
+                if d and d.unit_price is not None:
+                    r[cat] = round(d.unit_price * qty, 2)
+                    r['source'] = 'direct'
+                else:
+                    r[cat] = None
+                    r['check'].append(NO_DIRECT)
+                if key == 'win_dsp':
+                    r['check'].append(DSP_WARN)
+            else:
+                r['check'].append('견적 없음')
+        res[sid] = r
+    # 경고: 합계, 묶음 수량, 매핑 안 된 줄
+    if quote.total_supply is not None and quote.read_total is not None and abs(quote.total_supply - quote.read_total) >= 1:
+        warnings.append(f'견적서 합계와 다름 (읽은 합계 {quote.read_total:,.0f} / 견적서 {quote.total_supply:,.0f})')
+    for g in quote.groups.filter(kind='server').prefetch_related('spec_items'):
+        n = g.spec_items.count()
+        if n != int(g.qty or 1):
+            warnings.append(f'{g.label or g.desc[:20]}: 묶음 수량 {g.qty:g} / 매핑 {n}')
+    mapped_groups = {g.id for g in quote.groups.filter(kind='server') if g.spec_items.exists()}
+    unmapped = []
+    for ln in lines:
+        if not _priced(ln):
+            continue
+        in_server = ln.group and ln.group.kind == 'server' and ln.category not in ('os', 'oracle')
+        if ln.target_group_id:
+            ok = ln.target_group_id in mapped_groups
+        elif in_server:
+            ok = ln.group_id in mapped_groups
+        else:
+            ok = bool(ln.spec_item_id)
+        if not ok:
+            unmapped.append(ln)
+    if unmapped:
+        warnings.append(f'구매 사양과 짝짓지 못한 견적 줄 {len(unmapped)}개 (합 {sum(_line_total(ln) for ln in unmapped):,.0f})')
+    return res, warnings, unmapped
+
+
+def _line_total(ln):
+    if ln.per_unit and ln.group:
+        return ln.amount_supply * (ln.group.qty or 1)
+    return ln.amount_supply
+
+
+def _snap_changed(rnd, live):
+    now = {o.id: item_dict(o) for o in live.values()}
+    for s in rnd.spec_snapshot:
+        cur = now.get(s['id'])
+        if cur is None or any(cur.get(k) != s.get(k) for k in SNAP_KEYS):
+            return True
+    return len(set(rnd.case.spec_items.values_list('id', flat=True)) - {s['id'] for s in rnd.spec_snapshot}) > 0
+
+
+def _cat_amount(r, cat):
+    if cat not in r:
+        return None
+    return r[cat]
+
+
+def round_summary(rnd):
+    live = _live_items(rnd)
+    snap = rnd.spec_snapshot
+    quotes = list(rnd.quotes.order_by('id'))
+    calc = {q.id: _quote_calc(q, snap, live) for q in quotes}
+    rows = []
+    for s in snap:
+        if s.get('origin') == 'existing':
+            continue
+        o = live.get(s['id'])
+        base = item_dict(o) if o else s
+        for cat in _line_cat(base):
+            row = {'spec_item': s['id'] if o else None, 'name': s.get('name') or s.get('model') or '',
+                   'block': s['block'], 'model': s.get('model') or '', 'qty': s.get('qty'), 'category': cat,
+                   'amounts': {}, 'source': {}, 'check': {}}
+            for q in quotes:
+                r = calc[q.id][0].get(s['id'], {})
+                row['amounts'][q.id] = _cat_amount(r, cat)
+                row['source'][q.id] = r.get('source') if row['amounts'][q.id] is not None else None
+                checks = list(r.get('checks', {}).get(cat, []))
+                if cat in ('mainboard', 'controller', 'item', 'os', 'oracle'):
+                    checks = list(r.get('check', [])) + checks
+                row['check'][q.id] = checks
+            rows.append(row)
+    unmapped_row = {'spec_item': None, 'name': '구매 사양에 없는 견적 줄', 'block': '', 'model': '', 'qty': None,
+                    'category': 'unmapped', 'amounts': {}, 'source': {}, 'check': {}}
+    for q in quotes:
+        um = calc[q.id][2]
+        unmapped_row['amounts'][q.id] = round(sum(_line_total(ln) for ln in um), 2) if um else None
+        unmapped_row['check'][q.id] = []
+    if any(v for v in unmapped_row['amounts'].values()):
+        rows.append(unmapped_row)
+    out_quotes = []
+    for q in quotes:
+        total = sum((r['amounts'][q.id] or 0) for r in rows)
+        out_quotes.append({
+            'id': q.id, 'vendor': q.vendor, 'maker': q.maker, 'sheet': q.sheet, 'file_name': q.file_name,
+            'quote_no': q.quote_no, 'quote_date': q.quote_date.isoformat() if q.quote_date else '',
+            'adopted': q.adopted, 'conditions': q.conditions, 'stated_total': q.total_supply,
+            'read_total': q.read_total, 'total': round(total, 2), 'warnings': calc[q.id][1]})
+    return {'round': round_dict(rnd), 'spec_changed': _snap_changed(rnd, live), 'quotes': out_quotes, 'rows': rows,
+            'unmapped': {q.id: [ln.id for ln in calc[q.id][2]] for q in quotes}}
+
+
+def round_dict(rnd):
+    return {'id': rnd.id, 'case': rnd.case_id, 'no': rnd.no, 'stage': rnd.stage, 'stage_label': rnd.get_stage_display(),
+            'note': rnd.note, 'requested_on': rnd.requested_on.isoformat() if rnd.requested_on else '',
+            'created_at': rnd.created_at.isoformat(), 'adopted': rnd.quotes.filter(adopted=True).exists(),
+            'quote_count': rnd.quotes.count()}
+
+
+def adopted_quote(case):
+    """채택 견적이 있는 가장 최근 회차의 채택 견적 (없으면 None)"""
+    return Quote.objects.filter(round__case=case, adopted=True).order_by('-round__no').first()
+
+
+def cost_prices(case):
+    """PPT 비용 표용 {구매 사양 줄 id: {'svr','cpu','ram','disks','gpu','war','sto','sto_disks','etc','sw'}} (원, 줄 전체 금액)"""
+    q = adopted_quote(case)
+    if not q:
+        return {}
+    rnd = q.round
+    live = _live_items(rnd)
+    res = _quote_calc(q, rnd.spec_snapshot, live)[0]
+    out = {}
+    for sid, r in res.items():
+        o = live.get(sid)
+        if not o or r.get('source') is None and not any(r.get(c) for c in ('os', 'oracle', 'item')):
+            continue
+        if o.block == 'server':
+            p = {'svr': r['mainboard'], 'cpu': r['cpu'], 'ram': r['memory'], 'disks': r['disks'], 'gpu': r['gpu'],
+                 'war': r['service']}
+        elif o.block == 'storage':
+            p = {'sto': r['controller'], 'sto_disks': r['sto_disks'], 'war': r['service']}
+        elif o.block == 'license':
+            v = next((r.get(c) for c in ('os', 'oracle', 'item') if r.get(c) is not None), None)
+            if v is None:
+                continue
+            p = {'sw': v}
+        else:
+            p = {'etc': r.get('item')}
+        out[sid] = p
+    return out
+
+
+def price_rows(part_key='', vendor='', date_from=None, date_to=None):
+    """부품별 단가 목록 (가격 추이용, 규칙은 나중에)"""
+    qs = QuoteLine.objects.filter(head=False).exclude(category__in=('', 'note')).exclude(part_key='') \
+        .select_related('quote__round__case')
+    if part_key:
+        qs = qs.filter(part_key__icontains=part_key)
+    if vendor:
+        qs = qs.filter(quote__vendor__icontains=vendor)
+    if date_from:
+        qs = qs.filter(quote__quote_date__gte=date_from)
+    if date_to:
+        qs = qs.filter(quote__quote_date__lte=date_to)
+    out = []
+    for ln in qs.order_by('part_key', 'quote__quote_date', 'id'):
+        q = ln.quote
+        out.append({'quote_date': q.quote_date.isoformat() if q.quote_date else '', 'vendor': q.vendor, 'maker': q.maker,
+                    'quote_no': q.quote_no, 'case': q.round.case.title, 'round': q.round.no,
+                    'category': ln.get_category_display(), 'part_key': ln.part_key, 'part_no': ln.part_no,
+                    'desc': ln.desc, 'qty': ln.qty, 'unit_part_price': ln.unit_part_price, 'adopted': q.adopted})
+    return out
