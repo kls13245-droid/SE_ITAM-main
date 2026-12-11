@@ -62,3 +62,5 @@ class QuoteLineAdmin(admin.ModelAdmin):
 
 
 admin.site.register(QuoteGroup)
+from .models import ReviewCasePjt  # noqa: E402
+admin.site.register(ReviewCasePjt)

@@ -539,3 +539,122 @@ def price_rows(part_key='', vendor='', date_from=None, date_to=None):
                     'category': ln.get_category_display(), 'part_key': ln.part_key, 'part_no': ln.part_no,
                     'desc': ln.desc, 'qty': ln.qty, 'unit_part_price': ln.unit_part_price, 'adopted': q.adopted})
     return out
+
+
+# ---------------------------------------------------------------------------
+# H/W SPEC 산정 › 견적서 메뉴 (2026-12-11)
+# ---------------------------------------------------------------------------
+NO_SPEC = '요청 사양(구매 사양)을 먼저 입력해 주세요.'
+
+
+def ensure_round(case, user=None):
+    """IMPORT 때 쓸 회차: 없으면 지금 사양으로 1차(SPEC 산정)를 만들고, 있으면 마지막 회차"""
+    if not case.spec_items.exists():
+        raise ValidationError(NO_SPEC)
+    return case.quote_rounds.order_by('-no').first() or create_round(case, user)
+
+
+def set_pjts(case, codes):
+    """PJT 코드 목록 저장 (monday PJT 표 끝 01 코드만, 대소문자 무시 중복 제거, 순서 유지)"""
+    from core.models import PjtCode
+    from .models import ReviewCasePjt
+    rows, seen = [], set()
+    for raw in codes or []:
+        code = str(raw or '').strip()
+        if not code or code.upper() in seen:
+            continue
+        p = PjtCode.main_codes().filter(code__iexact=code).first()
+        if not p:
+            raise ValidationError(f'monday PJT 코드 목록에 없는 코드입니다: {code}')
+        seen.add(code.upper())
+        rows.append(p)
+    with transaction.atomic():
+        case.pjts.all().delete()
+        for i, p in enumerate(rows):
+            ReviewCasePjt.objects.create(case=case, order=i, code=p.code, pjt=p)
+    return [p.code for p in rows]
+
+
+def _sheet_title(name, used):
+    t = re.sub(r'[\[\]:*?/\\]', ' ', name).strip()[:31] or '줄'
+    base, n = t, 2
+    while t in used:
+        suf = f' ({n})'
+        t = base[:31 - len(suf)] + suf
+        n += 1
+    used.add(t)
+    return t
+
+
+def export_round(rnd):
+    """정리된 견적 엑셀: '비교' 시트 + 견적서마다 '줄-<업체>' 시트"""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    s = round_summary(rnd)
+    quotes = s['quotes']
+    same = {q['vendor'] for q in quotes if sum(1 for x in quotes if x['vendor'] == q['vendor']) > 1}
+    name = lambda q: f"{q['vendor']} · {q['sheet']}" if q['vendor'] in same else (q['vendor'] or '공급사')  # noqa: E731
+    labels = {'mainboard': 'Mainboard', 'cpu': 'CPU', 'memory': 'Memory', 'disk': 'Disk', 'gpu': 'GPU',
+              'service': 'Service', 'controller': 'Controller', 'item': '품목', 'os': 'OS', 'oracle': 'Oracle',
+              'unmapped': '구매 사양에 없는 견적 줄'}
+    wb = Workbook()
+    ws = wb.active
+    ws.title = '비교'
+    bold, head = Font(bold=True), PatternFill('solid', fgColor='EDE9FE')
+    two = len(quotes) >= 2
+    ws.append(['요청 장비', '모델', '수량', '항목'] + [name(q) for q in quotes] + (['차액 (둘째 − 첫째)'] if two else []))
+    for c in ws[1]:
+        c.font, c.fill = bold, head
+    money = '#,##0'
+    for r in s['rows']:
+        vals = [r['amounts'].get(q['id']) for q in quotes]
+        diff = (vals[1] - vals[0]) if two and vals[0] is not None and vals[1] is not None else None
+        ws.append([r['name'], r['model'], r['qty'], labels.get(r['category'], r['category'])] + vals + ([diff] if two else []))
+    ws.append(['합계 (공급가, VAT 별도)', None, None, None] + [q['total'] for q in quotes]
+              + ([quotes[1]['total'] - quotes[0]['total']] if two else []))
+    for c in ws[ws.max_row]:
+        c.font = bold
+    for k, label in (('납기', '납기'), ('결제', '결제 조건'), ('유효기간', '유효기간'), ('보증', '무상보증')):
+        ws.append([label, None, None, None] + [(q['conditions'] or {}).get(k, '') for q in quotes])
+    ws.append(['견적서 합계 (견적서에 적힌 값)', None, None, None] + [q['stated_total'] for q in quotes])
+    for row in ws.iter_rows(min_row=2, min_col=5):
+        for c in row:
+            if isinstance(c.value, (int, float)):
+                c.number_format = money
+    for col, w in zip('ABCD', (28, 22, 8, 14)):
+        ws.column_dimensions[col].width = w
+    for i in range(len(quotes) + (1 if two else 0)):
+        ws.column_dimensions[ws.cell(1, 5 + i).column_letter].width = 22
+    ws.freeze_panes = 'E2'
+    used = {'비교'}
+    items = {o.id: o for o in rnd.case.spec_items.all()}
+    for q in rnd.quotes.order_by('id'):
+        sh = wb.create_sheet(_sheet_title(f'줄-{q.vendor or "공급사"}', used))
+        sh.append(['행', '묶음', 'A열·P/N', '내역', '수량', '공급 금액', '대당', '분류', '짝 (구매 사양 줄 / 교체 대상)'])
+        for c in sh[1]:
+            c.font, c.fill = bold, head
+        for ln in q.lines.select_related('group', 'target_group').order_by('order'):
+            g = ln.group
+            pair = ''
+            if ln.target_group_id:
+                pair = f'교체 대상: {ln.target_group.label}'
+            elif g and g.kind == 'server' and ln.category not in ('os', 'oracle'):
+                pair = '서버 묶음: ' + ', '.join(o.name or o.model for o in g.spec_items.all())
+            elif ln.spec_item_id in items:
+                o = items[ln.spec_item_id]
+                pair = o.name or o.model
+            sh.append([ln.row, (g.label or g.desc) if g and not ln.head else '', ln.label, ln.desc, ln.qty,
+                       ln.amount_supply, '대당' if ln.per_unit else '', '묶음 머리' if ln.head else ln.get_category_display(),
+                       pair])
+            if ln.head:
+                for c in sh[sh.max_row]:
+                    c.font = bold
+        for row in sh.iter_rows(min_row=2, min_col=6, max_col=6):
+            for c in row:
+                c.number_format = money
+        for col, w in zip('ABCDEFGHI', (6, 20, 16, 60, 7, 14, 7, 12, 30)):
+            sh.column_dimensions[col].width = w
+        for row in sh.iter_rows(min_row=2, min_col=4, max_col=4):
+            for c in row:
+                c.alignment = Alignment(wrap_text=False)
+    return wb

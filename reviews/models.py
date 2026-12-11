@@ -357,3 +357,20 @@ class QuoteLine(models.Model):
 
     def __str__(self):
         return f"{self.part_no or self.label} {self.desc[:40]}"
+
+
+class ReviewCasePjt(models.Model):
+    """심의건(견적 건)의 PJT 코드 (2026-12-11 H/W SPEC 산정 › 견적서). monday PJT 표(끝 01)에서 고른 코드, 여러 개."""
+    case = models.ForeignKey(ReviewCase, on_delete=models.CASCADE, related_name='pjts', verbose_name="심의건")
+    order = models.PositiveIntegerField(default=0, verbose_name="순서")
+    code = models.CharField(max_length=60, verbose_name="PJT 코드")
+    pjt = models.ForeignKey('core.PjtCode', on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+                            verbose_name="monday PJT 코드")
+
+    class Meta:
+        ordering = ['case', 'order', 'id']
+        unique_together = [('case', 'code')]
+        verbose_name = verbose_name_plural = "심의건 PJT 코드"
+
+    def __str__(self):
+        return self.code
