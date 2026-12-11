@@ -1,0 +1,395 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { X, Loader2, Plus, Upload, Download, Trash2, CheckCircle2, Circle, ListTree, Wallet, AlertTriangle, FileSpreadsheet } from 'lucide-react';
+import { API_BASE_URL, apiJson, jsonBody } from '../api/client';
+import { Btn, Center, Warn } from './diagramUi';
+import FileButton from './FileButton';
+import { upload } from './reviewUi';
+
+/**
+ * 견적 비교 (전체 화면 창, 2026-12-11)
+ *  - H/W SPEC 산정 → 견적요청 → 조정 → … → 확정 → 심의. 견적요청 한 번 = 회차. 회차를 만들 때 구매 사양 사본을 남긴다
+ *  - 회차마다 공급사 견적서(투비던 HPE·티앤아이 Dell 엑셀)를 올리면 심의 구조로 나눠(CIS 부품은 따로, 나머지는 Mainboard 합산)
+ *    요청 장비 × 항목 표로 비교한다. 하나를 채택하면 'PPT·엑셀 만들기' 비용 표 단가·금액에 들어간다
+ *  - OS·Oracle은 견적에 OEM 줄이 없으면 '직접 구매 단가'로 넣는다
+ */
+const CAT_LABEL = {
+  mainboard: 'Mainboard', cpu: 'CPU', memory: 'Memory', disk: 'Disk', gpu: 'GPU', service: 'Service',
+  controller: 'Controller', item: '품목', os: 'OS', oracle: 'Oracle', note: '설명', unmapped: '-',
+};
+const COND = [['납기', '납기'], ['결제', '결제 조건'], ['유효기간', '유효기간'], ['보증', '무상보증']];
+const won = (v) => (v === null || v === undefined ? '' : Math.round(v).toLocaleString('ko-KR'));
+
+export default function QuoteEditor({ c, beforeLoad, onClose, showToast }) {
+  const [ready, setReady] = useState(false);
+  const [error, setError] = useState('');
+  const [rounds, setRounds] = useState([]);
+  const [rid, setRid] = useState(null);
+  const [sum, setSum] = useState(null);
+  const [busy, setBusy] = useState('');
+  const [linesOf, setLinesOf] = useState(null);   // 줄 보기 중인 견적서 id
+  const [prices, setPrices] = useState(false);
+  const [pending, setPending] = useState(null);   // 올리기: {file, sheets, sheet, vendor}
+
+  const loadRounds = useCallback(async (pick) => {
+    const d = await apiJson(`/api/reviews/${c.id}/quote-rounds/`);
+    setRounds(d.rounds);
+    const last = d.rounds[d.rounds.length - 1];
+    setRid(r => pick ?? (d.rounds.some(x => x.id === r) ? r : last?.id ?? null));
+  }, [c.id]);
+  useEffect(() => {
+    (async () => {
+      try { if (beforeLoad) await beforeLoad(); await loadRounds(); setReady(true); } catch (err) { setError(err.message); }
+    })();
+  }, [beforeLoad, loadRounds]);
+  const loadSum = useCallback(async () => {
+    if (!rid) return;
+    try { setSum(await apiJson(`/api/reviews/quote-rounds/${rid}/`)); } catch (err) { showToast(err.message, 'error'); }
+  }, [rid, showToast]);
+  useEffect(() => {
+    if (!rid) return undefined;
+    let off = false;
+    apiJson(`/api/reviews/quote-rounds/${rid}/`).then(d => { if (!off) setSum(d); }).catch(err => showToast(err.message, 'error'));
+    return () => { off = true; };
+  }, [rid, showToast]);
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prev; };
+  }, [onClose]);
+
+  const run = async (key, fn, ok) => {
+    setBusy(key);
+    try { const r = await fn(); if (ok) showToast(ok); return r; } catch (err) { showToast(err.message, 'error'); return null; } finally { setBusy(''); }
+  };
+  const newRound = (stage) => run('round', async () => {
+    const d = await apiJson(`/api/reviews/${c.id}/quote-rounds/`, jsonBody('POST', { stage }));
+    await loadRounds(d.round.id); setSum(d);
+  }, '새 회차를 만들었습니다. 지금 구매 사양을 사본으로 남겼습니다.');
+  const delRound = () => {
+    const r = rounds.find(x => x.id === rid);
+    if (!r || !window.confirm(`${r.no}차 회차와 올린 견적서를 모두 지울까요?`)) return;
+    run('round', async () => { await apiJson(`/api/reviews/quote-rounds/${rid}/`, { method: 'DELETE' }); setRid(null); setSum(null); await loadRounds(); }, '회차를 지웠습니다.');
+  };
+  const pickFile = (file) => run('sheets', async () => {
+    const d = await upload(`/api/reviews/quote-rounds/${rid}/sheets/`, file);
+    if (!d.sheets.length) throw new Error('견적서로 읽을 수 있는 시트가 없습니다. 투비던아이티·티앤아이 견적서 엑셀인지 확인해 주세요.');
+    setPending({ file, sheets: d.sheets, sheet: d.sheets[0], vendor: '' });
+  });
+  const sendFile = () => run('upload', async () => {
+    const d = await upload(`/api/reviews/quote-rounds/${rid}/quotes/`, pending.file, { sheet: pending.sheet, vendor: pending.vendor });
+    setPending(null); setSum(d); await loadRounds(rid);
+  }, '견적서를 올려 심의 구조로 나눴습니다.');
+  const adopt = (q) => run(`adopt${q.id}`, async () => {
+    setSum(await apiJson(`/api/reviews/quotes/${q.id}/adopt/`, jsonBody('POST', { adopted: !q.adopted })));
+    await loadRounds(rid);
+  }, q.adopted ? '채택을 해제했습니다.' : `${q.vendor} 견적을 채택했습니다. PPT 비용 표 단가·금액에 들어갑니다.`);
+  const delQuote = (q) => {
+    if (!window.confirm(`${q.vendor} 견적서(${q.file_name})를 지울까요? 서버에 저장한 원본 파일도 지웁니다.`)) return;
+    run(`del${q.id}`, async () => { setSum(await apiJson(`/api/reviews/quotes/${q.id}/`, { method: 'DELETE' })); setLinesOf(null); await loadRounds(rid); }, '견적서를 지웠습니다.');
+  };
+
+  const round = rounds.find(r => r.id === rid);
+  return createPortal(
+    <div className="fixed inset-0 z-[100] bg-slate-900/40 flex" role="dialog" aria-modal="true" aria-label="견적 비교">
+      <div className="m-3 flex-1 bg-white rounded-2xl shadow-2xl flex flex-col min-w-0 overflow-hidden">
+        <div className="flex flex-wrap items-center gap-2 px-5 pt-3 border-b border-slate-200">
+          <div className="text-base font-bold text-slate-800 truncate mr-4 pb-2">견적 비교 · {c.title}</div>
+          <div className="flex gap-1 mr-auto flex-wrap" role="tablist">
+            {rounds.map(r => (
+              <button key={r.id} role="tab" aria-selected={rid === r.id} onClick={() => { setRid(r.id); setLinesOf(null); }}
+                className={`inline-flex items-center gap-1.5 px-4 py-2 text-sm font-bold rounded-t-lg border-b-2 ${rid === r.id ? 'border-violet-600 text-violet-700 bg-violet-50' : 'border-transparent text-slate-500 hover:bg-slate-50'}`}>
+                {r.no}차 · {r.stage_label} · {r.requested_on.slice(5)}
+                {r.adopted && <CheckCircle2 size={14} className="text-emerald-600" aria-label="채택 있음" />}
+              </button>
+            ))}
+            <button onClick={() => newRound(round?.stage === 'REVIEW' ? 'REVIEW' : 'SPEC')} disabled={!!busy || !ready}
+              className="inline-flex items-center gap-1 px-3 py-2 text-sm text-slate-500 hover:text-violet-700" title="지금 구매 사양으로 새 견적요청 회차를 만듭니다">
+              <Plus size={14} /> 새 회차
+            </button>
+          </div>
+          <Btn onClick={() => setPrices(true)}><Wallet size={14} /> 직접 구매 단가</Btn>
+          <a className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm border border-slate-200 text-slate-600 hover:bg-slate-50"
+            href={`${API_BASE_URL}/api/reviews/quote-prices/excel/`} download title="올린 모든 견적서의 부품별 단가 (가격 추이용)">
+            <FileSpreadsheet size={14} /> 부품 단가 엑셀
+          </a>
+          <button onClick={onClose} title="닫기 (Esc)" className="p-2 mb-1 rounded-lg text-slate-500 hover:bg-slate-100"><X size={18} /></button>
+        </div>
+        {error ? <Center><Warn>{error}</Warn></Center>
+          : !ready ? <Center><Loader2 className="animate-spin text-violet-500" /> 구매 사양을 저장하는 중입니다…</Center>
+            : !rounds.length ? (
+              <Center>
+                <div className="space-y-3">
+                  <div>아직 견적 회차가 없습니다. 견적요청을 보낸 시점의 구매 사양으로 1차 회차를 만들고 업체 견적서를 올려 주세요.</div>
+                  <div className="flex gap-2 justify-center">
+                    <button onClick={() => newRound('SPEC')} className="px-4 py-2 rounded-lg bg-violet-600 text-white font-bold text-sm">1차 회차 만들기 (SPEC 산정)</button>
+                    <button onClick={() => newRound('REVIEW')} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 text-sm">심의 중 견적 변경</button>
+                  </div>
+                </div>
+              </Center>
+            ) : (
+              <div className="flex-1 overflow-auto p-5 space-y-4 bg-slate-50">
+                {sum?.spec_changed && (
+                  <div className="flex items-center gap-3 bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 text-sm text-amber-800">
+                    <AlertTriangle size={16} /> 이 회차를 만든 뒤 구매 사양이 바뀌었습니다. 표는 회차를 만들 때의 사양 기준입니다.
+                    <button onClick={() => newRound(round?.stage || 'SPEC')} className="ml-auto px-3 py-1 rounded-lg bg-white border border-amber-300 font-bold">새 회차 만들기</button>
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-3 items-stretch">
+                  {sum?.quotes.map(q => (
+                    <QuoteCard key={q.id} q={q} busy={busy} onAdopt={() => adopt(q)} onDelete={() => delQuote(q)}
+                      onLines={() => setLinesOf(linesOf === q.id ? null : q.id)} open={linesOf === q.id} />
+                  ))}
+                  <div className="min-w-[260px] bg-white rounded-xl border border-dashed border-slate-300 p-4 flex flex-col gap-2 justify-center">
+                    {!pending ? (
+                      <FileButton accept=".xlsx,.xlsm" onPick={pickFile} disabled={!!busy}
+                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-violet-600 text-white font-bold text-sm disabled:opacity-50">
+                        {busy === 'sheets' ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />} 견적서 올리기
+                      </FileButton>
+                    ) : (
+                      <>
+                        <div className="text-sm font-bold text-slate-700 truncate" title={pending.file.name}>{pending.file.name}</div>
+                        {pending.sheets.length > 1 && (
+                          <label className="text-xs text-slate-500">시트 (안)
+                            <select value={pending.sheet} onChange={e => setPending(p => ({ ...p, sheet: e.target.value }))}
+                              className="mt-1 w-full border border-slate-200 rounded-lg px-2 py-1.5 text-sm">
+                              {pending.sheets.map(s => <option key={s}>{s}</option>)}
+                            </select>
+                          </label>
+                        )}
+                        <label className="text-xs text-slate-500">공급사 (비우면 견적서에서 읽음)
+                          <input value={pending.vendor} onChange={e => setPending(p => ({ ...p, vendor: e.target.value }))}
+                            className="mt-1 w-full border border-slate-200 rounded-lg px-2 py-1.5 text-sm" placeholder="예: 투비던아이티" />
+                        </label>
+                        <div className="flex gap-2">
+                          <button onClick={sendFile} disabled={!!busy} className="flex-1 px-3 py-1.5 rounded-lg bg-violet-600 text-white text-sm font-bold disabled:opacity-50">
+                            {busy === 'upload' ? <Loader2 size={14} className="animate-spin inline" /> : '올리기'}
+                          </button>
+                          <Btn onClick={() => setPending(null)}>취소</Btn>
+                        </div>
+                      </>
+                    )}
+                    <p className="text-xs text-slate-400">투비던아이티(HPE)·티앤아이(Dell) 견적서 엑셀. 원본은 서버에 연도별로 보관합니다.</p>
+                  </div>
+                </div>
+                {linesOf && <LinesPane qid={linesOf} showToast={showToast} onChanged={loadSum} />}
+                {sum && sum.quotes.length > 0 && <CompareTable sum={sum} />}
+                {round && !round.adopted && round.quote_count === 0 && (
+                  <div className="text-right"><button onClick={delRound} className="text-xs text-slate-400 hover:text-red-600 inline-flex items-center gap-1"><Trash2 size={12} /> 이 회차 지우기</button></div>
+                )}
+              </div>
+            )}
+      </div>
+      {prices && <DirectPrices onClose={() => { setPrices(false); loadSum(); }} showToast={showToast} />}
+    </div>,
+    document.body,
+  );
+}
+
+function QuoteCard({ q, busy, onAdopt, onDelete, onLines, open }) {
+  const diff = q.stated_total != null && Math.abs(q.stated_total - q.read_total) >= 1;
+  return (
+    <div className={`min-w-[300px] max-w-[420px] flex-1 bg-white rounded-xl border p-4 ${q.adopted ? 'border-emerald-400 ring-2 ring-emerald-100' : 'border-slate-200'}`}>
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="font-bold text-slate-800">{q.vendor || '공급사 모름'} <span className="text-xs font-normal text-slate-500">{q.maker}</span></div>
+          <div className="text-xs text-slate-500 truncate" title={q.file_name}>{q.sheet} · {q.quote_date || '날짜 없음'}{q.quote_no && ` · ${q.quote_no}`}</div>
+        </div>
+        <button onClick={onAdopt} disabled={!!busy}
+          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border ${q.adopted ? 'bg-emerald-600 border-emerald-600 text-white' : 'border-slate-300 text-slate-600 hover:bg-slate-50'}`}>
+          {q.adopted ? <CheckCircle2 size={13} /> : <Circle size={13} />} {q.adopted ? '채택' : '채택하기'}
+        </button>
+      </div>
+      <div className="mt-2 text-sm"><span className="text-slate-500">비교 합계</span> <b className="text-slate-800">{won(q.total)}</b>
+        <span className="text-xs text-slate-400"> · 견적서 {won(q.stated_total)}{diff && <span className="text-red-600"> (읽은 합 {won(q.read_total)})</span>}</span></div>
+      {q.warnings.length > 0 && (
+        <ul className="mt-2 space-y-0.5">{q.warnings.map(w => <li key={w} className="text-xs text-amber-700 flex gap-1"><AlertTriangle size={12} className="shrink-0 mt-0.5" />{w}</li>)}</ul>
+      )}
+      <div className="mt-3 flex gap-2">
+        <Btn onClick={onLines}><ListTree size={13} /> {open ? '줄 닫기' : '줄 보기·고치기'}</Btn>
+        <a className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm border border-slate-200 text-slate-600 hover:bg-slate-50"
+          href={`${API_BASE_URL}/api/reviews/quotes/${q.id}/file/`} download><Download size={13} /> 원본</a>
+        <button onClick={onDelete} disabled={!!busy} title="견적서 지우기" className="ml-auto p-1.5 text-slate-400 hover:text-red-600"><Trash2 size={14} /></button>
+      </div>
+    </div>
+  );
+}
+
+function CompareTable({ sum }) {
+  const qs = sum.quotes;
+  const two = qs.length >= 2;
+  const rowKey = (r) => `${r.spec_item}-${r.name}`;
+  // 같은 공급사 견적이 둘 이상이면 시트(안) 이름을 붙여 구분
+  const name = (q) => (qs.filter(x => x.vendor === q.vendor).length > 1 ? `${q.vendor} · ${q.sheet}` : q.vendor);
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+      <table className="w-full text-sm table-fixed">
+        <colgroup><col className="w-64" /><col className="w-32" />{qs.map(q => <col key={q.id} className="w-44" />)}{two && <col className="w-48" />}</colgroup>
+        <thead className="bg-slate-100 text-slate-600 text-xs">
+          <tr>
+            <th className="text-left px-3 py-2">요청 장비 (회차 사양)</th><th className="text-left px-3 py-2">항목</th>
+            {qs.map(q => <th key={q.id} className={`text-right px-3 py-2 truncate ${q.adopted ? 'text-emerald-700' : ''}`} title={name(q)}>{name(q)}{q.adopted && ' ✓'}</th>)}
+            {two && <th className="text-right px-3 py-2 truncate" title={`${name(qs[1])} − ${name(qs[0])}`}>차액 (오른쪽 − 왼쪽)</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {sum.rows.map((r, i) => {
+            const first = i === 0 || rowKey(sum.rows[i - 1]) !== rowKey(r);
+            const a = r.amounts[qs[0].id], b = two ? r.amounts[qs[1].id] : null;
+            return (
+              <tr key={i} className={`${first ? 'border-t border-slate-200' : ''} ${r.category === 'unmapped' ? 'bg-amber-50' : ''}`}>
+                <td className="px-3 py-1.5 align-top truncate">{first && <><div className="font-medium text-slate-800 truncate" title={r.name}>{r.name}</div>
+                  <div className="text-xs text-slate-400">{r.model}{r.qty != null && ` × ${r.qty}`}{r.spec_item === null && r.category !== 'unmapped' && ' (지워짐)'}</div></>}</td>
+                <td className="px-3 py-1.5 text-slate-600">{CAT_LABEL[r.category] || r.category}</td>
+                {qs.map(q => {
+                  const checks = r.check[q.id] || [];
+                  return (
+                    <td key={q.id} className="px-3 py-1.5 text-right tabular-nums whitespace-nowrap">
+                      {checks.length > 0 && <span title={checks.join('\n')} className="text-amber-600 mr-1 cursor-help">⚠</span>}
+                      {r.amounts[q.id] == null ? <span className="text-slate-300">—</span> : won(r.amounts[q.id])}
+                      {r.source[q.id] === 'direct' && <span className="ml-1 text-[10px] text-slate-400 border border-slate-200 rounded px-1" title="견적에 없어 직접 구매 단가로 넣음">직접</span>}
+                    </td>
+                  );
+                })}
+                {two && <td className={`px-3 py-1.5 text-right tabular-nums ${b - a > 0 ? 'text-red-600' : b - a < 0 ? 'text-blue-600' : 'text-slate-400'}`}>
+                  {a != null && b != null ? `${b - a > 0 ? '+' : ''}${won(b - a)}` : ''}</td>}
+              </tr>
+            );
+          })}
+        </tbody>
+        <tfoot className="border-t-2 border-slate-300">
+          <tr className="font-bold"><td className="px-3 py-2" colSpan={2}>합계 (공급가, VAT 별도)</td>
+            {qs.map(q => <td key={q.id} className="px-3 py-2 text-right tabular-nums">{won(q.total)}</td>)}
+            {two && <td className="px-3 py-2 text-right tabular-nums">{`${qs[1].total - qs[0].total > 0 ? '+' : ''}${won(qs[1].total - qs[0].total)}`}</td>}
+          </tr>
+          {COND.map(([k, label]) => (
+            <tr key={k} className="text-xs text-slate-600"><td className="px-3 py-1" colSpan={2}>{label}</td>
+              {qs.map(q => <td key={q.id} className="px-3 py-1 text-right">{q.conditions?.[k] || '-'}</td>)}{two && <td />}</tr>
+          ))}
+        </tfoot>
+      </table>
+    </div>
+  );
+}
+
+function LinesPane({ qid, showToast, onChanged }) {
+  const [d, setD] = useState(null);
+  const load = useCallback(() => apiJson(`/api/reviews/quotes/${qid}/lines/`).then(setD).catch(err => showToast(err.message, 'error')), [qid, showToast]);
+  useEffect(() => { load(); }, [load]);
+  const groups = useMemo(() => Object.fromEntries((d?.groups || []).map(g => [g.id, g])), [d]);
+  const servers = (d?.spec_items || []).filter(s => s.block === 'server');
+  const others = (d?.spec_items || []).filter(s => s.block !== 'server');
+  const serverGroups = (d?.groups || []).filter(g => g.kind === 'server');
+  const save = async (url, payload) => {
+    try { await apiJson(url, jsonBody('PUT', payload)); await load(); onChanged(); } catch (err) { showToast(err.message, 'error'); }
+  };
+  if (!d) return <div className="bg-white rounded-xl border border-slate-200 p-6 text-center"><Loader2 className="animate-spin inline text-violet-500" /></div>;
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">
+      <div>
+        <div className="text-sm font-bold text-slate-700 mb-1">서버 묶음 ↔ 구매 사양 서버 줄</div>
+        <p className="text-xs text-slate-500 mb-2">같은 사양 서버가 여러 줄이면 묶음 수량만큼 고릅니다. 고른 줄마다 대당 금액이 들어갑니다.</p>
+        {serverGroups.map(g => (
+          <div key={g.id} className="flex flex-wrap items-center gap-1.5 py-1.5 border-t border-slate-100">
+            <span className="font-medium text-sm w-56 truncate" title={g.desc}>{g.label} × {g.qty}</span>
+            {servers.map(s => {
+              const on = g.spec_items.includes(s.id);
+              return (
+                <button key={s.id} onClick={() => save(`/api/reviews/quote-groups/${g.id}/`, { spec_items: on ? g.spec_items.filter(x => x !== s.id) : [...g.spec_items, s.id] })}
+                  className={`px-2 py-0.5 rounded-full text-xs border ${on ? 'bg-violet-600 border-violet-600 text-white' : 'border-slate-200 text-slate-500 hover:bg-slate-50'}`}>{s.name || s.model}</button>
+              );
+            })}
+            {g.spec_items.length !== g.qty && <span className="text-xs text-amber-700">⚠ {g.spec_items.length}/{g.qty}</span>}
+          </div>
+        ))}
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead className="bg-slate-100 text-slate-600"><tr>
+            <th className="px-2 py-1.5 text-left">행</th><th className="px-2 py-1.5 text-left">묶음</th><th className="px-2 py-1.5 text-left">A열·P/N</th>
+            <th className="px-2 py-1.5 text-left">내역</th><th className="px-2 py-1.5 text-right">수량</th><th className="px-2 py-1.5 text-right">공급 금액</th>
+            <th className="px-2 py-1.5 text-left">분류</th><th className="px-2 py-1.5 text-left">짝 (구매 사양 / 교체 대상)</th>
+          </tr></thead>
+          <tbody>
+            {d.lines.map(ln => {
+              const g = groups[ln.group];
+              const inServer = g?.kind === 'server' && !['os', 'oracle'].includes(ln.category);
+              const parts = !inServer && ['memory', 'disk'].includes(ln.category);
+              return (
+                <tr key={ln.id} className={`border-t border-slate-100 ${ln.head ? 'bg-slate-50 font-bold' : ''} ${ln.category === 'note' ? 'text-slate-400' : ''}`}>
+                  <td className="px-2 py-1">{ln.row}</td>
+                  <td className="px-2 py-1 max-w-[140px] truncate" title={g?.label || g?.desc}>{ln.head ? '' : (g?.label || g?.desc || '')}</td>
+                  <td className="px-2 py-1 whitespace-nowrap">{ln.label}</td>
+                  <td className="px-2 py-1 max-w-[380px] truncate" title={ln.desc}>{ln.desc}</td>
+                  <td className="px-2 py-1 text-right">{ln.qty ?? ''}</td>
+                  <td className="px-2 py-1 text-right tabular-nums whitespace-nowrap">{won(ln.amount_supply)}{ln.per_unit && <span className="text-slate-400" title="대당 금액"> /대</span>}</td>
+                  <td className="px-2 py-1">{ln.head ? <span className="text-slate-400">묶음 머리</span> : (
+                    <select value={ln.category} onChange={e => save(`/api/reviews/quote-lines/${ln.id}/`, { category: e.target.value })}
+                      className={`border rounded px-1 py-0.5 ${ln.category !== ln.auto_category ? 'border-amber-400 bg-amber-50' : 'border-slate-200'}`}>
+                      {d.categories.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                    </select>)}</td>
+                  <td className="px-2 py-1">
+                    {ln.head || ln.category === 'note' ? null : inServer ? <span className="text-slate-400">서버 묶음</span> : parts ? (
+                      <select value={ln.target_group || ''} onChange={e => save(`/api/reviews/quote-lines/${ln.id}/`, { target_group: e.target.value || null })}
+                        className={`border rounded px-1 py-0.5 ${ln.warn ? 'border-amber-400 bg-amber-50' : 'border-slate-200'}`}>
+                        <option value="">교체 대상 서버 묶음…</option>
+                        {serverGroups.map(sg => <option key={sg.id} value={sg.id}>{sg.label} × {sg.qty}</option>)}
+                      </select>
+                    ) : (
+                      <select value={ln.spec_item || ''} onChange={e => save(`/api/reviews/quote-lines/${ln.id}/`, { spec_item: e.target.value || null })}
+                        className={`border rounded px-1 py-0.5 max-w-[220px] ${!ln.spec_item ? 'border-amber-400 bg-amber-50' : 'border-slate-200'}`}>
+                        <option value="">(짝 없음)</option>
+                        {others.map(s => <option key={s.id} value={s.id}>{s.name || s.model} · {s.model}</option>)}
+                      </select>
+                    )}
+                    {ln.warn && <span className="ml-1 text-amber-700">{ln.warn}</span>}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function DirectPrices({ onClose, showToast }) {
+  const [rows, setRows] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { apiJson('/api/catalog/direct-prices/').then(d => setRows(d.prices)).catch(err => showToast(err.message, 'error')); }, [showToast]);
+  const set = (k, f, v) => setRows(rs => rs.map(r => (r.key === k ? { ...r, [f]: v } : r)));
+  const save = async () => {
+    setBusy(true);
+    try { const d = await apiJson('/api/catalog/direct-prices/', jsonBody('PUT', { prices: rows })); setRows(d.prices); showToast('직접 구매 단가를 저장했습니다.'); onClose(); }
+    catch (err) { showToast(err.message, 'error'); } finally { setBusy(false); }
+  };
+  return (
+    <div className="fixed inset-0 z-[110] bg-slate-900/30 flex items-center justify-center" onClick={onClose}>
+      <div className="bg-white rounded-2xl shadow-2xl p-5 w-[760px] max-w-[95vw]" onClick={e => e.stopPropagation()}>
+        <div className="text-base font-bold text-slate-800">직접 구매 단가</div>
+        <p className="text-xs text-slate-500 mt-1 mb-3">우리가 직접 사는 OS·Oracle 라이선스 단가(공급가)입니다. 업체 견적에 OEM 줄이 없으면 이 단가 × 사양 수량을 비용 표에 넣습니다.</p>
+        {!rows ? <Loader2 className="animate-spin text-violet-500" /> : (
+          <table className="w-full text-sm">
+            <thead className="text-xs text-slate-500"><tr><th className="text-left py-1">제품</th><th className="text-left">수량 기준</th><th className="text-right">단가 (원)</th><th className="text-left pl-3">기준일</th></tr></thead>
+            <tbody>{rows.map(r => (
+              <tr key={r.key} className="border-t border-slate-100">
+                <td className="py-1.5">{r.name}</td><td className="text-xs text-slate-500">{r.unit}</td>
+                <td className="text-right"><input type="number" min="0" value={r.unit_price ?? ''} onChange={e => set(r.key, 'unit_price', e.target.value === '' ? null : Number(e.target.value))}
+                  className="w-36 border border-slate-200 rounded px-2 py-1 text-right" /></td>
+                <td className="pl-3"><input type="date" value={r.base_date || ''} onChange={e => set(r.key, 'base_date', e.target.value)} className="border border-slate-200 rounded px-2 py-1" /></td>
+              </tr>
+            ))}</tbody>
+          </table>
+        )}
+        <div className="flex justify-end gap-2 mt-4">
+          <Btn onClick={onClose}>닫기</Btn>
+          <button onClick={save} disabled={busy || !rows} className="px-4 py-1.5 rounded-lg bg-violet-600 text-white text-sm font-bold disabled:opacity-50">{busy ? '저장 중…' : '저장'}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
