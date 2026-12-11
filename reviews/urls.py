@@ -1,5 +1,7 @@
 from django.urls import path
 
+from . import quote_views as qv
+
 from . import views
 
 urlpatterns = [
@@ -54,4 +56,18 @@ urlpatterns = [
     path('api/reviews/model-specs/load/', views.model_spec_links_load, name='review_model_specs_load'),
     path('api/reviews/model-specs/merge/', views.model_spec_merge, name='review_model_specs_merge'),
     path('api/reviews/model-specs/<int:link_id>/', views.model_spec_link_detail, name='review_model_spec_detail'),
+    # 견적 (2026-12-11)
+    path('api/reviews/<int:case_id>/quote-rounds/', qv.rounds, name='quote_rounds'),
+    path('api/reviews/quote-rounds/<int:round_id>/', qv.round_detail, name='quote_round_detail'),
+    path('api/reviews/quote-rounds/<int:round_id>/sheets/', qv.round_sheets, name='quote_round_sheets'),
+    path('api/reviews/quote-rounds/<int:round_id>/quotes/', qv.round_quotes, name='quote_round_quotes'),
+    path('api/reviews/quotes/<int:quote_id>/', qv.quote_detail, name='quote_detail'),
+    path('api/reviews/quotes/<int:quote_id>/file/', qv.quote_file, name='quote_file'),
+    path('api/reviews/quotes/<int:quote_id>/adopt/', qv.quote_adopt, name='quote_adopt'),
+    path('api/reviews/quotes/<int:quote_id>/lines/', qv.quote_lines, name='quote_lines'),
+    path('api/reviews/quote-lines/<int:line_id>/', qv.line_update, name='quote_line_update'),
+    path('api/reviews/quote-groups/<int:group_id>/', qv.group_update, name='quote_group_update'),
+    path('api/reviews/quote-prices/', qv.price_rows, name='quote_prices'),
+    path('api/reviews/quote-prices/excel/', qv.price_rows_excel, name='quote_prices_excel'),
+    path('api/catalog/direct-prices/', qv.direct_prices, name='direct_prices'),
 ]

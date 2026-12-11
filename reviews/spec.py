@@ -720,6 +720,11 @@ SPEC_HEADER = [
     (ORIGIN_COL, ORIGIN_HEADER, ''), (HELD_COL, HELD_HEADER, ''), (PPT_USE_COL, PPT_USE_HEADER, ''),
 ]
 DIST_HIDE_FROM = 'AF'   # 배포용 엑셀에서 이 열부터 오른쪽 끝까지 숨김
+# 채택 견적 금액 (2026-12-11 견적 비교). 값 = 그 줄 전체 금액(원). 엔진 build_비용이 머리글 '견적금액'으로 찾아 단가·금액을 채움
+PRICE_COLS = {'svr': ('AU', 'Server 견적금액'), 'cpu': ('AV', 'CPU 견적금액'), 'ram': ('AW', 'RAM 견적금액'),
+              'disk1': ('AX', 'DISK1 견적금액'), 'disk2': ('AY', 'DISK2 견적금액'), 'gpu': ('AZ', 'GPU 견적금액'),
+              'war': ('BA', '워런티 견적금액'), 'sto': ('BB', 'STORAGE 견적금액'), 'etc': ('BC', 'ETC 견적금액'),
+              'sw': ('BD', 'SW 견적금액')}
 # 서버 부품 칸 묶음: 모든 줄이 비어 있으면 숨김 (Disk2·HBA·NIC·GPU)
 HIDE_IF_EMPTY = [('U', 'X'), ('Y', 'Z'), ('AA', 'AB'), ('AC', 'AD')]
 HEADER_MERGE = ['J1:M1', 'N1:P1', 'Q1:T1', 'U1:X1', 'Y1:Z1', 'AA1:AB1', 'AC1:AD1']
@@ -843,8 +848,11 @@ def _hide_empty_groups(ws, header_rows):
 
 
 def build_workbook(case_title, items, master=None, cpus=None, dist=False, projects=None, rack_data=None, product='', line='',
-                   res_data=None, sw_data=None, hw_data=None):
+                   res_data=None, sw_data=None, hw_data=None, prices=None):
     """화면 입력값 → 엑셀(openpyxl Workbook). 수식 대신 계산값을 넣는다
+
+    prices: 채택 견적 금액 {구매 사양 줄 id: {'svr','cpu','ram','disks','gpu','war','sto','sto_disks','etc','sw'}}
+            (quote_service.cost_prices). 있으면 '견적금액' 열(PRICE_COLS)을 만들어 PPT 비용 표 단가·금액이 채워진다
 
     기존 장비 줄은 연한 회색 바탕(License도 모두 보유면 회색). dist=True(배포용)이면 License 수량 칸에
     합계(보유+구매)를 적고, 기존+신규 섞인 줄은 비고에 '기존 n개 + 신규 n개'와 수량 칸 빨간 글씨.
@@ -897,8 +905,16 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
             for rr in range(r1, r2 + 1):
                 ws[f'{PROJECT_COL}{rr}'] = proj(it)
 
+    prices = prices or {}
     header = SPEC_HEADER + ([(PROJECT_COL, PROJECT_HEADER, '')] if projects else []) + \
-        ([(DISK_ADD_COL, DISK_ADD_HEADER, '')] if has_add else [])
+        ([(DISK_ADD_COL, DISK_ADD_HEADER, '')] if has_add else []) + \
+        ([(col, h, '') for col, h in PRICE_COLS.values()] if prices else [])
+    if prices:
+        last_col = column_index_from_string(PRICE_COLS['sw'][0])
+
+    def put_price(it, rr, key, value):
+        if prices and it.get('id') in prices and value is not None:
+            _put(ws, f'{PRICE_COLS[key][0]}{rr}', value)
     for col, h1, h2 in header:
         _put(ws, f'{col}1', h1)
         _put(ws, f'{col}2', h2)
@@ -949,6 +965,9 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
         _put(ws, f'N{r}', c['mem_total'], 'GB')
         if dist and c['mem_total'] is not None:   # 배포용: 메모리 Total = 모듈 GB × 수량 (2026-12-11)
             ws[f'N{r}'] = f"={clean_num(_mem_gb(d.get('mem')))}*P{r}"
+        pr = prices.get(it.get('id')) or {}
+        for key, k2 in (('svr', 'svr'), ('cpu', 'cpu'), ('ram', 'ram'), ('gpu', 'gpu'), ('war', 'war')):
+            put_price(it, r, key, pr.get(k2))
         # 부품이 칸(Disk 2개, HBA·NIC·GPU 1개)보다 많으면 아래 행(유형 칸 비움)에 이어서 적는다
         #   PPT 엔진은 유형이 빈 아래 행을 같은 서버의 추가 부품으로 읽는다
         #   기존 서버 증설(2026-12-09): 보유 부품 뒤에 증설 부품만 따로 행을 두고 '증설' 칸 표시·빨간 글씨 (메모리는 첫 증설 행 O·P)
@@ -973,6 +992,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
                     if dist and pc['total'] is not None:   # 배포용: Total = 크기 × 수량 (2026-12-11)
                         ws[f'{tot}{rr}'] = f'={size}{rr}*{qty}{rr}'
                     _put(ws, f'{code}{rr}', pc['code'])
+                    if sel is idx and i < len(pr.get('disks') or []):
+                        put_price(it, rr, 'disk1' if slot == 0 else 'disk2', pr['disks'][i])
                 for key, col, qcol in (('hbas', 'Y', 'Z'), ('nics', 'AA', 'AB'), ('gpus', 'AC', 'AD')):
                     if j < len(sel[key]):
                         i = sel[key][j]
@@ -1059,6 +1080,12 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
                 for col, v in {'H': 'DAE' if is_dae(dk) else dk.get('type'), 'K': clean_num(num(dk.get('count'))),
                                'AI': dc.get('code'), 'AL': c['codes']['war'], 'AM': c['codes']['sto']}.items():
                     _put(ws, f'{col}{r}', v)
+                pr = prices.get(it.get('id')) or {}
+                if n_ == 0:   # 장비 본체·워런티 금액은 스토리지 첫 행 (디스크 줄 순서를 바꿔도)
+                    put_price(it, r, 'sto', pr.get('sto'))
+                    put_price(it, r, 'war', pr.get('war'))
+                if i < len(pr.get('sto_disks') or []):
+                    put_price(it, r, 'disk1', pr['sto_disks'][i])
                 if is_dae(dk):   # DAE 줄: J칸 = DAE 모델, 용량 칸 없음
                     _put(ws, f'J{r}', text(dk.get('type')) or 'DAE')
                     _style_row(ws, r, last_col)
@@ -1142,6 +1169,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
                            ORIGIN_COL: ORIGIN_LABEL[c['origin']],
                            PPT_USE_COL: use_of(it)}.items():
                 _put(ws, f'{col}{r}', v)
+            put_price(it, r, 'etc', (prices.get(it.get('id')) or {}).get('etc'))
             _style_row(ws, r, last_col)
             if c['origin'] == 'existing':
                 _gray(ws, r, r, 2, last_col)
@@ -1171,6 +1199,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
                            ORIGIN_COL: ORIGIN_LABEL[c['origin']],
                            HELD_COL: None if dist else (c['qty_existing'] or None)}.items():
                 _put(ws, f'{col}{r}', v)
+            put_price(it, r, 'sw', (prices.get(it.get('id')) or {}).get('sw'))
             ws.merge_cells(f'L{r}:M{r}')
             _style_row(ws, r, last_col)
             if c.get('basis_used') in SW_BY_KEY and not c.get('add_from'):
