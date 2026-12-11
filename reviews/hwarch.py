@@ -181,7 +181,9 @@ def tobe_servers(boxes):
 
 def _auto_usable(it, c):
     """스토리지 usable 자동값: 구매 사양 디스크 줄(DAE 제외)의 usable 합 (단위별). 하나라도 모르면 ''"""
-    ds = [(dc, dk) for dc, dk in zip(c.get('disks') or [], (it.get('data') or {}).get('disks') or []) if not dc.get('dae')]
+    # usable을 직접 넣은 묶음(같은 종류·크기)은 첫 줄에만 usable이 있음 → 나머지 줄은 빼고 셈 (2026-12-11)
+    ds = [(dc, dk) for dc, dk in zip(c.get('disks') or [], (it.get('data') or {}).get('disks') or [])
+          if not dc.get('dae') and not (dc.get('usable_in') and dc.get('usable') is None)]
     if not ds or any(num(dc.get('usable')) is None for dc, _ in ds):
         return ''
     from .spec import _size_gb

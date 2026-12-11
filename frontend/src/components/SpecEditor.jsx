@@ -985,7 +985,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
       <Section onAdd={() => add('storage')} label="스토리지" count={of('storage').length}>
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-100"><tr>
-            {projHead('storage')}{['', '기존/신규', '장비명', '용도', '제조사', '모델', '수량', '디스크 구분', '디스크: 종류', '크기', '단위', '개수', '가용율', 'Total / Usable', '디스크 용도', '', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+            {projHead('storage')}{['', '기존/신규', '장비명', '용도', '제조사', '모델', '수량', '디스크 구분', '디스크: 종류', '크기', '단위', '개수', 'Usable (입력)', '가용율', 'Total / Usable', '디스크 용도', '', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
             {of('storage').map(it => {
@@ -1017,14 +1017,22 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                     <td className={`${td} ${isOld(it) ? 'text-red-600' : ''}`}><Inp v={dk.type} on={v => setDisk(k, i, 'type', v)} w="w-24" ph="DAE 모델" /></td>
                     <td className={td} colSpan={2}><span className="text-[10px] text-slate-400">DAE (디스크 선반)</span></td>
                     <td className={td}><Inp v={dk.count} on={v => setDisk(k, i, 'count', v)} w="w-12" ph="수" /></td>
-                    <td className={td} />
+                    <td className={td} /><td className={td} />
                   </> : <>
                   <td className={`${td} ${dk.add && isOld(it) ? 'text-red-600' : ''}`}>{sel(dk.type, v => setDisk(k, i, 'type', v), ['DiskType'], 'w-24')}</td>
                   <td className={td}><Inp v={dk.size} on={v => setDisk(k, i, 'size', v)} w="w-16" /></td>
                   <td className={td}><select className={cellCls} value={dk.unit || ''} onChange={e => setDisk(k, i, 'unit', e.target.value)}>
                     <option value="TB">TB</option><option value="GB">GB</option><option value="">-</option></select></td>
                   <td className={td}><Inp v={dk.count} on={v => setDisk(k, i, 'count', v)} w="w-12" /></td>
-                  <td className={td}><Inp v={dk.ratio} on={v => setDisk(k, i, 'ratio', v)} w="w-14" ph="0.8" /></td>
+                  {/* Usable 직접 입력 → 가용율 = Usable ÷ Total(크기 × 개수) 자동 (RAID 방식은 스토리지마다 달라 넣지 않음, 같은 종류·크기 디스크는 묶어서, 2026-12-11) */}
+                  <td className={td}><div className="flex items-center gap-1">
+                    <Inp v={dk.usable_in} on={v => setDisk(k, i, 'usable_in', v)} w="w-16" ph={cc.disks?.[i]?.usable_in ? '묶음' : '예: 14'} />
+                    <select className={cellCls} value={dk.usable_unit || 'TB'} onChange={e => setDisk(k, i, 'usable_unit', e.target.value)}>
+                      <option value="TB">TB</option><option value="GB">GB</option></select></div></td>
+                  <td className={td}>{cc.disks?.[i]?.usable_in
+                    ? <span title="가용율 = Usable ÷ Total (같은 종류·크기 디스크 묶음)" className="text-xs text-slate-600 whitespace-nowrap">
+                        {cc.disks[i].ratio != null ? `${(cc.disks[i].ratio * 100).toFixed(1)}%` : '-'} <span className="text-[10px] text-slate-400">자동</span></span>
+                    : <Inp v={dk.ratio} on={v => setDisk(k, i, 'ratio', v)} w="w-14" ph="0.8" />}</td>
                   </>}
                   <td className={td}><span title="Usable = 크기 × (개수 - 2) × 가용율" className={`text-xs whitespace-nowrap ${cc.disks?.[i]?.add ? 'text-red-600 font-bold' : 'text-slate-500'}`}>{fmt(cc.disks?.[i]?.total)} / {fmt(cc.disks?.[i]?.usable)} {dk.unit}{cc.disks?.[i]?.add ? ' 증설' : ''}</span></td>
                   {/* 디스크 용도: 엑셀 '리소스 산정' 스토리지 표의 용도 칸 (예: SSD = DB 저장용, SATA = DATA 저장용, 2026-12-11) */}

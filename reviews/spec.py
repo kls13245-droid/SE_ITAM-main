@@ -383,10 +383,38 @@ def disk_add(item, dk):
     return origin_of(item) == 'existing' and isinstance(dk, dict) and dk.get('add') is True
 
 
+def usable_input(dk):
+    """디스크 줄에 직접 넣은 usable (디스크 크기 단위로 바꾼 값). 없으면 None (2026-12-11)"""
+    v = num(dk.get('usable_in'))
+    if v is None:
+        return None
+    u, du = text(dk.get('usable_unit')).upper() or 'TB', text(dk.get('unit')).upper() or 'TB'
+    return v * {('TB', 'GB'): 1000, ('GB', 'TB'): 0.001}.get((u, du), 1)
+
+
+def disk_groups(disks):
+    """같은 종류·크기·단위 디스크 줄 묶음 [[줄 번호…]] (DAE 제외, 기존 + 증설 SSD 800GB 등). 순서는 처음 나온 순"""
+    groups = []
+    for i, dk in enumerate(disks):
+        if is_dae(dk):
+            continue
+        k = (text(dk.get('type')).upper(), num(dk.get('size')), text(dk.get('unit')).upper())
+        g = next((g for g in groups if g[0] == k and k[0]), None)
+        if g is None:
+            groups.append((k, [i]))
+        else:
+            g[1].append(i)
+    return [ix for _, ix in groups]
+
+
 def storage_calc(item, master):
+    """디스크 줄 계산. usable을 직접 넣었으면(같은 종류·크기 묶음의 합) 가용율 = usable ÷ Total(크기 × 개수 합)로 거꾸로 계산
+    (RAID 방식이 스토리지마다 달라 계산식에 RAID를 넣지 않음, 2026-12-11).
+    예전처럼 가용율만 넣은 줄은 usable = 크기 × (개수 - 2) × 가용율 그대로. 묶음의 usable·가용율은 첫 줄에 (group: 묶음 줄 번호)"""
     maker = text(item.get('maker'))
+    raw = (item.get('data') or {}).get('disks') or []
     disks = []
-    for dk in (item.get('data') or {}).get('disks') or []:
+    for dk in raw:
         size, count, ratio = num(dk.get('size')), num(dk.get('count')), num(dk.get('ratio'))
         if is_dae(dk):   # DAE(디스크 선반): 용량 없음
             disks.append({'total': None, 'usable': None, 'code': '', 'add': disk_add(item, dk), 'dae': True})
@@ -394,9 +422,23 @@ def storage_calc(item, master):
         disks.append({
             'total': clean_num(size * count) if size is not None and count is not None else None,
             'usable': clean_num(size * (count - 2) * ratio) if None not in (size, count, ratio) else None,
+            'ratio': ratio,
             'code': master.code(_disk_key(dk.get('type'), dk.get('size')), _disk_name(dk.get('type'), dk.get('size')), maker) if dk.get('type') else '',
             'add': disk_add(item, dk),
         })
+    for ix in disk_groups(raw):
+        ins = [usable_input(raw[i]) for i in ix]
+        for i in ix:
+            disks[i]['group'] = ix
+        if all(v is None for v in ins):
+            continue
+        size = num(raw[ix[0]].get('size'))
+        n = sum(num(raw[i].get('count')) or 0 for i in ix)
+        u = sum(v for v in ins if v is not None)
+        r = round(u / (size * n), 4) if size and n else None
+        for i in ix:
+            disks[i].update(usable=None, ratio=r, usable_in=True)
+        disks[ix[0]]['usable'] = clean_num(round(u, 3))
     model = (item.get('model') or '').strip()
     return {'disks': disks, 'codes': {
         'war': master.code(_code_key(f'{model}_WAR', ' .-('), f'{model} WAR') if model else '',
@@ -905,6 +947,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
         for col, v in vals.items():
             _put(ws, f'{col}{r}', v)
         _put(ws, f'N{r}', c['mem_total'], 'GB')
+        if dist and c['mem_total'] is not None:   # 배포용: 메모리 Total = 모듈 GB × 수량 (2026-12-11)
+            ws[f'N{r}'] = f"={clean_num(_mem_gb(d.get('mem')))}*P{r}"
         # 부품이 칸(Disk 2개, HBA·NIC·GPU 1개)보다 많으면 아래 행(유형 칸 비움)에 이어서 적는다
         #   PPT 엔진은 유형이 빈 아래 행을 같은 서버의 추가 부품으로 읽는다
         #   기존 서버 증설(2026-12-09): 보유 부품 뒤에 증설 부품만 따로 행을 두고 '증설' 칸 표시·빨간 글씨 (메모리는 첫 증설 행 O·P)
@@ -926,6 +970,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
                     _put(ws, f'{typ}{rr}', p.get('type'))
                     _put(ws, f'{size}{rr}', clean_num(num(p.get('size'))), unit)
                     _put(ws, f'{qty}{rr}', clean_num(num(p.get('qty'))))
+                    if dist and pc['total'] is not None:   # 배포용: Total = 크기 × 수량 (2026-12-11)
+                        ws[f'{tot}{rr}'] = f'={size}{rr}*{qty}{rr}'
                     _put(ws, f'{code}{rr}', pc['code'])
                 for key, col, qcol in (('hbas', 'Y', 'Z'), ('nics', 'AA', 'AB'), ('gpus', 'AC', 'AD')):
                     if j < len(sel[key]):
@@ -951,6 +997,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
                 _put(ws, f'AH{ra}', c['codes']['ram'])
                 gb = _mem_gb(d.get('mem'))
                 _put(ws, f'N{ra}', clean_num(gb * grow['mem']) if gb is not None else None, 'GB')
+                if dist and gb is not None:
+                    ws[f'N{ra}'] = f'={clean_num(gb)}*P{ra}'
         n_rows = n_old + n_add
         if c['origin'] in ('existing', 'mixed'):
             _gray(ws, r, r + n_rows - 1, 2, last_col)
@@ -978,6 +1026,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
     ws[f'B{r}'] = '서버 소계'
     ws.merge_cells(f'B{r}:F{r}')
     ws[f'G{r}'] = clean_num(sum(num(it.get('qty')) or 0 for it in servers))
+    if dist and servers:
+        ws[f'G{r}'] = f'=SUM(G3:G{r - 1})'
     _style_row(ws, r, last_col, TOTAL_FILL, True)
     ws[f'B{r}'].alignment = LEFT
     r += 1
@@ -991,9 +1041,16 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
             c = calc_of[id(it)]
             disks = (it.get('data') or {}).get('disks') or [{}]
             first = r
-            for i, dk in enumerate(disks):
+            # 같은 종류·크기 디스크(기존 + 증설)는 붙여 적고 가용율·usable 칸을 합침 (2026-12-11). DAE 줄은 뒤에
+            groups = disk_groups(disks)
+            order = [i for g in groups for i in g] + [i for i, dk in enumerate(disks) if is_dae(dk)]
+            order += [i for i in range(len(disks)) if i not in order]
+            row_of = {}
+            for n_, i in enumerate(order):
+                dk = disks[i]
                 dc = c['disks'][i] if i < len(c['disks']) else {}
-                if i == 0:
+                row_of[i] = r
+                if n_ == 0:
                     for col, v in {'B': '스토리지', 'C': it.get('name'), 'D': it.get('usage'), 'E': it.get('maker'),
                                    'F': it.get('model'), 'G': clean_num(num(it.get('qty'))), 'AE': it.get('note'),
                                    ORIGIN_COL: ORIGIN_LABEL[c['origin']],
@@ -1013,10 +1070,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
                 unit = dk.get('unit') or ''
                 _put(ws, f'I{r}', dc.get('total'), unit, whole=True)
                 _put(ws, f'J{r}', clean_num(num(dk.get('size'))), unit)
-                _put(ws, f'N{r}', dc.get('usable'), unit, whole=True)
-                _put(ws, f'L{r}', clean_num(num(dk.get('ratio'))))
-                if num(dk.get('ratio')) is not None:
-                    ws[f'L{r}'].number_format = '0.0%'
+                if dist and dc.get('total') is not None:   # 배포용: 값을 구하는 수식 (심의위원 검토용, 2026-12-11)
+                    ws[f'I{r}'] = f'=J{r}*K{r}'
                 _style_row(ws, r, last_col)
                 if dc.get('add'):
                     ws[f'{DISK_ADD_COL}{r}'] = DISK_ADD_HEADER
@@ -1024,13 +1079,39 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
                     note = ws[f'AE{r}'].value
                     _put(ws, f'AE{r}', f'증설 디스크 / {note}' if note else '증설 디스크')
                 r += 1
+            # 가용율(L)·usable(N): 묶음마다 첫 행에, 여러 행이면 칸을 합침
+            #   usable 직접 입력: usable = 입력값, 가용율 = usable ÷ Total(크기 × 개수 합)
+            #   가용율 입력: usable = 크기 × (개수 - 2) × 가용율
+            for g in groups:
+                r1, r2 = row_of[g[0]], row_of[g[-1]]
+                dk0, dc0 = disks[g[0]], c['disks'][g[0]]
+                unit = dk0.get('unit') or ''
+                cnt = f'K{r1}' if r1 == r2 else f'SUM(K{r1}:K{r2})'
+                if dc0.get('usable_in'):
+                    u_unit = text(dk0.get('usable_unit')).upper() or 'TB'
+                    u_val = sum(num(disks[i].get('usable_in')) or 0 for i in g)
+                    _put(ws, f'N{r1}', clean_num(u_val), u_unit)
+                    f = {('TB', 'GB'): '*1000', ('GB', 'TB'): '/1000'}.get((u_unit, unit.upper()), '')
+                    ratio_f = f'=IFERROR(N{r1}{f}/SUM(I{r1}:I{r2}),"")'   # 가용율 = usable ÷ Total
+                    ws[f'L{r1}'] = ratio_f if dist else dc0.get('ratio')
+                else:
+                    _put(ws, f'L{r1}', clean_num(num(dk0.get('ratio'))))
+                    _put(ws, f'N{r1}', dc0.get('usable'), unit, whole=True)
+                    if dist and dc0.get('usable') is not None:
+                        ws[f'N{r1}'] = f'=J{r1}*({cnt}-2)*L{r1}'
+                        ws[f'N{r1}'].number_format = unit_format(1, unit, True) if unit else ws[f'N{r1}'].number_format
+                ws[f'L{r1}'].number_format = '0.0%'
+                if r2 > r1:
+                    ws.merge_cells(f'L{r1}:L{r2}')
+                    ws.merge_cells(f'N{r1}:N{r2}')
+            c_disk_row = row_of
             if c['origin'] in ('existing', 'mixed'):
                 _gray(ws, first, r - 1, 2, last_col)
             if c['origin'] == 'mixed':   # 증설 디스크 줄은 빨간 글씨, 구분 칸도 빨강
                 for i, dc in enumerate(c['disks']):
                     if dc.get('add'):
-                        for col in ('H', 'I', 'J', 'K', 'L', 'N', 'AE', 'AI', DISK_ADD_COL):
-                            _red_font(ws[f'{col}{first + i}'])
+                        for col in ('H', 'I', 'J', 'K', 'AE', 'AI', DISK_ADD_COL) + (() if dc.get('group') and len(dc['group']) > 1 else ('L', 'N')):
+                            _red_font(ws[f'{col}{c_disk_row.get(i, first + i)}'])
                 _red_font(ws[f'{ORIGIN_COL}{first}'])
             mark(it, first, r - 1)
             if r - 1 > first:
@@ -1040,6 +1121,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
         ws[f'B{r}'] = 'Storage 소계'
         ws.merge_cells(f'B{r}:F{r}')
         ws[f'G{r}'] = clean_num(sum(num(it.get('qty')) or 0 for it in storages))
+        if dist:
+            ws[f'G{r}'] = f'=SUM(G{start}:G{r - 1})'
         _style_row(ws, r, last_col, TOTAL_FILL, True)
         ws[f'B{r}'].alignment = LEFT
         r += 1
@@ -1068,6 +1151,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
 
     # License
     licenses = _sorted(items, 'license')
+    lic_links = []   # (행, SW 수량 산정 제품 키): 배포용 엑셀에서 수량을 SW-수량산정 소계로 잇는 줄
     if licenses:
         sub_header('license')
         start = r
@@ -1089,6 +1173,8 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
                 _put(ws, f'{col}{r}', v)
             ws.merge_cells(f'L{r}:M{r}')
             _style_row(ws, r, last_col)
+            if c.get('basis_used') in SW_BY_KEY and not c.get('add_from'):
+                lic_links.append((r, c['basis_used']))
             if c['origin'] == 'existing':          # 모두 기존 보유: 연한 회색
                 _gray(ws, r, r, 2, last_col)
             elif dist and held:                    # 기존+신규: 합계 칸만 흰 바탕 빨간 글씨
@@ -1108,8 +1194,11 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
     if dist:   # 배포용: 비고(AE) 오른쪽 칸(CIS 코드·기존/신규·보유 수량)부터 끝까지 숨김
         ws.column_dimensions.group(DIST_HIDE_FROM, 'XFD', hidden=True)
 
-    _sw_sheet(wb.create_sheet(SW_SHEET), case_title, sw_rows, calc['sw_total'], sw_names(items),
-              labels=[proj(it) or case_title for it, _ in sw_rows])
+    sw_total_row = _sw_sheet(wb.create_sheet(SW_SHEET), case_title, sw_rows, calc['sw_total'], sw_names(items),
+                             labels=[proj(it) or case_title for it, _ in sw_rows], dist=dist)
+    # 배포용: License 수량 = SW-수량산정 소계 칸 참조 (수량 기준을 쓴 줄, 과제 하나일 때, 2026-12-11)
+    for rr, key in (lic_links if dist and not projects and sw_rows else []):
+        ws[f'G{rr}'] = f"='{SW_SHEET}'!{get_column_letter(SW_FIRST_COL - 1 + SW_KEYS.index(key))}{sw_total_row}"
     _resource_sheet(wb.create_sheet(RESOURCE_SHEET), case_title,
                     [(it, c, proj(it) or case_title) for it, c in sw_rows],
                     [(it, calc_of[id(it)], proj(it) or case_title) for it in storages], res_data)
@@ -1516,14 +1605,23 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None):
                 _put(ws, f'{c_cnt}{r}', count)
             _put(ws, f'{c_size}{r}', size_gb)
             ws[f'{c_buy}{r}'] = f'=IFERROR({c_size}{r}*{c_cnt}{r},"")'
-            us = [_size_gb(d_.get('usable'), m.get('unit')) for m, d_ in members]
-            usable_gb = sum(us) if all(u is not None for u in us) else None
-            if usable_gb and size_gb and count:   # 가용율 = 구매 사양 usable ÷ 구매 용량
-                ws[f'{c_av}{r}'] = round(usable_gb / (size_gb * count), 4)
+            # (2026-12-11) 구매 사양에 usable을 직접 넣었으면 usable = 그 값, 가용율 = usable ÷ Purchasing Capacity(Total)
+            #   아니면 가용율 = 구매 사양 값, usable = 크기 × (개수 - 2) × 가용율
+            dc0 = members[0][1]
+            if dc0.get('usable_in') and dc0.get('usable') is not None:
+                _put(ws, f'{c_use}{r}', clean_num(round(_size_gb(dc0['usable'], dk.get('unit')), 3)))
+                ws[f'{c_use}{r}'].fill = INPUT_FILL
+                ws[f'{c_av}{r}'] = f'=IFERROR({c_use}{r}/{c_buy}{r},"")'
             else:
-                ws[f'{c_av}{r}'].fill = INPUT_FILL
+                ratio = num(dk.get('ratio'))
+                if ratio is not None:
+                    ws[f'{c_av}{r}'] = ratio
+                else:
+                    ws[f'{c_av}{r}'].fill = INPUT_FILL
+                ws[f'{c_use}{r}'] = f'=IFERROR({c_size}{r}*({c_cnt}{r}-2)*{c_av}{r},"")'
             ws[f'{c_av}{r}'].number_format = '0.0%'
-            ws[f'{c_use}{r}'] = f'=IFERROR({c_buy}{r}*{c_av}{r},"")'
+            if any(d_.get('add') for _, d_ in members):   # 증설 디스크가 든 줄: 개수 빨간 글씨
+                ws[f'{c_cnt}{r}'].font = Font(name='맑은 고딕', size=9, color='FF0000')
             for cc in (c_size, c_cnt, c_buy, c_use, 'G', 'I'):
                 ws[f'{cc}{r}'].number_format = '#,##0'
             ws[f'H{r}'].number_format = '0%'
@@ -1640,8 +1738,24 @@ def _num_or_text(v):
     return clean_num(n) if n is not None and re.fullmatch(r'\s*-?\d+(\.\d+)?\s*', str(v)) else (v or None)
 
 
-def _sw_sheet(ws, case_title, rows, totals, names=None, labels=None):
-    """SW-수량산정 시트. labels: 서버 줄마다 '업무' 칸 글 (과제가 여럿이면 과제명, 같은 글이 이어지면 한 칸으로 합침)"""
+def _sw_formula(k, c, r):
+    """SW-수량산정 자동 제품 칸 수식 (server_calc와 같은 규칙, A열을 지우기 전 열 기준: E CPU 수, G Windows, H Linux, I Core)"""
+    used, vm = c['sw_used'], c['vm']
+    win = f'ROUNDUP(G{r}/2,0)' if vm else f'G{r}'
+    if k == 'win_vl':
+        return f'={win}*MAX(16,N(I{r}))/2' if used['vm_win'] is not None else None
+    if k == 'win_dsp':
+        return f'=ROUNDUP({win}*MAX(16,N(I{r}))/16,0)' if used['vm_win'] is not None else None
+    if k == 'rhel':
+        return (f'=ROUNDUP(H{r}/2,0)' if vm else f'=ROUNDUP(E{r}/2,0)') if used['vm_linux'] is not None else None
+    if k == 'vsphere':
+        return f'=E{r}' if vm else None
+    return None
+
+
+def _sw_sheet(ws, case_title, rows, totals, names=None, labels=None, dist=False):
+    """SW-수량산정 시트. labels: 서버 줄마다 '업무' 칸 글 (과제가 여럿이면 과제명, 같은 글이 이어지면 한 칸으로 합침)
+    dist=True(배포용): 자동 제품 칸·소계를 수식으로 (심의위원 검토용, 2026-12-11). 돌려주는 값 = 소계 행 (A열을 지운 뒤 기준)"""
     heads = {'B1': '업무', 'C1': '유형', 'D1': '장비명', 'E1': 'CPU\n수량', 'F1': 'VM\n설치여부', 'G1': 'VM OS Type',
              'G3': 'Windows', 'H3': 'Linux', 'I1': 'Core \n수량', 'J1': 'OS', 'M1': 'Vmware', 'O1': 'HA', 'R1': 'DBMS',
              'U1': '비고', 'J2': 'Spec.', 'M2': 'Spec.', 'O2': 'Spec.', 'R2': 'Spec.'}
@@ -1667,6 +1781,11 @@ def _sw_sheet(ws, case_title, rows, totals, names=None, labels=None):
             vals[get_column_letter(SW_FIRST_COL + i)] = v if v else (0 if SW_BY_KEY[k]['rule'] != 'manual' else None)
         for col, v in vals.items():
             _put(ws, f'{col}{r}', v)
+        if dist:
+            for i, k in enumerate(SW_KEYS):
+                f = _sw_formula(k, c, r)
+                if f:
+                    ws[f'{get_column_letter(SW_FIRST_COL + i)}{r}'] = f
         _style_row(ws, r, 21)
         if c.get('origin') == 'existing':
             _gray(ws, r, r, 3, 21)
@@ -1687,8 +1806,10 @@ def _sw_sheet(ws, case_title, rows, totals, names=None, labels=None):
     ws[f'B{r}'] = '소계'
     ws.merge_cells(f'B{r}:I{r}')
     for i, k in enumerate(SW_KEYS):
-        ws[f'{get_column_letter(SW_FIRST_COL + i)}{r}'] = totals.get(k) or 0
+        col = get_column_letter(SW_FIRST_COL + i)
+        ws[f'{col}{r}'] = f'=SUM({col}5:{col}{r - 1})' if dist and rows else (totals.get(k) or 0)
     _style_row(ws, r, 21, TOTAL_FILL, True)
+    total_row = r
     _autofit(ws, {1, 2, 3, 4}, 21)
     ws.row_dimensions[3].height = 48
     # 수량이 하나도 없는 SW 제품 열은 숨김
@@ -1696,6 +1817,7 @@ def _sw_sheet(ws, case_title, rows, totals, names=None, labels=None):
         if not totals.get(k):
             ws.column_dimensions[get_column_letter(SW_FIRST_COL + i)].hidden = True
     _shift_left(ws, 21)   # 빈 A열 없이 '업무'가 A열부터 (2026-12-08). 읽을 때는 sw_offset으로 두 배치 모두 읽음
+    return total_row
 
 
 def _shift_left(ws, last_col):
@@ -1703,7 +1825,7 @@ def _shift_left(ws, last_col):
     merges = [str(m) for m in ws.merged_cells.ranges]
     for m in merges:
         ws.unmerge_cells(m)
-    ws.move_range(f'B1:{get_column_letter(last_col)}{ws.max_row}', cols=-1)
+    ws.move_range(f'B1:{get_column_letter(last_col)}{ws.max_row}', cols=-1, translate=True)   # 수식 칸 참조도 같이 옮김
     for m in merges:
         a, b = m.split(':')
         sh = lambda ref: get_column_letter(column_index_from_string(re.match(r'[A-Z]+', ref).group()) - 1) + re.search(r'\d+', ref).group()  # noqa: E731
@@ -1792,7 +1914,7 @@ def read_items(values_wb, formulas_wb=None):
         if not b:
             # 스토리지 아래 줄: 같은 스토리지의 추가 디스크
             if block == 'storage' and last_storage is not None and (v(r, 'H') or v(r, 'J') != ''):
-                last_storage['data']['disks'].append(_storage_disk(v, r, ws.cell(r, column_index_from_string('J') + off)))
+                last_storage['data']['disks'].append(_storage_disk(v, r, ws.cell(r, column_index_from_string('J') + off), ws.cell(r, column_index_from_string('N') + off)))
             # 서버 아래 줄: 같은 서버의 추가 디스크·HBA·NIC·GPU
             elif block == 'server' and last_server is not None:
                 more = server_parts(_server_cols(v, ws, r, off))
@@ -1825,7 +1947,7 @@ def read_items(values_wb, formulas_wb=None):
         elif block == 'storage':
             it['kind'] = '스토리지'
             it['usage'] = text(v(r, 'D'))
-            it['data'] = {'disks': [_storage_disk(v, r, ws.cell(r, column_index_from_string('J') + off))]}
+            it['data'] = {'disks': [_storage_disk(v, r, ws.cell(r, column_index_from_string('J') + off), ws.cell(r, column_index_from_string('N') + off))]}
             last_storage = it
         elif block in ('etc', 'nw'):
             auto_name, auto_use = default_name(it)
@@ -1882,9 +2004,20 @@ def _unit_of(cell, default=''):
     return default
 
 
-def _storage_disk(v, r, size_cell):
-    return {'type': text(v(r, 'H')), 'size': v(r, 'J'), 'unit': _unit_of(size_cell, 'TB'), 'count': v(r, 'K'),
-            'ratio': v(r, 'L')}
+def _storage_disk(v, r, size_cell, usable_cell=None):
+    d = {'type': text(v(r, 'H')), 'size': v(r, 'J'), 'unit': _unit_of(size_cell, 'TB'), 'count': v(r, 'K'),
+         'ratio': v(r, 'L')}
+    # usable(N)을 직접 넣은 줄 (2026-12-11): 가용율이 비었거나, 크기 × (개수 - 2) × 가용율과 다르면 usable을 입력값으로 읽음
+    #   (같은 종류 묶음이면 가용율은 묶음 개수 합으로 계산되어 이 줄만으로는 맞지 않음) → 가용율은 거꾸로 계산
+    u = num(v(r, 'N')) if usable_cell is not None else None
+    if u is not None:
+        unit = _unit_of(usable_cell, d['unit'])
+        size, count, ratio = num(d['size']), num(d['count']), num(d['ratio'])
+        expect = size * (count - 2) * ratio if None not in (size, count, ratio) else None
+        u_same = u * {('TB', 'GB'): 1000, ('GB', 'TB'): 0.001}.get((unit.upper(), d['unit'].upper()), 1)
+        if expect is None or abs(u_same - expect) > max(abs(expect) * 0.005, 0.01):
+            d.update(usable_in=u, usable_unit=unit)
+    return d
 
 
 def _read_sw_sheet(wb, items, warnings):

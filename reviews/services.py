@@ -47,6 +47,31 @@ def load_workbook(data):
             f'엑셀 파일을 열 수 없습니다. 회사 보안(DRM)이 걸려 있으면 해제한 뒤 다시 올려 주세요. ({type(e).__name__})')
 
 
+def _fill_formula_values(values, formulas):
+    """ITAM이 내려준 배포용 엑셀(수식, 2026-12-11)을 엑셀에서 열지 않고 바로 올리면 수식 결과가 저장돼 있지 않아 값이 빈다.
+    그럴 때만 LibreOffice로 계산한 값으로 바꾼다 (없으면 그대로)"""
+    if formulas is None:
+        return values
+    missing = any(isinstance(c.value, str) and c.value.startswith('=') and values[ws.title][c.coordinate].value is None
+                  for ws in formulas.worksheets[:1] for row in ws.iter_rows() for c in row)
+    if not missing:
+        return values
+    vals = recalc_values(formulas)
+    if not vals:
+        return values
+    for ws in formulas.worksheets:
+        if ws.title not in vals:
+            continue
+        for row in ws.iter_rows():
+            for c in row:
+                if isinstance(c.value, str) and c.value.startswith('=') and values[ws.title][c.coordinate].value is None:
+                    try:
+                        values[ws.title][c.coordinate].value = vals[ws.title][c.coordinate].value
+                    except AttributeError:   # 합친 칸
+                        pass
+    return values
+
+
 def check_upload(upload, exts=EXCEL_EXT, label='엑셀'):
     if not upload:
         raise ValidationError(f'{label} 파일을 선택해 주세요.')
@@ -502,7 +527,7 @@ def _clean_data(block, data):
     if block == 'storage':
         disks = data.get('disks') if isinstance(data.get('disks'), list) else []
         # add: 기존 스토리지에 이번에 더하는 디스크 (용량 증설, 2026-12-09), purpose: 디스크 용도 (리소스 산정 '용도' 칸, 2026-12-11)
-        return dict({'disks': [{**{k: val(d.get(k)) for k in ('type', 'size', 'unit', 'count', 'ratio', 'purpose')},
+        return dict({'disks': [{**{k: val(d.get(k)) for k in ('type', 'size', 'unit', 'count', 'ratio', 'purpose', 'usable_in', 'usable_unit')},
                                 **({'add': True} if d.get('add') is True else {}),
                                 **({'dae': True} if d.get('dae') is True else {})}
                                for d in disks[:20] if isinstance(d, dict)]}, **use)
@@ -616,6 +641,7 @@ def import_items(case, data=None):
         formulas = openpyxl.load_workbook(io.BytesIO(data))
     except Exception:
         formulas = None
+    values = _fill_formula_values(values, formulas)
     try:
         items, warnings = spec.read_items(values, formulas)
     except ValueError as e:
