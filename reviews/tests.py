@@ -4441,7 +4441,7 @@ class RevisionTest(ReviewBase):
         r = self.upload(f'/api/reviews/{cid}/revision/', make_irb_ppt(), name='예전.pptx')
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(r.json()['output']['version'], '')
-        self.assertTrue(any('버전 표시' in n for n in r.json()['report']['notes']))
+        self.assertTrue(any('어느 버전' in n for n in r.json()['report']['notes']))
         self.assertEqual(r.json()['case']['source_ppt_name'], '예전.pptx')
         r = self.upload(f'/api/reviews/{cid}/revision/', b'x', name='a.docx')
         self.assertEqual(r.status_code, 400)
@@ -4485,6 +4485,47 @@ class RevisionTest(ReviewBase):
         r = self.c.delete(f'/api/reviews/{cid}/base-excel/', HTTP_X_CSRFTOKEN=self.token)
         self.assertEqual(r.json()['base_excel_name'], '')
         self.assertNotIn('[바탕] 배포용 엑셀', self.generate(cid)['log'])
+
+    def test_legacy_mark_uses_version_in_file_name(self):
+        """12/9~12/11에 만든 PPT: 숨긴 값에 심의건 id·버전이 없음 → 업무명·파일 이름의 _v0.1_로 원본을 찾음"""
+        from . import ppt_embed
+        cid = self.make_case()
+        o1 = self.generate(cid)
+        prs = Presentation(io.BytesIO(_dl(self.c, o1['id'], 'pptx')))
+        _set_cost_qty(prs, 'Memory', 8)
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'old.pptx'
+            prs.save(p)
+            case = ReviewCase.objects.get(id=cid)
+            from .services import case_items
+            ppt_embed.write(p, ppt_embed.payload(case.title, [{k: v for k, v in it.items() if k != 'id'}
+                                                              for it in case_items(case)], case.product, case.line))
+            data = p.read_bytes()
+        self.assertNotIn('case_id', ppt_embed.read(data))
+        r = self.upload(f'/api/reviews/{cid}/revision/', data, name='P3L_DMS_v0.1_20261211- 수정.pptx')
+        self.assertEqual(r.status_code, 200, r.content)
+        d = r.json()
+        self.assertEqual(d['output']['version'], '0.1')
+        self.assertIn('예전 파일', d['output']['log'])
+        self.assertEqual([c['path'] for c in d['report']['changes']], ['data.mem_qty'])
+        self.assertTrue(any('12/11 이전' in n for n in d['report']['notes']))
+        self.assertFalse(any('다른 심의건' in n for n in d['report']['notes']))
+        # 이름 규칙이 다르고 업무명도 다르면 알 수 없음 → 바탕으로만
+        ReviewCase.objects.filter(id=cid).update(title='다른 업무명')
+        r = self.upload(f'/api/reviews/{cid}/revision/', data, name='아무이름.pptx')
+        self.assertEqual(r.json()['report']['changes'], [])
+        self.assertTrue(any('어느 버전' in n for n in r.json()['report']['notes']))
+        # 표시가 없는 파일도 이 심의건 이름 규칙이면 비교 (충돌은 확인 못 함)
+        prs2 = Presentation(io.BytesIO(_dl(self.c, o1['id'], 'pptx')))
+        _set_cost_qty(prs2, 'Memory', 6)
+        for rel in [r_ for r_ in prs2.part.rels.values() if r_.reltype == ppt_embed.CUSTOM_XML_REL]:
+            prs2.part.drop_rel(rel.rId)
+        raw = _ppt_bytes(prs2)
+        self.assertIsNone(ppt_embed.read(raw))
+        r = self.upload(f'/api/reviews/{cid}/revision/', raw, name='P3L_DMS_v0.1_20261211_고침.pptx')
+        d = r.json()
+        self.assertEqual([c['path'] for c in d['report']['changes']], ['data.mem_qty'])
+        self.assertTrue(any('양쪽 변경' in n for n in d['report']['notes']))
 
 
 def revision_mark(wb):
