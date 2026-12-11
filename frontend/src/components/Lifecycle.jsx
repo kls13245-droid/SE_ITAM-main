@@ -20,8 +20,12 @@ const TABS = [
   ['expiry', '만료 관리', BellRing], ['licenses', 'S/W 라이선스', FileKey2], ['warranty', '워런티', ShieldCheck], ['models', 'EOL·EOSL', Cpu],
 ];
 
-export default function Lifecycle({ showToast, askDelete }) {
-  const [tab, setTab] = useState('expiry');
+// only='licenses' → 기준정보 › S/W 라이선스 메뉴 (탭 줄 없이 라이선스만). 그 밖에는 수명관리 (라이선스 탭 빼고)
+// 만료 관리에서 라이선스 줄을 누르면 onOpenLicenses 로 S/W 라이선스 메뉴로 간다 (2026-12-11 메뉴 개편)
+export default function Lifecycle({ showToast, askDelete, only, onOpenLicenses }) {
+  const [tab, setTab] = useState(only || 'expiry');
+  const tabs = only ? [] : TABS.filter(([k]) => k !== 'licenses');
+  const openTab = (k) => (k === 'licenses' && !only && onOpenLicenses ? onOpenLicenses() : setTab(k));
   const [opts, setOpts] = useState(null);
   const [importing, setImporting] = useState(false);
   const [n, setN] = useState(0);   // 이관 뒤 탭 다시 그리기
@@ -30,21 +34,21 @@ export default function Lifecycle({ showToast, askDelete }) {
   return (
     <div className="flex-1 flex flex-col min-w-0 animate-in fade-in duration-300">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-        <h2 className="text-2xl font-bold text-slate-800 flex items-center"><CalendarClock className="mr-2 text-indigo-500" /> 수명·라이선스</h2>
+        <h2 className="text-2xl font-bold text-slate-800 flex items-center"><CalendarClock className="mr-2 text-indigo-500" /> {only ? 'S/W 라이선스' : '수명관리'}</h2>
         <div className="flex items-center gap-2">
-          <div className="flex bg-white border border-slate-200 rounded-lg p-1 shadow-sm">
-            {TABS.map(([k, label, Icon]) => (
+          {tabs.length > 0 && <div className="flex bg-white border border-slate-200 rounded-lg p-1 shadow-sm">
+            {tabs.map(([k, label, Icon]) => (
               <button key={k} onClick={() => setTab(k)}
                 className={`px-4 py-1.5 rounded-md text-sm font-medium flex items-center gap-1.5 ${tab === k ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>
                 <Icon size={14} />{label}</button>
             ))}
-          </div>
+          </div>}
           {opts?.is_admin && <button className={btnGhost} onClick={() => setImporting(true)}><Upload size={14} /> monday 이관</button>}
         </div>
       </div>
       {!opts ? <Loader2 className="animate-spin text-slate-400" /> : (
         <div key={n}>
-          {tab === 'expiry' && <Expiry showToast={showToast} onOpen={setTab} />}
+          {tab === 'expiry' && <Expiry showToast={showToast} onOpen={openTab} />}
           {tab === 'licenses' && <LcLicenses opts={opts} showToast={showToast} askDelete={askDelete} />}
           {tab === 'warranty' && <LcWarranty opts={opts} showToast={showToast} />}
           {tab === 'models' && <LcModels opts={opts} showToast={showToast} askDelete={askDelete} />}

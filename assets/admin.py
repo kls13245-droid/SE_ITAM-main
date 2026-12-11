@@ -5,8 +5,8 @@ from import_export.widgets import ForeignKeyWidget
 from .models import Campus, Building, FieldAsset, PMRecord, Rack, ServerAsset
 
 # --- 장고 관리자 화면 전역(Global) 설정 ---
-admin.site.site_header = 'MIRERO ITAM 관리자 페이지'
-admin.site.site_title = 'MIRERO ITAM 관리'
+admin.site.site_header = 'MIRERO MiSM 관리자 페이지'
+admin.site.site_title = 'MIRERO MiSM 관리'
 admin.site.index_title = '데이터센터 자산 관리'
 from django.conf import settings
 admin.site.site_url = settings.FRONTEND_URL  # 우측 상단 '사이트 보기' 링크 (환경변수 FRONTEND_URL)
