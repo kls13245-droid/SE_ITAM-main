@@ -12,7 +12,7 @@
   - 자동 배치: 기존 장비를 먼저 같은 규칙으로 놓고 신규는 남은 자리에 (기존 위에 쌓음, 2026-12-10).
     스위치·SAN은 맨 위부터 아래로, 스토리지는 U1부터 위로, 그 위에 GPU 서버, 그 위에 일반 서버,
     KVM은 랙 가운데(42U → U22), 엔트리급(CTR·CLT)은 KVM 바로 아래. 자리가 없으면 다음 랙.
-  - LAN·IP: NIC 수량 2 이상 → LAN 2 · P.IP 1, 엔트리급(HPE DL20·Dell R360 등) → LAN 1 · P.IP 1, 서버 Private 2.
+  - LAN·IP: 같은 속도 NIC 포트 4개 이상(10G 4P, 1G 4P …) → LAN 2 · P.IP 1, 아니면 MIRERO 회선만 (2026-12-11), 엔트리급(HPE DL20·Dell R360 등) → LAN 1 · P.IP 1, 서버 Private 2.
   - 전력: 정해진 산출 기준이 없어 크기·GPU별 일괄 값 (POWER).
   - SPEC: ETC Rack 줄 Spec을 '/'로 나눠 읽음 (42U/600mm x 1075mm/32A PDU * 4ea). PDU 전력 = A × 220V.
 """
@@ -56,8 +56,26 @@ def unit_names(name, qty):
     return [f'{name} ({i}/{qty})' for i in range(1, qty + 1)]
 
 
-def _nic_count(d):
-    return sum(num(p.get('qty')) or 0 for p in server_parts(d)['nics'] if text(p.get('model')))
+PUBLIC_MIN_PORTS = 4   # 같은 속도 NIC 포트가 이만큼 있어야 Public LAN 2·P.IP 1 (10G 4P, 10G 2P × 2, 1G 4P …)
+
+
+def _nic_ports(d):
+    """속도별 NIC 포트 수 {'10G': 4, '1G': 2} = 속도마다 Σ 포트(모델 'nG 4Port'의 4, 없으면 1) × 수량
+    (2026-12-11: 4포트 NIC 1장이 '1'로 세여 LAN 0이던 것. 속도가 다른 포트는 합치지 않음)"""
+    ports = {}
+    for p in server_parts(d)['nics']:
+        model = text(p.get('model')).upper()
+        if not model:
+            continue
+        m = re.search(r'(\d+)\s*P(?:ORT)?\b', model)
+        sp = re.search(r'(\d+(?:\.\d+)?)\s*G', model)
+        speed = f'{sp.group(1)}G' if sp else '?'
+        ports[speed] = ports.get(speed, 0) + (int(m.group(1)) if m else 1) * (num(p.get('qty')) or 0)
+    return ports
+
+
+def _ports_text(ports):
+    return ', '.join(f'{s} {clean_num(n)}포트' for s, n in ports.items()) or 'NIC 없음'
 
 
 def _has_gpu(d):
@@ -153,15 +171,17 @@ def devices(items):
         qty = max(1, _int(it.get('qty'), 1))
         c = calc_of.get(id(it)) or {}
         guests = int(num(c.get('guest')) or 0) if block == 'server' else 0
-        nics = _nic_count(d) if block == 'server' else 0
+        nics = _nic_ports(d) if block == 'server' else {}
         names = unit_names(it.get('name') or it.get('model') or KIND_LABEL[kind], qty)
         for i in range(qty):
             vm = guests // qty + (1 if i < guests % qty else 0)
             if kind == 'ctr':
                 lan, why_lan = 1, '엔트리급(CTR·CLT)은 1회선'
             elif kind in SERVER_KINDS:
-                lan = 2 if nics >= 2 else 0
-                why_lan = f'NIC 수량 {clean_num(nics)} → ' + ('A/S 2회선' if lan else '서비스 회선 없음')
+                # 같은 속도 포트가 4개 이상 = Public, 아니면 MIRERO 회선만 (2026-12-11)
+                lan = 2 if any(n >= PUBLIC_MIN_PORTS for n in nics.values()) else 0
+                why_lan = f'NIC {_ports_text(nics)} → ' + ('Public A/S 2회선' if lan else
+                                                           f'같은 속도 {PUBLIC_MIN_PORTS}포트 미만, MIRERO 회선만')
             else:
                 lan, why_lan = 0, '서버가 아님'
             out.append({

@@ -349,6 +349,18 @@ def disk_add_col(sh):
     return next((c for c in range(1, sh.max_col + 1) if sh.txt(1, c).replace(" ", "") == "증설"), None)
 
 
+def storage_grow_kind(sh, r):
+    """기존 스토리지 증설 줄(r행과 아래 이어진 디스크 행)에서 증설한 것: 'DISK' / 'DAE' / 'DISK·DAE'"""
+    ac, kinds, rr = disk_add_col(sh), [], r
+    while rr == r or (not str(sh.val(rr, 2) or "").strip() and (sh.txt(rr, 10) or sh.txt(rr, 8))):
+        if ac and sh.txt(rr, ac):
+            k = "DAE" if sh.txt(rr, 8).upper() == "DAE" else "DISK"
+            if k not in kinds:
+                kinds.append(k)
+        rr += 1
+    return "·".join(sorted(kinds, key=["DISK", "DAE"].index)) or "DISK"
+
+
 def origin_at(sh, r, col):
     """r행의 구분 ('신규' / '기존' / '변경(증설)'). 칸이 없거나 비었으면 '신규'"""
     return (sh.txt(r, col) if col else "") or "신규"
@@ -454,7 +466,8 @@ def build_추진내용(sh, project=None):
             hw["Server 증설" if grow else "Server"] = hw.get("Server 증설" if grow else "Server", 0.0) + qty
         elif t_type in ("스토리지", "STORAGE"):
             grow = origin_at(sh, r, oc) == "변경(증설)"   # 기존 스토리지 디스크 증설은 따로 한 줄 (빨강)
-            hw["Storage 증설" if grow else "Storage"] = hw.get("Storage 증설" if grow else "Storage", 0.0) + qty
+            key = f"Storage 증설({storage_grow_kind(sh, r)})" if grow else "Storage"   # 무엇을 증설했는지 (DISK/DAE, 2026-12-11)
+            hw[key] = hw.get(key, 0.0) + qty
         elif is_switch:
             hw["SAN Switch" if ("SAN" in t_type or "SAN" in t_name) else "Switch"] += qty
         elif (t_type in ("OS", "VSPHERE", "DBMS", "ORACLE", "HYPERVISOR", "HA", "SW", "LICENSE", "자사SW")
@@ -606,10 +619,22 @@ def hw_items(sh, cpu_db, group=None, nic=True):
             spec_str, jump = "\n".join(lines), nr - 1
             # 기존 스토리지에 더하는 디스크 줄 (엑셀 '증설' 칸, 2026-12-09) → 사양 줄 끝 '(증설)', 빨간 글씨
             ac = disk_add_col(sh)
-            adds = {i for i in range(len(lines)) if ac and sh.txt(r + i, ac)}
-            if adds:
-                lines = [ln + " (증설)" if i in adds else ln for i, ln in enumerate(lines)]
-                spec_str = "\n".join(lines)
+            # 같은 종류·크기 디스크(기존 + 증설)는 한 줄로 '800GB * 7 + 800GB * 15 (증설)' (분석실 ADMS27 v0.3 수정본, 2026-12-11)
+            groups = []   # [(종류·크기, [(행, 증설?)])]
+            for i in range(len(lines)):
+                rr = r + i
+                k = (sh.txt(rr, 8).upper(), sh.s(rr, 10))
+                g = next((g for g in groups if g[0] == k and k[0] != "DAE"), None)
+                (g[1] if g else groups.append((k, [])) or groups[-1][1]).append((rr, bool(ac and sh.txt(rr, ac))))
+            lines, adds = [], set()
+            for _, rows_ in groups:
+                parts = [f"{sh.s(rr, 10)} * {sh.s(rr, 11)}" + (" (증설)" if add else "") for rr, add in rows_]
+                us = [sh.txt(rr, 13) or sh.txt(rr, 14) for rr, _ in rows_]
+                us = [u for u in us if u]
+                lines.append(" + ".join(parts) + (f", Usable {' + '.join(us)}" if us else ""))
+                if any(add for _, add in rows_):
+                    adds.add(len(lines) - 1)
+            spec_str = "\n".join(lines)
             extra = {"kind": "storage", "usable": sh.txt(r, 14) or sh.txt(r, 13), "add_lines": adds}
         else:
             # H~Z열에서 두 글자 이상인 첫 번째 값을 사양으로 사용
@@ -858,7 +883,9 @@ def build_비용(sh, cpu_db):
             q = sh.num(r, 7)
             own = t_type == "자사SW" and sh.val(r, 7) in (None, "")   # 자사SW 수량 비움: 수량 칸 빈칸으로 넣음
             if own or not (COST_SKIP_ZERO_QTY and q <= 0):
-                buf.append(item("SW", eq, manuf, model, sh.s(r, 4), "" if own else qty_str(q), code(r, "sw")))
+                ed = sh.s(r, 10)   # 에디션이 OS 이름이면 사양 = 'For Linux' (RoseHA 등, 분석실 ADMS27 v0.3 수정본, 2026-12-11)
+                spec_ = f"For {ed}" if ed.upper() in ("LINUX", "WINDOWS") else sh.s(r, 4)
+                buf.append(item("SW", eq, manuf, model, spec_, "" if own else qty_str(q), code(r, "sw")))
 
         # 구분이 바뀌면 이전 구분의 소계 행을 먼저 넣고, 현재 장비의 줄 묶음을 한 블록으로 추가
         if buf:
@@ -3061,8 +3088,9 @@ def fill_lanip(prs, wb, log, task=""):
     _grid(tbl, n - 1)
     tb = slide.shapes.add_textbox(int(W * 0.69), int(H * 0.19), int(W * 0.29), int(H * 0.25))
     tf = tb.text_frame
-    for j, line in enumerate((f"- Public LAN(이중화 포함) : {tot['lan']}EA", f"- Public IP : {tot['pip']}EA",
-                              f"- Virtual IP : {tot['vip']} EA", f"- Backbone GBIC : {tot['lan']}EA")):
+    # Backbone GBIC 줄은 넣지 않음: 필요하면 사용자가 직접 적음 (2026-12-11)
+    lines_ = [f"- Public LAN(이중화 포함) : {tot['lan']}EA", f"- Public IP : {tot['pip']}EA", f"- Virtual IP : {tot['vip']} EA"]
+    for j, line in enumerate(lines_):
         para = tf.paragraphs[0] if j == 0 else tf.add_paragraph()
         para.text = line
         para.runs[0].font.size = Pt(14)
@@ -4047,7 +4075,9 @@ def run(excel_path, template_path, out_path=None, mark=True):
         kind = str(wb.properties.description or "").strip()
         if kind:   # ITAM이 만든 엑셀만 (구매 구분이 있을 때)
             line_ = str(wb.properties.category or "").strip()
-            fill_summary(prs, " ".join(x for x in (line_, task, kind) if x), f"{task} 1Set Setup" if task else "", log)
+            # 증설 심의는 '1Set (증설)' (분석실 ADMS27 v0.3 직접 수정본, 2026-12-11)
+            fill_summary(prs, " ".join(x for x in (line_, task, kind) if x),
+                         (f"{task} 1Set (증설)" if kind == "HW 증설" else f"{task} 1Set Setup") if task else "", log)
     fix_nowrap(prs)
     # (표 이름, 표 데이터를 만드는 함수). 표 이름은 SIGNATURES·설정 값의 키와 같음
     builders = [] if projects else [("추진내용", lambda: build_추진내용(sh))]
