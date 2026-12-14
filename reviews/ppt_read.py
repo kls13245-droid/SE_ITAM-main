@@ -255,12 +255,16 @@ def summary_counts(rows):
 # 장비 묶음 → 구매 사양 줄
 # ---------------------------------------------------------------------------
 _CPU_SPEC = re.compile(r'^(?P<name>.*?)\s*\((?P<core>\d+)\s*Core\s*(?P<clock>[\d.]+)\s*Ghz\)\s*$', re.I)
-_DISK = re.compile(r'^(?P<type>[A-Za-z][\w-]*)?\s*(?P<size>\d+(?:\.\d+)?)\s*(?P<unit>TB|GB)\b', re.I)
+# 종류에 '.숫자'는 뒤에 공백이 올 때만 ('M.2 480GB' → M.2, 'SSD3.84TB'는 SSD 3.84TB 그대로, 2026-12-14)
+_DISK = re.compile(r'^(?P<type>[A-Za-z][\w-]*(?:\.\d+(?=\s))?)?\s*(?P<size>\d+(?:\.\d+)?)\s*(?P<unit>TB|GB)\b', re.I)
+
+
+DASH = '[-\u2010-\u2015\u2212]'   # 하이픈과 긴 대시(– — ‒ ― −): 'R360 – Mainboard'처럼 긴 대시로 쓴 PPT도 (2026-12-14)
 
 
 def _part(prod):
-    """'DL380Gen11 - CPU' → 'CPU'"""
-    m = re.search(r'-\s*([A-Za-z]+)\s*$', prod)
+    """'DL380Gen11 - CPU' → 'CPU' ('R360 – CPU'처럼 긴 대시도)"""
+    m = re.search(DASH + r'\s*([A-Za-z]+)\s*$', prod)
     return m.group(1).upper() if m else squash(prod)
 
 
@@ -478,7 +482,7 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
         where = eq or maker
         if g['cat'] in ('HW', 'H/W') and 'MAINBOARD' in prods:
             board = g['rows'][prods.index('MAINBOARD')]
-            model_raw = board['spec'] or re.sub(r'\s*-\s*Mainboard\s*$', '', board['prod'], flags=re.I)
+            model_raw = board['spec'] or re.sub(r'\s*' + DASH + r'\s*Mainboard\s*$', '', board['prod'], flags=re.I)
             maker = matched(maker, where, '제조사', '제조사_서버')
             model = matched(model_raw, where, '모델', f'서버모델_{maker}', cis=board['cis'])
             d = {'os': '', 'cpu': '', 'cpu_qty': '', 'mem': '', 'mem_qty': '', 'vm_win': '', 'vm_linux': '', 'core': '',

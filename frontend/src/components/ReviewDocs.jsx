@@ -131,7 +131,7 @@ function Cases({ showToast, askDelete, pick, onPick, focusId }) {
             onCreated={(c) => {
               setImportNote(c.import_warnings ? { id: c.id, warnings: c.import_warnings } : null);
               load(); select(c.id);
-              showToast(c.import_warnings ? `PPT에서 구매 사양 ${c.item_count}줄을 읽어 심의건을 만들었습니다.` : '심의건을 만들었습니다.');
+              showToast(c.notice || (c.import_warnings ? `PPT에서 구매 사양 ${c.item_count}줄을 읽어 심의건을 만들었습니다.` : '심의건을 만들었습니다.'));
             }} />
         ) : detail ? (
           <CaseDetail key={detail.id} c={detail} hasTemplate={!!template} showToast={showToast} onChanged={onChanged}
@@ -385,10 +385,10 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
   const closeRevision = useCallback(() => setRevision(null), []);
   const afterApply = useCallback((d) => { onChanged(d); setSpecKey(k => k + 1); }, [onChanged]);
   const dropBaseExcel = () => {
-    if (!window.confirm('바탕 엑셀(수정본)을 뺄까요? 다음 만들기부터 배포용 엑셀을 새로 만듭니다.')) return;
+    if (!window.confirm('기준 엑셀을 해제할까요? 다음 만들기부터 배포용 엑셀을 처음부터 새로 만듭니다 (이 파일에서 사람이 더한 시트·노란 칸 값은 이어지지 않음).')) return;
     setBusy('dropExcel');
     apiJson(`/api/reviews/${c.id}/base-excel/`, { method: 'DELETE' })
-      .then(d => { onChanged(d); showToast('바탕 엑셀을 뺐습니다.'); })
+      .then(d => { onChanged(d); showToast('기준 엑셀을 해제했습니다.'); })
       .catch(err => showToast(err.message, 'error')).finally(() => setBusy(''));
   };
 
@@ -420,16 +420,20 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
   };
   const uploadExcel = (f) => {
     setBusy('upload');
-    upload(`/api/reviews/${c.id}/upload/`, f).then(d => { onChanged(d); showToast('구매 사양 엑셀을 올렸습니다.'); })
+    // 2024 양식이면 서버가 화면 표로 옮기고 '화면에서 입력'으로 바꿈 → notice 안내, 구매 사양 표 다시 불러옴 (2026-12-14)
+    upload(`/api/reviews/${c.id}/upload/`, f).then(d => {
+      onChanged(d);
+      if (d.notice) { setSpecKey(k => k + 1); showToast(d.notice); } else showToast('구매 사양 엑셀을 올렸습니다.');
+    })
       .catch(err => showToast(err.message, 'error')).finally(() => setBusy(''));
   };
   const setMode = (input_mode) => apiJson(`/api/reviews/${c.id}/`, jsonBody('PUT', { input_mode }))
     .then(onChanged).catch(err => showToast(err.message, 'error'));
   const dropPpt = () => {
-    if (!window.confirm('보관한 원본 PPT를 뺄까요? 다음 PPT 만들기부터는 템플릿으로 새로 만듭니다.')) return;
+    if (!window.confirm('기준 PPT를 해제할까요? 다음 PPT 만들기부터는 템플릿으로 처음부터 새로 만듭니다 (이 파일에서 사람이 고친 쪽은 이어지지 않음).')) return;
     setBusy('dropPpt');
     apiJson(`/api/reviews/${c.id}/source-ppt/`, { method: 'DELETE' })
-      .then(d => { onChanged(d); showToast('원본 PPT를 뺐습니다. 이제 템플릿으로 만듭니다.'); })
+      .then(d => { onChanged(d); showToast('기준 PPT를 해제했습니다. 이제 템플릿으로 만듭니다.'); })
       .catch(err => showToast(err.message, 'error')).finally(() => setBusy(''));
   };
   // 미리 보기: 저장하지 않은 입력이 있으면 먼저 저장하고 만든다
@@ -537,21 +541,23 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
           <div className="mt-5 p-3 rounded-lg bg-orange-50 border border-orange-100 flex items-start gap-3">
             <Presentation size={18} className="text-orange-500 shrink-0 mt-0.5" />
             <div className="min-w-0 flex-1">
-              <div className="text-sm font-medium text-slate-800 truncate">바탕 PPT: {c.source_ppt_name}</div>
-              <div className="text-xs text-slate-500">올린 PPT에 ITAMS가 만드는 표와 구성도만 바꿔 끼우고, 다른 쪽과 단가·금액 등 손으로 넣은 값은 그대로 둡니다. 만든 자료를 고쳤으면 아래 '만든 자료'의 '수정본 올리기'로 바탕을 바꿔 주세요.</div>
+              <div className="text-sm font-medium text-slate-800 truncate">기준 PPT (다음 만들기에 이어 씀): {c.source_ppt_name}</div>
+              <div className="text-xs text-slate-500">다음 'PPT·엑셀 만들기'는 이 파일을 그대로 이어 받아, ITAMS가 만드는 표와 구성도만 새 값으로 바꿉니다. 사람이 고친 다른 쪽·단가·금액은 그대로 남습니다. 고친 파일이 또 생기면 '만든 자료'의 '수정본 올리기'로 기준을 바꿔 주세요.</div>
             </div>
-            <button onClick={dropPpt} disabled={!!busy} className="text-xs text-slate-400 hover:text-slate-600 underline shrink-0">바탕 PPT 빼기</button>
+            <button onClick={dropPpt} disabled={!!busy} className="text-xs text-slate-400 hover:text-slate-600 underline shrink-0"
+              title="이 파일을 이어 쓰지 않고 템플릿으로 처음부터 새로 만듭니다">기준 해제 (템플릿으로 새로)</button>
           </div>
         )}
         {c.base_excel_name && (
           <div className="mt-3 p-3 rounded-lg bg-emerald-50 border border-emerald-100 flex items-start gap-3">
             <FileSpreadsheet size={18} className="text-emerald-600 shrink-0 mt-0.5" />
             <div className="min-w-0 flex-1">
-              <div className="text-sm font-medium text-slate-800 truncate">바탕 엑셀: {c.base_excel_name}</div>
-              <div className="text-xs text-slate-500">배포용 엑셀을 이 파일에 만들어 넣습니다. ITAMS 시트(구매 사양·SW-수량산정·리소스 산정)만 바꾸고, 사람이 더한 시트와 리소스 산정 아래 표(디스크·스토리지·DB)의 노란 칸 값은 그대로 둡니다.</div>
+              <div className="text-sm font-medium text-slate-800 truncate">기준 엑셀 (다음 만들기에 이어 씀): {c.base_excel_name}</div>
+              <div className="text-xs text-slate-500">다음 배포용 엑셀은 이 파일을 이어 받아, ITAMS 시트(구매 사양·SW-수량산정·리소스 산정)만 새 값으로 바꿉니다. 사람이 더한 시트와 리소스 산정 아래 표(디스크·스토리지·DB)의 노란 칸 값은 그대로 남습니다.</div>
             </div>
             <a download href={`${API_BASE_URL}/api/reviews/${c.id}/base-excel/`} className="text-xs text-slate-400 hover:text-slate-600 underline shrink-0">내려받기</a>
-            <button onClick={dropBaseExcel} disabled={!!busy} className="text-xs text-slate-400 hover:text-slate-600 underline shrink-0">바탕 엑셀 빼기</button>
+            <button onClick={dropBaseExcel} disabled={!!busy} className="text-xs text-slate-400 hover:text-slate-600 underline shrink-0"
+              title="이 파일을 이어 쓰지 않고 배포용 엑셀을 처음부터 새로 만듭니다">기준 해제 (처음부터 새로)</button>
           </div>
         )}
         <div className="mt-5 pt-5 border-t border-slate-100 flex items-center justify-between gap-3">
@@ -611,7 +617,11 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
               <div className="flex flex-wrap items-center gap-2">
                 {o.ok ? <CheckCircle size={16} className="text-emerald-500" /> : <AlertTriangle size={16} className="text-amber-500" />}
                 {o.version && <span className="text-xs font-bold text-violet-700 bg-violet-50 border border-violet-200 rounded px-1.5 py-0.5">v{o.version}</span>}
-                {o.kind === 'edit' && <span className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded px-1.5 py-0.5">수정본</span>}
+                {o.kind === 'edit' && <span className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded px-1.5 py-0.5"
+                  title={`${o.version ? `v${o.version}을 고친 ` : ''}${o.edit_no || 1}번째 수정본 (다음 'PPT·엑셀 만들기'가 새 버전)`}>
+                  {o.version ? `수정 ${o.edit_no || 1}` : '수정본'}</span>}
+                {o.kind === 'edit' && c.outputs[0]?.id === o.id && c.next_version && (
+                  <span className="text-xs text-slate-400">→ 다음 만들기 v{c.next_version}</span>)}
                 <span className="text-sm text-slate-700">{fmtDateTime(o.created_at)}</span>
                 <span className="text-xs text-slate-400">{o.created_by}</span>
                 <div className="ml-auto flex gap-2">

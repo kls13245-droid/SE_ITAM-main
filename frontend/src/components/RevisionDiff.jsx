@@ -70,8 +70,8 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
           <div className="flex-1 min-w-0">
             <div className="text-lg font-bold text-slate-800">수정본 바뀐 값{(report?.version || output.version) ? ` · v${report?.version || output.version}` : ''} {kindLabel}</div>
             <p className="text-sm text-slate-500 mt-0.5">
-              이 파일은 이미 다음 만들기의 바탕입니다. 사람이 고친 값 중 ITAM 데이터(구매 사양·리소스 산정)로 돌려놓을 것만 골라 반영하세요.
-              {report?.basis && <> 비교 기준: {report.basis}</>}
+              {report?.version ? `v${report.version}` : '원본'}과 비교해 사람이 고친 칸입니다. <b className="text-slate-700">체크한 것만 ITAM에 반영</b>하고, 나머지는 수정본 파일에만 남습니다.
+              {report?.basis && <span className="block text-xs text-slate-400 mt-0.5">비교 기준: {report.basis} · 수정본은 다음 만들기의 기준 파일이 됩니다.</span>}
             </p>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100" aria-label="닫기"><X size={18} /></button>
@@ -104,8 +104,8 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
                         {both && <th className="px-2 py-2 text-left w-24">파일</th>}
                         <th className="px-2 py-2 text-left">대상</th>
                         <th className="px-2 py-2 text-left">항목</th>
-                        <th className="px-2 py-2 text-left">원본</th>
-                        <th className="px-2 py-2 text-left">수정본</th>
+                        <th className="px-2 py-2 text-left">원본 <span className="font-normal">({report.version ? `v${report.version}` : '처음'} 만들 때)</span></th>
+                        <th className="px-2 py-2 text-left">수정본 <span className="font-normal">(사람이 고친 값)</span></th>
                         <th className="px-2 py-2 text-left">지금 ITAM</th>
                         <th className="px-2 py-2 text-left w-24">상태</th>
                       </tr>
@@ -137,6 +137,17 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
                   </table>
                 </div>
               ))}
+              {(report.gone || []).length > 0 && (
+                <details className="text-sm border border-slate-200 rounded-lg px-3 py-2 bg-slate-50">
+                  <summary className="cursor-pointer text-slate-600">참고: 지금 ITAM에 없는 장비라 반영하지 않는 값 {report.gone.length}건</summary>
+                  <p className="text-xs text-slate-500 mt-1">원본을 만든 뒤 ITAM에서 장비명을 바꿨거나 지운 장비입니다. 필요하면 구매 사양 화면에서 지금 장비에 직접 입력해 주세요.</p>
+                  <ul className="mt-1 space-y-0.5 text-slate-600">
+                    {report.gone.map((g, i) => (
+                      <li key={i}>{both && <span className="text-xs text-slate-400 mr-1">[{g.src}]</span>}<b>{g.target}</b> · {g.label}: {g.before} → <span className="text-violet-700">{g.after}</span></li>
+                    ))}
+                  </ul>
+                </details>
+              )}
               {report.changes.length === 0 && report.notes.length === 0 && (
                 <div className="py-8 text-center text-sm text-slate-400"><CheckCircle2 className="inline mr-1 text-emerald-500" size={16} />반영할 값이 없습니다.</div>
               )}

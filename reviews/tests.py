@@ -3415,6 +3415,129 @@ class QtyBasisTest(TestCase):
         _ = sh
 
 
+def make_2024_excel():
+    """2024 양식 구매 사양 엑셀 (P4 DAMS 2024-09-30 배치): 시트 '1.구매 사양', A열 번호, HBA·NIC에 Port 칸, NIC 02"""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = '1.구매 사양'
+    h1 = {'B': '업무', 'C': '유형', 'D': '장비명', 'E': '장비\n구분', 'F': '제조사', 'G': 'Model', 'H': '수량', 'I': 'Guest 수량',
+          'J': 'OS', 'K': 'CPU', 'O': 'MEMORY', 'R': 'Disk(GB)', 'V': 'Disk2(GB)', 'Z': 'HBA', 'AC': 'NIC 01', 'AF': 'NIC 02',
+          'AI': 'GPU', 'AK': '비고'}
+    h2 = {'K': '모델', 'L': '속도(Ghz)', 'M': 'core', 'N': '수량', 'O': 'Total(GB)', 'P': '사양(GB)', 'Q': '수량', 'R': 'Total(GB)',
+          'S': 'Type', 'T': '구매 사양', 'U': '수량', 'V': 'Total(GB)', 'W': 'Type', 'X': '구매 사양', 'Y': '수량', 'Z': '제품',
+          'AA': 'Port', 'AB': '수량', 'AC': '종류', 'AD': 'Port', 'AE': '수량', 'AF': '제품', 'AG': 'Port', 'AH': '수량',
+          'AI': '제품', 'AJ': '수량'}
+    for k, v in h1.items():
+        ws[f'{k}1'] = v
+    for k, v in h2.items():
+        ws[f'{k}2'] = v
+    rows = [
+        {'A': 1, 'B': 'DAMS', 'C': '서버', 'D': 'P4F-DAM-DB-01', 'E': 'Hypervisor', 'F': 'DELL', 'G': 'R650', 'H': 1, 'I': 4,
+         'J': 'vSphere 8.0', 'K': 'Xeon-Silver 4309Y', 'L': '2.8', 'M': '8', 'N': '2', 'O': 192, 'P': 32, 'Q': 6, 'R': 960,
+         'S': 'M.2', 'T': 480, 'U': 2, 'Z': 16, 'AA': 1, 'AB': 2, 'AC': 10, 'AD': 2, 'AE': 2, 'AF': 25, 'AG': 2, 'AH': 1},
+        {'A': 2, 'C': '서버', 'D': 'P4F-DAM-Control', 'E': 'BareMetal', 'F': 'DELL', 'G': 'R360', 'H': 1, 'J': 'Windows 2022',
+         'K': 'Xeon E-2436', 'N': '1', 'O': 32, 'P': 16, 'Q': 2, 'Z': '-', 'AA': '-', 'AC': 10, 'AD': 2, 'AE': 1, 'AK': '관리용'},
+        {'A': 3, 'C': '서버 소계', 'H': 2},
+        {'A': 4, 'B': '업무', 'C': '유형', 'D': '장비명', 'E': '용도', 'F': '제조사', 'G': 'Model', 'H': '수량', 'I': 'Type',
+         'J': 'Total', 'K': 'Disk Size', 'L': ' 수량', 'M': '가용율', 'O': 'usable'},
+        {'A': 5, 'B': 'Storage', 'C': '스토리지', 'D': 'P4F-DAM-X20', 'E': 'DB 스토리지', 'F': 'PURESTORAGE', 'G': 'X20', 'H': 1,
+         'I': 'NVME', 'J': 22, 'K': 2.2, 'L': 10, 'M': 0.575},
+        {'A': 6, 'B': '업무', 'C': '유형', 'D': '장비명', 'E': '용도', 'F': '제조사', 'G': 'Model', 'H': '수량', 'J': '버전',
+         'K': 'Edition', 'L': '라이선스'},
+        {'A': 7, 'B': 'License', 'C': 'SW', 'D': 'vSphere', 'E': 'Hypervisor', 'F': 'VMWare', 'G': 'vSphere', 'H': 10, 'J': 8,
+         'K': 'Standard', 'L': 'Perpetual', 'AK': 'OEM'},
+    ]
+    for i, row in enumerate(rows, start=3):
+        for k, v in row.items():
+            ws[f'{k}{i}'] = v
+    for r in (3, 4):
+        ws[f'T{r}'].number_format = '0"GB"'
+    return wb
+
+
+class Excel2024Test(ReviewBase):
+    """2024 양식 구매 사양 엑셀 올리기 (2026-12-14): '1.구매 사양' 시트, Port 칸, NIC 02"""
+
+    def test_find_sheet_with_number_prefix(self):
+        wb = make_2024_excel()
+        wb.create_sheet('2.SW-수량산정')
+        self.assertEqual(spec.find_sheet(wb, spec.SRC_SHEET), '1.구매 사양')
+        self.assertEqual(spec.find_sheet(wb, spec.SW_SHEET), '2.SW-수량산정')
+        self.assertIsNone(spec.find_sheet(wb, '리소스 산정'))
+
+    def test_read_2024_layout(self):
+        wb = make_2024_excel()
+        items, _ = spec.read_items(wb, wb)
+        by = {it['name'] or it['model']: it for it in items}
+        db = by['P4F-DAM-DB-01']['data']
+        self.assertEqual(db['hbas'], [{'model': '16G 1Port', 'qty': 2}])
+        self.assertEqual(db['nics'], [{'model': '10G 2Port', 'qty': 2}, {'model': '25G 2Port', 'qty': 1}])
+        self.assertEqual(db['gpus'], [])
+        self.assertEqual((db['os'], db['mem'], db['mem_qty']), ('vSphere 8.0', '32', 6))   # 숫자 메모리도 글자로
+        self.assertEqual(db['disks'], [{'type': 'M.2', 'size': 480, 'unit': 'GB', 'qty': 2}])
+        ctl = by['P4F-DAM-Control']
+        self.assertEqual((ctl['data']['hbas'], ctl['data']['nics'], ctl['note']), ([], [{'model': '10G 2Port', 'qty': 1}], '관리용'))
+        self.assertEqual(by['P4F-DAM-X20']['data']['disks'][0]['type'], 'NVME')
+        self.assertEqual((by['vSphere']['note'], by['vSphere']['data']['version']), ('OEM', '8'))
+
+    def test_current_layout_unchanged(self):
+        wb = spec.build_workbook('T', SAMPLE_ITEMS, spec.Master())
+        self.assertIsNone(spec.legacy_parts(wb[spec.SRC_SHEET]))
+
+    def test_upload_2024_switches_to_form(self):
+        cid = self.json('post', '/api/reviews/', {'title': 'P4 DAMS'}).json()['id']
+        r = self.upload(f'/api/reviews/{cid}/upload/', _wb_bytes(make_2024_excel()), name='P4_DAMS_2024.xlsx')
+        self.assertEqual(r.status_code, 200, r.content)
+        d = r.json()
+        self.assertIn('2024 양식', d['notice'])
+        self.assertEqual(d['input_mode'], 'FORM')
+        self.assertEqual(d['source_name'], 'P4_DAMS_2024.xlsx')
+        self.assertEqual(d['item_count'], 4)
+        # 새 심의건 만들 때 같이 올려도 같음
+        r = self.upload('/api/reviews/', _wb_bytes(make_2024_excel()), name='P4.xlsx', title='P4 DAMS 2')
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual((r.json()['input_mode'], r.json()['item_count']), ('FORM', 4))
+        self.assertTrue(r.json()['notice'])
+        # 옮긴 구매 사양으로 PPT·엑셀이 만들어짐 (메모리 '32' 같은 숫자 칸 포함)
+        self.c.post('/api/reviews/template/', {'file': SimpleUploadedFile('template.pptx', make_irb_ppt())},
+                    HTTP_X_CSRFTOKEN=self.token)
+        r = self.c.post(f"/api/reviews/{r.json()['id']}/generate/", HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertTrue(r.json()['output']['ok'])
+
+
+class PptDashDiskTest(ReviewBase):
+    """PPT 비용 표 'R360 – Mainboard'(긴 대시)도 서버로, 'M.2 480GB' 디스크 읽기 (2026-12-14, P4 DAMS 2024 PPT)"""
+
+    def test_part_and_disk_patterns(self):
+        from .ppt_read import _disk, _part
+        for prod in ('R360 - Mainboard', 'R360 – Mainboard', 'R360 — Mainboard', 'R360 −CPU'):
+            self.assertIn(_part(prod), ('MAINBOARD', 'CPU'), prod)
+        self.assertEqual(_disk('M.2 480GB'), {'type': 'M.2', 'size': 480, 'unit': 'GB'})
+        self.assertEqual(_disk('SSD3.84TB'), {'type': 'SSD', 'size': 3.84, 'unit': 'TB'})
+        self.assertEqual(_disk('NL-SAS 6TB'), {'type': 'NL-SAS', 'size': 6, 'unit': 'TB'})
+
+    def test_en_dash_cost_rows_read_as_server(self):
+        from . import ppt_read
+        prs = Presentation(io.BytesIO(make_irb_ppt()))
+        n = 0
+        for sl in prs.slides:
+            for sh in sl.shapes:
+                if sh.has_table:
+                    for row in sh.table.rows:
+                        for cell in row.cells:
+                            for para in cell.text_frame.paragraphs:
+                                for run in para.runs:
+                                    if ' - ' in run.text:
+                                        run.text = run.text.replace(' - ', ' – ')
+                                        n += 1
+        self.assertGreater(n, 0)
+        before = ppt_read.read_ppt(make_irb_ppt(), {})['items']
+        after = ppt_read.read_ppt(_ppt_bytes(prs), {})['items']
+        self.assertEqual([(i['block'], i['name'], i['model']) for i in after],
+                         [(i['block'], i['name'], i['model']) for i in before])
+
+
 class QtyBasisStorageTest(TestCase):
     """수량 산정 근거 쪽 스토리지 줄 (2026-12-11, 분석실 ADMS27 수정본 양식)"""
 
@@ -4713,6 +4836,8 @@ class RevisionTest(ReviewBase):
         self.assertEqual(ReviewOutput.objects.filter(case_id=cid, kind='edit').count(), 1)
         r3 = self._set_files(cid, (ppt, 'b.pptx')).json()   # 같은 종류를 다시 → 새 줄 (이력)
         self.assertFalse(r3['paired'])
+        self.assertEqual((r1['output']['edit_no'], r3['output']['edit_no']), (1, 2))   # v0.1 수정 1·2
+        self.assertEqual(self.c.get(f'/api/reviews/{cid}/').json()['next_version'], '0.2')
         self.assertEqual(ReviewOutput.objects.filter(case_id=cid, kind='edit').count(), 2)
         # 버전이 다른 세트는 묶지 않고 막음
         self.generate(cid)   # v0.2
@@ -4749,6 +4874,7 @@ class RevisionTest(ReviewBase):
         wb[spec.RESOURCE_SHEET]['C8'] = 'OLD-DB'
         r = self._set_files(cid, (_wb_bytes(wb), '고침본.xlsx')).json()
         self.assertTrue(r['paired'])                   # 방금 올린 PPT 수정본과 세트 → 세트 버전(v0.1)으로 비교
+        self.assertIn('배포용 엑셀: 버전 표시가 없어 같은 세트의 v0.1으로 봄', r['output']['log'])
         self.assertFalse(r['report']['need_version'])
         self.assertEqual({c['src'] for c in r['report']['changes']}, {'PPT', '배포용 엑셀'})
         # 짝 없이 따로 올린(같은 종류 다시) 표시 없는 엑셀 → 원본 버전을 고르게 함
@@ -4781,6 +4907,21 @@ class RevisionTest(ReviewBase):
         self.assertEqual(sorted(c['after'] for c in mem), ['6', '8'])
         self.assertTrue(all('다르게 고친 칸' in c['caution'] and not c['pick'] for c in mem))
 
+    def test_rows_for_renamed_devices_go_to_reference(self):
+        """원본을 만든 뒤 ITAM에서 장비명을 바꾸면 그 장비의 고친 값은 표가 아니라 '참고'로 (2026-12-14)"""
+        cid = self.make_case()
+        o1 = self.generate(cid)
+        items = self.c.get(f'/api/reviews/{cid}/items/').json()['items']
+        for it in items:
+            if it['name'] == 'DMS-DB-A':
+                it['name'] = 'DMS-DB-X'
+        self.json('put', f'/api/reviews/{cid}/items/', {'items': items})
+        prs = Presentation(io.BytesIO(_dl(self.c, o1['id'], 'pptx')))
+        _set_cost_qty(prs, 'Memory', 8)
+        d = self._set_files(cid, (_ppt_bytes(prs), 'a.pptx')).json()
+        self.assertEqual(d['report']['changes'], [])
+        self.assertEqual([(g['target'], g['label'], g['after']) for g in d['report']['gone']], [('DMS-DB-A', '메모리 수', '8')])
+
 
 def revision_mark(wb):
     from . import revision
@@ -4803,6 +4944,24 @@ class RevisionUnitTest(TestCase):
         self.assertEqual((q['before'], q['after'], q['item_id']), ('1', '3', 3))
         self.assertTrue(q['caution'])   # 배포용 엑셀 License 수량은 합계
         self.assertTrue(out[('remove', 'SW1', '줄 삭제')]['caution'])
+
+    def test_diff_ignores_list_order_and_ppt_guessed_fields(self):
+        """디스크 순서만 바뀐 것은 변경 아님, PPT의 OS·VM 수·비고(추정값)는 비교하지 않음 (2026-12-14)"""
+        from .revision import _diff_items
+        st = {'block': 'storage', 'kind': '스토리지', 'name': 'ADMS-Unity', 'maker': 'DELL', 'model': 'Unity', 'qty': 1,
+              'data': {'disks': [{'type': 'SSD', 'size': 800, 'unit': 'GB', 'count': 7},
+                                 {'type': 'SATA', 'size': 6, 'unit': 'TB', 'count': 13},
+                                 {'type': 'SSD', 'size': 800, 'unit': 'GB', 'count': 15}]}}
+        moved = dict(st, data={'disks': [st['data']['disks'][0], st['data']['disks'][2], st['data']['disks'][1]]})
+        cur = [dict(st, id=1)]
+        self.assertEqual(_diff_items([st], [moved], cur, cur, 'xlsx'), [])
+        sv = dict(server('SVC-S'), id=None)
+        sv['data'] = dict(sv['data'], os='RHEL 9.5')
+        no_os = dict(sv, note='VM: Linux', data=dict(sv['data'], os='', vm_linux=2))
+        cur = [dict(sv, id=2)]
+        self.assertEqual(_diff_items([sv], [no_os], cur, cur, 'pptx'), [])
+        got = {c['label'] for c in _diff_items([sv], [no_os], cur, cur, 'xlsx')}
+        self.assertEqual(got, {'OS', 'Linux VM 수', '비고'})
 
     def test_merge_excel_replaces_own_sheets_only(self):
         from .revision import merge_excel
