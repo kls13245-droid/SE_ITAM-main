@@ -358,6 +358,17 @@ def upload(case, files, user=None, force=False):
                               + ', '.join(f"{KIND_LABEL[i['kind']]} v{i['version']}" for i in infos if i['version'])
                               + '). 같은 버전 세트로 올려 주세요.')
     version = vers.pop() if vers else ''
+    target = None
+    if len(infos) == 1:
+        last = case.outputs.filter(kind='gen').order_by('-created_at').values_list('created_at', flat=True).first()
+        cand = case.outputs.filter(kind='edit').order_by('-created_at')
+        if last is not None:
+            cand = cand.filter(created_at__gt=last)
+        cand = cand.first()
+        k = infos[0]['kind']
+        if cand is not None and not getattr(cand, k) and (not version or not cand.version or cand.version == version):
+            target = cand
+    set_version = version or (target.version if target is not None else '')
     who = user.username if user is not None and user.is_authenticated else '-'
     log = []
     for i in infos:
@@ -378,20 +389,12 @@ def upload(case, files, user=None, force=False):
             log.append(f"[확인] {label}: 12/11 이전에 만든 파일 → "
                        + ('만든 자료와 내용을 맞대어' if i['how'] == 'content' else '파일 이름으로')
                        + f" v{i['version']} 원본으로 봄")
+        elif i['src'] == 'unknown' and set_version:
+            log.append(f'[확인] {label}: 버전 표시가 없어 같은 세트의 v{set_version}으로 봄')
         elif i['src'] == 'unknown':
             log.append(f"[확인] {label}: 어느 버전을 고친 파일인지 알 수 없음 → '바뀐 값'에서 원본 버전을 골라 주세요")
         elif i['src'] == 'other':
             log.append(f'[확인] {label}: 다른 심의건에서 만든 파일을 바탕으로 씀 (바뀐 값은 비교하지 않음)')
-    target = None
-    if len(infos) == 1:
-        last = case.outputs.filter(kind='gen').order_by('-created_at').values_list('created_at', flat=True).first()
-        cand = case.outputs.filter(kind='edit').order_by('-created_at')
-        if last is not None:
-            cand = cand.filter(created_at__gt=last)
-        cand = cand.first()
-        k = infos[0]['kind']
-        if cand is not None and not getattr(cand, k) and (not version or not cand.version or cand.version == version):
-            target = cand
     if target is not None:
         other = KIND_LABEL['xlsx' if infos[0]['kind'] == 'pptx' else 'pptx']
         log.append(f'[세트] 먼저 올린 {other} 수정본과 한 세트로 묶음')
@@ -429,6 +432,9 @@ LABELS = {'name': '장비명', 'kind': '유형', 'maker': '제조사', 'model': 
           'data.nics': 'NIC', 'data.hbas': 'HBA', 'data.gpus': 'GPU', 'data.vm_win': 'Windows VM 수',
           'data.vm_linux': 'Linux VM 수', 'data.core': 'Core', 'data.sw': 'SW 수량', 'data.spec': 'Spec',
           'data.version': '버전', 'data.edition': 'Edition', 'data.basis': '수량 기준', 'data.ppt_use': 'PPT 용도'}
+# PPT에는 없거나 추정으로만 읽는 항목 (2026-12-14): 호스트별 OS·라이선스 매핑은 PPT 표에 없고(OS는 SW 구성도 글자로 추정),
+# VM 수·Core·호스트별 SW 수량·라이선스 수량 기준은 비워 읽으며, 비고에는 VM 추정 글자가 섞임 → PPT 비교에서는 빼고 엑셀에서만 비교
+PPT_SKIP = {'data.os', 'data.sw', 'data.vm_win', 'data.vm_linux', 'data.core', 'data.basis', 'note'}
 RES_LABELS = {c: label for c, label, _ in resource.HOST_FIELDS}
 RES_LABELS.update({c: label for c, label, _ in resource.GUEST_FIELDS})
 
@@ -455,9 +461,14 @@ def _norm(v):
 
 
 def _flat(it):
+    """비교용 값. 디스크·NIC·HBA·GPU 같은 목록은 순서만 바뀐 것은 같은 값으로 (2026-12-14)"""
     out = {f: _norm(it.get(f)) for f in TOP_FIELDS}
     for k, v in (it.get('data') or {}).items():
-        out[f'data.{k}'] = _norm(v)
+        if isinstance(v, list):
+            parts = sorted(json.dumps(_deep(x), ensure_ascii=False, sort_keys=True) for x in v if x not in (None, '', {}))
+            out[f'data.{k}'] = json.dumps(parts, ensure_ascii=False) if parts else ''
+        else:
+            out[f'data.{k}'] = _norm(v)
     return out
 
 
@@ -571,6 +582,8 @@ def _diff_items(orig, edit, sent, cur, kind):
         fo, fe = _flat(O[k]), _flat(E[k])
         now = C.get(k)
         for path in sorted(set(fo) | set(fe), key=lambda p: (p.startswith('data.'), p)):
+            if kind == 'pptx' and path in PPT_SKIP:
+                continue
             if fo.get(path, '') == fe.get(path, ''):
                 continue
             ch = {'key': f"field|{'/'.join(map(str, k))}|{path}", 'group': '구매 사양', 'type': 'field', 'path': path,
@@ -588,8 +601,6 @@ def _diff_items(orig, edit, sent, cur, kind):
             caution = ''
             if kind == 'xlsx' and now.get('block') == 'license' and path == 'qty':
                 caution = '배포용 엑셀의 License 수량은 보유+구매 합계입니다. 구매 수량이 맞는지 확인 후 반영하세요.'
-            elif kind == 'pptx' and path == 'data.os':
-                caution = 'PPT에서는 OS를 SW 구성도 글자로 추정해 읽습니다.'
             out.append(ch | {'status': 'conflict' if changed else 'ok', 'current': _show(path, _get(now, path)),
                              'item_id': now['id'], 'caution': caution, 'can_apply': True})
     for k in [k for k in E if k not in O]:
@@ -667,7 +678,7 @@ def compare(case, edit, kinds=None):
     versions = list(case.outputs.filter(kind='gen').exclude(version='').order_by('-created_at')
                     .values_list('version', flat=True))
     report = {'output_id': edit.id, 'file_kind': '+'.join(ks), 'kinds': ks, 'version': edit.version, 'basis': '',
-              'changes': [], 'notes': [], 'need_version': False, 'versions': versions}
+              'changes': [], 'gone': [], 'notes': [], 'need_version': False, 'versions': versions}
     if case.input_mode != 'FORM':
         report['notes'].append("구매 사양을 엑셀로 올린 심의건이라 바뀐 값은 반영하지 않습니다 (바탕으로만 씀). "
                                "'화면에서 입력'으로 바꾸면 비교할 수 있습니다.")
@@ -732,6 +743,10 @@ def compare(case, edit, kinds=None):
             for c in same:
                 c['caution'] = (c.get('caution') + ' ' if c.get('caution') else '') + 'PPT와 엑셀에서 다르게 고친 칸입니다. 하나만 골라 반영하세요.'
     report['changes'] = [c for c in report['changes'] if c['key'] not in drop]
+    # 반영할 수 없는 줄(만든 뒤 ITAM에서 장비명이 바뀌었거나 지운 장비)은 표에서 빼고 '참고'로 (2026-12-14)
+    report['gone'] = [{k: c.get(k) for k in ('src', 'target', 'label', 'before', 'after')}
+                      for c in report['changes'] if c['status'] == 'gone']
+    report['changes'] = [c for c in report['changes'] if c['status'] != 'gone']
     for c in report['changes']:
         c['pick'] = c['can_apply'] and c['status'] == 'ok' and not c.get('caution')
     if not report['changes'] and not report['need_version'] and basis:

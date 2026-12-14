@@ -235,7 +235,8 @@ def default_name(item):
 
 
 def _mem_gb(spec):
-    m = re.search(r'(\d+)\s*(?:GB)?\s*$', spec or '', re.I)
+    spec = clean_num(spec) if isinstance(spec, (int, float)) and not isinstance(spec, bool) else spec   # 2024 양식은 숫자(32)로 옴
+    m = re.search(r'(\d+)\s*(?:GB)?\s*$', str(spec or ''), re.I)
     return float(m.group(1)) if m else None
 
 
@@ -1914,12 +1915,71 @@ def _cell_value(v):
     return text(v)
 
 
+_SHEET_NO = re.compile(r'^\s*\d+\s*[.)_-]\s*')
+
+
+def find_sheet(wb, name):
+    """시트 이름 찾기: 정확히 같은 이름, 없으면 앞 번호를 뗀 이름이 같은 시트 (2024 양식 '1.구매 사양', '2.SW-수량산정', 2026-12-14)"""
+    if wb is None:
+        return None
+    if name in wb.sheetnames:
+        return name
+    return next((n for n in wb.sheetnames if _SHEET_NO.sub('', n).strip() == name), None)
+
+
+def _sq(v):
+    return re.sub(r'\s', '', text(v)).upper()
+
+
+def legacy_parts(ws):
+    """2024 양식(HBA·NIC에 'Port' 칸, NIC 02 묶음)의 서버 부품 칸 위치. 지금 양식이면 None (2026-12-14)
+    → {'hba': [(제품, Port, 수량)], 'nic': [(종류, Port, 수량), ...], 'gpu': (제품, 수량), 'note': 비고} (열 번호)"""
+    heads = [(c, _sq(ws.cell(1, c).value)) for c in range(1, ws.max_column + 1) if _sq(ws.cell(1, c).value)]
+    groups = {}
+    for i, (c, h) in enumerate(heads):
+        end = heads[i + 1][0] if i + 1 < len(heads) else ws.max_column + 1
+        groups[h] = [(cc, _sq(ws.cell(2, cc).value)) for cc in range(c, end)]
+
+    def trio(h):
+        cols = groups.get(h) or []
+        if not cols:
+            return None
+        port = next((c for c, s2 in cols if 'PORT' in s2), None)
+        qty = next((c for c, s2 in cols if s2 == '수량'), None)
+        return (cols[0][0], port, qty)
+    nics = [t for t in (trio('NIC01') or trio('NIC'), trio('NIC02')) if t]
+    hba = trio('HBA')
+    if not (any(t[1] for t in nics) or (hba and hba[1]) or 'NIC02' in groups):
+        return None
+    gpu = trio('GPU')
+    note = next((c for c, h in heads if h == '비고'), None)
+    return {'hba': [hba] if hba else [], 'nic': nics, 'gpu': (gpu[0], gpu[2]) if gpu else None, 'note': note}
+
+
+def _port_part(ws, r, t):
+    """2024 양식 부품 한 묶음 → {'model': '10G 2Port', 'qty': 2} (속도·Port가 숫자로 나뉜 칸을 ITAMS 표기로)"""
+    c, port_c, qty_c = t
+    val, port = _cell_value(ws.cell(r, c).value), _cell_value(ws.cell(r, port_c).value) if port_c else ''
+    qty = _cell_value(ws.cell(r, qty_c).value) if qty_c else ''
+    if text(val) in ('', '-') or text(qty) == '-':
+        return None
+    n, p = num(val), num(port)
+    if n is not None:
+        model = f'{clean_num(n)}G' + (f' {clean_num(p)}Port' if p is not None else '')
+    else:
+        model = text(val) + (f' {clean_num(p)}Port' if p is not None and 'PORT' not in text(val).upper() else '')
+    return {'model': model, 'qty': clean_num(num(qty)) if num(qty) is not None else ''}
+
+
 def read_items(values_wb, formulas_wb=None):
     """매크로 엑셀(값으로 읽은 것, 수식으로 읽은 것) → (items, 경고 목록)"""
-    if SRC_SHEET not in values_wb.sheetnames:
-        raise ValueError(f"'{SRC_SHEET}' 시트가 없습니다.")
-    ws = values_wb[SRC_SHEET]
-    fws = formulas_wb[SRC_SHEET] if formulas_wb is not None and SRC_SHEET in formulas_wb.sheetnames else None
+    src = find_sheet(values_wb, SRC_SHEET)
+    if src is None:
+        raise ValueError(f"'{SRC_SHEET}' 시트가 없습니다. (시트 이름: {', '.join(values_wb.sheetnames)})")
+    ws = values_wb[src]
+    fsrc = find_sheet(formulas_wb, SRC_SHEET)
+    fws = formulas_wb[fsrc] if fsrc else None
+    legacy = legacy_parts(ws)
     # 열 밀림 보정 (make_ppt.Sheet와 같은 규칙): 1행에서 '유형' 헤더 위치로 칸 수 계산
     off = 0
     for c in range(1, min(ws.max_column, 10) + 1):
@@ -1955,7 +2015,7 @@ def read_items(values_wb, formulas_wb=None):
                 last_storage['data']['disks'].append(_storage_disk(v, r, ws.cell(r, column_index_from_string('J') + off), ws.cell(r, column_index_from_string('N') + off)))
             # 서버 아래 줄: 같은 서버의 추가 디스크·HBA·NIC·GPU
             elif block == 'server' and last_server is not None:
-                more = server_parts(_server_cols(v, ws, r, off))
+                more = server_parts(_server_cols(v, ws, r, off, legacy))
                 for key in PART_FIELDS:
                     last_server['data'][key] = (last_server['data'][key] + more[key])[:MAX_PARTS]
             continue
@@ -1965,8 +2025,9 @@ def read_items(values_wb, formulas_wb=None):
                 block = 'license'
             else:
                 warnings.append(f'{r}행: 유형 "{b}"을(를) 서버로 읽었습니다.')
+        note = text(_cell_value(ws.cell(r, legacy['note']).value)) if legacy and legacy['note'] else text(v(r, 'AE'))
         it = {'block': block, 'kind': b, 'name': c, 'usage': '', 'maker': text(v(r, 'E')), 'model': text(v(r, 'F')),
-              'qty': num(raw(r, 'G')), 'note': text(v(r, 'AE')), 'data': {}}
+              'qty': num(raw(r, 'G')), 'note': note, 'data': {}}
         it['origin'] = 'existing' if origin_c and text(ws.cell(r, origin_c).value) == '기존' else 'new'
         if block == 'license' or b.upper().replace(' ', '') in LICENSE_KIND_KEYS:
             # License: '기존'·'변경(증설)'은 기존 줄 (수량 = 보유 수량. 증설분은 SW 수량 산정의 신규 서버분으로 다시 계산)
@@ -1980,7 +2041,7 @@ def read_items(values_wb, formulas_wb=None):
                 it['origin'] = 'auto'
         if block == 'server':
             it['kind'] = '서버'
-            it['data'] = normalize_server(_server_cols(v, ws, r, off))
+            it['data'] = normalize_server(_server_cols(v, ws, r, off, legacy))
             last_server = it
         elif block == 'storage':
             it['kind'] = '스토리지'
@@ -2015,17 +2076,31 @@ def read_items(values_wb, formulas_wb=None):
     return items, warnings
 
 
-def _server_cols(v, ws, r, off):
+def _server_cols(v, ws, r, off, legacy=None):
     d = {k: v(r, col) for k, col in SERVER_COLS.items()}
+    if legacy:   # 2024 양식: HBA·NIC(01·02)·GPU는 머리글로 찾은 칸에서 (2026-12-14)
+        for key in ('hba', 'hba_qty', 'nic', 'nic_qty', 'gpu', 'gpu_qty'):
+            d.pop(key, None)
+        d['hbas'] = [p for p in (_port_part(ws, r, t) for t in legacy['hba']) if p]
+        d['nics'] = [p for p in (_port_part(ws, r, t) for t in legacy['nic']) if p]
+        g = legacy['gpu']
+        gm = text(_cell_value(ws.cell(r, g[0]).value)) if g else ''
+        d['gpus'] = [{'model': gm, 'qty': clean_num(num(ws.cell(r, g[1]).value)) if g[1] and num(ws.cell(r, g[1]).value) is not None else ''}] \
+            if gm and gm != '-' else []
     d['disk1_unit'] = _unit_of(ws.cell(r, column_index_from_string('S') + off), 'TB')
     d['disk2_unit'] = _unit_of(ws.cell(r, column_index_from_string('W') + off), 'GB')
+    # 글자 칸에 숫자가 온 경우(2024 양식 메모리 '32' 등)는 글자로 (기준정보 코드 찾기·용량 계산이 글자를 기대, 2026-12-14)
+    for key in ('os', 'cpu', 'mem', 'hba', 'nic', 'gpu', 'disk1_type', 'disk2_type'):
+        if isinstance(d.get(key), (int, float)) and not isinstance(d.get(key), bool):
+            d[key] = str(clean_num(d[key]))
     return d
 
 
 def _sw_total_row(wb):
-    if SW_SHEET not in wb.sheetnames:
+    sw = find_sheet(wb, SW_SHEET)
+    if sw is None:
         return None
-    ws = wb[SW_SHEET]
+    ws = wb[sw]
     off = sw_offset(ws)
     for r in range(5, ws.max_row + 1):
         if '소계' in text(ws.cell(r, 2 + off).value):
@@ -2060,9 +2135,10 @@ def _storage_disk(v, r, size_cell, usable_cell=None):
 
 def _read_sw_sheet(wb, items, warnings):
     """SW-수량산정 시트에서 서버별 VM 수·코어 수·직접 입력 제품 수량을 장비명으로 찾아 넣는다"""
-    if SW_SHEET not in wb.sheetnames:
+    sw = find_sheet(wb, SW_SHEET)
+    if sw is None:
         return
-    ws = wb[SW_SHEET]
+    ws = wb[sw]
     servers = {}
     for it in items:
         if it['block'] == 'server' and it['name']:

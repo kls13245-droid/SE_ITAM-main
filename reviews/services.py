@@ -354,14 +354,18 @@ def list_dict(m):
 # 구매 사양 엑셀 → PPT, 배포용 엑셀
 # ---------------------------------------------------------------------------
 def read_case_info(wb):
-    """구매 사양 시트에서 업무명을 읽어 온다 (없으면 빈 문자열)"""
-    if SRC_SHEET not in wb.sheetnames:
-        raise ValidationError(f"'{SRC_SHEET}' 시트가 없습니다. 투자심의 구매 사양 엑셀이 맞는지 확인해 주세요.")
+    """구매 사양 시트에서 업무명을 읽어 온다 (없으면 빈 문자열).
+    legacy: 2024 양식(시트 이름 앞 번호 '1.구매 사양', HBA·NIC Port 칸·NIC 02)이라 PPT 엔진이 바로 못 읽는 파일 (2026-12-14)"""
+    src = spec.find_sheet(wb, SRC_SHEET)
+    if src is None:
+        raise ValidationError(f"'{SRC_SHEET}' 시트가 없습니다. 투자심의 구매 사양 엑셀이 맞는지 확인해 주세요. "
+                              f"(이 파일의 시트: {', '.join(wb.sheetnames[:8])})")
+    legacy = src != SRC_SHEET or spec.legacy_parts(wb[src]) is not None
     from .engine import make_ppt
     try:
-        return {'title': make_ppt.task_name(make_ppt.Sheet(wb[SRC_SHEET]))}
+        return {'title': make_ppt.task_name(make_ppt.Sheet(wb[src])), 'legacy': legacy}
     except Exception:
-        return {'title': ''}
+        return {'title': '', 'legacy': legacy}
 
 
 def attach_source(case, upload):

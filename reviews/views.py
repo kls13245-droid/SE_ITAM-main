@@ -15,7 +15,7 @@ from catalog.models import CpuSpec, MasterList, ModelSpecLink, PartCode, ServerS
 from . import cis_sync, master_check, master_edit, model_specs, slots, spec
 from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, add_list_values, alias_dict, save_aliases, attach_ppt, attach_source, build_spec_excel, calc_items,
                        case_items, case_projects, check_upload, clean_rack_data, rack_payload, save_rack, clean_items, generate, preview_excel, preview_pdf, preview_tables, import_items, import_master, import_ppt_items, is_ppt,
-                       list_dict, missing_codes, read_ppt, safe_stem, save_items, save_projects, set_source_skip, copy_case)
+                       list_dict, missing_codes, read_ppt, safe_stem, save_items, save_projects, set_source_skip, copy_case, next_version)
 
 CASE_FIELDS = ('title', 'line', 'product', 'year', 'status', 'note', 'input_mode')
 INPUT_MODES = [m for m, _ in ReviewCase.INPUT_CHOICES]
@@ -36,8 +36,12 @@ def output_name(o, kind):
 
 
 def output_dict(o):
+    # 수정본 순번 (2026-12-14): 같은 원본 버전을 고친 수정본이 여러 개면 'v0.3 수정 1·2·3'으로 구분
+    edit_no = (ReviewOutput.objects.filter(case_id=o.case_id, kind='edit', version=o.version,
+                                           created_at__lte=o.created_at).count() if o.kind == 'edit' else 0)
     return {
         'id': o.id, 'ok': o.ok, 'log': o.log, 'created_at': _dt(o.created_at), 'version': o.version, 'kind': o.kind,
+        'edit_no': edit_no,
         'created_by': o.created_by.username if o.created_by else '',
         'pptx_name': output_name(o, 'pptx') if o.pptx else '',
         'xlsx_name': output_name(o, 'xlsx') if o.xlsx else '',
@@ -65,6 +69,7 @@ def case_dict(c, outputs=False):
         d['item_count'] = c.spec_items.count() if c.pk else 0
     if outputs:
         d['outputs'] = [output_dict(o) for o in c.outputs.select_related('created_by')[:20]]
+        d['next_version'] = next_version(c)   # 다음 'PPT·엑셀 만들기' 버전 (수정본 표시 옆 안내)
     else:
         d['output_count'] = getattr(c, 'output_count', None)
     return d
@@ -169,7 +174,21 @@ def cases(request):
         case.save()
         if projects is not None:
             save_projects(case, projects)
-    return JsonResponse(case_dict(case, outputs=True), status=201)
+    notice = _legacy_to_form(case, info) if upload else ''
+    return JsonResponse(dict(case_dict(case, outputs=True), notice=notice), status=201)
+
+
+LEGACY_NOTICE = ("2024 양식 엑셀(시트 이름 앞 번호·HBA/NIC Port 칸)이라 PPT 엔진이 바로 읽을 수 없어, "
+                 "구매 사양을 화면 표로 옮기고 '화면에서 입력'으로 바꿨습니다. 올린 원본 엑셀은 그대로 보관합니다.")
+
+
+def _legacy_to_form(case, info):
+    """2024 양식 엑셀이면 구매 사양을 화면 표로 옮기고 '화면에서 입력'으로 (2026-12-14). 안내 문구 (아니면 '')"""
+    if not (info or {}).get('legacy'):
+        return ''
+    saved, warnings = import_items(case)
+    case.refresh_from_db()
+    return LEGACY_NOTICE + (f" 확인할 것 {len(warnings)}건: " + ' / '.join(warnings[:3]) if warnings else '')
 
 
 def _create_from_ppt(request, case, upload, projects=None):
@@ -240,10 +259,11 @@ def case_detail(request, case_id):
 @api('POST')
 def case_upload(request, case_id):
     case = ReviewCase.objects.get(id=case_id)
-    attach_source(case, request.FILES.get('file'))
+    info = attach_source(case, request.FILES.get('file'))
     case.input_mode = 'EXCEL'
     case.save()
-    return JsonResponse(case_dict(case, outputs=True))
+    notice = _legacy_to_form(case, info)
+    return JsonResponse(dict(case_dict(case, outputs=True), notice=notice))
 
 
 @api('GET')
