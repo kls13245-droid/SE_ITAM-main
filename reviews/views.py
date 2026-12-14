@@ -287,22 +287,39 @@ def _edit_output(case_id, output_id):
 
 @api('POST')
 def case_revision(request, case_id):
-    """수정본 올리기 {file, force} → {case, output, report}. 다른 심의건 파일이면 409 (force=1이면 그래도 올림)"""
+    """수정본 올리기 {file: PPT·배포용 엑셀 1~2개, force} → {case, output, report, paired}.
+    함께 올리면 한 세트, 하나만 올리면 짝이 빈 최근 수정본에 묶음. 다른 심의건 파일이면 409 (force=1이면 그래도 올림)"""
     from . import revision
     case = ReviewCase.objects.get(id=case_id)
-    f = request.FILES.get('file')
-    if not f:
+    files = request.FILES.getlist('file')
+    if not files:
         raise ValidationError('올릴 파일을 골라 주세요.')
-    if f.size > 50 * 1024 * 1024:
-        raise ValidationError('파일이 너무 큽니다 (50MB 이하).')
+    if len(files) > 2:
+        raise ValidationError('PPT와 배포용 엑셀을 한 개씩, 최대 두 개까지 올릴 수 있습니다.')
+    if sum(f.size for f in files) > 80 * 1024 * 1024:
+        raise ValidationError('파일이 너무 큽니다 (합계 80MB 이하).')
     user = request.user if request.user.is_authenticated else None
     try:
-        out = revision.upload(case, f.read(), f.name, user, force=request.POST.get('force') in ('1', 'true'))
+        out, paired = revision.upload(case, [(f.read(), f.name) for f in files], user,
+                                      force=request.POST.get('force') in ('1', 'true'))
     except revision.Mismatch as e:
         return error(f'{e} 그래도 이 심의건의 바탕으로 쓸까요?', 409, mismatch=True)
     case.refresh_from_db()
-    return JsonResponse({'case': case_dict(case, outputs=True), 'output': output_dict(out),
+    return JsonResponse({'case': case_dict(case, outputs=True), 'output': output_dict(out), 'paired': paired,
                          'report': revision.compare(case, out)})
+
+
+@api('POST')
+def case_revision_version(request, case_id, output_id):
+    """원본 버전 고르기 {version} → 비교 결과 (예전 파일·파일 이름을 바꿔 원본을 못 찾았을 때)"""
+    from . import revision
+    out = _edit_output(case_id, output_id)
+    version = str(body(request).get('version') or '').strip()
+    if not version:
+        raise ValidationError('원본 버전을 골라 주세요.')
+    revision.set_version(out.case, out, version, request.user if request.user.is_authenticated else None)
+    case = ReviewCase.objects.get(id=case_id)
+    return JsonResponse({'case': case_dict(case, outputs=True), 'report': revision.compare(case, out)})
 
 
 @api('GET')

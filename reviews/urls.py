@@ -15,6 +15,7 @@ urlpatterns = [
     path('api/reviews/<int:case_id>/revision/', views.case_revision, name='review_case_revision'),
     path('api/reviews/<int:case_id>/revision/pending/', views.case_revision_pending, name='review_case_revision_pending'),
     path('api/reviews/<int:case_id>/revision/<int:output_id>/', views.case_revision_report, name='review_case_revision_report'),
+    path('api/reviews/<int:case_id>/revision/<int:output_id>/version/', views.case_revision_version, name='review_case_revision_version'),
     path('api/reviews/<int:case_id>/revision/<int:output_id>/apply/', views.case_revision_apply, name='review_case_revision_apply'),
     path('api/reviews/<int:case_id>/copy/', views.case_copy, name='review_case_copy'),
     path('api/reviews/<int:case_id>/items/', views.case_items_view, name='review_case_items'),
