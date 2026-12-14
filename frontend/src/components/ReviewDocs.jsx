@@ -357,25 +357,29 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
   // 수정본 올리기 (2026-12-11): 만든 자료를 고친 PPT·엑셀을 같은 심의건의 바탕으로 두고, 바뀐 값은 골라서 ITAM에 반영
   const [revision, setRevision] = useState(null);   // {output, report}
   const [specKey, setSpecKey] = useState(0);        // 반영 뒤 구매 사양 표를 다시 불러옴
-  const uploadRevision = async (f, force = false) => {
+  // files: PPT·배포용 엑셀 1~2개 (함께 고르면 한 세트, 하나만 올리면 짝이 빈 최근 수정본에 묶임)
+  const uploadRevision = async (files, force = false) => {
+    if (files.length > 2) { showToast('PPT와 배포용 엑셀을 한 개씩, 최대 두 개까지 올릴 수 있습니다.', 'error'); return; }
     setBusy('revision');
     try {
       if (formMode && editorRef.current?.isDirty()) await editorRef.current.save();
       const fd = new FormData();
-      fd.append('file', f);
+      files.forEach(f => fd.append('file', f));
       if (force) fd.append('force', '1');
       const res = await apiFetch(`/api/reviews/${c.id}/revision/`, { method: 'POST', body: fd });
       const d = await res.json().catch(() => ({}));
       if (res.status === 409 && d.mismatch) {
         setBusy('');
-        if (window.confirm(d.error)) uploadRevision(f, true);
+        if (window.confirm(d.error)) uploadRevision(files, true);
         return;
       }
       if (!res.ok) throw new Error(d.error || `서버 오류 (${res.status})`);
       onChanged(d.case);
       setOpenLog(d.output.id);
       setRevision({ output: d.output, report: d.report });
-      showToast(`수정본을 바탕 ${f.name.toLowerCase().endsWith('.xlsx') ? '엑셀' : 'PPT'}로 두었습니다.`);
+      const what = files.map(f => (f.name.toLowerCase().endsWith('.xlsx') ? '엑셀' : 'PPT')).join('·');
+      showToast(d.paired ? `먼저 올린 수정본과 한 세트로 묶었습니다 (${what} 바탕 교체).`
+        : `수정본(${what})을 바탕으로 두었습니다.`);
     } catch (err) { showToast(err.message, 'error'); } finally { setBusy(''); }
   };
   const closeRevision = useCallback(() => setRevision(null), []);
@@ -594,8 +598,8 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
         <div className="px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
           <div className="text-sm font-bold text-slate-700">만든 자료 ({c.outputs?.length || 0})</div>
           <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-400 hidden md:inline">내려받은 PPT·배포용 엑셀을 고쳤으면 →</span>
-            <FileButton accept=".pptx,.xlsx" onPick={(f) => uploadRevision(f)} disabled={!!busy}
+            <span className="text-xs text-slate-400 hidden md:inline">내려받은 PPT·배포용 엑셀을 고쳤으면 함께 골라 →</span>
+            <FileButton accept=".pptx,.xlsx" multiple onPick={(fs) => uploadRevision(fs)} disabled={!!busy}
               className={`${btn} bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100`}>
               {busy === 'revision' ? <Loader2 size={14} className="animate-spin" /> : <FileUp size={14} />} 수정본 올리기
             </FileButton>

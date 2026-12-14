@@ -4610,7 +4610,7 @@ class RevisionTest(ReviewBase):
         self.assertEqual(r.status_code, 200, r.content)
         d = r.json()
         self.assertEqual(d['output']['version'], '0.1')
-        self.assertIn('예전 파일', d['output']['log'])
+        self.assertIn('12/11 이전에 만든 파일 → 파일 이름으로 v0.1', d['output']['log'])
         self.assertEqual([c['path'] for c in d['report']['changes']], ['data.mem_qty'])
         self.assertTrue(any('12/11 이전' in n for n in d['report']['notes']))
         self.assertFalse(any('다른 심의건' in n for n in d['report']['notes']))
@@ -4672,6 +4672,114 @@ class RevisionTest(ReviewBase):
         self.assertEqual(len(self.c.get(f'/api/reviews/{cid}/revision/pending/').json()['pending']), 1)
         self.generate(cid)
         self.assertEqual(self.c.get(f'/api/reviews/{cid}/revision/pending/').json()['pending'], [])
+
+    def _set_files(self, cid, *files, force=False):
+        data = {'file': [SimpleUploadedFile(n, b) for b, n in files]}
+        if force:
+            data['force'] = '1'
+        return self.c.post(f'/api/reviews/{cid}/revision/', data, HTTP_X_CSRFTOKEN=self.token)
+
+    def test_set_upload_ppt_and_excel_together(self):
+        """PPT·배포용 엑셀을 함께 올리면 수정본 한 줄, 비교도 한 창에 (2026-12-11)"""
+        cid = self.make_case()
+        o1 = self.generate(cid)
+        prs = Presentation(io.BytesIO(_dl(self.c, o1['id'], 'pptx')))
+        _set_cost_qty(prs, 'Memory', 8)
+        wb = openpyxl.load_workbook(io.BytesIO(_dl(self.c, o1['id'], 'xlsx')))
+        wb[spec.RESOURCE_SHEET]['C8'] = 'OLD-DB'
+        r = self._set_files(cid, (_ppt_bytes(prs), 'a.pptx'), (_wb_bytes(wb), 'a.xlsx'))
+        self.assertEqual(r.status_code, 200, r.content)
+        d = r.json()
+        self.assertEqual(ReviewOutput.objects.filter(case_id=cid, kind='edit').count(), 1)
+        self.assertTrue(d['output']['pptx_name'] and d['output']['xlsx_name'])
+        self.assertEqual(d['output']['version'], '0.1')
+        self.assertEqual(d['report']['kinds'], ['pptx', 'xlsx'])
+        got = {(c['src'], c['path']) for c in d['report']['changes']}
+        self.assertEqual(got, {('PPT', 'data.mem_qty'), ('배포용 엑셀', 'host.C')})
+        self.assertEqual(d['case']['source_ppt_name'], 'a.pptx')
+        self.assertEqual(d['case']['base_excel_name'], 'a.xlsx')
+
+    def test_single_uploads_pair_into_one_set(self):
+        """하나씩 따로 올려도(예외) 마지막으로 만든 뒤 짝이 빈 수정본에 묶음. 같은 종류를 또 올리면 새 줄"""
+        cid = self.make_case()
+        o1 = self.generate(cid)
+        ppt, xlsx = _dl(self.c, o1['id'], 'pptx'), _dl(self.c, o1['id'], 'xlsx')
+        r1 = self._set_files(cid, (ppt, 'a.pptx')).json()
+        self.assertFalse(r1['paired'])
+        r2 = self._set_files(cid, (xlsx, 'a.xlsx')).json()
+        self.assertTrue(r2['paired'])
+        self.assertEqual(r2['output']['id'], r1['output']['id'])
+        self.assertIn('[세트] 먼저 올린 PPT 수정본과 한 세트로 묶음', r2['output']['log'])
+        self.assertEqual(ReviewOutput.objects.filter(case_id=cid, kind='edit').count(), 1)
+        r3 = self._set_files(cid, (ppt, 'b.pptx')).json()   # 같은 종류를 다시 → 새 줄 (이력)
+        self.assertFalse(r3['paired'])
+        self.assertEqual(ReviewOutput.objects.filter(case_id=cid, kind='edit').count(), 2)
+        # 버전이 다른 세트는 묶지 않고 막음
+        self.generate(cid)   # v0.2
+        o3 = self.generate(cid)   # v0.3
+        r = self._set_files(cid, (ppt, 'a.pptx'), (_dl(self.c, o3['id'], 'xlsx'), 'b.xlsx'))
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('서로 다른 버전', r.json()['error'])
+
+    def test_legacy_renamed_found_by_content_or_chosen(self):
+        """예전 파일(심의건 id 없는 표시)을 v0.4로 이름을 바꿔 올려도 내용으로 원본을 찾음. 표시가 없으면 골라서 비교"""
+        from django.core.files.base import ContentFile
+        from . import ppt_embed
+        from .services import case_items
+        cid = self.make_case()
+        case = ReviewCase.objects.get(id=cid)
+        o1 = self.generate(cid)
+        old = ppt_embed.payload(case.title, [{k: v for k, v in it.items() if k != 'id'} for it in case_items(case)],
+                                case.product, case.line)
+        # 원본(v0.1)도 예전 방식 표시였던 것처럼 바꿈 (12/9~12/11 PPT)
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'o.pptx'
+            p.write_bytes(_dl(self.c, o1['id'], 'pptx'))
+            ppt_embed.write(p, old)
+            ReviewOutput.objects.get(id=o1['id']).pptx.save('o.pptx', ContentFile(p.read_bytes()))
+            prs = Presentation(str(p))
+        _set_cost_qty(prs, 'Memory', 8)
+        r = self._set_files(cid, (_ppt_bytes(prs), 'P3L_DMS_v0.4_20261211.pptx')).json()
+        self.assertEqual(r['output']['version'], '0.1')
+        self.assertIn('내용을 맞대어 v0.1', r['output']['log'])
+        self.assertEqual([c['path'] for c in r['report']['changes']], ['data.mem_qty'])
+        # 표시도 없고 이름도 다른 엑셀 → 원본 버전을 고르게 함
+        wb = openpyxl.load_workbook(io.BytesIO(_dl(self.c, o1['id'], 'xlsx')))
+        del wb['_ITAM']
+        wb[spec.RESOURCE_SHEET]['C8'] = 'OLD-DB'
+        r = self._set_files(cid, (_wb_bytes(wb), '고침본.xlsx')).json()
+        self.assertTrue(r['paired'])                   # 방금 올린 PPT 수정본과 세트 → 세트 버전(v0.1)으로 비교
+        self.assertFalse(r['report']['need_version'])
+        self.assertEqual({c['src'] for c in r['report']['changes']}, {'PPT', '배포용 엑셀'})
+        # 짝 없이 따로 올린(같은 종류 다시) 표시 없는 엑셀 → 원본 버전을 고르게 함
+        r = self._set_files(cid, (_wb_bytes(wb), '고침본2.xlsx')).json()
+        self.assertFalse(r['paired'])
+        self.assertTrue(r['report']['need_version'])
+        self.assertEqual(r['report']['versions'], ['0.1'])
+        self.assertEqual(r['report']['changes'], [])
+        pend = self.c.get(f'/api/reviews/{cid}/revision/pending/').json()['pending']
+        self.assertTrue(pend[0]['need_version'])
+        r = self.json('post', f"/api/reviews/{cid}/revision/{r['output']['id']}/version/", {'version': '0.1'})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertFalse(r.json()['report']['need_version'])
+        self.assertEqual({c['src'] for c in r.json()['report']['changes']}, {'배포용 엑셀'})
+        r = self.json('post', f"/api/reviews/{cid}/revision/{r.json()['report']['output_id']}/version/", {'version': '9.9'})
+        self.assertEqual(r.status_code, 400)
+
+    def test_same_cell_changed_differently_in_ppt_and_excel(self):
+        cid = self.make_case()
+        o1 = self.generate(cid)
+        prs = Presentation(io.BytesIO(_dl(self.c, o1['id'], 'pptx')))
+        _set_cost_qty(prs, 'Memory', 8)
+        wb = openpyxl.load_workbook(io.BytesIO(_dl(self.c, o1['id'], 'xlsx')))
+        ws = wb[spec.SRC_SHEET]
+        row = next(r for r in range(1, ws.max_row + 1) if ws[f'C{r}'].value == 'DMS-DB-A')
+        col = next(c.column_letter for c in ws[2] if str(c.value or '').strip() == '수량' and c.column > 14)
+        ws[f'{col}{row}'] = 6
+        d = self._set_files(cid, (_ppt_bytes(prs), 'a.pptx'), (_wb_bytes(wb), 'a.xlsx')).json()
+        mem = [c for c in d['report']['changes'] if c['path'] == 'data.mem_qty']
+        self.assertEqual(sorted(c['after'] for c in mem), ['6', '8'])
+        self.assertTrue(all('다르게 고친 칸' in c['caution'] and not c['pick'] for c in mem))
 
 
 def revision_mark(wb):

@@ -46,7 +46,22 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
     } catch (err) { showToast(err.message, 'error'); } finally { setBusy(false); }
   };
 
-  const kindLabel = report?.file_kind === 'xlsx' ? '배포용 엑셀' : 'PPT';
+  const kinds = report?.kinds || [];
+  const kindLabel = kinds.map(k => (k === 'xlsx' ? '배포용 엑셀' : 'PPT')).join(' + ') || 'PPT';
+  const both = kinds.length > 1;
+  // 원본 버전 고르기 (예전 파일·파일 이름을 바꿔 원본을 못 찾았을 때)
+  const [ver, setVer] = useState('');
+  const chooseVersion = async () => {
+    if (!ver) return;
+    setBusy(true);
+    try {
+      const d = await apiJson(`/api/reviews/${caseId}/revision/${output.id}/version/`, jsonBody('POST', { version: ver }));
+      setReport(d.report);
+      setPicked(new Set(d.report.changes.filter(c => c.pick).map(c => c.key)));
+      onApplied(d.case);
+      showToast(`v${ver} 원본과 비교했습니다.`);
+    } catch (err) { showToast(err.message, 'error'); } finally { setBusy(false); }
+  };
   return (
     <div className="fixed inset-0 z-[90] bg-slate-900/40 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="수정본 바뀐 값">
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[90vh] flex flex-col">
@@ -64,6 +79,18 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
         <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
           {!report ? <div className="py-10 text-center text-slate-400"><Loader2 className="inline animate-spin" /> 비교하는 중…</div> : (
             <>
+              {report.need_version && (
+                <div className="flex flex-wrap items-center gap-2 text-sm bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  <span className="text-amber-800 font-medium">어느 버전을 고친 파일인가요?</span>
+                  <select value={ver} onChange={(e) => setVer(e.target.value)} aria-label="원본 버전"
+                    className="border border-amber-300 rounded-md px-2 py-1 bg-white text-sm">
+                    <option value="">원본 버전 고르기</option>
+                    {(report.versions || []).map(v => <option key={v} value={v}>v{v} 만든 자료</option>)}
+                  </select>
+                  <button onClick={chooseVersion} disabled={!ver || busy}
+                    className="px-3 py-1 rounded-md bg-amber-600 text-white text-sm font-medium disabled:opacity-50">이 버전과 비교</button>
+                </div>
+              )}
               {report.notes.map((n, i) => (
                 <div key={i} className="text-sm text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">{n}</div>
               ))}
@@ -74,6 +101,7 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
                     <thead className="bg-slate-50 text-xs text-slate-500">
                       <tr>
                         <th className="w-10 px-2 py-2" />
+                        {both && <th className="px-2 py-2 text-left w-24">파일</th>}
                         <th className="px-2 py-2 text-left">대상</th>
                         <th className="px-2 py-2 text-left">항목</th>
                         <th className="px-2 py-2 text-left">원본</th>
@@ -91,6 +119,7 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
                               <input type="checkbox" className="w-4 h-4 accent-violet-600" disabled={!c.can_apply}
                                 checked={picked.has(c.key)} onChange={() => toggle(c.key)} aria-label={`${c.target} ${c.label} 반영`} />
                             </td>
+                            {both && <td className="px-2 py-2 text-xs text-slate-500 whitespace-nowrap">{c.src}</td>}
                             <td className="px-2 py-2 font-medium text-slate-800">{c.target}</td>
                             <td className="px-2 py-2 text-slate-600">{c.label}</td>
                             <td className="px-2 py-2 text-slate-500 break-all">{c.before}</td>
