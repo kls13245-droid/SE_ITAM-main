@@ -75,6 +75,7 @@ INSTALLED_APPS = [
     'workboard',
     'core',
     'lifecycle',
+    'intake',
 ]
 
 MIDDLEWARE = [
@@ -227,6 +228,8 @@ MEDIA_URL = '/media/'
 ADDFILES_ROOT = Path(os.environ.get('ITAM_ADDFILES_ROOT', '/home/mirero/ITAM_ADDFILES'))
 # 견적서 원본: ADDFILES_ROOT/estimate/<연도>/ (따로 옮기려면 ITAM_QUOTE_FILES_ROOT)
 QUOTE_FILES_ROOT = Path(os.environ.get('ITAM_QUOTE_FILES_ROOT', ADDFILES_ROOT / 'estimate'))
+# 사내 입고 첨부(셋업 정보·Parts·납품확인서): ADDFILES_ROOT/intake/<종류>/<연도>/ (2026-12-15)
+INTAKE_FILES_ROOT = Path(os.environ.get('ITAM_INTAKE_FILES_ROOT', ADDFILES_ROOT / 'intake'))
 
 # 화면에서 템플릿을 올리지 않았을 때 쓸 투자심의 PPT 템플릿 경로 (선택)
 REVIEW_PPT_TEMPLATE = os.environ.get('REVIEW_PPT_TEMPLATE', '')

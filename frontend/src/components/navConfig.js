@@ -40,7 +40,6 @@ export const NAV = [
 // 아직 화면이 없는 메뉴 ('준비 중')
 export const COMING_SOON = {
   po: { title: '발주', desc: '심의에서 통과된 구매 사양으로 발주를 관리하는 화면입니다.' },
-  intake: { title: '사내 입고', desc: '발주한 장비를 받아 S/N을 등록하고 셋업하는 화면입니다.' },
   stock: { title: '사내 재고', desc: '입고·셋업이 끝나 회사에 보관 중인 장비를 보고 납품·DEMO·테스트에 배정하는 화면입니다.' },
 };
 

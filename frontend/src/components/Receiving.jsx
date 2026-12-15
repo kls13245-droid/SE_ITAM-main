@@ -32,7 +32,7 @@ function Blocked({ info, onClose }) {
 }
 
 // 프로젝트 코드 = 기준정보 PJT 코드 중 끝이 01 인 것 (2026-12-09). 두 글자쯤 치면 맞는 코드를 보여 주고, 골라야 만들 수 있다.
-function PjtPicker({ value, onPick }) {
+export function PjtPicker({ value, onPick }) {
   const [q, setQ] = useState(value?.code || '');
   const [list, setList] = useState([]);
   const [open, setOpen] = useState(false);
