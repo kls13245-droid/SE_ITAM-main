@@ -49,6 +49,9 @@ class IntakeServer(models.Model):
     # 유지보수 정 키 = S/N (12/11 회의). 겹치면 저장을 막고, 비어 있으면 여러 대 허용
     serial_number = models.CharField(max_length=100, null=True, blank=True, unique=True, verbose_name="제조사 S/N")
     note = models.TextField(blank=True, verbose_name="메모")
+    # 셋업 자료(랙 셋업 정보 엑셀)에서 읽은 값 (2026-12-15): ip·bmc(iDRAC/iLO)·gpu·note·vms[{name, core, mem, os,
+    #   volumes{C:..}, private_ip, public_ip, note}]·file(읽은 파일 id)·file_name. 계정·비밀번호는 넣지 않는다.
+    setup = models.JSONField(default=dict, blank=True, verbose_name="셋업 정보")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="만든 시각")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="수정 시각")
     history = HistoricalRecords()

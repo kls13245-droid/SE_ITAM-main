@@ -46,6 +46,7 @@ def server_dict(s, macs=None, files=None, parts=None, matched=None):
             'serial_number': s.serial_number or '', 'note': s.note,
             'macs': [mac_dict(m) for m in (macs if macs is not None else s.macs.all())],
             'parts': [part_dict(p) for p in (parts if parts is not None else s.parts.all())],
+            'setup': s.setup or {},
             'files': all_files}
 
 
@@ -77,7 +78,8 @@ def pjt_info(code):
             'name': p.raw_name if p else '',
             'files': [file_dict(f) for f in files],
             'receiving_project': recv.project_code if recv else '',
-            'receiving_docs': linked}
+            'receiving_docs': linked,
+            'reviews': linked_reviews(p.code if p else code)}
 
 
 def rack_detail(r):
@@ -433,3 +435,149 @@ def apply_parts(rack, f, mapping, fill_blank=True, user=None):
     if not used:
         raise ValidationError('짝지은 장비가 없습니다. 파일 장비마다 랙 장비를 골라 주세요.')
     return {'file': obj, 'servers': len(used), 'parts': n_parts, 'warnings': warnings}
+
+
+# ---------- 엑셀 미리 보기 (팝업, 2026-12-15) ----------
+
+MAX_PREVIEW_ROWS, MAX_PREVIEW_COLS = 400, 50
+
+
+def xlsx_preview(path_or_file):
+    """엑셀을 화면 표로: 시트마다 [[{v, rs, cs}|None]] (None = 병합에 덮인 칸). 값은 계산된 값."""
+    import datetime
+
+    import openpyxl
+    from openpyxl.utils import get_column_letter
+    try:
+        wb = openpyxl.load_workbook(path_or_file, data_only=True)
+    except Exception:
+        raise ValidationError('엑셀 파일을 열 수 없습니다.')
+    sheets = []
+    for ws in wb.worksheets:
+        if ws.sheet_state != 'visible':
+            continue
+        max_r, max_c = 0, 0
+        for row in ws.iter_rows():
+            for c in row:
+                if c.value not in (None, ''):
+                    max_r, max_c = max(max_r, c.row), max(max_c, c.column)
+        for rng in ws.merged_cells.ranges:   # 값이 있는 병합 칸은 끝까지 보이게
+            if ws.cell(rng.min_row, rng.min_col).value not in (None, ''):
+                max_r, max_c = max(max_r, rng.max_row), max(max_c, rng.max_col)
+        nr, nc = min(max_r, MAX_PREVIEW_ROWS), min(max_c, MAX_PREVIEW_COLS)
+        span, covered = {}, set()
+        for rng in ws.merged_cells.ranges:
+            if rng.min_row > nr or rng.min_col > nc:
+                continue
+            span[(rng.min_row, rng.min_col)] = (min(rng.max_row, nr) - rng.min_row + 1, min(rng.max_col, nc) - rng.min_col + 1)
+            for r in range(rng.min_row, min(rng.max_row, nr) + 1):
+                for c in range(rng.min_col, min(rng.max_col, nc) + 1):
+                    if (r, c) != (rng.min_row, rng.min_col):
+                        covered.add((r, c))
+        rows = []
+        for r in range(1, nr + 1):
+            line = []
+            for c in range(1, nc + 1):
+                if (r, c) in covered:
+                    line.append(None)
+                    continue
+                v = ws.cell(r, c).value
+                if isinstance(v, datetime.datetime):
+                    v = v.strftime('%Y-%m-%d %H:%M') if (v.hour or v.minute) else v.strftime('%Y-%m-%d')
+                elif isinstance(v, datetime.date):
+                    v = v.isoformat()
+                elif isinstance(v, float):
+                    v = f'{v:g}' if abs(v) < 1e15 else str(v)
+                cell = {'v': '' if v is None else str(v)}
+                if (r, c) in span:
+                    cell['rs'], cell['cs'] = span[(r, c)]
+                line.append(cell)
+            rows.append(line)
+        widths = [round((ws.column_dimensions[get_column_letter(c)].width or 9) * 7) for c in range(1, nc + 1)]
+        sheets.append({'name': ws.title, 'rows': rows, 'widths': widths,
+                       'cut': max_r > nr or max_c > nc})
+    return {'sheets': sheets}
+
+
+# ---------- 셋업 자료로 랙 채우기 (2026-12-15) ----------
+
+def setup_plan(rack, file_obj):
+    """랙 셋업 정보 엑셀을 읽어 장비마다: 같은 호스트명 장비가 있으면 '고침'(위치 그대로), 없으면 '새로'(자동 배치 U)."""
+    from . import setup_read
+    if not file_obj.file_name.lower().endswith(('.xlsx', '.xlsm')):
+        raise ValidationError('셋업 자료는 엑셀(.xlsx)만 읽을 수 있습니다.')
+    with file_obj.file.open('rb') as fh:
+        read = setup_read.read_setup_xlsx(fh.read())
+    devices = read['devices']
+    existing = {s.hostname.strip().lower(): s for s in rack.servers.all() if s.hostname}
+    occupied = set()
+    for s in rack.servers.all():
+        occupied.update(range(s.start_u, s.start_u + s.size_u))
+    new = [d for d in devices if d['hostname'].strip().lower() not in existing]
+    spots = setup_read.place(new, rack.total_u, occupied)
+    out, k = [], 0
+    for i, d in enumerate(devices):
+        hit = existing.get(d['hostname'].strip().lower())
+        row = {'idx': i, **d}
+        if hit:
+            row.update(action='update', server_id=hit.id, start_u=hit.start_u, size_u=hit.size_u)
+        else:
+            row.update(action='new', server_id=None, start_u=spots.get(k))
+            k += 1
+        out.append(row)
+    return {'sheet': read['sheet'], 'file_id': file_obj.id, 'file_name': file_obj.file_name, 'devices': out}
+
+
+def _setup_of(d, file_obj):
+    return {'ip': d['ip'], 'bmc': d['bmc'], 'gpu': d['gpu'], 'note': d['note'], 'pjt': d['pjt'], 'vms': d['vms'],
+            'file': file_obj.id, 'file_name': file_obj.file_name}
+
+
+@transaction.atomic
+def setup_apply(rack, file_obj, skip=()):
+    plan = setup_plan(rack, file_obj)
+    skip = {int(x) for x in skip or ()}
+    made = updated = 0
+    warnings = []
+    for d in plan['devices']:
+        if d['idx'] in skip:
+            continue
+        sn = d['sn'].strip()
+        if sn and IntakeServer.objects.filter(serial_number__iexact=sn).exclude(id=d['server_id']).exists():
+            warnings.append(f"S/N {sn}은(는) 이미 다른 장비에 있어 {d['hostname']}에 넣지 않았습니다.")
+            sn = ''
+        if d['action'] == 'update':
+            s = IntakeServer.objects.get(id=d['server_id'])
+            s.setup = _setup_of(d, file_obj)
+            if sn and not s.serial_number:
+                s.serial_number = sn
+            s.save()
+            updated += 1
+            continue
+        if d['start_u'] is None:
+            warnings.append(f"{d['hostname']}: 랙에 빈자리가 없어 올리지 못했습니다.")
+            continue
+        IntakeServer.objects.create(rack=rack, start_u=d['start_u'], size_u=d['size_u'], asset_type=d['asset_type'],
+                                    hostname=d['hostname'][:150], serial_number=sn or None,
+                                    note=d['note'][:500], setup=_setup_of(d, file_obj))
+        made += 1
+    return {'made': made, 'updated': updated, 'warnings': warnings}
+
+
+# ---------- 심의 연계 (같은 PJT 코드의 심의건, 2026-12-15) ----------
+
+def linked_reviews(code):
+    if not code:
+        return []
+    from django.db.models import Count, Q
+
+    from reviews.models import ReviewCase
+    qs = (ReviewCase.objects.filter(pjts__code__iexact=code).distinct()
+          .annotate(n_server=Count('spec_items', filter=Q(spec_items__block='server'), distinct=True),
+                    n_storage=Count('spec_items', filter=Q(spec_items__block='storage'), distinct=True),
+                    n_nw=Count('spec_items', filter=Q(spec_items__block='nw'), distinct=True))
+          .order_by('-updated_at'))
+    return [{'id': c.id, 'title': c.title, 'product': c.product, 'line': c.line, 'year': c.year,
+             'status': c.status, 'status_label': c.get_status_display(),
+             'updated_at': timezone.localtime(c.updated_at).isoformat(),
+             'counts': {'server': c.n_server, 'storage': c.n_storage, 'nw': c.n_nw}} for c in qs[:20]]

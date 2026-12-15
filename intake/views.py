@@ -10,6 +10,8 @@ POST /api/intake/racks/<id>/macs/paste/   붙여넣기 {text, apply, replace} �
 POST /api/intake/racks/<id>/parts/        Parts 정보: multipart file (+apply, mapping JSON, fill) — apply 없으면 읽어서 미리 보기만
 POST /api/intake/files/                   파일 올리기 (multipart: kind, target, file, note)
 GET/DELETE /api/intake/files/<id>/        파일 내려받기 / 지우기
+GET  /api/intake/files/<id>/preview/      엑셀을 화면 표로 (팝업 보기)
+POST /api/intake/racks/<id>/setup/        셋업 자료(랙 셋업 정보 엑셀)로 랙 채우기 {file_id, apply, skip[]} — apply 없으면 계획만
 GET  /api/intake/receiving-docs/<id>/file/  발주·납품 비교에 올린 납품확인서 원본 내려받기 (끌어오기)
 """
 from django.http import FileResponse, Http404, JsonResponse
@@ -137,6 +139,30 @@ def file_detail(request, file_id):
     rack_id = request.GET.get('rack')
     rack = IntakeRack.objects.filter(id=int(rack_id)).first() if rack_id else None
     return _rack_response(rack) if rack else JsonResponse({'ok': True})
+
+
+@api('GET')
+def file_preview(request, file_id):
+    f = IntakeFile.objects.get(id=file_id)
+    if not f.file_name.lower().endswith(('.xlsx', '.xlsm')):
+        raise ValidationError('엑셀(.xlsx) 파일만 화면에서 볼 수 있습니다.')
+    try:
+        with f.file.open('rb') as fh:
+            data = sv.xlsx_preview(fh)
+    except FileNotFoundError:
+        raise Http404
+    return JsonResponse({'file_name': f.file_name, **data})
+
+
+@api('POST')
+def setup_import(request, rack_id):
+    rack = IntakeRack.objects.get(id=rack_id)
+    data = body(request)
+    f = IntakeFile.objects.get(id=int(data.get('file_id') or 0), rack=rack, kind='RACK_SETUP')
+    if not data.get('apply'):
+        return JsonResponse(sv.setup_plan(rack, f))
+    res = sv.setup_apply(rack, f, skip=data.get('skip') or [])
+    return _rack_response(rack, result={'made': res['made'], 'updated': res['updated']}, warnings=res['warnings'])
 
 
 @api('GET')

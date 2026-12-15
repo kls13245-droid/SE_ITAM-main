@@ -13,5 +13,7 @@ urlpatterns = [
     path('api/intake/servers/<int:server_id>/macs/', views.server_macs, name='intake_server_macs'),
     path('api/intake/files/', views.files, name='intake_files'),
     path('api/intake/files/<int:file_id>/', views.file_detail, name='intake_file'),
+    path('api/intake/files/<int:file_id>/preview/', views.file_preview, name='intake_file_preview'),
+    path('api/intake/racks/<int:rack_id>/setup/', views.setup_import, name='intake_setup_import'),
     path('api/intake/receiving-docs/<int:doc_id>/file/', views.receiving_doc_file, name='intake_receiving_doc'),
 ]

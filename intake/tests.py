@@ -276,3 +276,121 @@ class IntakeTest(TestCase):
         r = self.c.get(docs[0]['url'])
         self.assertEqual(b''.join(r.streaming_content), b'pdf')
         doc.file.delete()
+
+
+@override_settings(INTAKE_FILES_ROOT=TMP)
+class IntakeSetupTest(TestCase):
+    """셋업 자료(랙 셋업 정보 엑셀)로 랙 채우기 · 엑셀 팝업 보기 · 같은 PJT 심의건 (2026-12-15)"""
+
+    def setUp(self):
+        self.user = User.objects.create_user('dongin', password='pw')
+        self.c = Client()
+        self.c.login(username='dongin', password='pw')
+        PjtCode.objects.create(monday_item_id='9', code=PJT, sales_year='2026', customer='SEC', line='S5L',
+                               product='ADC', version='60', suffix='01')
+        self.rack = IntakeRack.objects.create(name='R1', pjt_code=PJT, total_u=42)
+
+    @staticmethod
+    def setup_xlsx():
+        """셋업 자료 양식과 같은 모양 (가짜 값): HOSTNAME 병합 여러 줄 = VM, 아래 '계정' 표는 읽지 않음"""
+        import io
+        import openpyxl
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = 'IRIS'
+        heads = ['PJT', 'HOSTNAME', '서비스태그', '미래로 IP', 'iDRAC', 'HOST-NAME', 'Core', 'MEM.', 'OS',
+                 'volume\nSize', None, 'PraviteIP', 'Network\n(Pubilc)', '비고']
+        for i, h in enumerate(heads, 2):
+            ws.cell(4, i, h)
+        ws.merge_cells('K4:L4')
+        ws['K5'], ws['L5'] = 'C', 'D'
+
+        def host(r, n, name, ip, bmc, vms, sn=''):
+            ws.cell(r, 3, name)
+            ws.cell(r, 4, sn)
+            ws.cell(r, 5, ip)
+            ws.cell(r, 6, bmc)
+            for k, vm in enumerate(vms):
+                for j, v in enumerate(vm):
+                    ws.cell(r + k, 7 + j, v)
+            if n > 1:
+                for c in (3, 4, 5, 6):
+                    ws.merge_cells(start_row=r, start_column=c, end_row=r + n - 1, end_column=c)
+        ws['B6'] = 'IRIS'
+        host(6, 2, 'T-MST-A', '10.0.0.1', '10.1.0.1',
+             [('DB-A', 12, 85, 'Windows Server 2022', 500, 500, '10.2.0.1', '10.3.0.1'), ('LDR-01', 12, 20, 'Windows Server 2022', 300)],
+             sn='SVCTAG1')
+        host(8, 1, 'T-TRAIN', '10.0.0.2', '10.1.0.2', [('T-TRAIN', 64, 192, 'RHEL 9.5', None, None, '', '', 'NVIDIA L40S')])
+        host(9, 1, 'T-CLIENT', '10.0.0.3', '10.1.0.3', [('T-CLIENT', 8, 32, 'Windows Server 2022')])
+        host(10, 1, 'DELL UNITY 380H', '', '10.1.0.9', [('DELL UNITY 380H',)])
+        host(11, 1, 'L2 Switch', '', '10.1.0.254', [('L2 Switch',)])
+        ws['B14'], ws['E14'], ws['F15'] = '설치항목', '계정', 'root/secret'
+        b = io.BytesIO()
+        wb.save(b)
+        return b.getvalue()
+
+    def upload_setup(self):
+        r = self.c.post('/api/intake/files/', {'kind': 'RACK_SETUP', 'target': self.rack.id,
+                                               'file': SimpleUploadedFile('setup.xlsx', self.setup_xlsx())})
+        self.assertEqual(r.status_code, 200, r.content.decode())
+        return r.json()['file']['id']
+
+    def test_read_and_place(self):
+        from .setup_read import place, read_setup_xlsx
+        devs = read_setup_xlsx(self.setup_xlsx())['devices']
+        self.assertEqual([(d['hostname'], d['asset_type'], d['size_u']) for d in devs],
+                         [('T-MST-A', 'server', 1), ('T-TRAIN', 'server', 2), ('T-CLIENT', 'server', 1),
+                          ('DELL UNITY 380H', 'storage', 2), ('L2 Switch', 'switch', 1)])
+        a = devs[0]
+        self.assertEqual((a['ip'], a['bmc'], a['sn']), ('10.0.0.1', '10.1.0.1', 'SVCTAG1'))
+        self.assertEqual([v['name'] for v in a['vms']], ['DB-A', 'LDR-01'])
+        self.assertEqual(a['vms'][0]['volumes'], {'C': '500', 'D': '500'})
+        self.assertEqual(devs[1]['gpu'], 'NVIDIA L40S')
+        self.assertEqual(devs[3]['vms'], [])   # 스토리지 줄의 같은 이름은 VM 아님
+        self.assertNotIn('secret', str(devs))  # 계정 표는 읽지 않음
+        # 스위치 맨 위, 스토리지 맨 아래, 서버는 스토리지 위에 문서 순서대로 (첫 서버가 맨 위)
+        self.assertEqual(place(devs, 42, set()), {4: 42, 3: 1, 0: 6, 1: 4, 2: 3})
+        # 이미 찬 자리는 피함
+        self.assertEqual(place(devs, 42, {42, 1, 2})[4], 41)
+
+    def test_plan_and_apply(self):
+        IntakeServer.objects.create(rack=self.rack, start_u=20, hostname='t-client')   # 이미 있는 장비 → 정보만 고침
+        fid = self.upload_setup()
+        r = self.c.post(f'/api/intake/racks/{self.rack.id}/setup/', {'file_id': fid}, content_type='application/json')
+        plan = r.json()
+        acts = {d['hostname']: (d['action'], d['start_u']) for d in plan['devices']}
+        self.assertEqual(acts['T-CLIENT'], ('update', 20))
+        self.assertEqual(acts['L2 Switch'], ('new', 42))
+        self.assertEqual(IntakeServer.objects.count(), 1)   # 계획만, 저장 안 함
+        r = self.c.post(f'/api/intake/racks/{self.rack.id}/setup/', {'file_id': fid, 'apply': True, 'skip': [1]},
+                        content_type='application/json')
+        d = r.json()
+        self.assertEqual(d['result'], {'made': 3, 'updated': 1})   # T-TRAIN 건너뜀
+        srv = {s['hostname']: s for s in d['rack']['servers']}
+        self.assertNotIn('T-TRAIN', srv)
+        self.assertEqual(srv['T-MST-A']['serial_number'], 'SVCTAG1')
+        self.assertEqual(srv['T-MST-A']['setup']['vms'][0]['private_ip'], '10.2.0.1')
+        self.assertEqual(srv['t-client']['setup']['ip'], '10.0.0.3')
+        self.assertEqual(srv['DELL UNITY 380H']['asset_type'], 'storage')
+        # 다시 반영해도 장비가 늘지 않음 (호스트명이 같으면 고침)
+        self.c.post(f'/api/intake/racks/{self.rack.id}/setup/', {'file_id': fid, 'apply': True}, content_type='application/json')
+        self.assertEqual(IntakeServer.objects.count(), 5)
+
+    def test_xlsx_preview(self):
+        fid = self.upload_setup()
+        d = self.c.get(f'/api/intake/files/{fid}/preview/').json()
+        rows = d['sheets'][0]['rows']
+        self.assertEqual(d['sheets'][0]['name'], 'IRIS')
+        self.assertEqual(rows[5][2], {'v': 'T-MST-A', 'rs': 2, 'cs': 1})   # C6:C7 병합
+        self.assertIsNone(rows[6][2])
+        self.assertEqual(rows[3][10]['cs'], 2)                          # K4:L4 병합
+
+    def test_linked_reviews(self):
+        from reviews.models import ReviewCase, ReviewCasePjt, SpecItem
+        case = ReviewCase.objects.create(title='S5L ADC60 신규', status='DONE', year='2026')
+        ReviewCasePjt.objects.create(case=case, code=PJT)
+        SpecItem.objects.create(case=case, order=0, block='server', name='AP', qty=2)
+        ReviewCase.objects.create(title='다른 건', year='2026')
+        d = self.c.get(f'/api/intake/racks/{self.rack.id}/').json()
+        revs = d['rack']['project']['reviews']
+        self.assertEqual([(r['title'], r['status_label'], r['counts']['server']) for r in revs], [('S5L ADC60 신규', '완료', 1)])

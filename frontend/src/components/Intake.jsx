@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Boxes, Plus, Loader2, X, Upload, Download, Trash2, ClipboardPaste, FileSpreadsheet, Server, Network, Database,
-  AlertTriangle, ExternalLink, Save,
+  AlertTriangle, ExternalLink, Save, Eye, Wand2, Cpu,
 } from 'lucide-react';
 import { apiJson, apiFetch, jsonBody, API_BASE_URL } from '../api/client';
 import RackDiagram from './RackDiagram';
@@ -40,7 +40,9 @@ function Modal({ title, onClose, children, wide }) {
 }
 
 // 첨부 파일 묶음: 목록(내려받기·지우기) + 올리기
-function FileBox({ title, hint, files, onUpload, onDelete, busy, disabled, disabledText }) {
+const isXlsx = (n) => /\.(xlsx|xlsm)$/i.test(n || '');
+
+function FileBox({ title, hint, files, onUpload, onDelete, busy, disabled, disabledText, onView, extra }) {
   const ref = useRef(null);
   return (
     <section className="border border-slate-200 rounded-xl p-3">
@@ -59,7 +61,11 @@ function FileBox({ title, hint, files, onUpload, onDelete, busy, disabled, disab
       <ul className="mt-2 divide-y divide-slate-100">
         {files.map((f) => (
           <li key={f.id} className="py-1.5 flex items-center gap-2 text-sm">
-            <a className="text-blue-700 hover:underline truncate flex-1 min-w-0" href={`${API_BASE_URL}${f.url}`} title="내려받기">{f.file_name}</a>
+            {onView && isXlsx(f.file_name)
+              ? <button className="text-blue-700 hover:underline truncate flex-1 min-w-0 text-left" onClick={() => onView(f)} title="엑셀 보기">{f.label || f.file_name}</button>
+              : <a className="text-blue-700 hover:underline truncate flex-1 min-w-0" href={`${API_BASE_URL}${f.url}`} title="내려받기">{f.label || f.file_name}</a>}
+            {extra && extra(f)}
+            {onView && isXlsx(f.file_name) && <button className="p-1 rounded hover:bg-slate-100 text-slate-500" onClick={() => onView(f)} aria-label="엑셀 보기"><Eye size={14} /></button>}
             <span className="text-xs text-slate-400 whitespace-nowrap">{fmtSize(f.size)} · {f.uploaded_by || '—'} · {fmtDate(f.uploaded_at).slice(5)}</span>
             <a className="p-1 rounded hover:bg-slate-100 text-slate-500" href={`${API_BASE_URL}${f.url}`} aria-label="내려받기"><Download size={14} /></a>
             {onDelete && <button className="p-1 rounded hover:bg-red-50 text-slate-400 hover:text-red-600" onClick={() => onDelete(f)} aria-label="지우기"><Trash2 size={14} /></button>}
@@ -325,6 +331,145 @@ function PartsImport({ rack, file, onClose, onDone, showToast }) {
   );
 }
 
+// 엑셀 팝업 보기 (병합 칸 그대로)
+function ExcelViewer({ file, onClose, showToast }) {
+  const [d, setD] = useState(null);
+  const [i, setI] = useState(0);
+  useEffect(() => {
+    apiJson(`/api/intake/files/${file.id}/preview/`).then(setD).catch((e) => { showToast(e.message, 'error'); onClose(); });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const h = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', h);
+    return () => window.removeEventListener('keydown', h);
+  }, [onClose]);
+  const sh = d?.sheets[i];
+  return (
+    <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-start justify-center px-3 pt-[116px] pb-3" onMouseDown={onClose}>
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-[96vw] h-[calc(100vh-128px)] flex flex-col" onMouseDown={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-b shrink-0">
+          <h3 className="font-bold text-slate-800 truncate flex items-center gap-2"><FileSpreadsheet size={16} className="text-emerald-600" />{file.file_name}</h3>
+          <div className="flex items-center gap-2">
+            <a className={btnGhost} href={`${API_BASE_URL}${file.url}`}><Download size={14} /> 내려받기</a>
+            <button onClick={onClose} className="p-1 rounded hover:bg-slate-100" aria-label="닫기"><X size={18} /></button>
+          </div>
+        </div>
+        {d && d.sheets.length > 1 && (
+          <div className="flex gap-1 px-3 pt-2 border-b shrink-0 overflow-x-auto">
+            {d.sheets.map((x, k) => <button key={x.name} onClick={() => setI(k)} className={`px-3 py-1.5 text-sm rounded-t-lg border border-b-0 whitespace-nowrap ${k === i ? 'bg-white font-semibold text-emerald-700' : 'bg-slate-50 text-slate-500'}`}>{x.name}</button>)}
+          </div>
+        )}
+        <div className="flex-1 overflow-auto p-3">
+          {!d ? <div className="py-10 text-center text-slate-400"><Loader2 className="animate-spin inline" /> 여는 중…</div> : !sh ? <p className="text-sm text-slate-500">보이는 시트가 없습니다.</p> : (
+            <>
+              <table className="border-collapse text-xs">
+                <colgroup><col style={{ width: 36 }} />{sh.widths.map((w, k) => <col key={k} style={{ minWidth: Math.max(40, Math.min(w, 320)) }} />)}</colgroup>
+                <tbody>
+                  {sh.rows.map((row, r) => (
+                    <tr key={r}>
+                      <td className="border border-slate-200 bg-slate-50 text-slate-400 text-right px-1 select-none">{r + 1}</td>
+                      {row.map((c, k) => (c === null ? null : (
+                        <td key={k} rowSpan={c.rs || 1} colSpan={c.cs || 1} className="border border-slate-200 px-1.5 py-0.5 align-middle whitespace-pre-wrap">{c.v}</td>
+                      )))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {sh.cut && <p className="text-xs text-amber-700 mt-2">표가 커서 앞부분만 보여 줍니다. 전체는 내려받아 보세요.</p>}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// 셋업 자료로 랙 채우기: 계획 보기 → 반영
+function SetupImport({ rack, file, onClose, onDone, showToast, onView }) {
+  const [p, setP] = useState(null);
+  const [skip, setSkip] = useState({});
+  const [busy, setBusy] = useState(true);
+  const url = `/api/intake/racks/${rack.id}/setup/`;
+  useEffect(() => {
+    apiJson(url, jsonBody('POST', { file_id: file.id })).then(setP)
+      .catch((e) => { showToast(e.message, 'error'); onClose(); }).finally(() => setBusy(false));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const apply = () => {
+    setBusy(true);
+    apiJson(url, jsonBody('POST', { file_id: file.id, apply: true, skip: Object.keys(skip).filter((k) => skip[k]).map(Number) }))
+      .then((d) => { showToast(`장비 ${d.result.made}대를 올리고 ${d.result.updated}대의 셋업 정보를 고쳤습니다.`); onDone(d); })
+      .catch((e) => showToast(e.message, 'error')).finally(() => setBusy(false));
+  };
+  const TYPE = { server: '서버', storage: '스토리지', switch: '스위치' };
+  const n = p ? p.devices.filter((d) => !skip[d.idx]).length : 0;
+  return (
+    <Modal title={`셋업 자료로 랙 채우기 · ${rack.name}`} onClose={onClose} wide>
+      {!p ? <div className="py-10 text-center text-slate-400"><Loader2 className="animate-spin inline" /> 셋업 자료를 읽는 중…</div> : <>
+        <p className="text-sm text-slate-600">
+          <button className="text-blue-700 hover:underline" onClick={() => onView(file)}>{file.file_name}</button> ({p.sheet} 시트)에서 장비 {p.devices.length}대를 찾았습니다.
+          같은 호스트명이 이미 랙에 있으면 위치는 그대로 두고 셋업 정보만 고칩니다. 위치는 반영한 뒤 랙 그림에서 끌어 옮기면 됩니다.
+        </p>
+        <div className="border rounded-lg overflow-auto max-h-[52vh] mt-3">
+          <table className="w-full text-sm">
+            <thead className="bg-slate-50 sticky top-0"><tr className="text-left text-xs text-slate-500"><th className="px-2 py-1.5 w-8" /><th className="px-2 py-1.5">장비</th><th className="px-2 py-1.5">종류</th><th className="px-2 py-1.5">위치</th><th className="px-2 py-1.5">IP · iDRAC</th><th className="px-2 py-1.5">VM · 비고</th></tr></thead>
+            <tbody className="divide-y divide-slate-100">
+              {p.devices.map((d) => (
+                <tr key={d.idx} className={skip[d.idx] ? 'opacity-40' : ''}>
+                  <td className="px-2 py-1.5"><input type="checkbox" checked={!skip[d.idx]} onChange={(e) => setSkip({ ...skip, [d.idx]: !e.target.checked })} aria-label="반영" /></td>
+                  <td className="px-2 py-1.5 font-mono font-semibold whitespace-nowrap">{d.hostname}</td>
+                  <td className="px-2 py-1.5 whitespace-nowrap">{TYPE[d.asset_type]} {d.size_u}U{d.gpu && <span className="ml-1 text-[11px] text-violet-700"><Cpu size={11} className="inline" /> GPU</span>}</td>
+                  <td className="px-2 py-1.5 whitespace-nowrap">{d.action === 'update' ? <span className="text-slate-600">U{d.start_u} · 정보만 고침</span>
+                    : d.start_u ? <span className="text-emerald-700 font-semibold">U{d.start_u}{d.size_u > 1 ? `~U${d.start_u + d.size_u - 1}` : ''} 새로</span> : <span className="text-red-600">빈자리 없음</span>}</td>
+                  <td className="px-2 py-1.5 font-mono text-xs whitespace-nowrap">{d.ip || '—'}<div className="text-slate-500">{d.bmc}</div></td>
+                  <td className="px-2 py-1.5 text-xs">{d.vms.length ? `VM ${d.vms.length}: ${d.vms.map((v) => v.name).join(', ')}` : '—'}{d.note && <div className="text-slate-500">{d.note}</div>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="text-xs text-slate-500 mt-2">S/N은 셋업 자료에 있으면 넣고, 없으면 나중에 넣습니다. 계정·비밀번호 칸은 가져오지 않습니다.</p>
+      </>}
+      <div className="flex justify-end gap-2 mt-4">
+        <button className={btnGhost} onClick={onClose}>취소</button>
+        <button className={btnPrimary} disabled={busy || !n} onClick={apply}>{busy && p && <Loader2 size={14} className="animate-spin" />} 랙에 반영 ({n}대)</button>
+      </div>
+    </Modal>
+  );
+}
+
+// 장비 셋업 정보 (셋업 자료에서 읽음)
+function SetupInfo({ setup }) {
+  if (!setup || !Object.keys(setup).length) return null;
+  const vols = (v) => Object.entries(v.volumes || {}).map(([k, x]) => `${k}:${x}`).join(' ');
+  return (
+    <section className="border border-slate-200 rounded-xl p-3">
+      <h4 className="text-sm font-bold text-slate-800 flex items-center gap-1.5"><Wand2 size={14} className="text-emerald-600" /> 셋업 정보 <span className="text-xs font-normal text-slate-500">· {setup.file_name}</span></h4>
+      <div className="grid grid-cols-3 gap-2 mt-2 text-sm">
+        <div><div className="text-xs text-slate-500">미래로 IP</div><div className="font-mono">{setup.ip || '—'}</div></div>
+        <div><div className="text-xs text-slate-500">iDRAC · iLO</div><div className="font-mono">{setup.bmc || '—'}</div></div>
+        <div><div className="text-xs text-slate-500">GPU · 비고</div><div>{setup.gpu || setup.note || '—'}</div></div>
+      </div>
+      {setup.vms?.length > 0 && (
+        <div className="overflow-x-auto mt-2">
+          <table className="w-full text-xs">
+            <thead><tr className="text-left text-slate-500"><th className="py-1 pr-2 font-semibold">VM · OS</th><th className="py-1 pr-2 font-semibold text-right">Core</th><th className="py-1 pr-2 font-semibold text-right">MEM</th><th className="py-1 pr-2 font-semibold">볼륨(GB)</th><th className="py-1 pr-2 font-semibold">Private IP</th><th className="py-1 font-semibold">Public IP</th></tr></thead>
+            <tbody className="divide-y divide-slate-100">
+              {setup.vms.map((v, k) => (
+                <tr key={k}>
+                  <td className="py-1 pr-2"><div className="font-mono font-semibold">{v.name}</div><div className="text-slate-500">{v.os}</div></td>
+                  <td className="py-1 pr-2 text-right">{v.core}</td><td className="py-1 pr-2 text-right">{v.mem}</td>
+                  <td className="py-1 pr-2 font-mono">{vols(v)}</td>
+                  <td className="py-1 pr-2 font-mono whitespace-nowrap">{v.private_ip}</td><td className="py-1 font-mono whitespace-nowrap">{v.public_ip}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs }) {
   const [draft, setDraft] = useState(() => ({ ...server }));   // 부모가 key로 새로 그림
   return <>
@@ -340,6 +485,7 @@ function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs }) {
       <ServerFields value={draft} onChange={setDraft} />
       <div className="flex justify-end mt-3"><button className={btnPrimary} disabled={busy === 'server' || JSON.stringify(draft) === JSON.stringify(server)} onClick={() => onSave(draft)}>{busy === 'server' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} 장비 정보 저장</button></div>
     </section>
+    <SetupInfo setup={server.setup} />
     <section className="border border-slate-200 rounded-xl p-3">
       <h4 className="text-sm font-bold text-slate-800 mb-2">MAC 주소 (포트별)</h4>
       <MacTable server={server} onSave={onSaveMacs} saving={busy === 'mac'} />
@@ -348,7 +494,7 @@ function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs }) {
   </>;
 }
 
-export default function Intake({ showToast }) {
+export default function Intake({ showToast, onOpenReview }) {
   const [racks, setRacks] = useState(null);
   const [rack, setRack] = useState(null);
   const [selId, setSelId] = useState(null);
@@ -356,6 +502,8 @@ export default function Intake({ showToast }) {
   const [form, setForm] = useState(null);         // {kind:'rack'|'newRack'|'server', ...}
   const [paste, setPaste] = useState(false);
   const [partsFile, setPartsFile] = useState(null);   // 읽어서 짝짓기 미리 보기 중인 Parts 파일
+  const [viewFile, setViewFile] = useState(null);     // 엑셀 팝업 보기
+  const [setupFile, setSetupFile] = useState(null);   // 셋업 자료로 랙 채우기
   const [busy, setBusy] = useState('');
   const dragRef = useRef(null);
 
@@ -399,7 +547,11 @@ export default function Intake({ showToast }) {
     fd.append('kind', kind); fd.append('target', target); fd.append('file', file); fd.append('rack', rack.id);
     setBusy(`file-${kind}`);
     apiFetch('/api/intake/files/', { method: 'POST', body: fd })
-      .then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || `서버 오류 (${r.status})`); take(d); showToast(`${file.name}을(를) 올렸습니다.`); })
+      .then(async (r) => {
+        const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || `서버 오류 (${r.status})`);
+        take(d); showToast(`${file.name}을(를) 올렸습니다.`);
+        if (kind === 'RACK_SETUP' && isXlsx(file.name) && d.file) setSetupFile(d.file);   // 셋업 자료 → 랙 채우기 계획
+      })
       .catch(fail).finally(() => setBusy(''));
   };
   const delFile = (f) => {
@@ -501,11 +653,12 @@ export default function Intake({ showToast }) {
                         <div key={t} className="rounded-xl bg-slate-50 border border-slate-200 py-2"><div className="text-xl font-bold text-slate-800">{n}</div><div className="text-xs text-slate-500">{t}</div></div>
                       ))}
                     </div>
-                    <FileBox title="랙 셋업 정보" hint="이 랙 장비들의 셋업 정보 엑셀 (프로젝트마다 구성이 조금씩 달라 랙마다 둡니다)"
-                      files={rack.files} busy={busy === 'file-RACK_SETUP'} onUpload={(f) => upload('RACK_SETUP', rack.id, f)} onDelete={delFile} />
+                    <FileBox title="랙 셋업 정보" hint="셋업 자료 엑셀을 올리면 장비를 랙에 자동으로 놓고 IP·iDRAC·VM 정보를 넣습니다 (스위치 맨 위, 스토리지 맨 아래, 서버는 그 위에 문서 순서대로 · GPU 서버 2U)"
+                      files={rack.files} busy={busy === 'file-RACK_SETUP'} onUpload={(f) => upload('RACK_SETUP', rack.id, f)} onDelete={delFile} onView={setViewFile}
+                      extra={(f) => isXlsx(f.file_name) && <button className="text-xs text-emerald-700 hover:underline whitespace-nowrap inline-flex items-center gap-0.5" onClick={() => setSetupFile(f)}><Wand2 size={12} /> 랙에 반영</button>} />
                     <FileBox title="Parts 정보" hint="랙 전체 Parts 파일(엑셀·PDF)을 올리면 호스트명·S/N으로 장비와 짝지어 부품 목록을 넣습니다."
-                      files={rack.parts_files.map((f) => ({ ...f, file_name: `${f.file_name} — 장비 ${f.matched.length}대` }))}
-                      busy={!!partsFile} onUpload={(f) => setPartsFile(f)} onDelete={delFile} />
+                      files={rack.parts_files.map((f) => ({ ...f, label: `${f.file_name} — 장비 ${f.matched.length}대` }))}
+                      busy={!!partsFile} onUpload={(f) => setPartsFile(f)} onDelete={delFile} onView={setViewFile} />
                     {rack.servers.some((s) => !ready(s)) && (
                       <section className="border border-amber-200 bg-amber-50/60 rounded-xl p-3">
                         <h4 className="text-sm font-bold text-amber-800 flex items-center gap-1.5"><AlertTriangle size={15} /> 빠진 것 있는 장비</h4>
@@ -526,10 +679,24 @@ export default function Intake({ showToast }) {
                       <h3 className="text-lg font-bold font-mono text-slate-800">{pj.code}</h3>
                       <p className="text-sm text-slate-600">{[pj.customer && `고객사 ${pj.customer}`, pj.line && `라인 ${pj.line}`, pj.product && `제품 ${pj.product}`].filter(Boolean).join(' · ')}</p>
                     </div>
+                    <section className="border border-blue-200 bg-blue-50/40 rounded-xl p-3">
+                      <h4 className="text-sm font-bold text-slate-800">같은 PJT의 심의건 (ADB 심의)</h4>
+                      <ul className="mt-1 divide-y divide-blue-100">
+                        {pj.reviews.map((r) => (
+                          <li key={r.id} className="py-1.5 text-sm flex items-center gap-2">
+                            <span className="text-[11px] px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600 whitespace-nowrap">{r.status_label}</span>
+                            <span className="flex-1 min-w-0 truncate font-semibold">{r.title}</span>
+                            <span className="text-xs text-slate-500 whitespace-nowrap">서버 {r.counts.server} · 스토리지 {r.counts.storage} · NW {r.counts.nw}</span>
+                            {onOpenReview && <button className="text-xs text-blue-700 hover:underline whitespace-nowrap inline-flex items-center gap-0.5" onClick={() => onOpenReview(r.id)}><ExternalLink size={12} /> 열기</button>}
+                          </li>
+                        ))}
+                        {!pj.reviews.length && <li className="py-1.5 text-xs text-slate-500">이 PJT 코드가 붙은 심의건이 없습니다. (ADB 심의 › 견적서에서 심의건에 PJT 코드를 붙이면 여기에 보입니다)</li>}
+                      </ul>
+                    </section>
                     <FileBox title="표준 셋업 구성" hint="이 프로젝트의 표준 셋업 구성 (같은 PJT의 모든 랙에서 함께 보임)"
-                      files={pj.files.filter((f) => f.kind === 'STD_SETUP')} busy={busy === 'file-STD_SETUP'} onUpload={(f) => upload('STD_SETUP', pj.code, f)} onDelete={delFile} />
+                      files={pj.files.filter((f) => f.kind === 'STD_SETUP')} busy={busy === 'file-STD_SETUP'} onUpload={(f) => upload('STD_SETUP', pj.code, f)} onDelete={delFile} onView={setViewFile} />
                     <FileBox title="납품확인서" hint="PDF 원본. 발주·납품 비교에서 올린 것은 아래에 함께 보입니다."
-                      files={pj.files.filter((f) => f.kind === 'DELIVERY')} busy={busy === 'file-DELIVERY'} onUpload={(f) => upload('DELIVERY', pj.code, f)} onDelete={delFile} />
+                      files={pj.files.filter((f) => f.kind === 'DELIVERY')} busy={busy === 'file-DELIVERY'} onUpload={(f) => upload('DELIVERY', pj.code, f)} onDelete={delFile} onView={setViewFile} />
                     <section className="border border-slate-200 rounded-xl p-3">
                       <h4 className="text-sm font-bold text-slate-800 flex items-center gap-1.5"><ExternalLink size={14} className="text-blue-600" /> 발주·납품 비교에서 가져온 납품확인서</h4>
                       {!pj.receiving_project ? <p className="text-xs text-slate-500 mt-1">발주·납품 비교에 이 PJT 프로젝트가 아직 없습니다. 그곳에서 납품확인서를 올리면 여기에도 보입니다.</p> : (
@@ -568,6 +735,9 @@ export default function Intake({ showToast }) {
           </div>
         </Modal>
       )}
+      {viewFile && <ExcelViewer file={viewFile} onClose={() => setViewFile(null)} showToast={showToast} />}
+      {setupFile && rack && <SetupImport rack={rack} file={setupFile} showToast={showToast} onView={setViewFile}
+        onClose={() => setSetupFile(null)} onDone={(d) => { take(d); setSetupFile(null); }} />}
       {partsFile && rack && <PartsImport rack={rack} file={partsFile} showToast={showToast} onClose={() => setPartsFile(null)}
         onDone={(d) => { take(d); setPartsFile(null); }} />}
       {paste && rack && <PasteMacs rack={rack} showToast={showToast} onClose={() => setPaste(false)} onDone={(d) => { take(d); setPaste(false); }} />}
