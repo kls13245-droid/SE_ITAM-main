@@ -249,7 +249,14 @@ def _mul(a, b):
 PART_FIELDS = {'disks': ('type', 'size', 'unit', 'qty'), 'hbas': ('model', 'qty'), 'nics': ('model', 'qty'),
                'gpus': ('model', 'qty')}
 _OLD_PART = {'hbas': 'hba', 'nics': 'nic', 'gpus': 'gpu'}
-SERVER_KEYS = ('os', 'cpu', 'cpu_qty', 'mem', 'mem_qty', 'vm_win', 'vm_linux', 'core', 'mem_add')   # mem_add: 기존 서버 메모리 증설 개수
+SERVER_KEYS = ('os', 'cpu', 'cpu_qty', 'mem', 'mem_qty', 'vm_win', 'vm_linux', 'vm_free', 'core', 'mem_add')   # mem_add: 기존 서버 메모리 증설 개수
+# vm_linux = RHEL(유상, RHEL 라이선스 계산), vm_free = 무상 Linux(Ubuntu·CentOS·Rocky 등, 대수만 · 라이선스 없음, 2026-12-14)
+FREE_LINUX = re.compile(r'^(UBUNTU|CENTOS|ROCKY|ALMA|DEBIAN|FEDORA|ORACLELINUX|OEL)', re.I)
+
+
+def is_free_linux(os_name):
+    """무상 Linux OS 이름인지 (Ubuntu 22.04, CentOS 7, Rocky 9 …). RHEL·Red Hat은 유상"""
+    return bool(FREE_LINUX.match(re.sub(r'[\s_-]', '', text(os_name))))
 MAX_PARTS = 20
 
 
@@ -288,7 +295,7 @@ def normalize_server(d):
 
 
 def sw_auto(item, cores=''):
-    """SW 수량 산정 빈 칸의 자동 값 {vm_win, vm_linux, core} (없으면 None)"""
+    """SW 수량 산정 빈 칸의 자동 값 {vm_win, vm_linux, vm_free, core} (없으면 None)"""
     d = item.get('data') or {}
     os_up = text(d.get('os')).upper().replace(' ', '')
     bare = bool(os_up) and 'VSPHERE' not in os_up
@@ -297,6 +304,7 @@ def sw_auto(item, cores=''):
     return {
         'vm_win': clean_num(units) if bare and os_up.startswith('WINDOWS') else None,
         'vm_linux': clean_num(units) if bare and os_up.startswith(('RHEL', 'REDHAT')) else None,
+        'vm_free': clean_num(units) if bare and is_free_linux(os_up) else None,   # 베어메탈 Ubuntu·CentOS 등
         'core': clean_num(per_cpu * cpu_qty) if per_cpu and cpu_qty else None,
     }
 
@@ -312,25 +320,27 @@ def server_calc(item, master):
     mem_gb = _mem_gb(d.get('mem'))
     cpu_qty = num(d.get('cpu_qty')) or 0
     win, linux, core = num(d.get('vm_win')), num(d.get('vm_linux')), num(d.get('core'))
+    free = num(d.get('vm_free'))
     # 비어 있는 Windows·Linux·Core 칸은 서버 OS·CPU로 채운다 (입력하면 입력값이 우선, 0도 입력값)
     #   베어메탈 Windows 서버 → Windows = 대수, 베어메탈 RHEL 서버 → Linux = 대수, Core = CPU 코어 × CPU 수
     #   VM 호스트(vSphere)는 VM 수를 알 수 없어 채우지 않는다
     auto = sw_auto(item, cores)
     win = auto['vm_win'] if win is None else win
     linux = auto['vm_linux'] if linux is None else linux
+    free = auto['vm_free'] if free is None else free
     core = auto['core'] if core is None else core
     # SW-수량산정 시트 J~T열 수식
     sw = {}
     base_w = (roundup(win / 2) if is_vm else win) if win is not None else None
     sw['win_vl'] = 0 if win is None else base_w * (max(16, core or 0) / 2)
     sw['win_dsp'] = 0 if win is None else roundup(base_w * max(16, core or 0) / 16)
-    sw['rhel'] = 0 if linux is None else (roundup(linux / 2) if is_vm else roundup(cpu_qty / 2))
+    sw['rhel'] = 0 if not linux else (roundup(linux / 2) if is_vm else roundup(cpu_qty / 2))   # 0 = RHEL 없음 (베어메탈 0이 CPU 수로 잡히던 것, 2026-12-14)
     sw['vsphere'] = cpu_qty if is_vm else 0
     manual = d.get('sw') or {}
     for p in SW_PRODUCTS:
         if p['rule'] == 'manual':
             sw[p['key']] = num(manual.get(p['key'])) or 0
-    guest = clean_num((win or 0) + (linux or 0)) if is_vm and (win or linux) else None
+    guest = clean_num((win or 0) + (linux or 0) + (free or 0)) if is_vm and (win or linux or free) else None   # 무상 Linux VM도 VM
     return {
         'usage': 'Hypervisor' if is_vm else 'BareMetal',
         'vm': is_vm,
@@ -344,7 +354,7 @@ def server_calc(item, master):
         'guest': guest,
         'sw': {k: clean_num(v) for k, v in sw.items()},
         'sw_auto': auto,                    # 빈 칸에 쓴 자동 값 (화면 회색 글자·엑셀 SW-수량산정)
-        'sw_used': {'vm_win': clean_num(win), 'vm_linux': clean_num(linux), 'core': clean_num(core)},
+        'sw_used': {'vm_win': clean_num(win), 'vm_linux': clean_num(linux), 'vm_free': clean_num(free), 'core': clean_num(core)},
         'codes': {
             'svr': master.code(_code_key((item.get('model') or '').strip(), ' .-('), (item.get('model') or '').strip(), maker) if item.get('model') else '',
             'cpu': master.code(_code_key(d.get('cpu') or '', ' .-'), d.get('cpu'), maker) if d.get('cpu') else '',
@@ -1786,17 +1796,20 @@ def _sw_formula(k, c, r):
     if k == 'win_dsp':
         return f'=ROUNDUP({win}*MAX(16,N(I{r}))/16,0)' if used['vm_win'] is not None else None
     if k == 'rhel':
-        return (f'=ROUNDUP(H{r}/2,0)' if vm else f'=ROUNDUP(E{r}/2,0)') if used['vm_linux'] is not None else None
+        return (f'=ROUNDUP(H{r}/2,0)' if vm else f'=IF(N(H{r})>0,ROUNDUP(E{r}/2,0),0)') if used['vm_linux'] is not None else None
     if k == 'vsphere':
         return f'=E{r}' if vm else None
     return None
+
+
+SW_FREE_COL = 'V'   # SW-수량산정 '무상 Linux (VM 수)' 칸: 비고(U) 오른쪽 (V2.1 칸 배치를 밀지 않음)
 
 
 def _sw_sheet(ws, case_title, rows, totals, names=None, labels=None, dist=False):
     """SW-수량산정 시트. labels: 서버 줄마다 '업무' 칸 글 (과제가 여럿이면 과제명, 같은 글이 이어지면 한 칸으로 합침)
     dist=True(배포용): 자동 제품 칸·소계를 수식으로 (심의위원 검토용, 2026-12-11). 돌려주는 값 = 소계 행 (A열을 지운 뒤 기준)"""
     heads = {'B1': '업무', 'C1': '유형', 'D1': '장비명', 'E1': 'CPU\n수량', 'F1': 'VM\n설치여부', 'G1': 'VM OS Type',
-             'G3': 'Windows', 'H3': 'Linux', 'I1': 'Core \n수량', 'J1': 'OS', 'M1': 'Vmware', 'O1': 'HA', 'R1': 'DBMS',
+             'G3': 'Windows', 'H3': 'Linux\n(RHEL)', 'I1': 'Core \n수량', SW_FREE_COL + '1': '무상 Linux\n(VM 수)', 'J1': 'OS', 'M1': 'Vmware', 'O1': 'HA', 'R1': 'DBMS',
              'U1': '비고', 'J2': 'Spec.', 'M2': 'Spec.', 'O2': 'Spec.', 'R2': 'Spec.'}
     for ref, v in heads.items():
         ws[ref] = v
@@ -1805,15 +1818,16 @@ def _sw_sheet(ws, case_title, rows, totals, names=None, labels=None, dist=False)
         ws[f'{col}3'] = (names or {}).get(p['key'], p['name'])
         ws[f'{col}4'] = p['unit']
     for m in ('B1:B4', 'C1:C4', 'D1:D4', 'E1:E4', 'F1:F4', 'I1:I4', 'U1:U4', 'G1:H2', 'G3:G4', 'H3:H4',
-              'J1:L1', 'J2:L2', 'M1:N1', 'M2:N2', 'O1:Q1', 'O2:Q2', 'R1:T1', 'R2:T2'):
+              'J1:L1', 'J2:L2', 'M1:N1', 'M2:N2', 'O1:Q1', 'O2:Q2', 'R1:T1', 'R2:T2', f'{SW_FREE_COL}1:{SW_FREE_COL}4'):
         ws.merge_cells(m)
     for r in range(1, 5):
-        _style_row(ws, r, 21, HEAD_FILL, True, wrap=True)
+        _style_row(ws, r, 22, HEAD_FILL, True, wrap=True)
     r = 5
     for it, c in rows:
         d = it.get('data') or {}
         vals = {'C': '서버', 'D': it.get('name'), 'E': clean_num(num(d.get('cpu_qty'))), 'F': 'O' if c['vm'] else None,
                 'G': c['sw_used']['vm_win'], 'H': c['sw_used']['vm_linux'], 'I': c['sw_used']['core'],
+                SW_FREE_COL: c['sw_used'].get('vm_free'),   # 무상 Linux: 라이선스 계산 없이 VM 수만 (2026-12-14)
                 'U': '기존 장비' if c.get('origin') == 'existing' else None}
         for i, k in enumerate(SW_KEYS):
             v = c['sw'].get(k)
@@ -1825,9 +1839,9 @@ def _sw_sheet(ws, case_title, rows, totals, names=None, labels=None, dist=False)
                 f = _sw_formula(k, c, r)
                 if f:
                     ws[f'{get_column_letter(SW_FIRST_COL + i)}{r}'] = f
-        _style_row(ws, r, 21)
+        _style_row(ws, r, 22)
         if c.get('origin') == 'existing':
-            _gray(ws, r, r, 3, 21)
+            _gray(ws, r, r, 3, 22)
         r += 1
     # 업무 칸: 과제가 하나면 업무명 한 칸, 여럿이면 같은 과제의 서버끼리 묶어 과제명
     runs = []
@@ -1847,15 +1861,15 @@ def _sw_sheet(ws, case_title, rows, totals, names=None, labels=None, dist=False)
     for i, k in enumerate(SW_KEYS):
         col = get_column_letter(SW_FIRST_COL + i)
         ws[f'{col}{r}'] = f'=SUM({col}5:{col}{r - 1})' if dist and rows else (totals.get(k) or 0)
-    _style_row(ws, r, 21, TOTAL_FILL, True)
+    _style_row(ws, r, 22, TOTAL_FILL, True)
     total_row = r
-    _autofit(ws, {1, 2, 3, 4}, 21)
+    _autofit(ws, {1, 2, 3, 4}, 22)
     ws.row_dimensions[3].height = 48
     # 수량이 하나도 없는 SW 제품 열은 숨김
     for i, k in enumerate(SW_KEYS):
         if not totals.get(k):
             ws.column_dimensions[get_column_letter(SW_FIRST_COL + i)].hidden = True
-    _shift_left(ws, 21)   # 빈 A열 없이 '업무'가 A열부터 (2026-12-08). 읽을 때는 sw_offset으로 두 배치 모두 읽음
+    _shift_left(ws, 22)   # 빈 A열 없이 '업무'가 A열부터 (2026-12-08). 읽을 때는 sw_offset으로 두 배치 모두 읽음
     return total_row
 
 
@@ -2144,6 +2158,15 @@ def _read_sw_sheet(wb, items, warnings):
         if it['block'] == 'server' and it['name']:
             servers.setdefault(it['name'].strip().upper(), it)
     off = sw_offset(ws)
+    # 무상 Linux 칸(ITAMS 엑셀) · RHEL 라이선스 칸 위치 (머리글 1~5행에서, 2026-12-14)
+    free_c = rhel_c = None
+    for c in range(1, ws.max_column + 1):
+        h = ' '.join(text(ws.cell(rr, c).value) for rr in range(1, 6)).upper()
+        if '무상' in h and 'LINUX' in h:
+            free_c = c
+        elif rhel_c is None and c >= SW_FIRST_COL + off - 1 and ('RED HAT' in h or 'REDHAT' in h or 'RHEL' in h):
+            rhel_c = c
+    moved = []
     for r in range(5, ws.max_row + 1):
         host = text(ws.cell(r, 4 + off).value)
         if not host or '소계' in text(ws.cell(r, 2 + off).value):
@@ -2155,8 +2178,16 @@ def _read_sw_sheet(wb, items, warnings):
         d = it['data']
         for key, col in (('vm_win', 7), ('vm_linux', 8), ('core', 9)):
             d[key] = _cell_value(ws.cell(r, col + off).value)
+        if free_c:
+            d['vm_free'] = _cell_value(ws.cell(r, free_c).value)
+        elif num(d.get('vm_linux')) and (rhel_c is None or num(ws.cell(r, rhel_c).value) == 0):
+            # RHEL 라이선스 칸이 없거나(2024 양식) 이 서버의 RHEL이 0인데 Linux VM이 있으면 무상 Linux(Ubuntu 등)로 봄
+            d['vm_free'], d['vm_linux'] = d['vm_linux'], 0
+            moved.append(host)
         for i, p in enumerate(SW_PRODUCTS):
             if p['rule'] == 'manual':
                 n = num(ws.cell(r, SW_FIRST_COL + i + off).value)
                 if n:
                     d['sw'][p['key']] = clean_num(n)
+    if moved:
+        warnings.append(f"SW-수량산정: RHEL 라이선스가 없는 Linux VM을 '무상 Linux'(Ubuntu·CentOS 등)로 넣었습니다 — {', '.join(moved)}. RHEL이면 화면에서 옮겨 주세요.")

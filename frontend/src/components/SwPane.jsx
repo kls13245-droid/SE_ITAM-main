@@ -12,7 +12,7 @@ import { clone } from './diagramUtil';
  *  - 저장하면 'PPT·엑셀 만들기'에서 엑셀 'SW 구성' 시트 → 엔진 fill_sw_config가 그 쪽을 다시 그린다
  *  - 2026-12-09: 기존 서버는 AS-IS(쪽 위), 신규는 TO-BE. 'SW 박스 추가'로 서버 없이도 박스를 직접 넣음 (S/W만 구매)
  */
-const FIELDS = ['title', 'os', 'programs', 'vms', 'public', 'private', 'row', 'pair'];
+const FIELDS = ['title', 'os', 'vm_os', 'programs', 'vms', 'public', 'private', 'row', 'pair'];
 // 같은 용도 합치기 (reviews/swarch.tobe_boxes와 같은 규칙, 2026-12-10)
 //  신규 'X-S' ↔ 기존 'X'·'X-A'(같은 틀): pair면 TO-BE에서 한 박스 'X-A/S'(VM 이어 붙임, 망 합), 아니면 기존 바로 옆
 const roleS = (t) => { const m = /^(.+?)[-_=]\s*([AS])$/i.exec(String(t || '').trim()); return m ? [m[1].trim(), m[2].toUpperCase()] : null; };
@@ -92,7 +92,7 @@ export default function SwPane({ c, showToast, onDirty }) {
     let i = 1;
     while (boxes.some(b => b.key === `m:${i}`)) i += 1;
     const key = `m:${i}`;
-    const b = { key, title: `SW-${i}`, os: '', programs: [], vms: [], public: false, private: true, row, manual: true,
+    const b = { key, title: `SW-${i}`, os: '', vm_os: '', programs: [], vms: [], public: false, private: true, row, manual: true,
       members: [], group: lay.frames[0]?.key ?? '', edited: [], auto: {} };
     b.auto = Object.fromEntries(FIELDS.map(f => [f, b[f]]));
     setBoxes(bs => [...bs, b]); setSel(key);
@@ -226,7 +226,8 @@ function PreviewRow({ frames, titles, boxes, sel, setSel, dropOn }) {
                   </div>
                 )}
                 {b.programs.map((p, k) => <Bar key={k}>{p}</Bar>)}
-                {b.os && <Bar>{b.os}</Bar>}
+                {vmOsLine(b.vm_os) && <Bar free={b.free_linux}>{vmOsLine(b.vm_os)}</Bar>}
+                {b.os && <Bar free={b.free_linux && !b.vm_host}>{b.os}</Bar>}
                 {(b.edited.length > 0 || FIELDS.some(f => JSON.stringify(b[f]) !== JSON.stringify(b.auto[f]))) && <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-amber-400" title="고친 박스" />}
               </button>
               <div className="flex gap-2 h-8">
@@ -245,8 +246,18 @@ function PreviewRow({ frames, titles, boxes, sel, setSel, dropOn }) {
     </div>
   );
 }
-function Bar({ children, small }) {
-  return <div className={`border border-slate-800 bg-white text-center font-bold truncate ${small ? 'text-[9px] py-0' : 'text-[10px] py-0.5'}`}>{children}</div>;
+// VM OS 막대 글: 'OS Ubuntu 22.04' (엑셀·PPT와 같은 규칙: 앞의 'OS '는 한 번만)
+const vmOsLine = (v) => { const s = (v || '').trim().replace(/^OS\s+/i, ''); return s ? `OS ${s}` : ''; };
+function Bar({ children, small, free }) {
+  return (
+    <div className={`relative border border-slate-800 bg-white text-center font-bold truncate ${small ? 'text-[9px] py-0' : 'text-[10px] py-0.5'}`}>
+      {children}
+      {free && <span className="absolute right-0.5 top-1/2 -translate-y-1/2 rounded bg-emerald-100 text-emerald-700 px-1 text-[9px] font-bold" title="무상 Linux — 라이선스 구매 없음 (PPT에는 OS 이름만 나옵니다)">무상</span>}
+    </div>
+  );
+}
+function FreeTag() {
+  return <span className="ml-1 rounded bg-emerald-100 text-emerald-700 px-1.5 py-0.5 text-[10px] font-bold" title="SW 수량 산정의 '무상 Linux' 칸에 수가 있는 서버입니다. 라이선스는 잡지 않습니다.">무상 Linux</span>;
 }
 
 function BoxEditor({ box, idx, count, change, move, suggest, onRemove }) {
@@ -275,7 +286,12 @@ function BoxEditor({ box, idx, count, change, move, suggest, onRemove }) {
           TO-BE에서 기존 <b>{box.pair_with}</b>와 한 박스{box.auto.pair ? '' : ' (OS·프로그램 다름)'}
         </label>)}
       <Field label="박스 이름" on={ed('title')}><input value={box.title} onChange={e => set('title', e.target.value)} className={inp(ed('title'))} /></Field>
-      <Field label="OS (맨 아래)" on={ed('os')}><input value={box.os} onChange={e => set('os', e.target.value)} className={inp(ed('os'))} /></Field>
+      <Field label={<>OS (맨 아래){box.free_linux && !box.vm_host && <FreeTag />}</>} on={ed('os')}><input value={box.os} onChange={e => set('os', e.target.value)} className={inp(ed('os'))} /></Field>
+      {(box.free_linux || box.vm_os || box.auto.vm_os) && (
+        <Field label={<>VM OS (하이퍼바이저 위){box.free_linux && <FreeTag />}</>} on={ed('vm_os')}>
+          <div><input value={box.vm_os || ''} onChange={e => set('vm_os', e.target.value)} placeholder="예: Ubuntu 22.04, CentOS 7.9, Rocky 9" className={`${inp(ed('vm_os'))} w-full`} />
+          <p className="text-[11px] text-slate-400 mt-0.5">PPT에는 <b>OS 이름</b> 막대로 그려집니다. 비우면 그리지 않습니다.</p></div>
+        </Field>)}
       <div className="flex gap-4 text-sm">
         <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={box.public} onChange={e => set('public', e.target.checked)} /> <span className="text-red-600 font-bold">Public</span> 선</label>
         <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={box.private} onChange={e => set('private', e.target.checked)} /> <span className="text-blue-700 font-bold">Private</span> 선</label>
@@ -329,7 +345,7 @@ function ProgList({ label, list, on, edited, compact }) {
 const swap = (l, i, d) => { const j = i + d; if (j < 0 || j >= l.length) return l; const n = [...l]; [n[i], n[j]] = [n[j], n[i]]; return n; };
 const inp = (on) => `w-full border rounded-md px-2 py-1 text-sm ${on ? 'bg-amber-50 border-amber-300' : 'border-slate-200'}`;
 function Field({ label, children }) {
-  return <label className="grid grid-cols-[88px_1fr] items-center gap-2 text-sm"><span className="text-slate-500">{label}</span>{children}</label>;
+  return <label className="grid grid-cols-[88px_1fr] items-center gap-2 text-sm"><span className="text-slate-500 leading-tight">{label}</span>{children}</label>;
 }
 function MiniBtn({ children, ...p }) {
   return <button {...p} className="p-1 rounded border border-slate-200 text-slate-500 hover:bg-slate-50 disabled:opacity-30">{children}</button>;
