@@ -50,5 +50,5 @@ def backward(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-    dependencies = [('catalog', '0005_directprice')]
+    dependencies = [('catalog', '0006_spec_results')]
     operations = [migrations.RunPython(forward, backward)]
