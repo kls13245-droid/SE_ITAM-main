@@ -616,10 +616,14 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
             <div key={o.id} className="px-6 py-3 border-b border-slate-50">
               <div className="flex flex-wrap items-center gap-2">
                 {o.ok ? <CheckCircle size={16} className="text-emerald-500" /> : <AlertTriangle size={16} className="text-amber-500" />}
-                {o.version && <span className="text-xs font-bold text-violet-700 bg-violet-50 border border-violet-200 rounded px-1.5 py-0.5">v{o.version}</span>}
+                {(o.file_version || o.version) && <span className="text-xs font-bold text-violet-700 bg-violet-50 border border-violet-200 rounded px-1.5 py-0.5"
+                  title={o.file_version ? `파일 이름의 버전 (ITAM 원본 v${o.version || '?'}에서 이어 고친 파일)` : undefined}>v{o.file_version || o.version}</span>}
                 {o.kind === 'edit' && <span className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded px-1.5 py-0.5"
-                  title={`${o.version ? `v${o.version}을 고친 ` : ''}${o.edit_no || 1}번째 수정본 (다음 'PPT·엑셀 만들기'가 새 버전)`}>
-                  {o.version ? `수정 ${o.edit_no || 1}` : '수정본'}</span>}
+                  title={o.file_version
+                    ? `직접 고친 v${o.file_version} 문서 (원본 v${o.version || '?'}에서 이어짐)${o.edit_no > 1 ? ` · 같은 버전 ${o.edit_no}번째` : ''}`
+                    : `${o.version ? `v${o.version}을 고친 ` : ''}${o.edit_no || 1}번째 수정본 (다음 'PPT·엑셀 만들기'가 새 버전)`}>
+                  {o.file_version ? (o.edit_no > 1 ? `수정본 ${o.edit_no}` : '수정본') : o.version ? `수정 ${o.edit_no || 1}` : '수정본'}</span>}
+                {o.file_version && o.version && <span className="text-xs text-slate-400">원본 v{o.version}</span>}
                 {o.kind === 'edit' && c.outputs[0]?.id === o.id && c.next_version && (
                   <span className="text-xs text-slate-400">→ 다음 만들기 v{c.next_version}</span>)}
                 <span className="text-sm text-slate-700">{fmtDateTime(o.created_at)}</span>

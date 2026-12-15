@@ -4589,6 +4589,56 @@ class RevisionTest(ReviewBase):
         self.assertEqual(r.status_code, 200, r.content)
         return r.json()['output']
 
+    def test_file_version_chain(self):
+        """직접 고친 final 문서 버전(v0.4·v0.5)을 수정본 버전으로: 다음 만들기 v0.6, 앞 버전과 비교 (2026-12-15)"""
+        cid = self.make_case()
+        db = SpecItem.objects.get(case_id=cid, name='DMS-DB-A')
+        self.generate(cid); self.generate(cid)
+        o3 = self.generate(cid)
+        self.assertEqual(o3['version'], '0.3')
+        prs = Presentation(io.BytesIO(_dl(self.c, o3['id'], 'pptx')))
+        _set_cost_qty(prs, 'Memory', 8)
+        r = self.upload(f'/api/reviews/{cid}/revision/', _ppt_bytes(prs), name='(미래로)분석실_DMS_v0.4_20261212.pptx')
+        d4 = r.json()
+        self.assertEqual((d4['output']['version'], d4['output']['file_version'], d4['output']['edit_no']), ('0.3', '0.4', 1))
+        self.assertIn('[버전] 파일 이름의 v0.4로 등록 (원본 v0.3에서 이어 고친 파일)', d4['output']['log'])
+        self.assertEqual(d4['report']['base'], 'orig')   # 앞 버전 수정본이 없으면 원본과
+        self.assertEqual([c['path'] for c in d4['report']['changes']], ['data.mem_qty'])
+        self.assertEqual(d4['case']['next_version'], '0.5')
+        self.assertIn('_v0.4_', d4['output']['pptx_name'])
+        # v0.4를 이어 고친 v0.5: 메모리 그대로(반영 안 함) + CPU 수량만 더 고침
+        _set_cost_qty(prs, 'CPU', 4)
+        r = self.upload(f'/api/reviews/{cid}/revision/', _ppt_bytes(prs), name='(미래로)분석실_DMS_v0.5_20261214.pptx')
+        d5 = r.json()
+        self.assertEqual(d5['output']['file_version'], '0.5')
+        self.assertEqual(d5['case']['next_version'], '0.6')
+        rep = d5['report']
+        self.assertEqual((rep['base'], rep['base_label'], rep['prior_label']), ('edit', 'v0.4 수정본', 'v0.4 수정본'))
+        self.assertEqual([c['path'] for c in rep['changes']], ['data.cpu_qty'])   # 이미 본 메모리는 다시 안 나옴
+        # 원본과 비교하면 앞 버전에서 반영하지 않은 메모리도
+        out5 = d5['output']['id']
+        rep = self.c.get(f'/api/reviews/{cid}/revision/{out5}/?base=orig').json()
+        self.assertEqual(rep['base'], 'orig')
+        self.assertEqual(sorted(c['path'] for c in rep['changes']), ['data.cpu_qty', 'data.mem_qty'])
+        mem = next(c for c in rep['changes'] if c['path'] == 'data.mem_qty')
+        r = self.json('post', f'/api/reviews/{cid}/revision/{out5}/apply/', {'keys': [mem['key']], 'base': 'orig'})
+        self.assertEqual(r.json()['applied'], 1)
+        self.assertEqual(SpecItem.objects.get(id=db.id).data['mem_qty'], 8)
+        # 만들기 전 확인은 원본 기준 (반영 안 한 CPU가 남아 있음)
+        pend = self.c.get(f'/api/reviews/{cid}/revision/pending/').json()['pending']
+        self.assertEqual([c['label'] for p in pend for c in p['changes']], ['CPU 수'])
+        # 같은 버전 다시 올림 → '수정본 2', 낮은 번호 → 안내
+        r = self.upload(f'/api/reviews/{cid}/revision/', _ppt_bytes(prs), name='(미래로)분석실_DMS_v0.5_20261215.pptx')
+        self.assertEqual((r.json()['output']['file_version'], r.json()['output']['edit_no']), ('0.5', 2))
+        r = self.upload(f'/api/reviews/{cid}/revision/', _ppt_bytes(prs), name='(미래로)분석실_DMS_v0.4_20261215.pptx')
+        self.assertIn('이미 있는 v0.5보다 낮은 번호', r.json()['output']['log'])
+        o6 = self.generate(cid)
+        self.assertEqual(o6['version'], '0.6')
+        # 원본 버전과 같은 이름(v0.6 파일 이름 그대로 고침)이면 파일 버전 없음 → 'v0.6 수정 1'
+        prs6 = Presentation(io.BytesIO(_dl(self.c, o6['id'], 'pptx')))
+        r = self.upload(f'/api/reviews/{cid}/revision/', _ppt_bytes(prs6), name=o6['pptx_name'])
+        self.assertEqual((r.json()['output']['version'], r.json()['output']['file_version']), ('0.6', ''))
+
     def test_ppt_revision_keeps_items_and_applies_picked(self):
         cid = self.make_case()
         db = SpecItem.objects.get(case_id=cid, name='DMS-DB-A')
@@ -4733,9 +4783,9 @@ class RevisionTest(ReviewBase):
         self.assertEqual(r.status_code, 200, r.content)
         d = r.json()
         self.assertEqual(d['output']['version'], '0.1')
-        self.assertIn('12/11 이전에 만든 파일 → 파일 이름으로 v0.1', d['output']['log'])
+        self.assertIn('버전 표시가 없어 파일 이름으로 v0.1에서 이어진 파일로 봄', d['output']['log'])
         self.assertEqual([c['path'] for c in d['report']['changes']], ['data.mem_qty'])
-        self.assertTrue(any('12/11 이전' in n for n in d['report']['notes']))
+        self.assertTrue(any('버전 표시가 없어' in n for n in d['report']['notes']))
         self.assertFalse(any('다른 심의건' in n for n in d['report']['notes']))
         # 이름 규칙이 다르고 업무명도 다르면 알 수 없음 → 바탕으로만
         ReviewCase.objects.filter(id=cid).update(title='다른 업무명')

@@ -190,6 +190,9 @@ class ReviewOutput(models.Model):
     # 만든 자료(gen) / 사람이 고쳐서 다시 올린 수정본(edit, 2026-12-11). 수정본의 version은 고친 원본의 버전
     KIND_CHOICES = [('gen', '만든 자료'), ('edit', '수정본')]
     kind = models.CharField(max_length=5, choices=KIND_CHOICES, default='gen', verbose_name="구분")
+    # 수정본 파일 버전 (2026-12-15): 사람이 고친 final 문서 이름의 버전 ('…_v0.5_20261214.pptx' → 0.5).
+    # 원본 버전(version)보다 클 때만 넣음 → 목록에 'v0.5 수정본', 다음 만들기는 v0.6, 바뀐 값은 앞 버전 수정본과 비교
+    file_version = models.CharField(max_length=10, blank=True, verbose_name="수정본 파일 버전")
 
     class Meta:
         ordering = ['-created_at']

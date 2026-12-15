@@ -788,18 +788,19 @@ def doc_name(case, day=None, version=''):
 def next_version(case):
     """심의건의 다음 만든 자료 버전: 0.1씩 올림 (지운 자료가 있어도 가장 큰 버전 다음)"""
     vs = []
-    for v in case.outputs.values_list('version', flat=True):
-        try:
-            vs.append(float(v))
-        except (TypeError, ValueError):
-            pass
+    for row in case.outputs.values_list('version', 'file_version'):   # 수정본 파일 버전(v0.5)도 (2026-12-15)
+        for v in row:
+            try:
+                vs.append(float(v))
+            except (TypeError, ValueError):
+                pass
     return f'{(round(max(vs) * 10) if vs else 0) / 10 + 0.1:.1f}'
 
 
 def output_name(o, kind):
     """내려받는 파일 이름 (저장소가 같은 이름이면 붙이는 임의 글자 없이). 수정본은 '_수정본'을 붙임 (2026-12-11)"""
     tail = '_수정본' if getattr(o, 'kind', 'gen') == 'edit' else ''
-    return f"{doc_name(o.case, timezone.localtime(o.created_at).strftime('%Y%m%d'), o.version)}{tail}.{kind}"
+    return f"{doc_name(o.case, timezone.localtime(o.created_at).strftime('%Y%m%d'), getattr(o, 'file_version', '') or o.version)}{tail}.{kind}"
 
 
 def _merge_base_excel(case, new_bytes, log):
