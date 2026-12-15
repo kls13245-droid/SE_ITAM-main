@@ -32,7 +32,8 @@ const KIND_STYLE = {
 const VALUE_COLS = [['w', '전기'], ['lan', 'LAN'], ['pip', 'P.IP']];
 const FIELDS = [['w', '전기(W)'], ['lan', 'LAN'], ['pip', 'P.IP'], ['ha', 'V.IP HA'], ['vm', 'V.IP VM'], ['priv', 'Private']];
 
-const TABS = [['rack', '랙 실장도', Server], ['res', '리소스 산정', Cpu], ['hw', 'HW 아키텍처', Network], ['sw', 'SW 아키텍처', Boxes], ['dbms', 'DBMS 구성', Database], ['ppt', 'PPT 문구·도형', Type]];
+// 탭 순서 = 슬라이드 순서 (앞쪽 쪽이 왼쪽, 2026-12-15): 과제 개요 DBMS → SW·HW 구성도 → 수량 산정 근거(리소스 산정) → 별첨 실장도
+const TABS = [['dbms', 'DBMS 구성', Database], ['sw', 'SW 아키텍처', Boxes], ['hw', 'HW 아키텍처', Network], ['res', '리소스 산정', Cpu], ['rack', '랙 실장도', Server], ['ppt', 'PPT 문구·도형', Type]];
 // 탭 → 미리 보기에서 보여 줄 쪽(제목 정규식)·시트
 const FOCUS = {
   rack: { view: 'slides', match: '실장도' },
@@ -44,17 +45,17 @@ const FOCUS = {
 };
 const LAYOUTS = [['edit', '편집만 넓게', PanelLeft], ['split', '반반', Columns2], ['preview', '미리 보기 넓게', PanelRight]];
 
-export default function DiagramEditor({ c, beforeLoad, onClose, showToast, editable = true, initial = 'edit' }) {
-  const [tab, setTab] = useState('rack');
+export default function DiagramEditor({ c, beforeLoad, onClose, showToast, editable = true }) {
+  const [tab, setTab] = useState(TABS[0][0]);
   const [dirty, setDirty] = useState({});
   const [drafts, setDrafts] = useState({});
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
-  const [layout, setLayout] = useState(editable ? (initial === 'preview' ? 'preview' : 'split') : 'previewOnly');
+  const [layout, setLayout] = useState(editable ? 'split' : 'previewOnly');   // 처음엔 늘 반반 (2026-12-15)
   const [ratio, setRatio] = useState(52);         // 왼쪽 편집 칸 너비 (%)
   const [view, setView] = useState('slides');
   const [pptSeen, setPptSeen] = useState(false);   // PPT 탭은 처음 열 때 PPT를 만들어 읽으므로(몇 초) 눌렀을 때부터
-  const [focus, setFocus] = useState(null);
+  const [focus, setFocus] = useState(editable ? { ...FOCUS[TABS[0][0]], seq: 1 } : null);   // 첫 탭이 그리는 쪽으로
   const [auto, setAutoState] = useState(() => { try { return localStorage.getItem('itam.preview.auto') !== '0'; } catch { return true; } });
   const setAuto = (v) => { setAutoState(v); try { localStorage.setItem('itam.preview.auto', v ? '1' : '0'); } catch { /* 저장 안 됨 */ } };
   const [saving, setSaving] = useState(false);

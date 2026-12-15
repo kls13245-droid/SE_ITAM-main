@@ -214,6 +214,7 @@ CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get(
 ).split(',') if o.strip()]
 CORS_ALLOWED_ORIGINS = CSRF_TRUSTED_ORIGINS
 CORS_ALLOW_CREDENTIALS = True
+CORS_EXPOSE_HEADERS = ['X-Preview-Meta']   # 미리 보기 PDF 응답의 쪽 제목 (2026-12-15)
 
 # Django 관리자 화면 우측 상단 '사이트 보기' 링크
 FRONTEND_URL = os.environ.get('FRONTEND_URL', '/')

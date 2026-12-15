@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FileText, Plus, Upload, Download, Presentation, FileSpreadsheet, Trash2, Save, Search,
-  AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Loader2, X, Pencil, CheckCircle2, RotateCcw, Eye, Server, CopyPlus, Receipt,
+  AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Loader2, X, Pencil, CheckCircle2, RotateCcw, Eye, CopyPlus, Receipt,
   FileUp, GitCompare,
 } from 'lucide-react';
 import { apiFetch, apiJson, jsonBody, API_BASE_URL } from '../api/client';
@@ -623,15 +623,12 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
             className={`${btn} px-4 py-2.5 bg-white border-slate-300 text-slate-700 hover:bg-slate-50 text-base font-bold`}>
             <Receipt size={18} /> 견적
           </button>
-          <button onClick={() => setDiagram(true)} disabled={!!busy || !formMode || !c.item_count}
-            title={formMode ? '랙 실장도·리소스 산정·HW/SW 아키텍처·PPT 문구를 고치고 오른쪽에서 바로 미리 봅니다 (PPT·엑셀 만들기에 반영)' : '화면에서 입력한 구매 사양에서만 쓸 수 있습니다'}
-            className={`${btn} px-4 py-2.5 bg-white border-slate-300 text-slate-700 hover:bg-slate-50 text-base font-bold`}>
-            <Server size={18} /> 구성도 편집
-          </button>
-          <button onClick={() => setPreview(true)} disabled={!!busy || !hasTemplate || (formMode ? !c.item_count : !c.has_source)}
-            title="만든 자료에 남기지 않고 지금 입력값으로 PPT 표·슬라이드를 미리 봅니다"
+          {/* 구성도 편집 + 미리 보기 한 버튼 (2026-12-15, 한 창으로 합친 뒤 버튼도 하나로) */}
+          <button onClick={() => (formMode ? setDiagram(true) : setPreview(true))} disabled={!!busy || (formMode ? !c.item_count : (!c.has_source || !hasTemplate))}
+            title={formMode ? 'DBMS 구성·SW/HW 아키텍처·리소스 산정·랙 실장도·PPT 문구를 고치고 오른쪽에서 슬라이드·엑셀을 바로 미리 봅니다 (만든 자료에는 남지 않음)'
+              : '만든 자료에 남기지 않고 올린 엑셀로 PPT 슬라이드·엑셀을 미리 봅니다'}
             className={`${btn} px-4 py-2.5 bg-white border-violet-300 text-violet-700 hover:bg-violet-50 text-base font-bold`}>
-            <Eye size={18} /> 미리 보기
+            <Eye size={18} /> {formMode ? '구성도 편집·미리 보기' : '미리 보기'}
           </button>
           <button onClick={() => generate()} disabled={!!busy || !hasTemplate || (formMode ? false : !c.has_source)}
             className={`${btn} px-5 py-2.5 bg-violet-600 border-violet-600 text-white hover:bg-violet-700 text-base font-bold shrink-0`}>
@@ -642,7 +639,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
         {copying && <CopyCase c={c} v={copying} setV={setCopying} showToast={showToast} onDone={(n) => { setCopying(null); onCopied?.(n); }} />}
         {(preview || diagram) && (   // 구성도 편집 + 미리 보기 한 창 (2026-12-15). 엑셀을 올린 심의건은 미리 보기만
           <DiagramEditor c={c} beforeLoad={beforePreview} onClose={preview ? closePreview : closeDiagram} showToast={showToast}
-            editable={formMode && !!c.item_count} initial={preview ? 'preview' : 'edit'} />
+            editable={formMode && !!c.item_count} />
         )}
         {quotes && <QuoteEditor c={c} beforeLoad={beforePreview} onClose={closeQuotes} showToast={showToast} />}
         {pendingGen && <GenerateConfirm pending={pendingGen} onClose={() => setPendingGen(null)} onProceed={() => generate(true)}
