@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Boxes, Plus, Loader2, X, Upload, Download, Trash2, ClipboardPaste, FileSpreadsheet, Server, Network, Database,
-  AlertTriangle, ExternalLink, Save, Eye, Wand2, Cpu,
+  AlertTriangle, ExternalLink, Save, Eye, Wand2, Cpu, Monitor,
 } from 'lucide-react';
 import { apiJson, apiFetch, jsonBody, API_BASE_URL } from '../api/client';
 import RackDiagram from './RackDiagram';
@@ -18,11 +18,15 @@ import { btnGhost, btnPrimary, input, fmtDate } from './receivingUi';
  *  랙 그림 색: 초록 = S/N·MAC·Parts 모두 있음, 노랑 = 빠진 것 있음
  */
 
-const TYPES = [['server', '서버', Server], ['storage', '스토리지', Database], ['switch', '스위치', Network]];
+const TYPES = [['server', '서버', Server], ['storage', '스토리지', Database], ['switch', '스위치', Network], ['kvm', 'KVM', Monitor]];
 const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
 const hasParts = (s) => !!(s.parts.length || s.files.length);
-const ready = (s) => !!(s.serial_number && s.macs.length && hasParts(s));
-const missing = (s) => [!s.serial_number && 'S/N', !s.macs.length && 'MAC', !hasParts(s) && 'Parts'].filter(Boolean);
+// 종류별로 갖춰야 할 것 (2026-12-15): 서버 = S/N·MAC·Parts, 스토리지·스위치 = S/N·Parts (MAC 받지 않음), KVM = S/N
+const NEEDS = { server: ['S/N', 'MAC', 'Parts'], storage: ['S/N', 'Parts'], switch: ['S/N', 'Parts'], kvm: ['S/N'] };
+const needsMac = (s) => (NEEDS[s.asset_type] || NEEDS.server).includes('MAC');
+const missing = (s) => (NEEDS[s.asset_type] || NEEDS.server).filter((k) => (
+  k === 'S/N' ? !s.serial_number : k === 'MAC' ? !s.macs.length : !hasParts(s)));
+const ready = (s) => missing(s).length === 0;
 const label = 'block text-xs font-semibold text-slate-600 mb-1';
 
 function Modal({ title, onClose, children, wide }) {
@@ -400,7 +404,7 @@ function SetupImport({ rack, file, onClose, onDone, showToast, onView }) {
       .then((d) => { showToast(`장비 ${d.result.made}대를 올리고 ${d.result.updated}대의 셋업 정보를 고쳤습니다.`); onDone(d); })
       .catch((e) => showToast(e.message, 'error')).finally(() => setBusy(false));
   };
-  const TYPE = { server: '서버', storage: '스토리지', switch: '스위치' };
+  const TYPE = { server: '서버', storage: '스토리지', switch: '스위치', kvm: 'KVM' };
   const n = p ? p.devices.filter((d) => !skip[d.idx]).length : 0;
   return (
     <Modal title={`셋업 자료로 랙 채우기 · ${rack.name}`} onClose={onClose} wide>
@@ -486,10 +490,12 @@ function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs }) {
       <div className="flex justify-end mt-3"><button className={btnPrimary} disabled={busy === 'server' || JSON.stringify(draft) === JSON.stringify(server)} onClick={() => onSave(draft)}>{busy === 'server' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} 장비 정보 저장</button></div>
     </section>
     <SetupInfo setup={server.setup} />
-    <section className="border border-slate-200 rounded-xl p-3">
-      <h4 className="text-sm font-bold text-slate-800 mb-2">MAC 주소 (포트별)</h4>
-      <MacTable server={server} onSave={onSaveMacs} saving={busy === 'mac'} />
-    </section>
+    {(needsMac(server) || server.macs.length > 0) && (
+      <section className="border border-slate-200 rounded-xl p-3">
+        <h4 className="text-sm font-bold text-slate-800 mb-2">MAC 주소 (포트별)</h4>
+        <MacTable server={server} onSave={onSaveMacs} saving={busy === 'mac'} />
+      </section>
+    )}
     <PartsList server={server} />
   </>;
 }
@@ -613,7 +619,7 @@ export default function Intake({ showToast, onOpenReview }) {
               <div className="flex flex-col gap-2 min-h-[600px]">
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-xs text-slate-500 flex items-center gap-3">
-                    <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-emerald-500" /> S/N·MAC·Parts 다 있음</span>
+                    <span className="flex items-center gap-1" title="서버 S/N·MAC·Parts, 스토리지·스위치 S/N·Parts, KVM S/N"><span className="w-2 h-2 rounded-full bg-emerald-500" /> 갖출 것 다 있음</span>
                     <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-amber-400" /> 빠진 것 있음</span>
                   </div>
                   <button className={btnGhost} disabled={!rack.servers.length} onClick={() => setPaste(true)}><ClipboardPaste size={14} /> MAC 붙여넣기</button>
@@ -653,7 +659,7 @@ export default function Intake({ showToast, onOpenReview }) {
                         <div key={t} className="rounded-xl bg-slate-50 border border-slate-200 py-2"><div className="text-xl font-bold text-slate-800">{n}</div><div className="text-xs text-slate-500">{t}</div></div>
                       ))}
                     </div>
-                    <FileBox title="랙 셋업 정보" hint="셋업 자료 엑셀을 올리면 장비를 랙에 자동으로 놓고 IP·iDRAC·VM 정보를 넣습니다 (스위치 맨 위, 스토리지 맨 아래, 서버는 그 위에 문서 순서대로 · GPU 서버 2U)"
+                    <FileBox title="랙 셋업 정보" hint="셋업 자료 엑셀을 올리면 장비를 랙에 자동으로 놓고 IP·iDRAC·VM 정보를 넣습니다 (스위치 맨 위 · 그 아래 KVM, 스토리지 맨 아래, 서버는 그 위에 문서 순서대로 · GPU 서버 2U)"
                       files={rack.files} busy={busy === 'file-RACK_SETUP'} onUpload={(f) => upload('RACK_SETUP', rack.id, f)} onDelete={delFile} onView={setViewFile}
                       extra={(f) => isXlsx(f.file_name) && <button className="text-xs text-emerald-700 hover:underline whitespace-nowrap inline-flex items-center gap-0.5" onClick={() => setSetupFile(f)}><Wand2 size={12} /> 랙에 반영</button>} />
                     <FileBox title="Parts 정보" hint="랙 전체 Parts 파일(엑셀·PDF)을 올리면 호스트명·S/N으로 장비와 짝지어 부품 목록을 넣습니다."

@@ -324,6 +324,7 @@ class IntakeSetupTest(TestCase):
         host(9, 1, 'T-CLIENT', '10.0.0.3', '10.1.0.3', [('T-CLIENT', 8, 32, 'Windows Server 2022')])
         host(10, 1, 'DELL UNITY 380H', '', '10.1.0.9', [('DELL UNITY 380H',)])
         host(11, 1, 'L2 Switch', '', '10.1.0.254', [('L2 Switch',)])
+        host(12, 1, 'KVM', '', '', [('KVM',)])
         ws['B14'], ws['E14'], ws['F15'] = '설치항목', '계정', 'root/secret'
         b = io.BytesIO()
         wb.save(b)
@@ -340,7 +341,7 @@ class IntakeSetupTest(TestCase):
         devs = read_setup_xlsx(self.setup_xlsx())['devices']
         self.assertEqual([(d['hostname'], d['asset_type'], d['size_u']) for d in devs],
                          [('T-MST-A', 'server', 1), ('T-TRAIN', 'server', 2), ('T-CLIENT', 'server', 1),
-                          ('DELL UNITY 380H', 'storage', 2), ('L2 Switch', 'switch', 1)])
+                          ('DELL UNITY 380H', 'storage', 2), ('L2 Switch', 'switch', 1), ('KVM', 'kvm', 1)])
         a = devs[0]
         self.assertEqual((a['ip'], a['bmc'], a['sn']), ('10.0.0.1', '10.1.0.1', 'SVCTAG1'))
         self.assertEqual([v['name'] for v in a['vms']], ['DB-A', 'LDR-01'])
@@ -348,8 +349,8 @@ class IntakeSetupTest(TestCase):
         self.assertEqual(devs[1]['gpu'], 'NVIDIA L40S')
         self.assertEqual(devs[3]['vms'], [])   # 스토리지 줄의 같은 이름은 VM 아님
         self.assertNotIn('secret', str(devs))  # 계정 표는 읽지 않음
-        # 스위치 맨 위, 스토리지 맨 아래, 서버는 스토리지 위에 문서 순서대로 (첫 서버가 맨 위)
-        self.assertEqual(place(devs, 42, set()), {4: 42, 3: 1, 0: 6, 1: 4, 2: 3})
+        # 스위치 맨 위 · 그 아래 KVM, 스토리지 맨 아래, 서버는 스토리지 위에 문서 순서대로 (첫 서버가 맨 위)
+        self.assertEqual(place(devs, 42, set()), {4: 42, 5: 41, 3: 1, 0: 6, 1: 4, 2: 3})
         # 이미 찬 자리는 피함
         self.assertEqual(place(devs, 42, {42, 1, 2})[4], 41)
 
@@ -365,7 +366,7 @@ class IntakeSetupTest(TestCase):
         r = self.c.post(f'/api/intake/racks/{self.rack.id}/setup/', {'file_id': fid, 'apply': True, 'skip': [1]},
                         content_type='application/json')
         d = r.json()
-        self.assertEqual(d['result'], {'made': 3, 'updated': 1})   # T-TRAIN 건너뜀
+        self.assertEqual(d['result'], {'made': 4, 'updated': 1})   # T-TRAIN 건너뜀
         srv = {s['hostname']: s for s in d['rack']['servers']}
         self.assertNotIn('T-TRAIN', srv)
         self.assertEqual(srv['T-MST-A']['serial_number'], 'SVCTAG1')
@@ -374,7 +375,8 @@ class IntakeSetupTest(TestCase):
         self.assertEqual(srv['DELL UNITY 380H']['asset_type'], 'storage')
         # 다시 반영해도 장비가 늘지 않음 (호스트명이 같으면 고침)
         self.c.post(f'/api/intake/racks/{self.rack.id}/setup/', {'file_id': fid, 'apply': True}, content_type='application/json')
-        self.assertEqual(IntakeServer.objects.count(), 5)
+        self.assertEqual(IntakeServer.objects.count(), 6)
+        self.assertEqual(IntakeServer.objects.get(hostname='KVM').asset_type, 'kvm')
 
     def test_xlsx_preview(self):
         fid = self.upload_setup()

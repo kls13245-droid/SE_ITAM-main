@@ -1,6 +1,6 @@
 import React from 'react';
 import { matchesSearch } from '../utils/server';
-import { AlignJustify, Copy, Plus, Server, Network, Database } from 'lucide-react';
+import { AlignJustify, Copy, Plus, Server, Network, Database, Monitor } from 'lucide-react';
 
 const U_HEIGHT = 20;
 
@@ -19,6 +19,7 @@ function getStatusLED(status) {
 function getAssetTypeIcon(type, size = 12, className = '') {
   if (type === 'switch') return <Network size={size} className={className} />;
   if (type === 'storage') return <Database size={size} className={className} />;
+  if (type === 'kvm') return <Monitor size={size} className={className} />;
   return <Server size={size} className={className} />;
 }
 

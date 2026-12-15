@@ -37,7 +37,7 @@ class IntakeRack(models.Model):
 
 
 class IntakeServer(models.Model):
-    TYPE_CHOICES = [('server', '서버'), ('storage', '스토리지'), ('switch', '스위치')]
+    TYPE_CHOICES = [('server', '서버'), ('storage', '스토리지'), ('switch', '스위치'), ('kvm', 'KVM')]   # KVM 2026-12-15
 
     rack = models.ForeignKey(IntakeRack, on_delete=models.PROTECT, related_name='servers', verbose_name="랙")
     start_u = models.PositiveIntegerField(verbose_name="시작 U")

@@ -13,6 +13,7 @@ from assets.services import ValidationError
 
 GPU_RE = re.compile(r'NVIDIA|\bGPU\b|L40S?\b|A100|H100|H200|\bA40\b|\bL4\b|RTX', re.I)
 STORAGE_RE = re.compile(r'UNITY|STORAGE|스토리지|PURE|NETAPP|\bAFF\b|POWERSTORE|POWERVAULT|\bME5\b|\bNAS\b', re.I)
+KVM_RE = re.compile(r'\bKVM\b|콘솔', re.I)
 SWITCH_RE = re.compile(r'SWITCH|스위치|S/W|\bL2\b|\bL3\b|\bSAN\b|MDS|NEXUS|ARUBA', re.I)
 
 
@@ -145,6 +146,8 @@ def _read_sheet(ws):
         d['gpu'] = next((n for n in d['notes'] if GPU_RE.search(n)), '')
         if STORAGE_RE.search(d['hostname']):
             d['asset_type'], d['size_u'] = 'storage', 2
+        elif KVM_RE.search(d['hostname']):
+            d['asset_type'], d['size_u'] = 'kvm', 1
         elif SWITCH_RE.search(d['hostname']):
             d['asset_type'], d['size_u'] = 'switch', 1
         else:
@@ -167,8 +170,12 @@ def place(devices, total_u, occupied):
         return start
 
     out = {}
-    for i, d in enumerate(devices):   # 스위치: 위에서부터
+    for i, d in enumerate(devices):   # 스위치·KVM: 위에서부터 (스위치 먼저, 그 아래 KVM)
         if d['asset_type'] == 'switch':
+            u = next((s for s in range(total_u - d['size_u'] + 1, 0, -1) if free(s, d['size_u'])), None)
+            out[i] = take(u, d['size_u']) if u else None
+    for i, d in enumerate(devices):
+        if d['asset_type'] == 'kvm':
             u = next((s for s in range(total_u - d['size_u'] + 1, 0, -1) if free(s, d['size_u'])), None)
             out[i] = take(u, d['size_u']) if u else None
     for i, d in enumerate(devices):   # 스토리지: 아래에서부터
