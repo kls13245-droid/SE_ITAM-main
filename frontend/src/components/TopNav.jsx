@@ -1,6 +1,19 @@
 import { useEffect } from 'react';
 import { LogOut } from 'lucide-react';
-import { NAV, locate } from './navConfig';
+import { NAV, TONES, locate } from './navConfig';
+
+// 하위 메뉴 아이콘: 둥근 타일 (안 고름 = 옅은 바탕·색 그림, 고름 = 진한 바탕·흰 그림)
+function SubIcon({ sub, on }) {
+  const Icon = sub.icon;
+  if (!Icon) return null;
+  const [tint, color] = TONES[sub.tone] || TONES.blue;
+  return (
+    <span aria-hidden="true" className="w-[22px] h-[22px] mr-2 rounded-md flex items-center justify-center shrink-0 transition-colors"
+      style={{ background: on ? color : tint, color: on ? '#fff' : color }}>
+      <Icon size={14} strokeWidth={2.1} />
+    </span>
+  );
+}
 
 /*
  * 상단 바 (2026-12-11 MiSM 메뉴 개편, 메뉴 구조는 navConfig.js)
@@ -39,7 +52,7 @@ export default function TopNav({ activeView, onOpen, onLogout, search, user, ass
             <img src={`${import.meta.env.BASE_URL}logo-mirero.png`} alt="mirero" className="h-[21px] w-auto" />
             <img src={`${import.meta.env.BASE_URL}logo-mism-dark.png`} alt="MiSM" className="h-[10px] w-auto mb-[2px]" />
           </span>
-          <span className="hidden sm:inline-block mb-[1px] pl-2.5 border-l border-slate-200 text-[11px] leading-[14px] font-medium text-slate-500 whitespace-nowrap">Mirero Service Management</span>
+          <span className="hidden min-[1400px]:inline-block mb-[1px] pl-2.5 border-l border-slate-200 text-[11px] leading-[14px] font-medium text-slate-500 whitespace-nowrap">Mirero Service Management</span>
         </button>
 
         <nav aria-label="주 메뉴" className="flex flex-wrap items-center flex-1 min-w-0">
@@ -47,15 +60,16 @@ export default function TopNav({ activeView, onOpen, onLogout, search, user, ass
             const on = top.key === here.top.key;
             return (
               <button key={top.key} onClick={() => onOpen(top.subs[0].tabs[0].view)} aria-current={on ? 'page' : undefined}
-                className={`h-14 px-3.5 text-[15px] whitespace-nowrap border-b-2 -mb-px transition-colors ${on ? 'font-semibold' : 'border-transparent text-slate-700 hover:text-slate-900'}`}
+                className={`h-14 px-3 text-[15px] whitespace-nowrap border-b-2 -mb-px transition-colors flex items-center gap-1.5 ${on ? 'font-semibold' : 'border-transparent text-slate-700 hover:text-slate-900'}`}
                 style={on ? { color: ACCENT, borderColor: ACCENT } : undefined}>
+                {top.icon && <top.icon size={17} strokeWidth={2} aria-hidden="true" className={on ? '' : 'text-slate-400'} />}
                 {top.label}
               </button>
             );
           })}
         </nav>
 
-        <div className="relative z-50 w-full order-last lg:order-none lg:w-80 pb-2 lg:pb-0">{search}</div>
+        <div className="relative z-50 w-full order-last lg:order-none lg:w-60 xl:w-72 pb-2 lg:pb-0">{search}</div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           {assetCount != null && <span className="hidden xl:inline text-xs text-slate-500 mr-2">랙 실장 장비 {assetCount.toLocaleString()}대</span>}
@@ -74,9 +88,9 @@ export default function TopNav({ activeView, onOpen, onLogout, search, user, ass
               const on = sub.key === here.sub.key;
               return (
                 <button key={sub.key} onClick={() => onOpen(sub.tabs[0].view)} aria-current={on ? 'page' : undefined}
-                  className={`h-[34px] px-3.5 rounded-lg text-sm flex items-center whitespace-nowrap border ${on ? 'bg-white font-semibold' : 'border-transparent text-slate-700 hover:bg-white/70'}`}
+                  className={`h-[34px] pl-1.5 pr-3.5 rounded-lg text-sm flex items-center whitespace-nowrap border ${on ? 'bg-white font-semibold' : 'border-transparent text-slate-700 hover:bg-white/70'}`}
                   style={on ? { color: ACCENT, borderColor: '#C9D6F5' } : undefined}>
-                  {sub.no && <span className="tabular-nums text-xs mr-1.5" style={{ color: on ? ACCENT : '#64748b' }}>{sub.no}</span>}
+                  <SubIcon sub={sub} on={on} />
                   {sub.label}
                 </button>
               );
@@ -89,11 +103,13 @@ export default function TopNav({ activeView, onOpen, onLogout, search, user, ass
         <div className="border-t border-slate-200">
           <div role="tablist" aria-label={`${here.sub.label} 업무`} className="max-w-[1440px] mx-auto px-4 sm:px-8 flex flex-wrap gap-1">
             {tabs.map(t => {
+              const tabTone = (TONES[here.sub.tone] || TONES.blue)[1]; // 탭 아이콘 색 = 하위 메뉴 색
               const on = t.view === activeView;
               return (
                 <button key={t.view} role="tab" aria-selected={on} onClick={() => onOpen(t.view)}
-                  className={`px-3.5 py-2.5 -mb-px text-[13px] whitespace-nowrap border-b-2 ${on ? 'font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
+                  className={`px-3.5 py-2.5 -mb-px text-[13px] whitespace-nowrap border-b-2 flex items-center gap-1.5 ${on ? 'font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
                   style={on ? { color: ACCENT, borderColor: ACCENT } : undefined}>
+                  {t.icon && <t.icon size={15} strokeWidth={2.1} aria-hidden="true" style={{ color: on ? tabTone : '#94a3b8' }} />}
                   {t.label}
                 </button>
               );

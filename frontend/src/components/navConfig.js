@@ -1,41 +1,57 @@
+import {
+  ServerCog, Gavel, ShoppingCart, PackagePlus, Warehouse, Truck, Wrench, Tags, Hourglass, KeyRound,
+  Receipt, GitCompareArrows, Server, Building2, TriangleAlert,
+  House, SquareKanban, PencilRuler, HardHat, Database,
+} from 'lucide-react';
+
 /*
  * 상단 메뉴 구조 (2026-12-11, MiSM 메뉴 개편 · 박정식)
  *  1단: 홈 · 작업 보드 · 설계 · 유지보수 · 기준정보
  *  2단(하위 메뉴): H/W 사이클 순서 번호(1~7) — 설계 1~3, 유지보수 4~7
+ *    (2026-12-16) 화면에는 번호 대신 메뉴별 아이콘(icon·색 tone)을 보인다. no 는 순서 정보로만 남김
+ *    1단 메뉴와 3단 탭도 icon 을 가진다 (탭 색은 속한 하위 메뉴의 tone)
  *  3단(탭): 하위 메뉴 안의 업무 영역. label 이 있는 탭만 탭 줄로 보인다.
  * 각 탭의 view 는 App 의 화면 키(view)와 같다. ready=false 인 화면은 '준비 중'.
  * 메뉴 편집(계정별 배치 저장)은 나중에 다시 구현할 예정.
  */
 export const NAV = [
-  { key: 'home', label: '홈', subs: [{ key: 'home', tabs: [{ view: 'dashboard' }] }] },
-  { key: 'workboard', label: '작업 보드', subs: [{ key: 'workboard', tabs: [{ view: 'workboard' }] }] },
+  { key: 'home', icon: House, label: '홈', subs: [{ key: 'home', tabs: [{ view: 'dashboard' }] }] },
+  { key: 'workboard', icon: SquareKanban, label: '작업 보드', subs: [{ key: 'workboard', tabs: [{ view: 'workboard' }] }] },
   {
-    key: 'design', label: '설계', subs: [
-      { key: 'spec', no: 1, label: 'H/W Spec 산정', tabs: [{ view: 'quotes', label: '견적서' }] },
-      { key: 'review', no: 2, label: '심의', tabs: [{ view: 'reviews' }] },
-      { key: 'po', no: 3, label: '발주', tabs: [{ view: 'po' }] },
+    key: 'design', icon: PencilRuler, label: '설계', subs: [
+      { key: 'spec', no: 1, icon: ServerCog, tone: 'blue', label: 'H/W Spec 산정', tabs: [{ view: 'quotes', label: '견적서', icon: Receipt }] },
+      { key: 'review', no: 2, icon: Gavel, tone: 'green', label: '심의', tabs: [{ view: 'reviews' }] },
+      { key: 'po', no: 3, icon: ShoppingCart, tone: 'violet', label: '발주', tabs: [{ view: 'po' }] },
     ],
   },
   {
-    key: 'ops', label: '유지보수', subs: [
-      { key: 'intake', no: 4, label: '사내 입고', tabs: [{ view: 'intake' }] },
-      { key: 'stock', no: 5, label: '사내 재고', tabs: [{ view: 'stock' }] },
-      { key: 'deliv', no: 6, label: '납품', tabs: [{ view: 'receiving', label: '발주·납품 비교' }] },
+    key: 'ops', icon: HardHat, label: '유지보수', subs: [
+      { key: 'intake', no: 4, icon: PackagePlus, tone: 'teal', label: '사내 입고', tabs: [{ view: 'intake' }] },
+      { key: 'stock', no: 5, icon: Warehouse, tone: 'orange', label: '사내 재고', tabs: [{ view: 'stock' }] },
+      { key: 'deliv', no: 6, icon: Truck, tone: 'sky', label: '납품', tabs: [{ view: 'receiving', label: '발주·납품 비교', icon: GitCompareArrows }] },
       {
-        key: 'maint', no: 7, label: '유지보수', tabs: [
-          { view: 'field', label: '서버 현황' }, { view: 'topology', label: '사이트 현황' }, { view: 'incidents', label: '장애·유지보수 보고' },
+        key: 'maint', no: 7, icon: Wrench, tone: 'amber', label: '유지보수', tabs: [
+          { view: 'field', label: '서버 현황', icon: Server }, { view: 'topology', label: '사이트 현황', icon: Building2 },
+          { view: 'incidents', label: '장애·유지보수 보고', icon: TriangleAlert },
         ],
       },
     ],
   },
   {
-    key: 'master', label: '기준정보', subs: [
-      { key: 'codes', label: '코드·품목', tabs: [{ view: 'master' }] },
-      { key: 'life', label: '수명관리', tabs: [{ view: 'lifecycle' }] },
-      { key: 'sw', label: 'S/W 라이선스', tabs: [{ view: 'swlicense' }] },
+    key: 'master', icon: Database, label: '기준정보', subs: [
+      { key: 'codes', icon: Tags, tone: 'pink', label: '코드·품목', tabs: [{ view: 'master' }] },
+      { key: 'life', icon: Hourglass, tone: 'emerald', label: '수명관리', tabs: [{ view: 'lifecycle' }] },
+      { key: 'sw', icon: KeyRound, tone: 'indigo', label: 'S/W 라이선스', tabs: [{ view: 'swlicense' }] },
     ],
   },
 ];
+
+// 하위 메뉴 아이콘 색 (시안 그림의 색: 바탕은 옅게, 그림은 진하게 / 고른 메뉴는 진한 바탕 + 흰 그림)
+export const TONES = {
+  blue: ['#EAF1FF', '#2563EB'], green: ['#E8F7EE', '#16A34A'], violet: ['#F1EBFF', '#7C3AED'],
+  teal: ['#E3F6F3', '#0D9488'], orange: ['#FFF0E4', '#EA580C'], sky: ['#E6F3FC', '#0284C7'],
+  amber: ['#FFF4DD', '#D97706'], pink: ['#FDECF3', '#DB2777'], emerald: ['#E6F6EE', '#059669'], indigo: ['#ECEEFE', '#4F46E5'],
+};
 
 // 아직 화면이 없는 메뉴 ('준비 중')
 export const COMING_SOON = {
