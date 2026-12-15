@@ -6,6 +6,7 @@ import { apiJson, jsonBody } from '../api/client';
  * 수정본 바뀐 값 (2026-12-11, reviews/revision.py)
  *  사람이 고친 PPT·엑셀(수정본)과 같은 버전 원본을 비교한 결과를 보여 주고, 고른 것만 ITAM에 반영한다.
  *   - 원본: 그 버전을 만들 때 값 / 수정본: 사람이 고친 값 / 지금 ITAM: 지금 DB 값
+ *   - 파일 버전 수정본(v0.5, 2026-12-15): 기본은 앞 버전 수정본(v0.4)과 비교, '원본과 비교'로 바꿀 수 있음
  *   - 충돌: 만든 뒤 ITAM에서도 그 칸을 바꿈 → 기본 선택 안 함
  *   - 확인 필요: 반영 전 확인할 것이 있는 항목 (배포용 엑셀 License 합계 수량, 줄 삭제 등) → 기본 선택 안 함
  */
@@ -19,13 +20,14 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
   const [report, setReport] = useState(initialReport);
   const [picked, setPicked] = useState(() => new Set((initialReport?.changes || []).filter(c => c.pick).map(c => c.key)));
   const [busy, setBusy] = useState(false);
+  const [base, setBase] = useState(null);   // null = 처음 받은 결과, 'prev' = 앞 버전 수정본(있으면), 'orig' = ITAM이 만든 원본
 
   useEffect(() => {
-    if (initialReport) return;
-    apiJson(`/api/reviews/${caseId}/revision/${output.id}/`)
+    if (initialReport && base === null) return;
+    apiJson(`/api/reviews/${caseId}/revision/${output.id}/${base === 'orig' ? '?base=orig' : ''}`)
       .then(r => { setReport(r); setPicked(new Set(r.changes.filter(c => c.pick).map(c => c.key))); })
       .catch(err => { showToast(err.message, 'error'); onClose(); });
-  }, [caseId, output.id, initialReport, showToast, onClose]);
+  }, [caseId, output.id, initialReport, showToast, onClose, base]);
 
   const groups = useMemo(() => {
     const g = {};
@@ -38,7 +40,7 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
     setBusy(true);
     try {
       if (beforeApply) await beforeApply();
-      const d = await apiJson(`/api/reviews/${caseId}/revision/${output.id}/apply/`, jsonBody('POST', { keys: [...picked] }));
+      const d = await apiJson(`/api/reviews/${caseId}/revision/${output.id}/apply/`, jsonBody('POST', { keys: [...picked], base: base === 'orig' ? 'orig' : undefined }));
       showToast(`${d.applied}건을 ITAM에 반영했습니다.`);
       setReport(d.report);
       setPicked(new Set(d.report.changes.filter(c => c.pick).map(c => c.key)));
@@ -49,6 +51,8 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
   const kinds = report?.kinds || [];
   const kindLabel = kinds.map(k => (k === 'xlsx' ? '배포용 엑셀' : 'PPT')).join(' + ') || 'PPT';
   const both = kinds.length > 1;
+  const fileVer = report?.file_version || output.file_version;
+  const baseLabel = report?.base === 'edit' ? report.base_label : (report?.version ? `v${report.version}` : '');
   // 원본 버전 고르기 (예전 파일·파일 이름을 바꿔 원본을 못 찾았을 때)
   const [ver, setVer] = useState('');
   const chooseVersion = async () => {
@@ -68,9 +72,9 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
         <div className="px-6 py-4 border-b border-slate-100 flex items-start gap-3">
           <GitCompare size={20} className="text-amber-600 mt-0.5" />
           <div className="flex-1 min-w-0">
-            <div className="text-lg font-bold text-slate-800">수정본 바뀐 값{(report?.version || output.version) ? ` · v${report?.version || output.version}` : ''} {kindLabel}</div>
+            <div className="text-lg font-bold text-slate-800">수정본 바뀐 값{fileVer ? ` · v${fileVer} 수정본` : (report?.version || output.version) ? ` · v${report?.version || output.version}` : ''} {kindLabel}</div>
             <p className="text-sm text-slate-500 mt-0.5">
-              {report?.version ? `v${report.version}` : '원본'}과 비교해 사람이 고친 칸입니다. <b className="text-slate-700">체크한 것만 ITAM에 반영</b>하고, 나머지는 수정본 파일에만 남습니다.
+              {baseLabel || '원본'}과 비교해 사람이 고친 칸입니다. <b className="text-slate-700">체크한 것만 ITAM에 반영</b>하고, 나머지는 수정본 파일에만 남습니다.
               {report?.basis && <span className="block text-xs text-slate-400 mt-0.5">비교 기준: {report.basis} · 수정본은 다음 만들기의 기준 파일이 됩니다.</span>}
             </p>
           </div>
@@ -91,6 +95,18 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
                     className="px-3 py-1 rounded-md bg-amber-600 text-white text-sm font-medium disabled:opacity-50">이 버전과 비교</button>
                 </div>
               )}
+              {report.prior_label && (
+                <div className="flex flex-wrap items-center gap-2 text-sm bg-violet-50 border border-violet-200 rounded-lg px-3 py-2">
+                  <span className="text-violet-800">비교 기준</span>
+                  <div className="inline-flex rounded-md border border-violet-200 bg-white overflow-hidden" role="group" aria-label="비교 기준">
+                    <button onClick={() => setBase('prev')} disabled={busy}
+                      className={`px-2.5 py-1 text-sm ${report.base === 'edit' ? 'bg-violet-600 text-white font-medium' : 'text-violet-700'}`}>앞 버전 ({report.prior_label})</button>
+                    <button onClick={() => setBase('orig')} disabled={busy}
+                      className={`px-2.5 py-1 text-sm ${report.base === 'orig' ? 'bg-violet-600 text-white font-medium' : 'text-violet-700'}`}>ITAM 원본 (v{report.version})</button>
+                  </div>
+                  <span className="text-xs text-violet-700/80">{report.base === 'edit' ? '앞 버전 이후 고친 칸만 봅니다. 앞 버전에서 반영하지 않은 값은 원본과 비교해 보세요.' : 'ITAM이 만든 원본 이후 고친 칸을 모두 봅니다.'}</span>
+                </div>
+              )}
               {report.notes.map((n, i) => (
                 <div key={i} className="text-sm text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">{n}</div>
               ))}
@@ -104,7 +120,7 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
                         {both && <th className="px-2 py-2 text-left w-24">파일</th>}
                         <th className="px-2 py-2 text-left">대상</th>
                         <th className="px-2 py-2 text-left">항목</th>
-                        <th className="px-2 py-2 text-left">원본 <span className="font-normal">({report.version ? `v${report.version}` : '처음'} 만들 때)</span></th>
+                        <th className="px-2 py-2 text-left">{report.base === 'edit' ? <>앞 버전 <span className="font-normal">({report.base_label})</span></> : <>원본 <span className="font-normal">({report.version ? `v${report.version}` : '처음'} 만들 때)</span></>}</th>
                         <th className="px-2 py-2 text-left">수정본 <span className="font-normal">(사람이 고친 값)</span></th>
                         <th className="px-2 py-2 text-left">지금 ITAM</th>
                         <th className="px-2 py-2 text-left w-24">상태</th>

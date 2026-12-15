@@ -37,11 +37,12 @@ def output_name(o, kind):
 
 def output_dict(o):
     # 수정본 순번 (2026-12-14): 같은 원본 버전을 고친 수정본이 여러 개면 'v0.3 수정 1·2·3'으로 구분
-    edit_no = (ReviewOutput.objects.filter(case_id=o.case_id, kind='edit', version=o.version,
+    # 파일 버전이 있는 수정본(v0.5)은 같은 파일 버전끼리 센다 (2026-12-15)
+    edit_no = (ReviewOutput.objects.filter(case_id=o.case_id, kind='edit', version=o.version, file_version=o.file_version,
                                            created_at__lte=o.created_at).count() if o.kind == 'edit' else 0)
     return {
         'id': o.id, 'ok': o.ok, 'log': o.log, 'created_at': _dt(o.created_at), 'version': o.version, 'kind': o.kind,
-        'edit_no': edit_no,
+        'edit_no': edit_no, 'file_version': o.file_version,
         'created_by': o.created_by.username if o.created_by else '',
         'pptx_name': output_name(o, 'pptx') if o.pptx else '',
         'xlsx_name': output_name(o, 'xlsx') if o.xlsx else '',
@@ -353,7 +354,7 @@ def case_revision_pending(request, case_id):
 def case_revision_report(request, case_id, output_id):
     from . import revision
     out = _edit_output(case_id, output_id)
-    return JsonResponse(revision.compare(out.case, out))
+    return JsonResponse(revision.compare(out.case, out, base=request.GET.get('base') or None))
 
 
 @api('POST')
@@ -364,7 +365,8 @@ def case_revision_apply(request, case_id, output_id):
     keys = body(request).get('keys')
     if not isinstance(keys, list) or not keys:
         raise ValidationError('반영할 항목을 골라 주세요.')
-    n, report = revision.apply(out.case, out, [str(k) for k in keys], request.user if request.user.is_authenticated else None)
+    n, report = revision.apply(out.case, out, [str(k) for k in keys], request.user if request.user.is_authenticated else None,
+                               base=body(request).get('base') or None)
     case = ReviewCase.objects.get(id=case_id)
     return JsonResponse({'applied': n, 'case': case_dict(case, outputs=True), 'report': report})
 

@@ -275,6 +275,35 @@ def _name_version(case, file_name, need_head):
 KIND_LABEL = {'pptx': 'PPT', 'xlsx': '배포용 엑셀'}
 
 
+def _vnum(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def file_version_of(file_name):
+    """사람이 고친 final 문서 이름의 버전 ('(미래로시스템)분석실_M-ADMS27_v0.5_20261214.pptx' → '0.5', 2026-12-15)"""
+    m = NAME_VERSION.search(Path(file_name or '').stem)
+    return m.group(1) if m else ''
+
+
+def prior_edit(case, edit, kind):
+    """파일 버전이 있는 수정본(v0.5)이 이어 고친 앞 버전 수정본: 같은 원본에서 나온 더 낮은 파일 버전 중 가장 높은 것 (2026-12-15)"""
+    me = _vnum(edit.file_version)
+    if me is None:
+        return None
+    best, key = None, None
+    qs = case.outputs.filter(kind='edit', version=edit.version, created_at__lt=edit.created_at).exclude(id=edit.id)
+    for o in qs.exclude(file_version=''):
+        v = _vnum(o.file_version)
+        if v is None or v >= me or not getattr(o, kind):
+            continue
+        if key is None or (v, o.created_at) > key:
+            best, key = o, (v, o.created_at)
+    return best
+
+
 def _content_version(case, mark, kind):
     """예전 표시(심의건 id 없음, 12/9~12/11 PPT): 만든 자료 파일 안 표시의 구매 사양과 똑같은 것 → 그 버전.
     수정본은 원본의 숨긴 값을 그대로 갖고 있으므로 파일 이름을 바꿔도(v0.3 → v0.4) 원본을 찾는다"""
@@ -366,7 +395,9 @@ def upload(case, files, user=None, force=False):
             cand = cand.filter(created_at__gt=last)
         cand = cand.first()
         k = infos[0]['kind']
-        if cand is not None and not getattr(cand, k) and (not version or not cand.version or cand.version == version):
+        fv1 = file_version_of(infos[0]['name'])
+        if (cand is not None and not getattr(cand, k) and (not version or not cand.version or cand.version == version)
+                and (not fv1 or not cand.file_version or cand.file_version == fv1)):
             target = cand
     set_version = version or (target.version if target is not None else '')
     who = user.username if user is not None and user.is_authenticated else '-'
@@ -386,9 +417,9 @@ def upload(case, files, user=None, force=False):
             log.append('[바탕] 다음 PPT·엑셀 만들기부터 배포용 엑셀을 이 파일에 만들어 넣음 (ITAMS 시트만 바꾸고 다른 시트·노란 칸 값은 유지)')
         label = KIND_LABEL[i['kind']]
         if i['src'] == 'legacy':
-            log.append(f"[확인] {label}: 12/11 이전에 만든 파일 → "
+            log.append(f"[확인] {label}: 파일 안에 버전 표시가 없어 "
                        + ('만든 자료와 내용을 맞대어' if i['how'] == 'content' else '파일 이름으로')
-                       + f" v{i['version']} 원본으로 봄")
+                       + f" v{i['version']}에서 이어진 파일로 봄")
         elif i['src'] == 'unknown' and set_version:
             log.append(f'[확인] {label}: 버전 표시가 없어 같은 세트의 v{set_version}으로 봄')
         elif i['src'] == 'unknown':
@@ -404,8 +435,21 @@ def upload(case, files, user=None, force=False):
     else:
         out = ReviewOutput(case=case, created_by=user if user is not None and user.is_authenticated else None,
                            version=version, kind='edit', log='\n'.join(log))
+    # 파일 버전 (2026-12-15): 사람이 붙인 final 문서 버전(v0.5)이 원본 버전보다 크면 그 수정본의 버전으로 씀
+    fvs = [v for v in (file_version_of(i['name']) for i in infos) if _vnum(v) is not None]
+    fv = max(fvs, key=float) if fvs else ''
+    if fv and not out.file_version and (_vnum(out.version) is None or float(fv) > float(out.version)):
+        others = case.outputs.exclude(id=out.id) if out.id else case.outputs.all()
+        top = max([x for row in others.values_list('version', 'file_version') for x in map(_vnum, row) if x is not None],
+                  default=None)
+        out.file_version = fv
+        msg = f"[버전] 파일 이름의 v{fv}로 등록" + (f" (원본 v{out.version}에서 이어 고친 파일)" if out.version else '')
+        if top is not None and float(fv) < top:
+            msg += f" — 이미 있는 v{top:.1f}보다 낮은 번호입니다. 파일 이름을 확인해 주세요"
+        out.log = (out.log + '\n' if out.log else '') + msg
     for i in infos:
-        getattr(out, i['kind']).save(f"{doc_name(case, version=out.version)}_수정본.{i['kind']}", ContentFile(i['data']), save=False)
+        getattr(out, i['kind']).save(f"{doc_name(case, version=out.file_version or out.version)}_수정본.{i['kind']}",
+                                     ContentFile(i['data']), save=False)
     out.save()
     ReviewCase.objects.filter(pk=case.pk).update(updated_at=timezone.now())
     return out, target is not None
@@ -418,7 +462,9 @@ def set_version(case, edit, version, user=None):
     who = user.username if user is not None and user.is_authenticated else '-'
     edit.version = version
     edit.log = (edit.log + '\n' if edit.log else '') + f'[원본 버전] v{version} 선택 ({who})'
-    edit.save(update_fields=['version', 'log'])
+    if edit.file_version and (_vnum(edit.file_version) or 0) <= float(version):
+        edit.file_version = ''   # 파일 버전은 원본보다 클 때만
+    edit.save(update_fields=['version', 'log', 'file_version'])
     return edit
 
 
@@ -671,14 +717,16 @@ def _upload_name(edit, kind):
     return ''
 
 
-def compare(case, edit, kinds=None):
-    """수정본(ReviewOutput kind=edit, PPT·엑셀 세트)과 원본·지금 DB를 맞대어 바뀐 값 목록을 만든다"""
+def compare(case, edit, kinds=None, base=None):
+    """수정본(ReviewOutput kind=edit, PPT·엑셀 세트)과 원본·지금 DB를 맞대어 바뀐 값 목록을 만든다.
+    base (2026-12-15): None이면 파일 버전이 있는 수정본(v0.5)은 앞 버전 수정본(v0.4)과 비교, 'orig'면 ITAM이 만든 원본과"""
     from .services import case_items, diagram_data
     ks = [k for k in ('pptx', 'xlsx') if getattr(edit, k) and (kinds is None or k in kinds)]
     versions = list(case.outputs.filter(kind='gen').exclude(version='').order_by('-created_at')
                     .values_list('version', flat=True))
     report = {'output_id': edit.id, 'file_kind': '+'.join(ks), 'kinds': ks, 'version': edit.version, 'basis': '',
-              'changes': [], 'gone': [], 'notes': [], 'need_version': False, 'versions': versions}
+              'changes': [], 'gone': [], 'notes': [], 'need_version': False, 'versions': versions,
+              'file_version': edit.file_version, 'base': 'orig', 'base_label': '', 'prior_label': ''}
     if case.input_mode != 'FORM':
         report['notes'].append("구매 사양을 엑셀로 올린 심의건이라 바뀐 값은 반영하지 않습니다 (바탕으로만 씀). "
                                "'화면에서 입력'으로 바꾸면 비교할 수 있습니다.")
@@ -709,11 +757,21 @@ def compare(case, edit, kinds=None):
         report['version'] = version
         mark = mark or {}
         if src == 'legacy':
-            report['notes'].append(f"{label}: 12/11 이전에 만든 파일이라 "
+            report['notes'].append(f"{label}: 파일 안에 버전 표시가 없어 "
                                    + ('만든 자료와 내용을 맞대어' if how == 'content' else '파일 이름으로')
-                                   + f' v{version} 원본을 찾았습니다.'
+                                   + f' v{version}에서 이어진 파일로 찾았습니다.'
                                    + ('' if mark.get('items') else ' 만든 뒤 ITAM에서 바뀐 칸(양쪽 변경)은 확인하지 못합니다.'))
-        basis.append(f"{label} v{orig.version} ({timezone.localtime(orig.created_at).strftime('%m-%d %H:%M')})")
+        prev = prior_edit(case, edit, kind)
+        if prev is not None:
+            report['prior_label'] = f'v{prev.file_version} 수정본'
+        if prev is not None and base != 'orig':
+            orig = prev   # 앞 버전 수정본(v0.4)과 비교 → 이미 본 변경은 다시 나오지 않음
+            report['base'] = 'edit'
+            report['base_label'] = f'v{prev.file_version} 수정본'
+            basis.append(f"{label} v{prev.file_version} 수정본 ({timezone.localtime(prev.created_at).strftime('%m-%d %H:%M')})")
+        else:
+            report['base_label'] = report['base_label'] or f'v{orig.version}'
+            basis.append(f"{label} v{orig.version} ({timezone.localtime(orig.created_at).strftime('%m-%d %H:%M')})")
         with getattr(orig, kind).open('rb') as f:
             odata = f.read()
         o_items, e_items = _read_items(odata, kind), _read_items(data, kind)
@@ -750,7 +808,9 @@ def compare(case, edit, kinds=None):
     for c in report['changes']:
         c['pick'] = c['can_apply'] and c['status'] == 'ok' and not c.get('caution')
     if not report['changes'] and not report['need_version'] and basis:
-        report['notes'].append('원본과 비교해 ITAM에 반영할 값이 없습니다 (사람이 고친 부분은 ITAMS가 만들지 않는 쪽·칸입니다).')
+        report['notes'].append(f"{report['base_label'] or '원본'}과 비교해 ITAM에 반영할 값이 없습니다"
+                               + (' (앞 버전에서 반영하지 않은 값은 원본과 비교해 보세요).' if report['base'] == 'edit'
+                                  else ' (사람이 고친 부분은 ITAMS가 만들지 않는 쪽·칸입니다).'))
     return report
 
 
@@ -766,10 +826,10 @@ def _set(row, path, v):
         row[path] = '' if v is None else v
 
 
-def apply(case, edit, keys, user=None):
+def apply(case, edit, keys, user=None, base=None):
     """고른 변경만 반영. 줄 id를 유지한 채 고치므로 구성도 편집값이 남는다. (반영 건수, 새 비교 결과)"""
     from .services import _save_diagram, case_items, diagram_data, save_items
-    report = compare(case, edit)
+    report = compare(case, edit, base=base)
     keys = set(keys or [])
     picked = [c for c in report['changes'] if c['key'] in keys and c['can_apply']]
     items = [c for c in picked if c['type'] in ('field', 'add', 'remove')]
@@ -810,7 +870,7 @@ def apply(case, edit, keys, user=None):
             f"[반영] {timezone.localtime().strftime('%Y-%m-%d %H:%M')} {who}: "
             + ', '.join(f"{c['target']} {c['label']}" for c in picked[:20]) + (f' 외 {len(picked) - 20}건' if len(picked) > 20 else ''))
         edit.save(update_fields=['log'])
-    return len(picked), compare(case, edit)
+    return len(picked), compare(case, edit, base=base)
 
 
 def pending(case):
@@ -827,7 +887,7 @@ def pending(case):
         seen.update(ks)
         if not ks:
             continue
-        rep = compare(case, e, ks)
+        rep = compare(case, e, ks, base='orig')   # 앞 버전에서 반영하지 않은 값도 만들면 덮이므로 원본과
         rows = [c for c in rep['changes'] if c.get('can_apply')]
         if rows or rep['need_version']:
             out.append({'output_id': e.id, 'version': rep.get('version') or e.version, 'file_kind': '+'.join(ks),
