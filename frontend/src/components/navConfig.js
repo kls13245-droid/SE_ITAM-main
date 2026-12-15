@@ -10,6 +10,7 @@ import {
  *  2단(하위 메뉴): H/W 사이클 순서 번호(1~7) — 설계 1~3, 유지보수 4~7
  *    (2026-12-16) 화면에는 번호 대신 메뉴별 아이콘(icon·색 tone)을 보인다. no 는 순서 정보로만 남김
  *    1단 메뉴와 3단 탭도 icon 을 가진다 (탭 색은 속한 하위 메뉴의 tone)
+ *    하위 메뉴는 상단 메뉴에 마우스를 올리면 펼쳐지는 패널로 보인다 (desc = 패널의 한 줄 설명)
  *  3단(탭): 하위 메뉴 안의 업무 영역. label 이 있는 탭만 탭 줄로 보인다.
  * 각 탭의 view 는 App 의 화면 키(view)와 같다. ready=false 인 화면은 '준비 중'.
  * 메뉴 편집(계정별 배치 저장)은 나중에 다시 구현할 예정.
@@ -19,18 +20,18 @@ export const NAV = [
   { key: 'workboard', icon: SquareKanban, label: '작업 보드', subs: [{ key: 'workboard', tabs: [{ view: 'workboard' }] }] },
   {
     key: 'design', icon: PencilRuler, label: '설계', subs: [
-      { key: 'spec', no: 1, icon: ServerCog, tone: 'blue', label: 'H/W Spec 산정', tabs: [{ view: 'quotes', label: '견적서', icon: Receipt }] },
-      { key: 'review', no: 2, icon: Gavel, tone: 'green', label: '심의', tabs: [{ view: 'reviews' }] },
-      { key: 'po', no: 3, icon: ShoppingCart, tone: 'violet', label: '발주', tabs: [{ view: 'po' }] },
+      { key: 'spec', no: 1, icon: ServerCog, tone: 'blue', label: 'H/W Spec 산정', desc: '견적서 올리기·공급사 비교', tabs: [{ view: 'quotes', label: '견적서', icon: Receipt }] },
+      { key: 'review', no: 2, icon: Gavel, tone: 'green', label: '심의', desc: 'ADB 심의건·구매 사양·PPT', tabs: [{ view: 'reviews' }] },
+      { key: 'po', no: 3, icon: ShoppingCart, tone: 'violet', label: '발주', desc: '준비 중', tabs: [{ view: 'po' }] },
     ],
   },
   {
     key: 'ops', icon: HardHat, label: '유지보수', subs: [
-      { key: 'intake', no: 4, icon: PackagePlus, tone: 'teal', label: '사내 입고', tabs: [{ view: 'intake' }] },
-      { key: 'stock', no: 5, icon: Warehouse, tone: 'orange', label: '사내 재고', tabs: [{ view: 'stock' }] },
-      { key: 'deliv', no: 6, icon: Truck, tone: 'sky', label: '납품', tabs: [{ view: 'receiving', label: '발주·납품 비교', icon: GitCompareArrows }] },
+      { key: 'intake', no: 4, icon: PackagePlus, tone: 'teal', label: '사내 입고', desc: '셋업 랙에 올려 셋업·MAC 기록', tabs: [{ view: 'intake' }] },
+      { key: 'stock', no: 5, icon: Warehouse, tone: 'orange', label: '사내 재고', desc: '준비 중', tabs: [{ view: 'stock' }] },
+      { key: 'deliv', no: 6, icon: Truck, tone: 'sky', label: '납품', desc: '발주·납품 비교', tabs: [{ view: 'receiving', label: '발주·납품 비교', icon: GitCompareArrows }] },
       {
-        key: 'maint', no: 7, icon: Wrench, tone: 'amber', label: '유지보수', tabs: [
+        key: 'maint', no: 7, icon: Wrench, tone: 'amber', label: '유지보수', desc: '서버·사이트 현황, 장애·유지보수 보고', tabs: [
           { view: 'field', label: '서버 현황', icon: Server }, { view: 'topology', label: '사이트 현황', icon: Building2 },
           { view: 'incidents', label: '장애·유지보수 보고', icon: TriangleAlert },
         ],
@@ -39,9 +40,9 @@ export const NAV = [
   },
   {
     key: 'master', icon: Database, label: '기준정보', subs: [
-      { key: 'codes', icon: Tags, tone: 'pink', label: '코드·품목', tabs: [{ view: 'master' }] },
-      { key: 'life', icon: Hourglass, tone: 'emerald', label: '수명관리', tabs: [{ view: 'lifecycle' }] },
-      { key: 'sw', icon: KeyRound, tone: 'indigo', label: 'S/W 라이선스', tabs: [{ view: 'swlicense' }] },
+      { key: 'codes', icon: Tags, tone: 'pink', label: '코드·품목', desc: 'PJT·CIS 코드·Part·슬롯·모델 Spec', tabs: [{ view: 'master' }] },
+      { key: 'life', icon: Hourglass, tone: 'emerald', label: '수명관리', desc: '만료·워런티·EOL·EOSL', tabs: [{ view: 'lifecycle' }] },
+      { key: 'sw', icon: KeyRound, tone: 'indigo', label: 'S/W 라이선스', desc: '영구·구독 라이선스 관리대장', tabs: [{ view: 'swlicense' }] },
     ],
   },
 ];

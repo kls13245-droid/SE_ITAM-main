@@ -382,6 +382,25 @@ def move_server(request, server_id):
                          'field_asset_changed': changed, 'message': f'{server.hostname}을(를) 옮겼습니다.'})
 
 
+@api('POST')
+def move_rack(request, rack_id):
+    """사이트 현황 '랙 옮기기' 창: 랙을 통째로 다른 건물로. {building_id, dry_run}
+    dry_run이면 검사 결과만 (problems, servers, from, to, field_changes: 서버 현황 단지·현장 바뀜)."""
+    from .services import move_rack as do_move, rack_move_check
+    rack = Rack.objects.select_related('building__campus').get(id=rack_id)
+    data = body(request)
+    building = Building.objects.select_related('campus').get(id=to_int(data.get('building_id'), '건물', required=True, minimum=1))
+    if data.get('dry_run'):
+        check = rack_move_check(rack, building)
+        check['field_changes'] = [{k: c[k] for k in ('hostname', 'from', 'to')} for c in check['field_changes']]
+        return JsonResponse(check)
+    rack, before, after, check = do_move(rack, building)
+    return JsonResponse({'rack': {'id': rack.id, 'name': rack.name, 'building_id': building.id},
+                         'from': before, 'to': after, 'servers': check['servers'],
+                         'field_changed': len(check['field_changes']),
+                         'message': f"랙 {rack.name}을(를) {building.name}(으)로 옮겼습니다."})
+
+
 @api('DELETE')
 def delete_server(request, server_id):
     server = ServerAsset.objects.get(id=server_id)

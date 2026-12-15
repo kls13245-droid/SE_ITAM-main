@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { CalendarClock, AlertTriangle, FileSpreadsheet, Loader2, Upload, FileKey2, ShieldCheck, Cpu, BellRing } from 'lucide-react';
+import { AlertTriangle, FileSpreadsheet, Loader2, Upload, FileKey2, ShieldCheck, Cpu, BellRing } from 'lucide-react';
 import { apiFetch, apiJson, jsonBody } from '../api/client';
 import FileButton from './FileButton';
 import LcLicenses from './LcLicenses';
@@ -7,6 +7,7 @@ import LcModels from './LcModels';
 import LcWarranty from './LcWarranty';
 import { Badge, Dday, Modal } from './lifecycleUi';
 import { ANNOUNCE_STYLE, btnGhost, btnPrimary, td, th } from './lifecycleStyle';
+import MenuIcon from './MenuIcon';
 
 /*
  * 수명·라이선스 메뉴 (2026-12-09, 박정식 요청)
@@ -34,7 +35,7 @@ export default function Lifecycle({ showToast, askDelete, only, onOpenLicenses }
   return (
     <div className="flex-1 flex flex-col min-w-0 animate-in fade-in duration-300">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-        <h2 className="text-2xl font-bold text-slate-800 flex items-center"><CalendarClock className="mr-2 text-indigo-500" /> {only ? 'S/W 라이선스' : '수명관리'}</h2>
+        <h2 className="text-2xl font-bold text-slate-800 flex items-center"><MenuIcon view={only ? 'swlicense' : 'lifecycle'} size={24} className="mr-2" /> {only ? 'S/W 라이선스' : '수명관리'}</h2>
         <div className="flex items-center gap-2">
           {tabs.length > 0 && <div className="flex bg-white border border-slate-200 rounded-lg p-1 shadow-sm">
             {tabs.map(([k, label, Icon]) => (

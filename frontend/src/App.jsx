@@ -1108,7 +1108,6 @@ export default function App() {
             setNewBuildingName={setNewBuildingName}
             targetCampusId={targetCampusId}
             onRefresh={() => fetchSiteData()}
-            onSelectCampus={(id) => setExpandedCampus(id)}
             onStartAddCampus={() => setIsAddingCampus(true)}
             onSaveCampus={handleSaveCampus}
             onCancelCampus={() => { setIsAddingCampus(false); setNewCampusName(''); }}
@@ -1170,6 +1169,7 @@ export default function App() {
           ) : !selectedRack ? (
             <RackBoard
               building={selectedBuilding}
+              siteData={siteData}
               onOpenRack={handleRackClick}
               onOpenServer={(rack, srv) => { handleRackClick(rack); setSelectedServer(srv); }}
               onRenameRack={handleRenameRack}

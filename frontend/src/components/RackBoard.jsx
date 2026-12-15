@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, Edit, Trash2, Loader2, ArrowRight, CheckCircle2, AlertTriangle, MapPin } from 'lucide-react';
+import { Plus, Edit, Trash2, Loader2, ArrowRight, CheckCircle2, AlertTriangle, MoveRight } from 'lucide-react';
+import RackMoveModal from './RackMoveModal';
 import { apiJson, jsonBody } from '../api/client';
+import MenuIcon from './MenuIcon';
 
 /*
  * 랙 현황판 (2026-12-09): 건물의 모든 랙 U 그림을 나란히. 서버를 다른 랙(또는 같은 랙)의 빈 U로 끌어 놓으면
@@ -106,7 +108,8 @@ export function MoveDialog({ move, onClose, onMoved, showToast, onOpenFieldAsset
   );
 }
 
-export default function RackBoard({ building, onOpenRack, onOpenServer, onRenameRack, onDeleteRack, onAddRack, onMoved, showToast, onOpenFieldAsset }) {
+export default function RackBoard({ building, siteData = [], onOpenRack, onOpenServer, onRenameRack, onDeleteRack, onAddRack, onMoved, showToast, onOpenFieldAsset }) {
+  const [movingRacks, setMovingRacks] = useState(false); // 랙 옮기기 창 (RackMoveModal)
   const [drag, setDrag] = useState(null);     // { server, rack }
   const [hover, setHover] = useState(null);   // { rackId, start, error }
   const [move, setMove] = useState(null);
@@ -143,11 +146,20 @@ export default function RackBoard({ building, onOpenRack, onOpenServer, onRename
   return (
     <div className="flex-1 min-w-0 animate-in fade-in duration-300">
       <div className="flex flex-wrap items-center gap-3 mb-4">
-        <h2 className="text-xl font-bold text-slate-800 flex items-center"><MapPin className="mr-2 text-blue-500" size={20} /> {building.name} 랙 현황판</h2>
+        <h2 className="text-xl font-bold text-slate-800 flex items-center"><MenuIcon view="topology" size={20} className="mr-2" /> {building.name} 랙 현황판</h2>
         <span className="text-sm text-slate-500">랙 {racks.length}개 · 장비 {count}대 · 서버를 다른 랙의 빈 U로 끌어 놓으면 옮깁니다</span>
         <span className="flex-1" />
+        {racks.length > 0 && (
+          <button onClick={() => setMovingRacks(true)} className="inline-flex items-center gap-1 text-sm border border-slate-300 bg-white rounded-lg px-3 py-1.5 hover:bg-slate-50" title="랙을 통째로 다른 건물로">
+            <MoveRight size={14} /> 랙 옮기기
+          </button>
+        )}
         <button onClick={onAddRack} className="inline-flex items-center gap-1 text-sm border border-slate-300 bg-white rounded-lg px-3 py-1.5 hover:bg-slate-50"><Plus size={14} /> 랙 추가</button>
       </div>
+      {movingRacks && (
+        <RackMoveModal siteData={siteData} building={building} showToast={showToast}
+          onClose={() => setMovingRacks(false)} onMoved={onMoved} />
+      )}
       {racks.length === 0 ? (
         <div className="text-slate-500 text-sm">랙이 없습니다. 「랙 추가」로 만드세요.</div>
       ) : (
