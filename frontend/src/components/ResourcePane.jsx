@@ -14,9 +14,10 @@ const LIMIT = 70;   // 사용율 관리 기준 (%)
 const n = (v) => (v === '' || v == null || Number.isNaN(Number(v)) ? null : Number(v));
 const pct = (a, b, c) => { const x = n(a), y = n(b), z = n(c); return x != null && y != null && z ? (x * y) / z : null; };
 
-export default function ResourcePane({ c, showToast, onDirty, onSaved }) {
+export default function ResourcePane({ c, showToast, onDirty, onSaved, onDraft, bindRef }) {
   const [rows, setRows] = useState([]);
   const [vals, setVals] = useState({});
+  const [cells, setCells] = useState({});   // 아래 표(디스크·스토리지·DB) 노란 칸 — 엑셀 미리 보기에서 입력 (2026-12-15)
   const [saved, setSaved] = useState('{}');
   const [versions, setVersions] = useState([]);
   const [busy, setBusy] = useState('load');
@@ -26,7 +27,8 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved }) {
   const take = useCallback((d) => {
     const v = {};
     d.rows.forEach(r => { v[r.key] = { host: { ...r.host_vals }, guests: clone(r.guests) }; });
-    setRows(d.rows); setVals(v); setSaved(JSON.stringify(v)); setVersions(d.versions || []);
+    const cl = clone(d.data?.cells);
+    setRows(d.rows); setVals(v); setCells(cl); setSaved(JSON.stringify([v, cl])); setVersions(d.versions || []);
   }, []);
   useEffect(() => {
     (async () => {
@@ -34,7 +36,8 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved }) {
     })();
   }, [url, take]);
 
-  const dirty = JSON.stringify(vals) !== saved;
+  const cur = JSON.stringify([vals, cells]);
+  const dirty = cur !== saved;
   useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
 
   const setVal = (key, gi, col, v) => setVals(p => {
@@ -45,23 +48,51 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved }) {
   });
   const addGuest = (key) => setVals(p => { const next = clone(p); next[key].guests.push({}); return next; });
   const delGuest = (key, gi) => setVals(p => { const next = clone(p); next[key].guests.splice(gi, 1); return next; });
+  const payload = () => ({ rows: Object.fromEntries(Object.entries(vals).map(([k, v]) => [k, { host: v.host, guests: v.guests }])), cells });
   const save = async () => {
     setBusy('save');
     try {
-      const data = { rows: Object.fromEntries(Object.entries(vals).map(([k, v]) => [k, { host: v.host, guests: v.guests }])) };
-      take(await apiJson(url, jsonBody('PUT', { data })));
+      take(await apiJson(url, jsonBody('PUT', { data: payload() })));
       showToast?.('리소스 산정을 저장했습니다. 엑셀 \'리소스 산정\' 시트와 PPT HW 구성도(VM)에 반영됩니다.');
       onSaved?.();
     } catch (err) { showToast?.(err.message, 'error'); } finally { setBusy(''); }
   };
-  const pickVersion = (v) => setVals(p => {
+  // 엑셀 미리 보기 노란 칸 입력 → 이 탭 값으로 (키: h|줄|열, g|줄|VM 순번|열, c|줄 이름표|열)
+  const applyExcel = (key, value) => {
+    const parts = key.split('|');
+    if (parts[0] === 'c') {
+      const col = parts.pop(); const sig = parts.slice(1).join('|');
+      setCells(p => {
+        const next = clone(p);
+        const row = { ...(next[sig] || {}) };
+        if (String(value).trim() === '') delete row[col]; else row[col] = value;
+        if (Object.keys(row).length) next[sig] = row; else delete next[sig];
+        return next;
+      });
+      return;
+    }
+    const [kind, key2, a, b] = parts;
+    if (!vals[key2]) return;
+    if (kind === 'h') { setVal(key2, null, a, value); return; }
+    const gi = Number(a);
+    setVals(p => {
+      const next = clone(p);
+      while (next[key2].guests.length <= gi) next[key2].guests.push({});
+      const g = next[key2].guests[gi];
+      if (String(value).trim() === '') delete g[b]; else g[b] = value;
+      return next;
+    });
+  };
+  useEffect(() => { onDraft?.(dirty ? payload() : null); }, [dirty, cur]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (bindRef) bindRef.current = { save: dirty ? save : null, applyExcel }; });
+  const pickVersion = (v) => { setCells(clone(v.data?.cells)); setVals(p => {
     const next = clone(p);
     rows.forEach(r => {
       const s = v.data?.rows?.[r.key] || {};
       next[r.key] = { host: { ...(s.host || {}) }, guests: Array.isArray(s.guests) ? clone(s.guests) : Array.from({ length: r.vm ? Math.max(r.guest_auto, 1) : 0 }, () => ({})) };
     });
     return next;
-  });
+  }); };
   const named = useMemo(() => Object.values(vals).reduce((a, v) => a + v.guests.filter(g => (g.E || '').trim()).length, 0), [vals]);
   const total = useMemo(() => Object.values(vals).reduce((a, v) => a + v.guests.length, 0), [vals]);
 
@@ -74,10 +105,10 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved }) {
       <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-slate-200">
         <div className="text-xs text-slate-500 mr-auto max-w-[760px]">
           엑셀 '리소스 산정' 시트의 서버 리소스 표입니다. <b>회색</b> = 구매 사양에서 자동, <b>흰 칸</b> = 직접 입력(엑셀 노란 칸), 사용율은 % 숫자로.
-          VM 이름은 PPT HW 구성도의 VM과 SW 아키텍처 탭의 VM 박스가 됩니다. 디스크·스토리지·DB 표는 엑셀에서 채워 주세요.
+          VM 이름은 PPT HW 구성도의 VM과 SW 아키텍처 탭의 VM 박스가 됩니다. 디스크·스토리지·DB 표는 오른쪽 <b>엑셀 미리 보기의 노란 칸</b>에 바로 입력하세요{Object.keys(cells).length ? ` (채운 줄 ${Object.keys(cells).length}개)` : ''}.
           <span className="ml-1 font-bold text-slate-700">VM 이름 {named}/{total}</span>
         </div>
-        <Btn onClick={() => setVals(JSON.parse(saved))} disabled={!dirty}><Undo2 size={14} /> 변경 취소</Btn>
+        <Btn onClick={() => { const [v, cl] = JSON.parse(saved); setVals(v); setCells(cl); }} disabled={!dirty}><Undo2 size={14} /> 변경 취소</Btn>
         <button onClick={save} disabled={!dirty || busy === 'save'}
           className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-sm font-bold text-white ${dirty ? 'bg-violet-600 hover:bg-violet-700 ring-2 ring-amber-300' : 'bg-violet-300'}`}>
           {busy === 'save' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} {dirty ? '저장' : '저장됨'}</button>
@@ -170,8 +201,46 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved }) {
           </table>
         </div>
         <p className="text-xs text-slate-500">신규 CPU Spec은 비워 두면 <b className="text-indigo-600">SPEC CPU2017 점수</b>(CPU 모델 × 칩 수, 4종 Base 평균의 평균)가 들어갑니다. 칸에 마우스를 올리면 계산 근거가 보이고, 직접 넣으면 그 값을 씁니다. 노란 칸은 SPEC 결과가 없는 CPU라 직접 입력이 필요합니다.</p>
+        {rows.some(r => r.auto.AJ) && (   // GPU 서버 (2026-12-15)
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <table className="text-xs border-collapse min-w-full">
+              <thead>
+                <tr className="bg-slate-700 text-white">
+                  <th rowSpan={2} className="px-2 py-1.5 text-left">GPU 서버</th>
+                  <th colSpan={6} className="px-2 border-l border-slate-500">기준서버 GPU</th>
+                  <th colSpan={4} className="px-2 border-l border-slate-500">신규 GPU</th>
+                </tr>
+                <tr className="bg-slate-600 text-white">
+                  {['모델', '수량', 'FP32', 'MEM GB', 'Peak %', 'AVG %'].map((h, i) => <th key={h} className={`px-2 py-1 font-medium ${i === 0 ? 'border-l border-slate-500' : ''}`}>{h}</th>)}
+                  {['모델 × 수량', 'FP32', 'MEM GB', '예상 Peak/AVG'].map((h, i) => <th key={h} className={`px-2 font-medium ${i === 0 ? 'border-l border-slate-500' : ''}`}>{h}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.filter(r => r.auto.AJ && vals[r.key]).map(r => {
+                  const h = vals[r.key].host;
+                  return (
+                    <tr key={r.key} className="border-t border-slate-100">
+                      <td className="px-2 py-1 font-bold text-slate-800 whitespace-nowrap">{r.host}</td>
+                      <Cell v={h.AD} on={x => setVal(r.key, null, 'AD', x)} w={90} text />
+                      <Cell v={h.AE} on={x => setVal(r.key, null, 'AE', x)} w={44} />
+                      <Cell v={h.AF} on={x => setVal(r.key, null, 'AF', x)} />
+                      <Cell v={h.AG} on={x => setVal(r.key, null, 'AG', x)} />
+                      <Cell v={h.AH} on={x => setVal(r.key, null, 'AH', x)} />
+                      <Cell v={h.AI} on={x => setVal(r.key, null, 'AI', x)} />
+                      <Auto>{r.auto.AJ}{r.auto.AK ? ` × ${r.auto.AK}` : ''}</Auto>
+                      <Cell v={h.AL} on={x => setVal(r.key, null, 'AL', x)} />
+                      <Cell v={h.AM} on={x => setVal(r.key, null, 'AM', x)} />
+                      <Use v={[pct(h.AG, h.AH, h.AM), pct(h.AG, h.AI, h.AM)]} />
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <p className="px-3 py-2 text-xs text-slate-500">GPU 예상 사용율 = 기준 GPU MEM × 사용율 ÷ 신규 GPU MEM (매크로 엑셀 V2.1-GPU 예시와 같은 식). 신규 GPU가 하나도 없으면 엑셀 GPU 칸은 숨깁니다.</p>
+          </div>
+        )}
         <p className="text-xs text-slate-500">예상 사용율 = 기준 CPU Spec × 사용율 ÷ 신규 CPU Spec (VM은 vCore Spec = 호스트 CPU Spec ÷ 호스트 Thread × vCore). 메모리도 같은 방식. 관리 기준 {LIMIT}%를 넘으면 빨간색.</p>
-        <div className="max-w-[520px]"><Versions versions={versions} cur={JSON.stringify(vals)} onPick={pickVersion} label="채운 칸" /></div>
+        <div className="max-w-[520px]"><Versions versions={versions} cur={JSON.stringify({ rows: vals, cells })} onPick={pickVersion} label="채운 칸" /></div>
       </div>
     </>
   );

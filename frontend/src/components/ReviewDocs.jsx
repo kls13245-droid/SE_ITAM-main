@@ -7,7 +7,6 @@ import {
 import { apiFetch, apiJson, jsonBody, API_BASE_URL } from '../api/client';
 import RevisionDiff from './RevisionDiff';
 import GenerateConfirm from './GenerateConfirm';
-import ReviewPreview from './ReviewPreview';
 import DiagramEditor from './DiagramEditor';
 import QuoteEditor from './QuoteEditor';
 import { btn, btnGhost, btnPrimary, input, upload, projectColor, pickLabel } from './reviewUi';
@@ -595,7 +594,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
             <Receipt size={18} /> 견적
           </button>
           <button onClick={() => setDiagram(true)} disabled={!!busy || !formMode || !c.item_count}
-            title={formMode ? '랙 실장도를 자동 배치하고 장비 위치·값을 고칩니다 (PPT·엑셀 만들기에 반영)' : '화면에서 입력한 구매 사양에서만 쓸 수 있습니다'}
+            title={formMode ? '랙 실장도·리소스 산정·HW/SW 아키텍처·PPT 문구를 고치고 오른쪽에서 바로 미리 봅니다 (PPT·엑셀 만들기에 반영)' : '화면에서 입력한 구매 사양에서만 쓸 수 있습니다'}
             className={`${btn} px-4 py-2.5 bg-white border-slate-300 text-slate-700 hover:bg-slate-50 text-base font-bold`}>
             <Server size={18} /> 구성도 편집
           </button>
@@ -611,8 +610,10 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
           </div>
         </div>
         {copying && <CopyCase c={c} v={copying} setV={setCopying} showToast={showToast} onDone={(n) => { setCopying(null); onCopied?.(n); }} />}
-        {preview && <ReviewPreview c={c} beforeLoad={beforePreview} onClose={closePreview} />}
-        {diagram && <DiagramEditor c={c} beforeLoad={beforePreview} onClose={closeDiagram} showToast={showToast} />}
+        {(preview || diagram) && (   // 구성도 편집 + 미리 보기 한 창 (2026-12-15). 엑셀을 올린 심의건은 미리 보기만
+          <DiagramEditor c={c} beforeLoad={beforePreview} onClose={preview ? closePreview : closeDiagram} showToast={showToast}
+            editable={formMode && !!c.item_count} initial={preview ? 'preview' : 'edit'} />
+        )}
         {quotes && <QuoteEditor c={c} beforeLoad={beforePreview} onClose={closeQuotes} showToast={showToast} />}
         {pendingGen && <GenerateConfirm pending={pendingGen} onClose={() => setPendingGen(null)} onProceed={() => generate(true)}
           onOpenDiff={(p) => { setPendingGen(null); setRevision({ output: { id: p.output_id, version: p.version }, report: null }); }} />}

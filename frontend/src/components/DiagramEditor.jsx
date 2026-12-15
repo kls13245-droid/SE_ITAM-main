@@ -1,19 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, Save, Wand2, Eraser, Undo2, ChevronUp, ChevronDown, Server, Cpu, Boxes, Network } from 'lucide-react';
+import { X, Loader2, Save, Wand2, Eraser, Undo2, ChevronUp, ChevronDown, Server, Cpu, Boxes, Network, Type, Database, PanelLeft, PanelRight, Columns2 } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 import { Btn, Center, Warn, Versions } from './diagramUi';
 import { clone } from './diagramUtil';
 import ResourcePane from './ResourcePane';
 import SwPane from './SwPane';
 import HwPane from './HwPane';
+import PptPane from './PptPane';
+import DbmsPane from './DbmsPane';
+import PreviewPanel from './ReviewPreview';
 
 /**
- * 구성도 편집 · 랙 실장도 (전체 화면 창, 2026-12-08)
- *  - 구매 사양으로 서버가 자동 배치·자동값을 계산하고(reviews/rack.py), 사용자가 고친 값만 저장한다 (ReviewDiagram)
- *  - 랙 그림에서 장비를 끌면 자리 이동 (그때 모든 장비 위치를 고정), 표에서 숫자를 고치면 노란 칸, 비우면 자동값
- *  - 'PPT·엑셀 만들기'와 미리 보기는 저장한 값으로 '랙 실장' 시트·랙 실장도 쪽을 만든다
- *  - 탭: 랙 실장도 / 리소스 산정(ResourcePane, VM 이름) / HW 아키텍처(HwPane) / SW 아키텍처(SwPane)
+ * 구성도 편집 + 미리 보기 (전체 화면 한 창, 2026-12-15 두 창을 합침)
+ *  - 왼쪽: 편집 탭 (랙 실장도 / 리소스 산정 / HW 아키텍처 / SW 아키텍처 / PPT 문구·도형)
+ *  - 오른쪽: 슬라이드·엑셀 미리 보기. 왼쪽에서 고치면 저장 전 값으로 잠시 뒤 다시 만들고, 탭에 맞는 쪽·시트로 이동
+ *  - 엑셀 미리 보기의 '리소스 산정' 노란 칸은 바로 입력 → 리소스 산정 탭 값 (계산값 확인)
+ *  - 구매 사양으로 서버가 자동 배치·자동값을 계산하고(reviews/rack.py 등), 사용자가 고친 값만 저장한다 (ReviewDiagram)
+ *  - 엑셀을 올린 심의건(editable=false)은 미리 보기만
  */
 const ROW = 20;   // U 한 칸 높이 (px)
 const COLS = '180px 36px 84px 200px 60px 44px 44px 44px 56px';
@@ -28,13 +32,34 @@ const KIND_STYLE = {
 const VALUE_COLS = [['w', '전기'], ['lan', 'LAN'], ['pip', 'P.IP']];
 const FIELDS = [['w', '전기(W)'], ['lan', 'LAN'], ['pip', 'P.IP'], ['ha', 'V.IP HA'], ['vm', 'V.IP VM'], ['priv', 'Private']];
 
-const TABS = [['rack', '랙 실장도', Server], ['res', '리소스 산정', Cpu], ['hw', 'HW 아키텍처', Network], ['sw', 'SW 아키텍처', Boxes]];
+const TABS = [['rack', '랙 실장도', Server], ['res', '리소스 산정', Cpu], ['hw', 'HW 아키텍처', Network], ['sw', 'SW 아키텍처', Boxes], ['dbms', 'DBMS 구성', Database], ['ppt', 'PPT 문구·도형', Type]];
+// 탭 → 미리 보기에서 보여 줄 쪽(제목 정규식)·시트
+const FOCUS = {
+  rack: { view: 'slides', match: '실장도' },
+  res: { view: 'excel', sheet: '리소스 산정' },
+  hw: { view: 'slides', match: 'HW Configuration|HW 구성|H/W' },
+  sw: { view: 'slides', match: 'SW Configuration|SW 구성|S/W' },
+  dbms: { view: 'slides', match: 'DBMS 구성 종류|DBMS Architecture' },
+  ppt: { view: 'slides' },
+};
+const LAYOUTS = [['edit', '편집만 넓게', PanelLeft], ['split', '반반', Columns2], ['preview', '미리 보기 넓게', PanelRight]];
 
-export default function DiagramEditor({ c, beforeLoad, onClose, showToast }) {
+export default function DiagramEditor({ c, beforeLoad, onClose, showToast, editable = true, initial = 'edit' }) {
   const [tab, setTab] = useState('rack');
   const [dirty, setDirty] = useState({});
+  const [drafts, setDrafts] = useState({});
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
+  const [layout, setLayout] = useState(editable ? (initial === 'preview' ? 'preview' : 'split') : 'previewOnly');
+  const [ratio, setRatio] = useState(52);         // 왼쪽 편집 칸 너비 (%)
+  const [view, setView] = useState('slides');
+  const [pptSeen, setPptSeen] = useState(false);   // PPT 탭은 처음 열 때 PPT를 만들어 읽으므로(몇 초) 눌렀을 때부터
+  const [focus, setFocus] = useState(null);
+  const [auto, setAutoState] = useState(() => { try { return localStorage.getItem('itam.preview.auto') !== '0'; } catch { return true; } });
+  const setAuto = (v) => { setAutoState(v); try { localStorage.setItem('itam.preview.auto', v ? '1' : '0'); } catch { /* 저장 안 됨 */ } };
+  const [saving, setSaving] = useState(false);
+  const rackRef = useRef(null), resRef = useRef(null), hwRef = useRef(null), swRef = useRef(null), pptRef = useRef(null), dbmsRef = useRef(null);
+  const boxRef = useRef(null);
   useEffect(() => {   // 화면의 구매 사양을 먼저 저장 (한 번)
     (async () => {
       try { if (beforeLoad) await beforeLoad(); setReady(true); } catch (err) { setError(err.message); }
@@ -46,41 +71,118 @@ export default function DiagramEditor({ c, beforeLoad, onClose, showToast }) {
     onClose();
   }, [anyDirty, onClose]);
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    const onKey = (e) => { if (e.key === 'Escape' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target?.tagName)) close(); };
     window.addEventListener('keydown', onKey);
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prev; };
   }, [close]);
   const setD = useCallback((k) => (v) => setDirty(d => (d[k] === v ? d : { ...d, [k]: v })), []);
-  const onDirty = useMemo(() => ({ rack: setD('rack'), res: setD('res'), hw: setD('hw'), sw: setD('sw') }), [setD]);
+  const onDirty = useMemo(() => ({ rack: setD('rack'), res: setD('res'), hw: setD('hw'), sw: setD('sw'), ppt: setD('ppt'), dbms: setD('dbms') }), [setD]);
+  const setDraft = useCallback((k) => (v) => setDrafts(d => {
+    if (v == null) { if (!(k in d)) return d; const n = { ...d }; delete n[k]; return n; }
+    return JSON.stringify(d[k]) === JSON.stringify(v) ? d : { ...d, [k]: v };
+  }), []);
+  const onDraft = useMemo(() => ({ rack: setDraft('rack'), res: setDraft('res'), hw: setDraft('hw'), sw: setDraft('sw'), ppt: setDraft('ppt'), dbms: setDraft('dbms') }), [setDraft]);
+  const sig = useMemo(() => JSON.stringify(drafts), [drafts]);
   // 리소스 산정(VM 이름)을 저장하면 HW·SW 아키텍처의 VM이 바뀌므로 두 탭을 다시 읽음
   const [swKey, setSwKey] = useState(0);
 
+  const pickTab = (k) => {
+    setTab(k);
+    if (k === 'ppt') setPptSeen(true);
+    const f = FOCUS[k];
+    if (f.view) setView(f.view);
+    setFocus(p => ({ ...f, seq: (p?.seq || 0) + 1 }));
+  };
+  const onPptFocus = useCallback((no) => { setView('slides'); setFocus(p => ({ page: no, seq: (p?.seq || 0) + 1 })); }, []);
+  const onExcelEdit = useCallback((key, value) => {
+    resRef.current?.applyExcel?.(key, value);
+  }, []);
+  const saveAll = async () => {
+    setSaving(true);
+    try {
+      for (const r of [resRef, rackRef, hwRef, swRef, dbmsRef, pptRef]) {   // 리소스 산정 먼저 (HW·SW VM 이름)
+        const fn = r.current?.save;
+        if (fn) await fn();
+      }
+    } finally { setSaving(false); }
+  };
+
+  // 가운데 막대를 끌어 편집·미리 보기 너비 조절
+  const startResize = (e) => {
+    const box = boxRef.current?.getBoundingClientRect();
+    if (!box) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const move = (ev) => setRatio(Math.min(80, Math.max(25, ((ev.clientX - box.left) / box.width) * 100)));
+    const el = e.currentTarget;
+    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+  };
+  const leftW = layout === 'edit' ? 100 : layout === 'preview' ? 0 : layout === 'previewOnly' ? 0 : ratio;
+  const showPreview = layout !== 'edit';
+  const nDirty = Object.values(dirty).filter(Boolean).length;
+
   return createPortal(
-    <div className="fixed inset-0 z-[100] bg-slate-900/40 flex" role="dialog" aria-modal="true" aria-label="구성도 편집">
+    <div className="fixed inset-0 z-[100] bg-slate-900/40 flex" role="dialog" aria-modal="true" aria-label="구성도 편집 · 미리 보기">
       <div className="m-3 flex-1 bg-white rounded-2xl shadow-2xl flex flex-col min-w-0 overflow-hidden">
-        <div className="flex flex-wrap items-center gap-2 px-5 pt-3 border-b border-slate-200">
-          <div className="text-base font-bold text-slate-800 truncate mr-4 pb-2">구성도 편집 · {c.title}</div>
-          <div className="flex gap-1 mr-auto" role="tablist">
-            {TABS.map(([k, label, Icon]) => (
-              <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
-                className={`inline-flex items-center gap-1.5 px-4 py-2 text-sm font-bold rounded-t-lg border-b-2 ${tab === k ? 'border-violet-600 text-violet-700 bg-violet-50' : 'border-transparent text-slate-500 hover:bg-slate-50'}`}>
-                <Icon size={14} /> {label}{dirty[k] && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" title="저장 안 함" />}
-              </button>
-            ))}
-          </div>
+        <div className="flex flex-wrap items-center gap-2 px-4 pt-2.5 border-b border-slate-200">
+          <div className="text-base font-bold text-slate-800 truncate mr-3 pb-2 max-w-[280px]" title={c.title}>{editable ? '구성도 편집 · 미리 보기' : '미리 보기'} · {c.title}</div>
+          {editable && (
+            <div className="flex gap-0.5 mr-auto" role="tablist">
+              {TABS.map(([k, label, Icon]) => (
+                <button key={k} role="tab" aria-selected={tab === k} onClick={() => pickTab(k)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-sm font-bold rounded-t-lg border-b-2 ${tab === k ? 'border-violet-600 text-violet-700 bg-violet-50' : 'border-transparent text-slate-500 hover:bg-slate-50'}`}>
+                  <Icon size={14} /> {label}{dirty[k] && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" title="저장 안 함" />}
+                </button>
+              ))}
+            </div>
+          )}
+          {!editable && <div className="mr-auto" />}
+          {editable && (
+            <div className="flex items-center gap-1 pb-1.5">
+              <div className="flex bg-slate-100 rounded-lg p-0.5" title="화면 나누기">
+                {LAYOUTS.map(([k, label, Icon]) => (
+                  <button key={k} onClick={() => setLayout(k)} title={label} aria-label={label}
+                    className={`p-1.5 rounded-md ${layout === k ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}><Icon size={15} /></button>
+                ))}
+              </div>
+              <label className="inline-flex items-center gap-1 text-xs text-slate-600 px-2" title="켜면 고친 뒤 잠시 뒤 다시 만듭니다. 끄면 쭉 고친 뒤 '일괄 갱신'으로 슬라이드·엑셀을 한 번에 다시 만듭니다">
+                <input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} /> 자동 갱신</label>
+              <button onClick={saveAll} disabled={!nDirty || saving}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-bold text-white ${nDirty ? 'bg-violet-600 hover:bg-violet-700' : 'bg-violet-300'}`}>
+                {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} {nDirty ? `모두 저장 (${nDirty})` : '모두 저장됨'}</button>
+            </div>
+          )}
           <button onClick={close} title="닫기 (Esc)" className="p-2 mb-1 rounded-lg text-slate-500 hover:bg-slate-100"><X size={18} /></button>
         </div>
         {error ? <Center><Warn>{error}</Warn></Center>
           : !ready ? <Center><Loader2 className="animate-spin text-violet-500" /> 구매 사양을 저장하는 중입니다…</Center>
             : (
-              <>
-                <div className={tab === 'rack' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><RackPane c={c} showToast={showToast} onDirty={onDirty.rack} /></div>
-                <div className={tab === 'res' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><ResourcePane c={c} showToast={showToast} onDirty={onDirty.res} onSaved={() => setSwKey(k => k + 1)} /></div>
-                <div className={tab === 'hw' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><HwPane key={swKey} c={c} showToast={showToast} onDirty={onDirty.hw} /></div>
-                <div className={tab === 'sw' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><SwPane key={swKey} c={c} showToast={showToast} onDirty={onDirty.sw} /></div>
-              </>
+              <div ref={boxRef} className="flex-1 flex min-h-0">
+                {editable && (
+                  <div className={`flex flex-col min-w-0 min-h-0 ${leftW === 0 ? 'hidden' : ''}`} style={{ width: `${leftW}%` }}>
+                    <div className={tab === 'rack' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><RackPane c={c} showToast={showToast} onDirty={onDirty.rack} onDraft={onDraft.rack} bindRef={rackRef} /></div>
+                    <div className={tab === 'res' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><ResourcePane c={c} showToast={showToast} onDirty={onDirty.res} onDraft={onDraft.res} bindRef={resRef} onSaved={() => setSwKey(k => k + 1)} /></div>
+                    <div className={tab === 'hw' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><HwPane key={swKey} c={c} showToast={showToast} onDirty={onDirty.hw} onDraft={onDraft.hw} bindRef={hwRef} /></div>
+                    <div className={tab === 'sw' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><SwPane key={swKey} c={c} showToast={showToast} onDirty={onDirty.sw} onDraft={onDraft.sw} bindRef={swRef} /></div>
+                    <div className={tab === 'dbms' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><DbmsPane key={swKey} c={c} showToast={showToast} onDirty={onDirty.dbms} onDraft={onDraft.dbms} bindRef={dbmsRef} drafts={drafts} /></div>
+                    {pptSeen && (
+                      <div className={tab === 'ppt' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><PptPane c={c} showToast={showToast} onDirty={onDirty.ppt} onDraft={onDraft.ppt} bindRef={pptRef} drafts={drafts} onFocus={onPptFocus} /></div>
+                    )}
+                  </div>
+                )}
+                {editable && layout === 'split' && (
+                  <div onPointerDown={startResize} title="끌어서 너비 조절" className="w-1.5 shrink-0 cursor-col-resize bg-slate-200 hover:bg-violet-300 active:bg-violet-400" />
+                )}
+                {showPreview && (
+                  <div className={`flex flex-col min-w-0 min-h-0 ${editable && layout === 'split' ? '' : 'flex-1'}`} style={editable && layout === 'split' ? { width: `${100 - ratio}%` } : undefined}>
+                    <PreviewPanel c={c} drafts={drafts} sig={sig} auto={auto} view={view} setView={setView} focus={focus}
+                      onExcelEdit={editable ? onExcelEdit : null} />
+                  </div>
+                )}
+              </div>
             )}
       </div>
     </div>,
@@ -88,7 +190,7 @@ export default function DiagramEditor({ c, beforeLoad, onClose, showToast }) {
   );
 }
 
-function RackPane({ c, showToast, onDirty }) {
+function RackPane({ c, showToast, onDirty, onDraft, bindRef }) {
   const [data, setData] = useState({});
   const [saved, setSaved] = useState('{}');
   const [lay, setLay] = useState(null);
@@ -169,6 +271,9 @@ function RackPane({ c, showToast, onDirty }) {
       showToast?.('랙 실장도를 저장했습니다. PPT·엑셀 만들기에 반영됩니다.');
     } catch (err) { showToast?.(err.message, 'error'); } finally { setBusy(''); }
   };
+
+  useEffect(() => { onDraft?.(dirty ? data : null); }, [dirty, data]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (bindRef) bindRef.current = { save: dirty ? save : null }; });
 
   const rack = lay?.racks?.[rackNo - 1];
   const devs = useMemo(() => (lay?.devices || []).filter(d => d.rack === rackNo), [lay, rackNo]);

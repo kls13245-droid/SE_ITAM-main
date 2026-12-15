@@ -1,4 +1,6 @@
 """투자심의 자료(ADB-Doc) 처리 로직: 기준정보 가져오기, PPT·배포용 엑셀 만들기."""
+import contextlib
+import contextvars
 import datetime
 import io
 import re
@@ -718,6 +720,7 @@ def build_spec_excel(case, path, for_engine=True):
         from . import revision
         with case.base_excel.open('rb') as f:
             revision.carry_resource_inputs(f.read(), wb)
+        reapply_res_cells(case, wb)   # ITAM에서 채운 칸이 우선
     wb.save(path)
     return path
 
@@ -761,6 +764,12 @@ def _build_ppt(case, tmp, stem, stamp, use_form, tpl_path, version=''):
             log += merge_into_source(case, tmp, tmp / 'generated.pptx', ppt_path, log)
     except SystemExit as e:  # 시트 없음 등 엔진이 알려 주는 오류
         raise ValidationError(str(e))
+    if use_form:   # 구성도 편집 'PPT 문구·도형' 탭에서 고친 글·위치 (2026-12-15)
+        from . import pptedit
+        try:
+            pptedit.apply(ppt_path, diagram_data(case, 'ppt'), log)
+        except Exception as e:
+            log.append(f'[확인] PPT 문구·도형 편집값을 넣지 못함: {e!r} (PPT는 그대로 쓸 수 있음)')
     if use_form:   # 다음 심의 때 이 PPT를 올려도 표에 없는 값(NIC·HBA 등)을 살릴 수 있게 구매 사양을 숨겨 넣음
         from . import ppt_embed, revision
         try:
@@ -810,10 +819,17 @@ def _merge_base_excel(case, new_bytes, log):
     with case.base_excel.open('rb') as f:
         base = f.read()
     wb, notes = revision.merge_excel(base, openpyxl.load_workbook(io.BytesIO(new_bytes)))
+    reapply_res_cells(case, wb)   # ITAM(엑셀 미리 보기)에서 채운 아래 표 노란 칸이 수정본 값보다 우선 (2026-12-15)
     log += [n.replace('배포용 엑셀 수정본', f'배포용 엑셀 수정본({case.base_excel_name})', 1) for n in notes]
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def reapply_res_cells(case, wb):
+    from . import resource
+    if spec.RESOURCE_SHEET in wb.sheetnames:
+        resource.apply_cells(wb[spec.RESOURCE_SHEET], diagram_data(case, 'res').get('cells'))
 
 
 def generate(case, user=None):
@@ -924,10 +940,17 @@ def ppt_tables(path):
     return out
 
 
+def slide_titles(path):
+    """모든 쪽 제목 [{no, title}] (구성도 편집 창에서 고치는 탭의 쪽으로 바로 가기, 2026-12-15)"""
+    from pptx import Presentation
+    from .ppt_merge import slide_title
+    return [{'no': no, 'title': slide_title(sl)} for no, sl in enumerate(Presentation(str(path)).slides, 1)]
+
+
 def preview_tables(case):
     with tempfile.TemporaryDirectory() as tmp:
         ppt_path, log = _preview_ppt(case, Path(tmp))
-        out = {'slides': ppt_tables(ppt_path), 'log': log, 'pdf': bool(soffice_path())}
+        out = {'slides': ppt_tables(ppt_path), 'log': log, 'pdf': bool(soffice_path()), 'titles': slide_titles(ppt_path)}
         if case.source_ppt:
             out['pages'] = output_pages(case, Path(tmp), ppt_path)
         return out
@@ -1048,8 +1071,9 @@ def recalc_values(wb):
         return {n: vb[n] for n in vb.sheetnames}
 
 
-def sheet_preview(ws, values=None):
-    """시트 → {name, rows: [[{t, cs?, rs?, b?, bg?, fg?}...]...], cut: 잘렸는지}. 숨긴 행·열은 빼고 병합은 칸 수로"""
+def sheet_preview(ws, values=None, keys=None):
+    """시트 → {name, rows: [[{t, cs?, rs?, b?, bg?, fg?, k?, v?, p?}...]...], cut: 잘렸는지}. 숨긴 행·열은 빼고 병합은 칸 수로
+    keys: {(행, 열 글자): 입력 키} — 미리 보기에서 고칠 수 있는 칸 (k = 키, v = 지금 값, p = % 칸)"""
     from openpyxl.utils import get_column_letter, range_boundaries
     max_r, max_c = ws.max_row or 0, ws.max_column or 0
     # 끝의 빈 행·열은 뺀다 (서식만 있는 큰 시트)
@@ -1093,6 +1117,13 @@ def sheet_preview(ws, values=None):
             if isinstance(v, str) and v.startswith('=') and values is not None:   # 수식 → 계산값
                 v = values.cell(cell.row, cell.column).value
             d = {'t': _preview_value(v, cell.number_format)}
+            k = (keys or {}).get((cell.row, cell.column_letter))
+            if k:
+                raw = cell.value
+                d['k'] = k
+                d['v'] = '' if raw is None or (isinstance(raw, str) and raw.startswith('=')) else raw
+                if '%' in (cell.number_format or ''):
+                    d['p'] = 1
             if rs > 1:
                 d['rs'] = rs
             if cs > 1:
@@ -1120,7 +1151,11 @@ def preview_excel(case):
     if not names:
         names = [n for n in wb.sheetnames if wb[n].sheet_state == 'visible'][:2]
     vals = recalc_values(wb) if case.input_mode == 'FORM' else None   # 올린 엑셀은 이미 계산값으로 읽음
-    return {'sheets': [sheet_preview(wb[n], (vals or {}).get(n)) for n in names]}
+    keys = {}
+    if case.input_mode == 'FORM' and spec.RESOURCE_SHEET in names:   # 리소스 산정 노란 칸은 미리 보기에서 바로 입력 (2026-12-15)
+        from . import resource
+        keys[spec.RESOURCE_SHEET] = resource.input_map(wb[spec.RESOURCE_SHEET], case_items(case))
+    return {'sheets': [sheet_preview(wb[n], (vals or {}).get(n), keys.get(n)) for n in names]}
 
 
 _A = '{http://schemas.openxmlformats.org/drawingml/2006/main}'
@@ -1192,10 +1227,50 @@ def merge_into_source(case, tmp, generated, out_path, engine_log):
 #   자동 배치·자동값은 구매 사양으로 늘 다시 계산하고, 고친 값만 ReviewDiagram.data에 저장한다
 #   'PPT·엑셀 만들기'·미리 보기는 저장한 편집값으로 '랙 실장' 시트를 만든다 (편집하지 않았으면 자동 배치 그대로)
 # ---------------------------------------------------------------------------
+_DRAFTS = contextvars.ContextVar('review_diagram_drafts', default=None)
+
+
 def diagram_data(case, kind):
+    """저장한 편집값. 미리 보기 중(use_drafts)이면 화면에서 고치고 아직 저장하지 않은 값 (2026-12-15)"""
+    drafts = _DRAFTS.get()
+    if drafts is not None and drafts[0] == case.pk and kind in drafts[1]:
+        return drafts[1][kind]
     from .models import ReviewDiagram
     d = ReviewDiagram.objects.filter(case=case, kind=kind).first()
     return (d.data or {}) if d else {}
+
+
+def diagram_saved(case, kind):
+    """한 번이라도 저장했거나(빈 값 포함) 미리 보기 중 화면 값이 있으면 그 값, 아니면 None
+    (DBMS 구성 쪽은 DBA가 고친 원본 쪽을 덮어쓰므로 탭에서 한 번 저장한 심의건만 만든다, 2026-12-15)"""
+    drafts = _DRAFTS.get()
+    if drafts is not None and drafts[0] == case.pk and kind in drafts[1]:
+        return drafts[1][kind]
+    from .models import ReviewDiagram
+    d = ReviewDiagram.objects.filter(case=case, kind=kind).first()
+    return (d.data or {}) if d else None
+
+
+DRAFT_KINDS = ('res', 'rack', 'hw', 'sw', 'dbms', 'ppt')   # 검사 순서: HW·SW는 리소스 산정(VM 이름)을 보고 검사
+
+
+@contextlib.contextmanager
+def use_drafts(case, raw):
+    """구성도 편집 창에서 저장 전 값으로 미리 보기: {종류: data} (없는 종류는 저장한 값). 값은 저장할 때처럼 검사"""
+    if not isinstance(raw, dict) or not raw:
+        yield
+        return
+    cleaners = {'res': clean_res_data, 'rack': clean_rack_data, 'hw': clean_hw_data, 'sw': clean_sw_data,
+                'ppt': clean_ppt_data, 'dbms': clean_dbms_data}
+    got = {}
+    token = _DRAFTS.set((case.pk, got))
+    try:
+        for kind in DRAFT_KINDS:
+            if isinstance(raw.get(kind), dict):
+                got[kind] = cleaners[kind](case, raw[kind])
+        yield
+    finally:
+        _DRAFTS.reset(token)
 
 
 def rack_product(case):
@@ -1206,7 +1281,7 @@ def rack_args(case):
     """build_workbook에 넘길 구성도 편집 인수 (랙 실장도·리소스 산정·SW 아키텍처)"""
     return {'rack_data': diagram_data(case, 'rack'), 'product': rack_product(case), 'line': case.line,
             'res_data': diagram_data(case, 'res'), 'sw_data': diagram_data(case, 'sw'), 'hw_data': diagram_data(case, 'hw'),
-            'prices': quote_prices(case)}
+            'dbms_data': diagram_saved(case, 'dbms'), 'prices': quote_prices(case)}
     # HW·SW 아키텍처는 저장하지 않아도 자동값으로 그림 (저장 전엔 적용이 안 되던 것, 2026-12-08)
 
 
@@ -1330,6 +1405,72 @@ def save_sw(case, raw, user=None):
     data = clean_sw_data(case, raw)
     _save_diagram(case, 'sw', data, user)
     return sw_payload(case, data)
+
+
+# DBMS 구성 탭 (2026-12-15): 'Ⅰ. 과제 개요 – 3. DBMS 구성' 쪽 값
+def dbms_pages(case, data):
+    from . import dbms
+    return dbms.pages(case_items(case), data, diagram_data(case, 'res'), spec.Master.from_db(), ppt_projects(case), case.title)
+
+
+def dbms_payload(case, data=None):
+    from . import dbms
+    if data is None:
+        data = diagram_data(case, 'dbms')
+    items = case_items(case)
+    return {'data': data, 'saved': diagram_saved(case, 'dbms') is not None,
+            'pages': dbms_pages(case, data), 'fields': dbms.FIELDS, 'kinds': dbms.KINDS,
+            'archs': [[k, dbms.ARCH_LABEL[k]] for k in dbms.ARCHS],
+            'servers': [{'id': it.get('id'), 'host': dbms._host(it), 'auto': it.get('id') in dbms.auto_db_ids(items)}
+                        for it in items if it.get('block') == 'server'],
+            'versions': diagram_versions(case, 'dbms', dbms.edited_count)}
+
+
+def clean_dbms_data(case, raw):
+    from . import dbms
+    try:
+        data = dbms.clean_data(raw, case_items(case))
+    except ValueError as e:
+        raise ValidationError(str(e))
+    return dbms.strip_auto(data, dbms_pages(case, data))
+
+
+def save_dbms(case, raw, user=None):
+    data = clean_dbms_data(case, raw)
+    _save_diagram(case, 'dbms', data, user)
+    return dbms_payload(case, data)
+
+
+# PPT 문구·도형 탭 (2026-12-15): 만든 PPT의 글·도형 위치를 고친 값만 저장, 만들 때 덮어씀
+def ppt_payload(case, data=None):
+    """편집값을 얹기 전 PPT의 쪽·도형 목록 (지금 미리 보기 편집값으로 PPT를 한 번 만듦)"""
+    from . import pptedit
+    if data is None:
+        data = diagram_data(case, 'ppt')
+    drafts = _DRAFTS.get()
+    token = _DRAFTS.set((case.pk, {**(drafts[1] if drafts and drafts[0] == case.pk else {}), 'ppt': {}}))
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            ppt_path, _ = _preview_ppt(case, Path(tmp))
+            out = pptedit.listing(ppt_path, data)
+    finally:
+        _DRAFTS.reset(token)
+    return {'data': data, **out, 'versions': diagram_versions(case, 'ppt', pptedit.edited_count)}
+
+
+def clean_ppt_data(case, raw):
+    from . import pptedit
+    try:
+        return pptedit.clean_data(raw)
+    except ValueError as e:
+        raise ValidationError(str(e))
+
+
+def save_ppt(case, raw, user=None):
+    data = clean_ppt_data(case, raw)
+    _save_diagram(case, 'ppt', data, user)
+    from . import pptedit
+    return {'data': data, 'versions': diagram_versions(case, 'ppt', pptedit.edited_count)}
 
 
 def rack_layout(case, data):

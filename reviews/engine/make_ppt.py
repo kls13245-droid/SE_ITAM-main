@@ -18,6 +18,7 @@
 주의: 엑셀은 Excel에서 한 번 저장된 파일이어야 합니다(수식 결과값을 읽음).
 ---------------------------------------------------------------------------
 """
+import json
 import os
 import re
 import sys
@@ -29,6 +30,7 @@ from zoneinfo import ZoneInfo
 import openpyxl
 from pptx import Presentation
 from pptx.oxml.ns import qn
+from pptx.util import Emu
 
 # 파일 구성 (위에서부터 순서대로)
 #   1. 설정            : 실행 동작을 바꾸는 상수 값
@@ -3172,6 +3174,287 @@ def _set_title(slide, title, new, pattern, H):
         tgt.text_frame.paragraphs[0].runs[0].font.size = Pt(20)
 
 
+# ── DBMS 구성 쪽 (2026-12-15, ITAM 구성도 편집 'DBMS 구성' 탭) ──────────────────────────────
+# 'Ⅰ. 과제 개요 – 3. DBMS 구성' 쪽: 왼쪽 구성 종류 체크·활용 목적 상세 표, 오른쪽 Architecture 그림·아래 글.
+# 템플릿에 그 쪽이 있으면 제목 띠만 남기고 내용을 새로 그림(서버 그림은 템플릿 그림을 다시 씀), 없으면 새 쪽을 '과제 개요' 뒤에.
+DBMS_SHEET = "DBMS 구성"
+DBMS_MARK = re.compile(r"DBMS\s*구성\s*종류|DBMS\s*Architecture", re.I)
+DBMS_KINDS = ("신규", "변경(증설)", "변경(교체)")
+DBMS_NOTE = ("※ OLTP : 정확하고 빠른 응답 속도 (< 0.1초) 데이터 처리가 중점  (입력, 수정, 삭제 빈번).  "
+             "OLAP : 대용량 데이터 처리 및 추출이 중점 (제한적 입력, 수정)")
+DBMS_DONE = re.compile(r"^\[완료\] DBMS 구성: 슬라이드 (\d+)")
+
+
+def read_dbms(wb):
+    """[{title, n, kind, users, rto, ..., arch, async, ...}] 또는 None"""
+    if DBMS_SHEET not in wb.sheetnames:
+        return None
+    try:
+        return json.loads(wb[DBMS_SHEET]["A1"].value or "[]") or None
+    except (TypeError, ValueError):
+        return None
+
+
+def _dbms_slides(prs):
+    return [sl for sl in prs.slides if any(sh.has_text_frame and DBMS_MARK.search(sh.text_frame.text) for sh in sl.shapes)]
+
+
+def _move_slide(prs, slide, index):
+    lst = prs.slides._sldIdLst
+    el = next(e for e, sl in zip(list(lst), prs.slides) if sl is slide)
+    lst.remove(el)
+    lst.insert(index, el)
+
+
+def _dbms_target(prs, no):
+    """(쪽, 내용 시작 높이, 서버 그림 요소 또는 None, 새 쪽인지). no = 0부터"""
+    H = prs.slide_height
+    found = _dbms_slides(prs)
+    if no < len(found):
+        sl, new = found[no], False
+    elif found:
+        sl, new = duplicate_slide(prs, found[-1], list(prs.slides).index(found[-1])), False
+    else:
+        base = next((x for x in prs.slides if x.shapes.title is not None), None)
+        layout = base.slide_layout if base is not None else prs.slide_layouts[min(5, len(prs.slide_layouts) - 1)]
+        sl = prs.slides.add_slide(layout)
+        for ph in list(sl.placeholders):   # 제목 띠는 직접 그림
+            ph._element.getparent().remove(ph._element)
+        heads = [i for i, x in enumerate(prs.slides) if x is not sl and any(
+            sh.has_text_frame and re.search(r"과제\s*개요", sh.text_frame.text) and (sh.top or 0) < H * 0.2 for sh in x.shapes)]
+        _move_slide(prs, sl, heads[-1] + 1 if heads else 0)   # '과제 개요' 쪽 뒤, 없으면 맨 앞
+        return sl, int(H * 0.15), None, True
+    marks = [sh for sh in sl.shapes if sh.has_text_frame and DBMS_MARK.search(sh.text_frame.text)]
+    top = min((sh.top for sh in marks if sh.top is not None), default=int(H * 0.13))
+    pic = None
+    for sh in list(sl.shapes):
+        ph = sh.placeholder_format.type if sh.is_placeholder else None
+        if ph in (13, 15, 16):   # 쪽 번호·바닥글·날짜
+            continue
+        if (sh.top or 0) + (sh.height or 0) <= top + Emu(20000) and (sh.top or 0) < top:
+            continue   # 제목 띠
+        if pic is None and sh.shape_type == 13 and (sh.left or 0) > prs.slide_width * 0.45:
+            pic = deepcopy(sh._element)   # 템플릿의 서버 그림
+        sh._element.getparent().remove(sh._element)
+    return sl, top, pic, new
+
+
+def _tbox(slide, x, y, w, h, lines, size=12, bold=False, color="000000", align=None, anchor=None):
+    """글상자. lines: 글 또는 [(글, {bold, color, size})...] 문단 목록"""
+    from pptx.util import Pt
+    from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
+    tb = slide.shapes.add_textbox(int(x), int(y), int(w), int(h))
+    tf = tb.text_frame
+    tf.word_wrap = True
+    tf.margin_left = tf.margin_right = Emu(36000)
+    tf.margin_top = tf.margin_bottom = Emu(18000)
+    if anchor:
+        tf.vertical_anchor = {"middle": MSO_ANCHOR.MIDDLE, "top": MSO_ANCHOR.TOP}[anchor]
+    paras = lines if isinstance(lines, list) else [[(str(lines), {})]]
+    for i, para in enumerate(paras):
+        p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+        if align:
+            p.alignment = {"center": PP_ALIGN.CENTER, "left": PP_ALIGN.LEFT}[align]
+        for txt, st in (para if isinstance(para, list) else [(para, {})]):
+            r = p.add_run()
+            r.text = txt
+            r.font.size = Pt(st.get("size", size))
+            r.font.bold = st.get("bold", bold)
+            r.font.color.rgb = _rgb(st.get("color", color))
+    return tb
+
+
+def _box_shape(slide, kind, x, y, w, h, fill=None, line="808080", text="", size=11, color="FFFFFF", bold=True, lw=1.0):
+    from pptx.util import Pt
+    from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
+    sp = slide.shapes.add_shape(kind, int(x), int(y), int(w), int(h))
+    if fill:
+        sp.fill.solid()
+        sp.fill.fore_color.rgb = _rgb(fill)
+    else:
+        sp.fill.background()
+    if line:
+        sp.line.color.rgb = _rgb(line)
+        sp.line.width = Pt(lw)
+    else:
+        sp.line.fill.background()
+    sp.shadow.inherit = False
+    tf = sp.text_frame
+    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = Emu(18000)
+    for i, t in enumerate(str(text).split("\n") if text else []):
+        p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+        p.alignment = PP_ALIGN.CENTER
+        r = p.add_run()
+        r.text = t
+        r.font.size = Pt(size)
+        r.font.bold = bold
+        r.font.color.rgb = _rgb(color)
+    return sp
+
+
+def _link(slide, x1, y1, x2, y2, color="1F6E8C", w=1.25, arrows=False):
+    from pptx.util import Pt
+    from pptx.enum.shapes import MSO_CONNECTOR
+    c = slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, int(x1), int(y1), int(x2), int(y2))
+    c.line.color.rgb = _rgb(color)
+    c.line.width = Pt(w)
+    if arrows:
+        from pptx.oxml.xmlchemy import OxmlElement
+        ln = c.line._get_or_add_ln()
+        for tag in ("a:headEnd", "a:tailEnd"):
+            e = OxmlElement(tag)
+            e.set("type", "triangle")
+            ln.append(e)
+    return c
+
+
+def _dbms_server(slide, pic, cx, top, w, h, label):
+    """서버 그림 (템플릿 그림이 있으면 복사, 없으면 서버 모양 상자) + 아래 노란 라벨. 라벨 아래 끝 y"""
+    if pic is not None:
+        el = deepcopy(pic)
+        _reid(el, _id_gen(slide))
+        slide.shapes._spTree.append(el)
+        _set_xy(el, int(cx - w / 2), int(top), int(w), int(h))
+    else:
+        _box_shape(slide, 1, cx - w / 2, top, w, h, fill="EDEDED", line="7F7F7F", lw=1)
+        for k in range(3):   # 앞면 칸 줄
+            y = top + h * (0.14 + 0.1 * k)
+            _link(slide, cx - w * 0.32, y, cx + w * 0.32, y, color="8C8C8C", w=1)
+        _box_shape(slide, 9, cx - w * 0.07, top + h * 0.5, w * 0.14, w * 0.14, fill="70AD47", line=None)   # 9 = 원 (전원)
+    lw, lh = max(w * 3.2, 1100000), h * 0.24
+    ly = top + h * 0.7
+    _box_shape(slide, 1, cx - lw / 2, ly, lw, lh, fill="FFC000", line="F2B800", text=label, size=10)
+    return ly + lh
+
+
+def _dbms_storage(slide, cx, top, w, h, label, fill="A6A6A6"):
+    _box_shape(slide, 13, cx - w / 2, top, w, h, fill=fill, line="8C8C8C", text=label or "Storage", size=12)   # 13 = 원통
+
+
+def _dbms_lines(v):
+    """오른쪽 아래 글 문단"""
+    out = []
+    for label, key in (("OS", "os"), ("DBMS", "dbtype"), ("서버", "server"), ("스토리지", "storage"), ("백업", "backup")):
+        val = str(v.get(key) or "").strip()
+        parts = [x for x in val.split("\n") if x.strip()] or ["-"]
+        out.append([(f"–  {label} : {parts[0]}", {})])
+        out += [[(f"      {x}", {})] for x in parts[1:]]
+    return out
+
+
+def fill_dbms(prs, pages, log, task=""):
+    from pptx.util import Pt
+    W, H = prs.slide_width, prs.slide_height
+    for no, v in enumerate(pages):
+        slide, top, pic, new = _dbms_target(prs, no)
+        if new:   # 제목 띠 (템플릿에 쪽이 없을 때)
+            _box_shape(slide, 1, 0, 0, W, H * 0.11, fill="1A2B9C", line=None,
+                       text="", size=28)
+            _tbox(slide, W * 0.03, H * 0.015, W * 0.9, H * 0.09,
+                  [[("Ⅰ. 과제 개요 ", {"size": 30}), ("–  3. DBMS 구성", {"size": 22})]], bold=True, color="FFFFFF", anchor="middle")
+        B = H * 0.955
+        x0, lw = W * 0.025, W * 0.455
+        x1, rw = W * 0.495, W * 0.48
+        name = v.get("title") or task
+        # 왼쪽: 구성 종류
+        _tbox(slide, x0, top, lw, H * 0.055, f"■ DBMS 구성 종류{f' ({name})' if name else ''}", size=16, bold=True)
+        _box_shape(slide, 1, x0, top + H * 0.058, lw, H * 0.068, fill=None, line="A6A6A6", lw=0.75)
+        runs = []
+        for k in DBMS_KINDS:
+            on = v.get("kind") == k
+            runs += [("☑" if on else "☐", {"color": "FF0000" if on else "000000", "size": 17}), (f" {k}       ", {})]
+        _tbox(slide, x0 + W * 0.01, top + H * 0.062, lw - W * 0.02, H * 0.06, [runs], size=15, bold=True, anchor="middle")
+        # 왼쪽: 활용 목적 상세 표
+        ty = top + H * 0.14
+        _tbox(slide, x0, ty, lw, H * 0.05, "■ DBMS 활용 목적 상세", size=16, bold=True)
+        dr = str(v.get("dr") or "").strip()
+        backup = f"{v.get('backup') or '-'} / " + ("DR 구성 없음" if dr in ("", "없음") else f"DR : {dr}")
+        rows = [("분류", "상세 작성 항목", "구성 근거"),
+                ("DB\nUser\n항목", "-1일 사용자수/동시접속 사용자수", v.get("users")),
+                ("", "-시스템 등급/장애허용 시간(RTO)", v.get("rto")),
+                ("", "-주 사용 시간대", v.get("hours")),
+                ("Data", "- 1일 발생량 / 보관주기", v.get("daily")),
+                ("", "- 총 필요 Storage 용량", v.get("total")),
+                ("", "-트랜잭션 특성", v.get("trans")),
+                ("", "-Source 데이터", v.get("source")),
+                ("DBMS\n서버", "-서비스 가동 형태", v.get("mode")),
+                ("", "-DB 종류 및 버전", v.get("dbtype")),
+                ("", "-DB 백업/DR 구성 여부", backup)]
+        th = B - H * 0.04 - (ty + H * 0.055)
+        tbl = _table(slide, len(rows), 3, int(x0), int(ty + H * 0.055), int(lw), int(th), col_w=[1.0, 3.2, 3.8])
+        for r, row in enumerate(rows):
+            for c, val in enumerate(row):
+                cell = tbl.cell(r, c)
+                head = r == 0
+                _cell(cell, val or "", size=12 if head else 10.5, bold=head or c == 0,
+                      fill="F2F2F2" if head else ("FFFF00" if c == 2 and not str(val or "").strip() else None))
+                if c in (1, 2) and not head:
+                    from pptx.enum.text import PP_ALIGN
+                    for p in cell.text_frame.paragraphs:
+                        p.alignment = PP_ALIGN.LEFT
+                    cell.margin_left = Emu(72000)
+        for a, b in ((1, 3), (4, 7), (8, 10)):
+            tbl.cell(a, 0).merge(tbl.cell(b, 0))
+        _tbox(slide, x0, B - H * 0.035, W * 0.8, H * 0.03, DBMS_NOTE, size=8)
+        # 오른쪽: Architecture
+        _tbox(slide, x1, top, rw, H * 0.055, "■ DBMS Architecture", size=16, bold=True)
+        fy, fh = top + H * 0.058, B - H * 0.04 - (top + H * 0.058)
+        _box_shape(slide, 1, x1, fy, rw, fh, fill=None, line="A6A6A6", lw=0.75)
+        _tbox(slide, x1, fy + H * 0.015, rw, H * 0.045, v.get("caption") or "", size=13, align="center")
+        text_h = H * 0.22
+        ay, ab = fy + H * 0.07, fy + fh - text_h - H * 0.02   # 그림 칸
+        cx = x1 + rw / 2
+        sw, sh_ = W * 0.045, H * 0.12
+        arch, label = v.get("arch") or "das", v.get("server_label") or "DBMS"
+        sto = v.get("storage_label") or ""
+        sto_w, sto_h = rw * 0.28, (ab - ay) * 0.22
+        sto_y = ab - sto_h
+        if arch == "single":
+            _dbms_server(slide, pic, cx, ay + (ab - ay) * 0.2, sw * 1.2, sh_ * 1.2, label)
+        else:
+            lx, rx = x1 + rw * 0.27, x1 + rw * 0.73
+            bottoms = [_dbms_server(slide, pic, x, ay, sw, sh_, label) for x in (lx, rx)]
+            if arch == "san":
+                _link(slide, lx + sw * 0.6, ay + sh_ * 0.35, rx - sw * 0.6, ay + sh_ * 0.35, color="1F3864", w=1.75, arrows=True)
+                swy = ay + (ab - ay) * 0.45
+                sws = [x1 + rw * 0.33, x1 + rw * 0.62]
+                for x in sws:
+                    _box_shape(slide, 5, x - rw * 0.09, swy, rw * 0.18, H * 0.07, fill="595959", line="404040", text="SAN\nSwitch", size=11)
+                for sx in (lx, rx):
+                    for x in sws:
+                        _link(slide, sx, bottoms[0], x, swy, color="5B9BD5", w=0.75)
+                if sto:
+                    for x in sws:
+                        _link(slide, x, swy + H * 0.07, cx, sto_y + sto_h * 0.15, color="5B9BD5", w=0.75)
+            else:
+                _box_shape(slide, 37, cx - rw * 0.12, ay + sh_ * 0.05, rw * 0.24, sh_ * 0.42, fill="FFFFFF", line="000000",
+                           text="HA", size=12, color="000000", lw=1.5)   # 37 = 좌우 화살표
+                if sto:
+                    for x in (lx, rx):
+                        _link(slide, x, bottoms[0], cx, sto_y + sto_h * 0.15)
+            if sto:
+                scx = cx - (rw * 0.12 if v.get("async") else 0)
+                _dbms_storage(slide, scx, sto_y, sto_w, sto_h, sto)
+                if v.get("async"):
+                    dx = x1 + rw * 0.84
+                    _link(slide, scx + sto_w / 2, sto_y + sto_h / 2, dx - sto_w * 0.4, sto_y + sto_h / 2, color="5B9BD5", w=0.75)
+                    mid = (scx + sto_w / 2 + dx - sto_w * 0.4) / 2
+                    _tbox(slide, mid - rw * 0.08, sto_y + sto_h / 2 - H * 0.045, rw * 0.16, H * 0.035, "A Sync", size=11, align="center")
+                    _dbms_storage(slide, dx, sto_y, sto_w * 0.8, sto_h, v.get("dr_name") or "DR Storage", fill="BFBFBF")
+        lines = _dbms_lines(v)
+        tb = _tbox(slide, x1 + rw * 0.07, fy + fh - text_h - H * 0.01, rw * 0.86, text_h, lines, size=13)
+        if len(lines) > 6:
+            for p in tb.text_frame.paragraphs:
+                for r in p.runs:
+                    r.font.size = Pt(11)
+        log.append(f"[완료] DBMS 구성: 슬라이드 {list(prs.slides).index(slide) + 1}"
+                   + (f" ({name})" if len(pages) > 1 else "") + (" (새 쪽)" if new else ""))
+    # 남는 템플릿 DBMS 쪽은 지움 (과제가 줄어든 경우)
+    for sl in _dbms_slides(prs)[len(pages):]:
+        delete_slide(prs, sl)
+
+
 def fill_lanip(prs, wb, log, task=""):
     """[별첨] LAN/IP 필요 사항: '랙 실장' 시트 값(LAN·P.IP·V.IP·Private)을 제품·호스트·VM별 표로 (2026-12-08)"""
     from pptx.util import Pt
@@ -4340,6 +4623,12 @@ def run(excel_path, template_path, out_path=None, mark=True):
         fill_lanip(prs, wb, log, task)
     except Exception as e:
         log.append(f"[오류] LAN/IP 필요 사항: {e!r}")
+    try:
+        dbms_pages = read_dbms(wb)
+        if dbms_pages:
+            fill_dbms(prs, dbms_pages, log, task)
+    except Exception as e:
+        log.append(f"[오류] DBMS 구성: {e!r}")
     try:
         bold_subheads(prs, log)
     except Exception as e:
