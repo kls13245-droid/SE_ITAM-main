@@ -564,6 +564,8 @@ def clean_items(rows):
             it['kind'] = '서버'
         elif r['block'] == 'storage':
             it['kind'] = '스토리지'
+        if r['block'] == 'license':
+            spec.normalize_license(it)   # '자사SW' → 'SW', '미래로' → '미래로시스템' (2026-12-15)
         it['origin'] = spec.origin_of(r)
         it['from_source'] = r.get('from_source') is True
         it['id'] = r.get('id') if isinstance(r.get('id'), int) else None
@@ -626,11 +628,15 @@ def missing_codes():
         master.missing = {}
         spec.compute(items, master)
         for k, (name, key, vendor) in master.missing.items():
-            row = found.setdefault(k, {'name': name, 'key': key, 'vendor': vendor, 'cases': []})
+            row = found.setdefault(k, {'name': name, 'key': key, 'vendor': vendor, 'category': master.cats.get(k, ''), 'cases': []})
+            if not row['category']:
+                row['category'] = master.cats.get(k, '')
             row['cases'].append({'id': case.id, 'title': case.title or f'#{case.id}'})
     from .cis_sync import VENDOR_CATS, guess_category
     for r in found.values():   # DISK·메모리만 벤더(서버·스토리지 제조사)를 붙여 추가하게 권함
-        if guess_category(r['name'], r['key']) not in VENDOR_CATS:
+        # 분류: 심의 줄 종류(서버 CPU·메모리, License 유형 자사SW 등)로 정한 것, 없으면 이름으로 추정 (2026-12-15)
+        r['category'] = r['category'] or guess_category(r['name'], r['key'])
+        if r['category'] not in VENDOR_CATS:
             r['vendor'] = ''
     return sorted(found.values(), key=lambda r: r['name'].upper())
 

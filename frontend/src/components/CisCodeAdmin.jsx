@@ -143,7 +143,7 @@ export default function CisCodeAdmin({ showToast, askDelete, initialQ = '' }) {
               {edit && !edit.id && editRow}
               {shownAbsent.map(a => (
                 <tr key={`absent-${a.key}`} className="border-t border-slate-50 bg-amber-50/50 hover:bg-amber-50">
-                  <td />
+                  <td className="px-3 py-2 text-xs text-slate-500">{CAT_LABEL[a.category] || <span className="text-slate-300">-</span>}</td>
                   <td className="px-3 py-2 font-medium text-slate-800">{a.name}</td>
                   <td className="px-3 py-2 text-xs text-slate-500">{a.vendor}</td>
                   <td className="px-3 py-2"><span className="text-amber-600 flex items-center gap-1" title="이름 관리자에 이 품목이 없어 PPT·배포용 엑셀에 '확인필요'로 나옵니다."><AlertTriangle size={12} /> 품목 없음</span></td>
@@ -152,7 +152,7 @@ export default function CisCodeAdmin({ showToast, askDelete, initialQ = '' }) {
                   <td className="px-3 py-2 text-xs text-slate-500" title={a.cases.map(c => c.title).join('\n')}>
                     심의건 {a.cases[0]?.title}{a.cases.length > 1 ? ` 외 ${a.cases.length - 1}건` : ''}</td>
                   <td className="px-3 py-2 text-right whitespace-nowrap">
-                    <button onClick={() => setEdit({ name: a.name, key: a.key, cis_code: '', category: '', vendor: a.vendor || '' })} disabled={edit && !edit.id}
+                    <button onClick={() => setEdit({ name: a.name, key: a.key, cis_code: '', category: a.category || '', vendor: a.vendor || '' })} disabled={edit && !edit.id}
                       className="text-blue-600 hover:underline text-xs font-bold inline-flex items-center gap-1"><Plus size={12} /> 품목 추가</button>
                   </td>
                 </tr>

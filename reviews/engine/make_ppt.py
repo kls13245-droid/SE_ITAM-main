@@ -87,8 +87,17 @@ SUBHEAD_BOLD = [
 TITLE_STOPWORDS = {"DBMS", "HW", "SW", "NW"}
 # 3페이지 체크박스처럼 좁은 칸에서 줄바뀜이 생기는 짧은 문구는 줄바꿈 없이 한 줄로
 NOWRAP_TEXTS = {"신규", "변경(증설)", "변경(교체)"}
-# SW 자원 현황에 넣는 License 유형 (자사SW = 미래로 제품, 2026-12-09)
+# SW 자원 현황에 넣는 License 유형 (자사SW = 예전 엑셀의 미래로 제품 유형, 2026-12-15부터 'SW' + 제조사 미래로시스템)
 SW_TYPES = ("OS", "HYPERVISOR", "HA", "DBMS", "SW", "LICENSE", "자사SW", "소프트웨어")
+MIRERO_KEYS = {"미래로시스템", "미래로", "MIRERO", "MIREROSYSTEM", "MIREROSYSTEMS", "미래로시스템즈"}
+
+
+def own_sw(t_type, manuf):
+    """자사 SW 줄 (수량을 비워도 줄은 넣고 수량 칸만 빈칸): 예전 유형 '자사SW' 또는 유형 SW + 제조사 미래로시스템"""
+    if t_type == "자사SW":
+        return True
+    m = re.sub(r"\(주\)|주식회사|㈜", "", str(manuf or ""))
+    return t_type == "SW" and re.sub(r"[^0-9A-Z가-힣]", "", m.upper()) in MIRERO_KEYS
 # 배포용 엑셀 '구매 사양' 시트에서 이 열(1부터, 32 = AF)부터 오른쪽 끝까지 숨김. 0이면 숨기지 않음
 DIST_HIDE_FROM_COL = 32
 # HW 자원 현황 표 '용도 및 사용 범위' 칸에 쓸 구매 사양 열의 1행 머리글 (비고와 따로 둔 칸, 공백 무시)
@@ -453,7 +462,7 @@ def build_추진내용(sh, project=None):
         t_type, t_name = b.upper().replace(" ", ""), c.upper()
         manuf, raw_ed = str(sh.val(r, 5) or "").upper().strip(), sh.txt(r, 9)
         qty = sh.num(r, 7)
-        own_blank = t_type == "자사SW" and sh.val(r, 7) in (None, "")   # 자사SW 수량 비움: 줄은 넣고 수량은 빈칸
+        own_blank = own_sw(t_type, manuf) and sh.val(r, 7) in (None, "")   # 자사SW 수량 비움: 줄은 넣고 수량은 빈칸
         if qty <= 0 and not own_blank:
             continue
         # A열에 처음 나오는 업무명을 S/W 첫 줄 제목으로 사용 (기존 장비 줄이어도 업무명은 읽음)
@@ -705,7 +714,7 @@ def build_SW(sh):
                  or "VSPHERE" in t_type or "ORACLE" in t_type)
         # 보유 수량(기존 장비분)이 있으면 AS-IS 보유 수량 칸에, 구매 수량(G열)은 TO-BE 구매 수량 칸에
         held = sh.num(r, hc) if hc else 0.0
-        own = t_type == "자사SW" and sh.val(r, 7) in (None, "")   # 자사SW 수량 비움: 줄은 넣고 수량 칸만 빈칸 (영업이 적음)
+        own = own_sw(t_type, sh.val(r, 5)) and sh.val(r, 7) in (None, "")   # 자사SW 수량 비움: 줄은 넣고 수량 칸만 빈칸 (영업이 적음)
         if not (is_sw and (qty > 0 or held > 0 or own)):
             continue
         key = tuple(sh.s(r, c).upper() for c in (5, 6, 9, 10, 11, 12)) + (project_at(sh, r, pc),)
@@ -922,7 +931,7 @@ def build_비용(sh, cpu_db):
                                            qty_str(q), code(r, "etc")), price(r, "etc")))
         else:
             q = sh.num(r, 7)
-            own = t_type == "자사SW" and sh.val(r, 7) in (None, "")   # 자사SW 수량 비움: 수량 칸 빈칸으로 넣음
+            own = own_sw(t_type, sh.val(r, 5)) and sh.val(r, 7) in (None, "")   # 자사SW 수량 비움: 수량 칸 빈칸으로 넣음
             if own or not (COST_SKIP_ZERO_QTY and q <= 0):
                 ed = sh.s(r, 10)   # 에디션이 OS 이름이면 사양 = 'For Linux' (RoseHA 등, 분석실 ADMS27 v0.3 수정본, 2026-12-11)
                 spec_ = f"For {ed}" if ed.upper() in ("LINUX", "WINDOWS") else sh.s(r, 4)
