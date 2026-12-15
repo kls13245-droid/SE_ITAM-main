@@ -358,29 +358,49 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
   const [revision, setRevision] = useState(null);   // {output, report}
   const [specKey, setSpecKey] = useState(0);        // 반영 뒤 구매 사양 표를 다시 불러옴
   // files: PPT·배포용 엑셀 1~2개 (함께 고르면 한 세트, 하나만 올리면 짝이 빈 최근 수정본에 묶임)
+  // 2026-12-15: 고르면 먼저 '올리기 전 확인'(저장 없음) → 확인 창에서 '올리기'를 눌러야 기준 파일이 바뀜
+  const postFiles = (url, files, force, extra = {}) => {
+    const fd = new FormData();
+    files.forEach(f => fd.append('file', f));
+    if (force) fd.append('force', '1');
+    Object.entries(extra).forEach(([k, v]) => { if (v !== undefined && v !== '') fd.append(k, v); });
+    return apiFetch(url, { method: 'POST', body: fd }).then(async res => {
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) { const e = new Error(d.error || `서버 오류 (${res.status})`); e.status = res.status; e.mismatch = d.mismatch; throw e; }
+      return d;
+    });
+  };
   const uploadRevision = async (files, force = false) => {
     if (files.length > 2) { showToast('PPT와 배포용 엑셀을 한 개씩, 최대 두 개까지 올릴 수 있습니다.', 'error'); return; }
     setBusy('revision');
     try {
       if (formMode && editorRef.current?.isDirty()) await editorRef.current.save();
-      const fd = new FormData();
-      files.forEach(f => fd.append('file', f));
-      if (force) fd.append('force', '1');
-      const res = await apiFetch(`/api/reviews/${c.id}/revision/`, { method: 'POST', body: fd });
-      const d = await res.json().catch(() => ({}));
-      if (res.status === 409 && d.mismatch) {
+      const d = await postFiles(`/api/reviews/${c.id}/revision/check/`, files, force);
+      const what = files.map(f => (f.name.toLowerCase().endsWith('.xlsx') ? '엑셀' : 'PPT')).join('·');
+      setRevision({
+        report: d.report,
+        check: {
+          plan: d.plan,
+          reload: (base) => postFiles(`/api/reviews/${c.id}/revision/check/`, files, force, { base }).then(r => r.report),
+          commit: async (keys, base) => {
+            const r = await postFiles(`/api/reviews/${c.id}/revision/`, files, force,
+              { keys: keys.length ? JSON.stringify(keys) : '', base });
+            onChanged(r.case);
+            setOpenLog(r.output.id);
+            setSpecKey(k => k + 1);
+            setRevision(null);
+            showToast(`수정본(${what})을 올렸습니다${r.paired ? ' (먼저 올린 수정본과 한 세트)' : ''}${r.applied ? ` · ${r.applied}건 ITAM에 반영` : ''}.`);
+          },
+        },
+      });
+    } catch (err) {
+      if (err.status === 409 && err.mismatch) {
         setBusy('');
-        if (window.confirm(d.error)) uploadRevision(files, true);
+        if (window.confirm(`${err.message}`)) uploadRevision(files, true);
         return;
       }
-      if (!res.ok) throw new Error(d.error || `서버 오류 (${res.status})`);
-      onChanged(d.case);
-      setOpenLog(d.output.id);
-      setRevision({ output: d.output, report: d.report });
-      const what = files.map(f => (f.name.toLowerCase().endsWith('.xlsx') ? '엑셀' : 'PPT')).join('·');
-      showToast(d.paired ? `먼저 올린 수정본과 한 세트로 묶었습니다 (${what} 바탕 교체).`
-        : `수정본(${what})을 바탕으로 두었습니다.`);
-    } catch (err) { showToast(err.message, 'error'); } finally { setBusy(''); }
+      showToast(err.message, 'error');
+    } finally { setBusy(''); }
   };
   const closeRevision = useCallback(() => setRevision(null), []);
   const afterApply = useCallback((d) => { onChanged(d); setSpecKey(k => k + 1); }, [onChanged]);
@@ -597,7 +617,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
         {pendingGen && <GenerateConfirm pending={pendingGen} onClose={() => setPendingGen(null)} onProceed={() => generate(true)}
           onOpenDiff={(p) => { setPendingGen(null); setRevision({ output: { id: p.output_id, version: p.version }, report: null }); }} />}
         {revision && <RevisionDiff caseId={c.id} output={revision.output} initialReport={revision.report} onClose={closeRevision}
-          onApplied={afterApply} showToast={showToast} beforeApply={beforePreview} />}
+          onApplied={afterApply} showToast={showToast} beforeApply={beforePreview} check={revision.check} />}
       </div>
 
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm">

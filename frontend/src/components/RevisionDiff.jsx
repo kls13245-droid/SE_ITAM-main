@@ -9,6 +9,8 @@ import { apiJson, jsonBody } from '../api/client';
  *   - 파일 버전 수정본(v0.5, 2026-12-15): 기본은 앞 버전 수정본(v0.4)과 비교, '원본과 비교'로 바꿀 수 있음
  *   - 충돌: 만든 뒤 ITAM에서도 그 칸을 바꿈 → 기본 선택 안 함
  *   - 확인 필요: 반영 전 확인할 것이 있는 항목 (배포용 엑셀 License 합계 수량, 줄 삭제 등) → 기본 선택 안 함
+ *   - 올리기 전 확인 (2026-12-15, check): 파일을 고르면 아직 올리지 않은 채로 비교만 보여 주고,
+ *     '올리기'를 눌러야 기준 파일이 바뀐다. 닫으면 아무것도 바뀌지 않음
  */
 const STATUS = {
   ok: ['반영 가능', 'bg-emerald-50 text-emerald-700 border-emerald-200'],
@@ -16,7 +18,7 @@ const STATUS = {
   gone: ['반영 불가', 'bg-slate-100 text-slate-500 border-slate-200'],
 };
 
-export default function RevisionDiff({ caseId, output, initialReport = null, onClose, onApplied, showToast, beforeApply }) {
+export default function RevisionDiff({ caseId, output = {}, initialReport = null, onClose, onApplied, showToast, beforeApply, check = null }) {
   const [report, setReport] = useState(initialReport);
   const [picked, setPicked] = useState(() => new Set((initialReport?.changes || []).filter(c => c.pick).map(c => c.key)));
   const [busy, setBusy] = useState(false);
@@ -24,10 +26,10 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
 
   useEffect(() => {
     if (initialReport && base === null) return;
-    apiJson(`/api/reviews/${caseId}/revision/${output.id}/${base === 'orig' ? '?base=orig' : ''}`)
+    (check ? check.reload(base === 'orig' ? 'orig' : '') : apiJson(`/api/reviews/${caseId}/revision/${output.id}/${base === 'orig' ? '?base=orig' : ''}`))
       .then(r => { setReport(r); setPicked(new Set(r.changes.filter(c => c.pick).map(c => c.key))); })
       .catch(err => { showToast(err.message, 'error'); onClose(); });
-  }, [caseId, output.id, initialReport, showToast, onClose, base]);
+  }, [caseId, output.id, initialReport, showToast, onClose, base, check]);
 
   const groups = useMemo(() => {
     const g = {};
@@ -36,6 +38,14 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
   }, [report]);
 
   const toggle = (k) => setPicked(s => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+  // 올리기 전 확인: 올리기만 / 올리고 고른 것 반영
+  const commit = async (withKeys) => {
+    setBusy(true);
+    try {
+      if (beforeApply) await beforeApply();
+      await check.commit(withKeys ? [...picked] : [], base === 'orig' ? 'orig' : '');
+    } catch (err) { showToast(err.message, 'error'); setBusy(false); }
+  };
   const apply = async () => {
     setBusy(true);
     try {
@@ -52,6 +62,7 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
   const kindLabel = kinds.map(k => (k === 'xlsx' ? '배포용 엑셀' : 'PPT')).join(' + ') || 'PPT';
   const both = kinds.length > 1;
   const fileVer = report?.file_version || output.file_version;
+  const plan = check?.plan;
   const baseLabel = report?.base === 'edit' ? report.base_label : (report?.version ? `v${report.version}` : '');
   // 원본 버전 고르기 (예전 파일·파일 이름을 바꿔 원본을 못 찾았을 때)
   const [ver, setVer] = useState('');
@@ -67,15 +78,17 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
     } catch (err) { showToast(err.message, 'error'); } finally { setBusy(false); }
   };
   return (
-    <div className="fixed inset-0 z-[90] bg-slate-900/40 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="수정본 바뀐 값">
+    <div className="fixed inset-0 z-[90] bg-slate-900/40 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={check ? '수정본 올리기 전 확인' : '수정본 바뀐 값'}>
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[90vh] flex flex-col">
         <div className="px-6 py-4 border-b border-slate-100 flex items-start gap-3">
           <GitCompare size={20} className="text-amber-600 mt-0.5" />
           <div className="flex-1 min-w-0">
-            <div className="text-lg font-bold text-slate-800">수정본 바뀐 값{fileVer ? ` · v${fileVer} 수정본` : (report?.version || output.version) ? ` · v${report?.version || output.version}` : ''} {kindLabel}</div>
+            <div className="text-lg font-bold text-slate-800">{check ? '수정본 올리기 전 확인' : '수정본 바뀐 값'}{fileVer ? ` · v${fileVer} 수정본` : (report?.version || output.version) ? ` · v${report?.version || output.version}` : ''} {kindLabel}</div>
             <p className="text-sm text-slate-500 mt-0.5">
-              {baseLabel || '원본'}과 비교해 사람이 고친 칸입니다. <b className="text-slate-700">체크한 것만 ITAM에 반영</b>하고, 나머지는 수정본 파일에만 남습니다.
-              {report?.basis && <span className="block text-xs text-slate-400 mt-0.5">비교 기준: {report.basis} · 수정본은 다음 만들기의 기준 파일이 됩니다.</span>}
+              {check
+                ? <><b className="text-amber-700">아직 올리지 않았습니다.</b> {baseLabel || '원본'}과 비교한 결과를 확인하고 아래 '올리기'를 눌러야 기준 파일이 바뀝니다. 닫으면 아무것도 바뀌지 않습니다.</>
+                : <>{baseLabel || '원본'}과 비교해 사람이 고친 칸입니다. <b className="text-slate-700">체크한 것만 ITAM에 반영</b>하고, 나머지는 수정본 파일에만 남습니다.</>}
+              {report?.basis && <span className="block text-xs text-slate-400 mt-0.5">비교 기준: {report.basis}{check ? '' : ' · 수정본은 다음 만들기의 기준 파일이 됩니다.'}</span>}
             </p>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100" aria-label="닫기"><X size={18} /></button>
@@ -83,7 +96,16 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
         <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
           {!report ? <div className="py-10 text-center text-slate-400"><Loader2 className="inline animate-spin" /> 비교하는 중…</div> : (
             <>
-              {report.need_version && (
+              {plan && (
+                <div className="text-sm bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 space-y-0.5">
+                  <div><span className="text-amber-800 font-medium">올릴 파일</span> · {plan.files.map(f => `${f.name} (${f.label})`).join(', ')}</div>
+                  <div><span className="text-amber-800 font-medium">버전</span> · {plan.file_version ? <>v{plan.file_version} 수정본 (ITAM 원본 v{plan.version || '?'}에서 이어짐)</> : plan.version ? <>v{plan.version} 수정본</> : '알 수 없음 (올린 뒤 원본 버전을 고를 수 있습니다)'}
+                    {plan.low && <span className="text-red-600"> · 이미 있는 v{plan.low}보다 낮은 번호입니다. 파일 이름을 확인해 주세요.</span>}</div>
+                  <div><span className="text-amber-800 font-medium">올리면</span> · 다음 만들기의 기준 {plan.files.map(f => f.label).join('·')}이 이 파일로 바뀌고, 다음 만들기는 v{plan.next_version}입니다.
+                    {plan.paired && <> 먼저 올린 {plan.paired_with} 수정본과 한 세트로 묶습니다.</>}</div>
+                </div>
+              )}
+              {report.need_version && !check && (
                 <div className="flex flex-wrap items-center gap-2 text-sm bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                   <span className="text-amber-800 font-medium">어느 버전을 고친 파일인가요?</span>
                   <select value={ver} onChange={(e) => setVer(e.target.value)} aria-label="원본 버전"
@@ -172,6 +194,17 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
         </div>
         <div className="px-6 py-4 border-t border-slate-100 flex items-center justify-between gap-3">
           <p className="text-xs text-slate-500">반영해도 구매 사양 줄은 그대로 두고 값만 고칩니다 (랙 실장도·리소스 산정 등 구성도 편집값 유지).</p>
+          {check ? (
+            <div className="flex gap-2 shrink-0">
+              <button onClick={onClose} disabled={busy} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 text-sm">취소 (올리지 않음)</button>
+              <button onClick={() => commit(false)} disabled={busy || !report}
+                className="px-4 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 text-sm font-medium disabled:opacity-50">올리기만 (반영 없이)</button>
+              <button onClick={() => commit(true)} disabled={busy || !report || picked.size === 0}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 text-white text-sm font-bold disabled:opacity-50">
+                {busy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />} 올리고 고른 {picked.size}건 반영
+              </button>
+            </div>
+          ) : (
           <div className="flex gap-2 shrink-0">
             <button onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 text-sm">닫기</button>
             <button onClick={apply} disabled={busy || picked.size === 0}
@@ -179,6 +212,7 @@ export default function RevisionDiff({ caseId, output, initialReport = null, onC
               {busy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />} 고른 {picked.size}건 ITAM에 반영
             </button>
           </div>
+          )}
         </div>
       </div>
     </div>

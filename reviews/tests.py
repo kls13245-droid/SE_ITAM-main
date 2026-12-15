@@ -4589,6 +4589,54 @@ class RevisionTest(ReviewBase):
         self.assertEqual(r.status_code, 200, r.content)
         return r.json()['output']
 
+    def test_check_before_upload(self):
+        """올리기 전 확인 (2026-12-15): check는 아무것도 저장하지 않고, 올리기에서 고른 것만 반영"""
+        cid = self.make_case()
+        db = SpecItem.objects.get(case_id=cid, name='DMS-DB-A')
+        o1 = self.generate(cid)
+        prs = Presentation(io.BytesIO(_dl(self.c, o1['id'], 'pptx')))
+        _set_cost_qty(prs, 'Memory', 8)
+        data = _ppt_bytes(prs)
+        name = 'X_DMS_v0.2_20261215.pptx'
+        before = (ReviewOutput.objects.filter(case_id=cid).count(), ReviewCase.objects.get(id=cid).source_ppt_name)
+        r = self.c.post(f'/api/reviews/{cid}/revision/check/', {'file': SimpleUploadedFile(name, data)}, HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 200, r.content)
+        d = r.json()
+        self.assertEqual((d['plan']['version'], d['plan']['file_version'], d['plan']['next_version']), ('0.1', '0.2', '0.3'))
+        self.assertEqual([c['path'] for c in d['report']['changes']], ['data.mem_qty'])
+        key = d['report']['changes'][0]['key']
+        # 확인만 하고 닫으면 아무것도 바뀌지 않음
+        self.assertEqual((ReviewOutput.objects.filter(case_id=cid).count(), ReviewCase.objects.get(id=cid).source_ppt_name), before)
+        # 올리기 + 고른 것 반영 (한 번에)
+        r = self.c.post(f'/api/reviews/{cid}/revision/', {'file': SimpleUploadedFile(name, data), 'keys': json.dumps([key])},
+                        HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual((r.json()['applied'], r.json()['output']['file_version']), (1, '0.2'))
+        self.assertEqual(SpecItem.objects.get(id=db.id).data['mem_qty'], 8)
+        self.assertEqual(ReviewCase.objects.get(id=cid).source_ppt_name, name)
+
+    def test_license_rename_and_texts(self):
+        """라이선스 줄: '제조사 · 제품명', 수정본 칸 '기존 · 19C Enterprise · 수량 1', 제품명만 바뀐 줄 (2026-12-15)"""
+        from . import revision
+        lic = lambda model, **kw: {'block': 'license', 'maker': 'Oracle', 'model': model, 'qty': 1, 'origin': 'existing',
+                                   'data': {'version': '19C', 'edition': 'Enterprise'}, **kw}
+        out = revision._diff_items([lic('Oracle')], [lic('Oracle Database')], [], [], 'pptx')
+        self.assertEqual(len(out), 1)
+        c = out[0]
+        self.assertEqual((c['type'], c['target'], c['label'], c['after']),
+                         ('add', 'Oracle · Oracle Database', '줄 추가 (제품명 변경)', '기존 · 19C Enterprise · 수량 1'))
+        self.assertIn("앞 파일의 'Oracle' 줄에서 제품명만 바뀐 줄", c['caution'])
+        self.assertIn('SW 자원 현황', c['caution'])
+        self.assertNotIn('NIC', c['caution'])
+        # ITAM에 앞 이름으로 있으면 '제품명' 고치기 (줄 삭제·추가가 아님)
+        out = revision._diff_items([lic('Oracle')], [lic('Oracle Database')], [], [lic('Oracle', id=7)], 'pptx')
+        self.assertEqual([(c['type'], c['label'], c['before'], c['after'], c['item_id']) for c in out],
+                         [('field', '제품명', 'Oracle', 'Oracle Database', 7)])
+        # 장비 줄 추가 안내: NIC·HBA는 엑셀에만
+        out = revision._diff_items([], [{'block': 'server', 'name': 'S1', 'model': 'R760', 'qty': 2}], [], [], 'pptx')
+        self.assertEqual(out[0]['after'], '서버 R760 · 수량 2')
+        self.assertIn('배포용 엑셀에만', out[0]['caution'])
+
     def test_file_version_chain(self):
         """직접 고친 final 문서 버전(v0.4·v0.5)을 수정본 버전으로: 다음 만들기 v0.6, 앞 버전과 비교 (2026-12-15)"""
         cid = self.make_case()
@@ -4990,7 +5038,7 @@ class RevisionUnitTest(TestCase):
         out = {(c['type'], c['target'], c['label']): c for c in _diff_items(orig, edit, cur, cur, 'xlsx')}
         self.assertIn(('remove', 'SW1', '줄 삭제'), out)
         self.assertIn(('add', 'SW2', '줄 추가'), out)
-        q = out[('field', 'RedHat RHEL', '수량')]
+        q = out[('field', 'RedHat · RHEL', '수량')]
         self.assertEqual((q['before'], q['after'], q['item_id']), ('1', '3', 3))
         self.assertTrue(q['caution'])   # 배포용 엑셀 License 수량은 합계
         self.assertTrue(out[('remove', 'SW1', '줄 삭제')]['caution'])

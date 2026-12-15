@@ -357,15 +357,9 @@ def _check_file(data, name):
     return kind
 
 
-def upload(case, files, user=None, force=False):
-    """수정본 올리기 (2026-12-11 세트). files = [(바이트, 파일 이름)] — PPT·배포용 엑셀을 함께(한 세트) 또는 하나만.
-      - 올린 파일은 바탕(PPT → source_ppt, 엑셀 → base_excel)이 되고 구매 사양·편집값은 그대로.
-      - 함께 올리면 수정본 한 줄(ReviewOutput kind=edit, pptx·xlsx 둘 다).
-      - 하나만 올렸을 때(예외): 마지막으로 만든 뒤 올린 가장 최근 수정본에 그 종류가 비어 있고 원본 버전이 같으면
-        그 줄에 붙여 세트로 묶는다. 아니면(같은 종류를 다시 올림·버전 다름) 새 줄.
-      - 수정본의 version = 고친 원본의 버전 (다음 만들기가 새 버전, 예: v0.3 수정본 → v0.4 만들기)
-    → (수정본, 세트로 묶었는지)"""
-    from .services import attach_ppt, doc_name
+def _plan(case, files, force=False):
+    """올릴 파일 살펴보기 — 저장하지 않음 (2026-12-15 확인 단계와 올리기가 같이 씀).
+    → {infos, version(원본 버전), target(세트로 묶을 수정본), file_version, low(이미 있는 더 높은 번호)}"""
     if not files:
         raise ValidationError('올릴 파일을 골라 주세요.')
     infos = []
@@ -399,6 +393,80 @@ def upload(case, files, user=None, force=False):
         if (cand is not None and not getattr(cand, k) and (not version or not cand.version or cand.version == version)
                 and (not fv1 or not cand.file_version or cand.file_version == fv1)):
             target = cand
+    base_v = (target.version if target is not None and target.version else '') or version
+    # 파일 버전 (2026-12-15): 사람이 붙인 final 문서 버전(v0.5)이 원본 버전보다 크면 그 수정본의 버전으로 씀
+    fvs = [v for v in (file_version_of(i['name']) for i in infos) if _vnum(v) is not None]
+    fv = (target.file_version if target is not None else '') or (max(fvs, key=float) if fvs else '')
+    if fv and _vnum(base_v) is not None and float(fv) <= float(base_v):
+        fv = ''
+    low = None
+    if fv and not (target is not None and target.file_version):
+        others = case.outputs.exclude(id=target.id) if target is not None else case.outputs.all()
+        top = max([x for row in others.values_list('version', 'file_version') for x in map(_vnum, row) if x is not None],
+                  default=None)
+        low = top if top is not None and float(fv) < top else None
+    return {'infos': infos, 'version': version, 'target': target, 'file_version': fv, 'low': low}
+
+
+class _Mem:
+    """저장하지 않은 파일 (확인 단계에서 FileField 대신)"""
+    def __init__(self, data):
+        self.data = data
+
+    def __bool__(self):
+        return True
+
+    def open(self, mode='rb'):
+        return io.BytesIO(self.data)
+
+
+def check(case, files, force=False, base=None):
+    """수정본 올리기 전 확인 (2026-12-15): 저장·바탕 교체 없이 비교 결과와 올리면 어떻게 되는지 → {plan, report}"""
+    pl = _plan(case, files, force)
+    t = pl['target']
+    draft = ReviewOutput(case=case, kind='edit', version=pl['version'] or (t.version if t is not None else ''),
+                         file_version=pl['file_version'],
+                         log='\n'.join(f"[수정본] {i['name']} 올림" for i in pl['infos']))
+    draft.created_at = timezone.now()
+    mem = {i['kind']: _Mem(i['data']) for i in pl['infos']}
+    report = compare(case, _Draft(draft, mem), base=base)
+    from .services import next_version
+    nv = next_version(case)
+    if pl['file_version'] and _vnum(pl['file_version']) >= (_vnum(nv) or 0):
+        nv = f"{float(pl['file_version']) + 0.1:.1f}"
+    plan = {
+        'files': [{'name': i['name'], 'kind': i['kind'], 'label': KIND_LABEL[i['kind']]} for i in pl['infos']],
+        'version': draft.version, 'file_version': pl['file_version'], 'next_version': nv,
+        'paired': t is not None,
+        'paired_with': (KIND_LABEL['xlsx' if pl['infos'][0]['kind'] == 'pptx' else 'pptx'] if t is not None else ''),
+        'low': f"{pl['low']:.1f}" if pl['low'] is not None else '',
+        'other': any(i['src'] == 'other' for i in pl['infos']),
+    }
+    return {'plan': plan, 'report': report}
+
+
+class _Draft:
+    """compare()가 읽는 수정본 모양 (저장하지 않은 ReviewOutput + 메모리 파일)"""
+    def __init__(self, out, mem):
+        self._out, self._mem = out, mem
+
+    def __getattr__(self, name):
+        if name in ('pptx', 'xlsx'):
+            return self._mem.get(name)
+        return getattr(self._out, name)
+
+
+def upload(case, files, user=None, force=False):
+    """수정본 올리기 (2026-12-11 세트). files = [(바이트, 파일 이름)] — PPT·배포용 엑셀을 함께(한 세트) 또는 하나만.
+      - 올린 파일은 바탕(PPT → source_ppt, 엑셀 → base_excel)이 되고 구매 사양·편집값은 그대로.
+      - 함께 올리면 수정본 한 줄(ReviewOutput kind=edit, pptx·xlsx 둘 다).
+      - 하나만 올렸을 때(예외): 마지막으로 만든 뒤 올린 가장 최근 수정본에 그 종류가 비어 있고 원본 버전이 같으면
+        그 줄에 붙여 세트로 묶는다. 아니면(같은 종류를 다시 올림·버전 다름) 새 줄.
+      - 수정본의 version = 고친 원본의 버전, file_version = 파일 이름의 final 문서 버전(v0.5, 원본보다 클 때)
+    → (수정본, 세트로 묶었는지)"""
+    from .services import attach_ppt, doc_name
+    pl = _plan(case, files, force)
+    infos, version, target = pl['infos'], pl['version'], pl['target']
     set_version = version or (target.version if target is not None else '')
     who = user.username if user is not None and user.is_authenticated else '-'
     log = []
@@ -435,17 +503,12 @@ def upload(case, files, user=None, force=False):
     else:
         out = ReviewOutput(case=case, created_by=user if user is not None and user.is_authenticated else None,
                            version=version, kind='edit', log='\n'.join(log))
-    # 파일 버전 (2026-12-15): 사람이 붙인 final 문서 버전(v0.5)이 원본 버전보다 크면 그 수정본의 버전으로 씀
-    fvs = [v for v in (file_version_of(i['name']) for i in infos) if _vnum(v) is not None]
-    fv = max(fvs, key=float) if fvs else ''
-    if fv and not out.file_version and (_vnum(out.version) is None or float(fv) > float(out.version)):
-        others = case.outputs.exclude(id=out.id) if out.id else case.outputs.all()
-        top = max([x for row in others.values_list('version', 'file_version') for x in map(_vnum, row) if x is not None],
-                  default=None)
+    fv = pl['file_version']
+    if fv and not out.file_version:
         out.file_version = fv
         msg = f"[버전] 파일 이름의 v{fv}로 등록" + (f" (원본 v{out.version}에서 이어 고친 파일)" if out.version else '')
-        if top is not None and float(fv) < top:
-            msg += f" — 이미 있는 v{top:.1f}보다 낮은 번호입니다. 파일 이름을 확인해 주세요"
+        if pl['low'] is not None:
+            msg += f" — 이미 있는 v{pl['low']:.1f}보다 낮은 번호입니다. 파일 이름을 확인해 주세요"
         out.log = (out.log + '\n' if out.log else '') + msg
     for i in infos:
         getattr(out, i['kind']).save(f"{doc_name(case, version=out.file_version or out.version)}_수정본.{i['kind']}",
@@ -546,8 +609,8 @@ def _keyed(items):
 
 
 def _target(it):
-    if it.get('block') == 'license':
-        return ' '.join(p for p in (_text(it.get('maker')), _text(it.get('model'))) if p) or 'License'
+    if it.get('block') == 'license':   # '제조사 · 제품명' (2026-12-15: 'Oracle Oracle Database'처럼 붙어 보이던 것)
+        return ' · '.join(p for p in (_text(it.get('maker')), _text(it.get('model'))) if p) or 'License'
     return _text(it.get('name')) or spec.default_name(it) or _text(it.get('model'))
 
 
@@ -618,6 +681,18 @@ def _guests_norm(gs):
     return json.dumps(gs, ensure_ascii=False, sort_keys=True)
 
 
+def _add_text(it):
+    """'줄 추가'의 수정본 칸: 라이선스는 '기존 · 19C Enterprise · 수량 1', 장비는 '서버 R760 · 수량 2' (2026-12-15)"""
+    q = spec.clean_num(spec.num(it.get('qty')))
+    qty = f'수량 {q}' if q not in (None, '') else ''
+    if it.get('block') == 'license':
+        d = it.get('data') or {}
+        ver = ' '.join(_text(d.get(f)) for f in ('version', 'edition') if _text(d.get(f)))
+        org = spec.ORIGIN_LABEL.get(it.get('origin'), '') if it.get('origin') else ''
+        return ' · '.join(p for p in (org, ver, qty) if p) or 'License'
+    return ' · '.join(p for p in (f"{spec.BLOCK_LABEL.get(it.get('block'), '')} {_text(it.get('model'))}".strip(), qty) if p)
+
+
 def _diff_items(orig, edit, sent, cur, kind):
     """사람이 바꾼 줄·칸 목록 (원본 읽은 값 ↔ 수정본 읽은 값), 지금 DB·숨긴 값과 맞대어 상태를 붙임"""
     O, E, C = _keyed(orig), _keyed(edit), _keyed(cur)
@@ -649,18 +724,41 @@ def _diff_items(orig, edit, sent, cur, kind):
                 caution = '배포용 엑셀의 License 수량은 보유+구매 합계입니다. 구매 수량이 맞는지 확인 후 반영하세요.'
             out.append(ch | {'status': 'conflict' if changed else 'ok', 'current': _show(path, _get(now, path)),
                              'item_id': now['id'], 'caution': caution, 'can_apply': True})
+    # 제조사가 같고 제품명만 바뀐 라이선스 줄 (예: Oracle 'Oracle' → 'Oracle Database', 2026-12-15) → 줄 추가·삭제 대신 '제품명' 변경
+    renamed = {}
+    gone_lic = [k for k in O if k not in E and k[0] == 'License']
+    for k in [k for k in E if k not in O and k[0] == 'License' and k not in C]:
+        old = next((o for o in gone_lic if o[1] == k[1] and o not in renamed.values()), None)
+        if old is not None:
+            renamed[k] = old
     for k in [k for k in E if k not in O]:
         if k in C:
             continue
+        old = renamed.get(k)
+        now = C.get(old) if old is not None else None
+        if now is not None:   # ITAM에 앞 이름으로 있는 줄 → 제품명만 고침
+            out.append({'key': f"field|{'/'.join(map(str, old))}|model", 'group': '구매 사양', 'type': 'field', 'path': 'model',
+                        'target': _target(O[old]), 'label': '제품명', 'before': _text(O[old].get('model')),
+                        'after': _text(E[k].get('model')), 'value': E[k].get('model'), 'current': _text(now.get('model')),
+                        'item_id': now['id'], 'status': 'ok', 'caution': '', 'can_apply': True})
+            continue
+        lic = E[k].get('block') == 'license'
+        if kind != 'pptx':
+            caution = ''
+        elif lic:
+            caution = "PPT 'SW 자원 현황' 표에서 읽은 줄입니다. 라이선스 방식·단위를 확인 후 반영하세요."
+        else:
+            caution = 'PPT에는 NIC·HBA 칸이 없어(배포용 엑셀에만 있음) 이 줄의 NIC·HBA는 비어 들어갑니다. 반영 뒤 구매 사양에서 채워 주세요.'
+        if old is not None:
+            caution = f"앞 파일의 '{_text(O[old].get('model'))}' 줄에서 제품명만 바뀐 줄입니다 (ITAM에는 아직 없음). " + caution
         out.append({'key': f"add|{'/'.join(map(str, k))}", 'group': '구매 사양', 'type': 'add', 'path': '',
-                    'target': _target(E[k]), 'label': '줄 추가', 'before': '(없음)',
-                    'after': ' '.join(p for p in (spec.BLOCK_LABEL.get(E[k].get('block'), ''), _text(E[k].get('model')),
-                                                  f"×{spec.clean_num(spec.num(E[k].get('qty')))}") if p),
-                    'current': '(없음)', 'value': E[k], 'status': 'ok', 'can_apply': True,
-                    'caution': 'PPT 표에서 읽은 줄이라 표에 없는 사양(NIC·HBA 등)은 비어 있습니다.' if kind == 'pptx' else ''})
+                    'target': _target(E[k]), 'label': '줄 추가' + (' (제품명 변경)' if old is not None else ''),
+                    'before': f"(없음 · 앞 이름 '{_text(O[old].get('model'))}')" if old is not None else '(없음)',
+                    'after': _add_text(E[k]),
+                    'current': '(없음)', 'value': E[k], 'status': 'ok', 'can_apply': True, 'caution': caution})
     for k in [k for k in O if k not in E]:
         now = C.get(k)
-        if now is None:
+        if now is None or k in renamed.values():
             continue
         out.append({'key': f"remove|{'/'.join(map(str, k))}", 'group': '구매 사양', 'type': 'remove', 'path': '',
                     'target': _target(now), 'label': '줄 삭제', 'before': '있음', 'after': '(수정본에서 지움)',
