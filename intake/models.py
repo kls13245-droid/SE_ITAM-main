@@ -105,10 +105,10 @@ class IntakeFile(models.Model):
     KIND_CHOICES = [
         ('STD_SETUP', '표준 셋업 구성'),     # 프로젝트(PJT)마다
         ('RACK_SETUP', '랙 셋업 정보'),      # 랙마다 (프로젝트마다 구성이 조금씩 달라 랙 단위로 둠)
-        ('PARTS', 'Parts 정보'),             # 장비마다 (우선 파일만 보관, 양식 받으면 부품 목록으로 읽기)
+        ('PARTS', 'Parts 정보'),             # 랙에 올림 → 읽어서 장비별 부품 목록(IntakePart) + 짝지어진 장비 (예전: 장비마다)
         ('DELIVERY', '납품확인서'),          # 프로젝트(PJT)마다 (발주·납품 비교에 같은 PJT 자료가 있으면 함께 보여 줌)
     ]
-    KIND_TARGET = {'STD_SETUP': 'pjt', 'DELIVERY': 'pjt', 'RACK_SETUP': 'rack', 'PARTS': 'server'}
+    KIND_TARGET = {'STD_SETUP': 'pjt', 'DELIVERY': 'pjt', 'RACK_SETUP': 'rack', 'PARTS': 'rack'}
 
     kind = models.CharField(max_length=10, choices=KIND_CHOICES, verbose_name="종류")
     pjt_code = models.CharField(max_length=60, blank=True, db_index=True, verbose_name="프로젝트(PJT) 코드")
@@ -116,6 +116,9 @@ class IntakeFile(models.Model):
                              verbose_name="랙")
     server = models.ForeignKey(IntakeServer, on_delete=models.CASCADE, null=True, blank=True, related_name='files',
                                verbose_name="장비")
+    # Parts 정보는 랙에 한 번 올리고 파일 안의 장비 이름·S/N으로 랙 장비와 짝짓는다 (2026-12-15). 짝지어진 장비들
+    matched_servers = models.ManyToManyField(IntakeServer, blank=True, related_name='matched_files',
+                                             verbose_name="짝지어진 장비")
     file = models.FileField(storage=intake_storage, upload_to=_upload_to, verbose_name="파일")
     file_name = models.CharField(max_length=255, verbose_name="원본 파일 이름")
     size = models.PositiveIntegerField(default=0, verbose_name="크기 (바이트)")
@@ -130,3 +133,24 @@ class IntakeFile(models.Model):
 
     def __str__(self):
         return f'{self.get_kind_display()} {self.file_name}'
+
+
+class IntakePart(models.Model):
+    """장비 한 대의 부품 (Parts 정보 파일에서 읽음). 같은 장비에 새 파일을 반영하면 통째로 바뀐다."""
+    server = models.ForeignKey(IntakeServer, on_delete=models.CASCADE, related_name='parts', verbose_name="장비")
+    source = models.ForeignKey(IntakeFile, on_delete=models.SET_NULL, null=True, blank=True, related_name='parts',
+                               verbose_name="읽은 파일")
+    order = models.PositiveIntegerField(default=0, verbose_name="순서")
+    category = models.CharField(max_length=50, blank=True, verbose_name="구분 (SSD/HDD·CPU·Memory 등)")
+    maker = models.CharField(max_length=60, blank=True, verbose_name="제조사")
+    part_no = models.CharField(max_length=100, blank=True, verbose_name="Part No")
+    model = models.CharField(max_length=255, blank=True, verbose_name="모델")
+    qty = models.PositiveIntegerField(default=1, verbose_name="수량")
+    serials = models.JSONField(default=list, blank=True, verbose_name="부품 S/N 목록")
+
+    class Meta:
+        ordering = ['server', 'order', 'id']
+        verbose_name = verbose_name_plural = "사내 입고 장비 부품"
+
+    def __str__(self):
+        return f'{self.category} {self.model} x{self.qty}'

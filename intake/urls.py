@@ -8,6 +8,7 @@ urlpatterns = [
     path('api/intake/racks/<int:rack_id>/', views.rack_detail, name='intake_rack'),
     path('api/intake/racks/<int:rack_id>/servers/', views.add_server, name='intake_add_server'),
     path('api/intake/racks/<int:rack_id>/macs/paste/', views.mac_paste, name='intake_mac_paste'),
+    path('api/intake/racks/<int:rack_id>/parts/', views.parts, name='intake_parts'),
     path('api/intake/servers/<int:server_id>/', views.server_detail, name='intake_server'),
     path('api/intake/servers/<int:server_id>/macs/', views.server_macs, name='intake_server_macs'),
     path('api/intake/files/', views.files, name='intake_files'),
