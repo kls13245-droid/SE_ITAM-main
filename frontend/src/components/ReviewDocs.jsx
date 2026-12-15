@@ -12,6 +12,7 @@ import QuoteEditor from './QuoteEditor';
 import { btn, btnGhost, btnPrimary, input, upload, projectColor, pickLabel } from './reviewUi';
 import FileButton from './FileButton';
 import SpecEditor from './SpecEditor';
+import PjtMulti from './PjtMulti';
 
 /*
  * ADB 심의 (ADB-Doc)
@@ -19,6 +20,7 @@ import SpecEditor from './SpecEditor';
  *    대시보드에서 칸을 누르면 여기로 와서 그 칸의 심의건만 보인다 (위에 걸러 보기 표시, ✕로 해제). 구매 사양을 화면에서 입력하거나(SpecEditor) 엑셀을 올리고
  *    'PPT·엑셀 만들기'를 누르면 서버가 PPT와 배포용 엑셀을 만든다 (PC용 InvestPPT.exe와 같은 엔진)
  *  - CIS 코드·Part·PCIe 슬롯·선택 목록 같은 기준정보는 별도 '기준정보' 메뉴(MasterData.jsx)
+ *  - PJT 코드 (2026-12-15): 설계의 주 키. monday PJT 표(끝 01)에서 여러 개 고른다. 견적서 메뉴와 같은 심의건이라 한쪽에서 넣으면 양쪽에 보인다
  */
 
 // 서버에는 영문 코드로 저장되고, 화면에는 한글로 보여 준다
@@ -38,7 +40,17 @@ const STATUS_STYLE = {
   REJECTED: 'bg-red-50 text-red-600 border-red-200',
   DONE: 'bg-emerald-50 text-emerald-700 border-emerald-200',
 };
-const EMPTY_FORM = { title: '', line: '', product: '', year: String(new Date().getFullYear()), file: null };
+const EMPTY_FORM = { title: '', line: '', product: '', year: String(new Date().getFullYear()), file: null, pjts: [] };
+
+// PJT 코드 칩 (목록·상세)
+function PjtChips({ codes, small = false }) {
+  if (!codes?.length) return null;
+  return (
+    <div className={`flex flex-wrap gap-1 ${small ? 'mt-1' : 'mt-2'}`}>
+      {codes.map(p => <span key={p} className={`rounded-full bg-violet-50 border border-violet-200 text-violet-700 font-mono ${small ? 'px-1.5 text-[10px]' : 'px-2 py-0.5 text-xs'}`}>{p}</span>)}
+    </div>
+  );
+}
 
 const fmtDateTime = (v) => (v ? new Date(v).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' }) : '-');
 
@@ -82,7 +94,7 @@ function Cases({ showToast, askDelete, pick, onPick, focusId }) {
   useEffect(() => { load().then(() => { if (focusId) select(focusId); }); }, []); // 전체 검색에서 고른 심의건이면 바로 연다
 
   const onChanged = (c) => { setDetail(c); load(); };
-  const filtered = items.filter(c => (!q || [c.title, c.line, c.product, c.year].join(' ').toLowerCase().includes(q.toLowerCase()))
+  const filtered = items.filter(c => (!q || [c.title, c.line, c.product, c.year, ...(c.pjts || [])].join(' ').toLowerCase().includes(q.toLowerCase()))
     && (!pick || ((pick.year === null || c.year === pick.year) && (!pick.stage || c.stage === pick.stage))));
 
   return (
@@ -100,7 +112,7 @@ function Cases({ showToast, askDelete, pick, onPick, focusId }) {
         <div className="p-4 border-b border-slate-100 flex gap-2">
           <div className="relative flex-1">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input value={q} onChange={e => setQ(e.target.value)} placeholder="업무명, 라인, 제품 검색" className={`${input} pl-8 py-1.5`} />
+            <input value={q} onChange={e => setQ(e.target.value)} placeholder="업무명, PJT 코드, 라인, 제품 검색" className={`${input} pl-8 py-1.5`} />
           </div>
           <button onClick={() => { select(null); setCreating(true); }} className={btnPrimary}><Plus size={14} /> 새 심의건</button>
         </div>
@@ -118,6 +130,7 @@ function Cases({ showToast, askDelete, pick, onPick, focusId }) {
                   <span className="truncate">{[c.year, c.line, c.product].filter(Boolean).join(' · ') || '-'}</span>
                   <span className="shrink-0">산출물 {c.output_count ?? 0}건</span>
                 </div>
+                {c.pjts?.length ? <PjtChips codes={c.pjts} small /> : <div className="text-[10px] text-amber-600 mt-1">PJT 코드 없음</div>}
               </button>
             ))}
         </div>
@@ -245,12 +258,18 @@ function CreateCase({ onCreated, onCancel, showToast }) {
   const [busy, setBusy] = useState(false);
   const isPpt = /\.pptx$/i.test(form.file?.name || '');
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }));
+  // 첫 PJT 코드를 고르면 연도를 코드에서, 라인·제품은 비어 있을 때만 채운다 (PPT를 고른 경우 라인·제품은 PPT에서 읽도록 비워 둠)
+  const fromPjt = (p) => setForm(f => ({
+    ...f, year: p.sales_year || f.year,
+    ...(/\.pptx$/i.test(f.file?.name || '') ? {} : { line: f.line || p.line || '', product: f.product || p.code.split('-')[2] || p.product || '' }),
+  }));
   const submit = (e) => {
     e.preventDefault();
     setBusy(true);
-    const { file, projects, ...fields } = form;
+    const { file, projects, pjts, ...fields } = form;
     // 과제가 2개 이상일 때만 보낸다 (multipart라 JSON 글자로)
     if ((projects || []).length >= 2) fields.projects = JSON.stringify(projects.map(({ name, product }) => ({ name, product })));
+    if (pjts.length) fields.pjts = JSON.stringify(pjts);
     upload('/api/reviews/', file, fields).then(onCreated)
       .catch(err => { showToast(err.message, 'error'); setBusy(false); });
   };
@@ -273,6 +292,9 @@ function CreateCase({ onCreated, onCancel, showToast }) {
         </p>
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div className="text-sm text-slate-600 md:col-span-2">PJT 코드 <span className="text-xs text-slate-400">(monday에서 발급된 코드, 여러 개 가능 · 견적서 메뉴와 같이 씀)</span>
+          <div className="mt-1"><PjtMulti value={form.pjts} onChange={v => setForm(f => ({ ...f, pjts: v }))} onFirst={fromPjt} /></div>
+        </div>
         <label className="text-sm text-slate-600 md:col-span-2">업무명<input className={input} value={form.title} onChange={set('title')} placeholder={isPpt ? '비우면 PPT에서 자동으로' : '비우면 엑셀에서 자동으로'} /></label>
         <label className="text-sm text-slate-600">라인명<input className={input} value={form.line} onChange={set('line')} placeholder={isPpt ? '비우면 PPT에서 자동으로' : ''} /></label>
         <ProjectsField edit={form} setEdit={setForm} placeholder={isPpt ? '비우면 PPT에서 자동으로' : ''} />
@@ -418,6 +440,8 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
       .then(d => { onChanged(d); showToast('만든 자료를 지웠습니다.'); })
       .catch(err => showToast(err.message, 'error'));
   };
+  const startEdit = () => setEdit({ title: c.title, line: c.line, product: c.product, year: c.year, note: c.note,
+    projects: (c.projects || []).map(p => ({ ...p })), pjts: [...(c.pjts || [])] });
   const save = () => {
     setBusy('save');
     const projects = (edit.projects || []).length >= 2 ? edit.projects.map(({ id, name, product }) => ({ id, name, product })) : [];
@@ -495,6 +519,9 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
         <div className="flex justify-between items-start gap-4">
           {edit ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 flex-1">
+              <div className="text-sm text-slate-600 md:col-span-2">PJT 코드 <span className="text-xs text-slate-400">(monday에서 발급된 코드, 여러 개 가능)</span>
+                <div className="mt-1"><PjtMulti value={edit.pjts} onChange={v => setEdit(s => ({ ...s, pjts: v }))} /></div>
+              </div>
               {[['title', '업무명'], ['line', '라인명'], ['product', '제품'], ['year', '심의 연도']].map(([k, label]) => (k === 'product'
                 ? <ProjectsField key={k} edit={edit} setEdit={setEdit} />
                 : <label key={k} className={`text-sm text-slate-600 ${k === 'title' ? 'md:col-span-2' : ''}`}>{label}
@@ -511,6 +538,9 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
             <div className="min-w-0">
               <h3 className="text-xl font-bold text-slate-800">{c.title}</h3>
               <p className="text-sm text-slate-500 mt-1">{[c.year, c.line, c.product].filter(Boolean).join(' · ') || '연도·라인·제품 미입력'}</p>
+              {c.pjts?.length ? <PjtChips codes={c.pjts} />
+                : <button onClick={() => startEdit()} className="mt-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5 hover:bg-amber-100 inline-flex items-center gap-1">
+                  <AlertTriangle size={11} /> PJT 코드가 없습니다 · 넣기</button>}
               <ProjectChips projects={c.projects} />
               {c.note && <p className="text-sm text-slate-600 mt-2 whitespace-pre-wrap">{c.note}</p>}
               <p className="text-xs text-slate-400 mt-2">작성 {c.created_by || '-'} · {fmtDateTime(c.created_at)}</p>
@@ -522,7 +552,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
               {isDone
                 ? <button onClick={reopen} className={btnGhost} title="다시 작성중으로 돌립니다"><RotateCcw size={14} /> 다시 작성</button>
                 : <button onClick={finish} className={`${btn} bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700`}><CheckCircle2 size={14} /> 완료</button>}
-              <button onClick={() => setEdit({ title: c.title, line: c.line, product: c.product, year: c.year, note: c.note, projects: (c.projects || []).map(p => ({ ...p })) })} className={btnGhost}><Pencil size={14} /> 수정</button>
+              <button onClick={startEdit} className={btnGhost}><Pencil size={14} /> 수정</button>
               <button onClick={() => setCopying({ title: `${c.title} (복사)`, as_existing: true })} className={btnGhost}
                 title="이 심의건의 구매 사양·과제·구성도 편집값을 복사해 새 심의건을 만듭니다 (다음 심의 시작)"><CopyPlus size={14} /> 복사</button>
               <button onClick={onDelete} className={`${btn} bg-white border-red-200 text-red-600 hover:bg-red-50`}><Trash2 size={14} /></button>

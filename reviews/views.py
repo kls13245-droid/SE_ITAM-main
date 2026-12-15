@@ -62,7 +62,7 @@ def case_dict(c, outputs=False):
         'stage': c.stage, 'stage_label': STAGE_LABELS[c.stage],
         # 과제(PJT): 2개 이상일 때만 목록이 있다. 비어 있으면 업무명·제품 하나로 된 심의건
         'projects': case_projects(c),
-        'pjts': [p.code for p in c.pjts.all()] if c.pk else [],   # PJT 코드 (견적서 메뉴, 2026-12-11)
+        'pjts': [p.code for p in c.pjts.all()] if c.pk else [],   # PJT 코드 (견적서 메뉴 2026-12-11, ADB 심의 2026-12-15)
     })
     if hasattr(c, 'item_count'):
         d['item_count'] = c.item_count
@@ -160,9 +160,11 @@ def cases(request):
     data = request.POST if request.content_type.startswith('multipart') else body(request)
     fields = clean_case(data)
     case = ReviewCase(created_by=request.user, **fields)
+    # PJT 코드 (ADB 심의, 2026-12-15): 파일을 저장하기 전에 코드부터 확인
+    pjt_rows = _pjt_rows(data)
     upload = request.FILES.get('file')
     if is_ppt(upload):
-        return _create_from_ppt(request, case, upload, _projects_of(data))
+        return _create_from_ppt(request, case, upload, _projects_of(data), pjt_rows)
     if upload:
         info = attach_source(case, upload)
         case.input_mode = 'EXCEL'
@@ -175,6 +177,8 @@ def cases(request):
         case.save()
         if projects is not None:
             save_projects(case, projects)
+        if pjt_rows:
+            set_pjts(case, None, pjt_rows)
     notice = _legacy_to_form(case, info) if upload else ''
     return JsonResponse(dict(case_dict(case, outputs=True), notice=notice), status=201)
 
@@ -192,7 +196,19 @@ def _legacy_to_form(case, info):
     return LEGACY_NOTICE + (f" 확인할 것 {len(warnings)}건: " + ' / '.join(warnings[:3]) if warnings else '')
 
 
-def _create_from_ppt(request, case, upload, projects=None):
+def _pjt_rows(data):
+    """요청의 PJT 코드를 monday PJT 표에서 확인한 목록 (없으면 None = 바꾸지 않음)"""
+    from .quote_service import pjts_of, resolve_pjts
+    codes = pjts_of(data)
+    return None if codes is None else resolve_pjts(codes)
+
+
+def set_pjts(case, codes, rows=None):
+    from .quote_service import set_pjts as _set
+    return _set(case, codes, rows)
+
+
+def _create_from_ppt(request, case, upload, projects=None, pjt_rows=None):
     """완성된 투자심의 PPT로 심의건 만들기: 업무명·라인명·제품은 비어 있으면 PPT에서, 구매 사양은 PPT 표에서 채운다
 
     projects: 새 심의건 창에서 과제를 2개 이상 넣었으면 그 목록. PPT에서 읽은 줄은 모두 첫 과제에 들어간다
@@ -214,6 +230,8 @@ def _create_from_ppt(request, case, upload, projects=None):
         case.save()
         if projects is not None:
             save_projects(case, projects)   # 줄보다 먼저: 줄 저장 때 과제가 없으면 첫 과제로 들어감
+        if pjt_rows:
+            set_pjts(case, None, pjt_rows)
         save_items(case, out['items'])
     case.refresh_from_db()
     warnings = out['warnings'] + _cis_note(cis_sync.auto_fill_from_ppt(case, data, upload.name))
@@ -235,12 +253,15 @@ def case_detail(request, case_id):
         if 'title' in fields and not fields['title']:
             raise ValidationError('업무명은 비워 둘 수 없습니다.')
         projects = _projects_of(data)
+        pjt_rows = _pjt_rows(data)   # 'pjts'가 있을 때만 바꾼다 (빈 목록이면 모두 뺌)
         with transaction.atomic():
             for k, v in fields.items():
                 setattr(case, k, v)
             case.save()
             if projects is not None:   # 과제가 2개 이상이면 심의건 '제품'은 과제 제품들로 바뀐다
                 save_projects(case, projects)
+            if pjt_rows is not None:
+                set_pjts(case, None, pjt_rows)
         case.refresh_from_db()
         return JsonResponse(case_dict(case, outputs=True))
     require_admin_confirm(request)
