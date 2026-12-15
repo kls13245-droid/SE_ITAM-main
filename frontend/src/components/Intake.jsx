@@ -16,7 +16,7 @@ import { btnGhost, btnPrimary, input, fmtDate } from './receivingUi';
  *  첨부: 표준 셋업 구성(프로젝트마다) · 랙 셋업 정보(랙마다) · Parts 정보(장비마다) · 납품확인서(프로젝트마다,
  *        발주·납품 비교에 같은 PJT로 올린 납품확인서도 함께 보여 줌)
  *  MAC: 장비마다 포트별 여러 줄, 엑셀·표 붙여넣기로 한꺼번에 (호스트명 또는 S/N로 장비를 찾음)
- *  랙 그림 색: 초록 = S/N·MAC·Parts 모두 있음, 노랑 = 빠진 것 있음
+ *  랙 그림 색: 초록 = 필요정보 충족(S/N·MAC·Parts), 노랑 = 필요정보 부족
  */
 
 const TYPES = [['server', '서버', Server], ['storage', '스토리지', Database], ['switch', '스위치', Network], ['kvm', 'KVM', Monitor]];
@@ -336,7 +336,22 @@ function PartsImport({ rack, file, onClose, onDone, showToast }) {
   );
 }
 
-// 엑셀 팝업 보기 (병합 칸 그대로)
+// 엑셀 칸 모양: 원본의 배경·글자색·굵게·정렬·테두리 (2026-12-15)
+const BORDER = ['', '1px solid #64748b', '2px solid #334155', '3px double #334155'];
+function cellStyle(st, num) {
+  const o = { verticalAlign: 'middle', textAlign: num ? 'right' : 'left' };
+  if (!st) return o;
+  if (st.bg) { o.background = st.bg; o.fontWeight = 600; }
+  if (st.b) o.fontWeight = 700;
+  if (st.i) o.fontStyle = 'italic';
+  if (st.fc) o.color = st.fc;
+  if (st.h) o.textAlign = st.h;
+  if (st.va) o.verticalAlign = st.va;
+  if (st.bd) ['Top', 'Right', 'Bottom', 'Left'].forEach((side, k) => { if (st.bd[k]) o[`border${side}`] = BORDER[st.bd[k]] || BORDER[1]; });
+  return o;
+}
+
+// 엑셀 팝업 보기 (병합 칸·원본 모양 그대로)
 function ExcelViewer({ file, onClose, showToast }) {
   const [d, setD] = useState(null);
   const [i, setI] = useState(0);
@@ -367,14 +382,15 @@ function ExcelViewer({ file, onClose, showToast }) {
         <div className="flex-1 overflow-auto p-3">
           {!d ? <div className="py-10 text-center text-slate-400"><Loader2 className="animate-spin inline" /> 여는 중…</div> : !sh ? <p className="text-sm text-slate-500">보이는 시트가 없습니다.</p> : (
             <>
-              <table className="border-collapse text-xs">
+              <table className="border-collapse text-[13px] text-slate-800 bg-white">
                 <colgroup><col style={{ width: 36 }} />{sh.widths.map((w, k) => <col key={k} style={{ minWidth: Math.max(40, Math.min(w, 320)) }} />)}</colgroup>
                 <tbody>
                   {sh.rows.map((row, r) => (
                     <tr key={r}>
-                      <td className="border border-slate-200 bg-slate-50 text-slate-400 text-right px-1 select-none">{r + 1}</td>
+                      <td className="border border-slate-200 bg-slate-100 text-slate-400 text-[11px] text-center px-1 select-none sticky left-0">{r + 1}</td>
                       {row.map((c, k) => (c === null ? null : (
-                        <td key={k} rowSpan={c.rs || 1} colSpan={c.cs || 1} className="border border-slate-200 px-1.5 py-0.5 align-middle whitespace-pre-wrap">{c.v}</td>
+                        <td key={k} rowSpan={c.rs || 1} colSpan={c.cs || 1} className="border border-slate-100 px-2 py-1 whitespace-pre-wrap"
+                          style={cellStyle(c.s != null ? sh.styles?.[c.s] : null, c.n)}>{c.v}</td>
                       )))}
                     </tr>
                   ))}
@@ -506,7 +522,7 @@ export default function Intake({ showToast, onOpenReview }) {
   const [racks, setRacks] = useState(null);
   const [rack, setRack] = useState(null);
   const [selId, setSelId] = useState(null);
-  const [tab, setTab] = useState('rack');
+  const [tabRaw, setTab] = useState('rack');
   const [form, setForm] = useState(null);         // {kind:'rack'|'newRack'|'server', ...}
   const [paste, setPaste] = useState(false);
   const [partsFile, setPartsFile] = useState(null);   // 읽어서 짝짓기 미리 보기 중인 Parts 파일
@@ -578,7 +594,8 @@ export default function Intake({ showToast, onOpenReview }) {
 
   const pj = rack?.project;
   const diagramServers = (rack?.servers || []).map((s) => ({ ...s, status: ready(s) ? 'OPER' : 'WAIT', specs: { asset_type: s.asset_type } }));
-  const TABS = [['rack', '랙'], ['project', '프로젝트'], ['server', server ? '장비' : '장비 (고르세요)']];
+  const TABS = [['rack', '랙'], ['project', '프로젝트'], ...(server ? [['server', '장비']] : [])];
+  const tab = tabRaw === 'server' && !server ? 'rack' : tabRaw;   // 장비를 안 고르면 장비 탭은 숨기고 랙 탭
 
   return (
     <div className="flex-1 flex flex-col min-h-0 p-4 gap-3 overflow-auto">
@@ -621,8 +638,8 @@ export default function Intake({ showToast, onOpenReview }) {
               <div className="flex flex-col gap-2 min-h-[600px]">
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-xs text-slate-500 flex items-center gap-3">
-                    <span className="flex items-center gap-1" title="서버 S/N·MAC·Parts, 스토리지·스위치 S/N·Parts, KVM S/N"><span className="w-2 h-2 rounded-full bg-emerald-500" /> 갖출 것 다 있음</span>
-                    <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-amber-400" /> 빠진 것 있음</span>
+                    <span className="flex items-center gap-1" title="서버 S/N·MAC·Parts, 스토리지·스위치 S/N·Parts, KVM S/N"><span className="w-2 h-2 rounded-full bg-emerald-500" /> 필요정보 충족</span>
+                    <span className="flex items-center gap-1" title="S/N·MAC·Parts 중 빠진 정보가 있음"><span className="w-2 h-2 rounded-full bg-amber-400" /> 필요정보 부족</span>
                   </div>
                   <button className={btnGhost} disabled={!rack.servers.length} onClick={() => setPaste(true)}><ClipboardPaste size={14} /> MAC 붙여넣기</button>
                 </div>

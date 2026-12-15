@@ -442,8 +442,83 @@ def apply_parts(rack, f, mapping, fill_blank=True, user=None):
 MAX_PREVIEW_ROWS, MAX_PREVIEW_COLS = 400, 50
 
 
+def _theme_colors(wb):
+    """테마 색 표 (엑셀 순서: 0 밝은1, 1 어두운1, 2 밝은2, 3 어두운2, 4~9 강조1~6)."""
+    import re
+    xml = wb.loaded_theme.decode('utf-8', 'ignore') if wb.loaded_theme else ''
+    m = re.search(r'<a:clrScheme.*?</a:clrScheme>', xml, re.S)
+    out = []
+    if m:
+        for tag in ('dk1', 'lt1', 'dk2', 'lt2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink'):
+            t = re.search(rf'<a:{tag}>.*?(?:srgbClr val|lastClr)="([0-9A-Fa-f]{{6}})"', m.group(0), re.S)
+            out.append(t.group(1).upper() if t else None)
+    if len(out) < 4:
+        out = ['000000', 'FFFFFF', '44546A', 'E7E6E6', '4472C4', 'ED7D31', 'A5A5A5', 'FFC000', '5B9BD5', '70AD47', '0563C1', '954F72']
+    out[0], out[1], out[2], out[3] = out[1], out[0], out[3], out[2]
+    return out
+
+
+def _color(c, theme):
+    """openpyxl 색 → '#RRGGBB' (테마 색·밝기 반영). 알 수 없으면 None."""
+    import colorsys
+    if c is None:
+        return None
+    try:
+        if c.type == 'rgb' and isinstance(c.rgb, str) and len(c.rgb) >= 6:
+            rgb = c.rgb[-6:]
+        elif c.type == 'theme' and c.theme is not None and c.theme < len(theme) and theme[c.theme]:
+            rgb = theme[c.theme]
+        else:
+            return None
+        tint = c.tint or 0
+        if tint:
+            r, g, b = (int(rgb[i:i + 2], 16) / 255 for i in (0, 2, 4))
+            h, l, s = colorsys.rgb_to_hls(r, g, b)
+            l = l * (1 + tint) if tint < 0 else l + (1 - l) * tint
+            r, g, b = colorsys.hls_to_rgb(h, max(0, min(1, l)), s)
+            rgb = '%02X%02X%02X' % (round(r * 255), round(g * 255), round(b * 255))
+        return '#' + rgb
+    except Exception:
+        return None
+
+
+_BORDER_W = {'thin': 1, 'hair': 1, 'dotted': 1, 'dashed': 1, 'medium': 2, 'mediumDashed': 2, 'double': 3, 'thick': 3}
+
+
+def _cell_style(x, theme):
+    """화면에 쓸 칸 모양: 배경·글자색·굵게·정렬·테두리(위·오른·아래·왼 두께)."""
+    st = {}
+    if x.fill is not None and x.fill.fill_type == 'solid':
+        bg = _color(x.fill.fgColor, theme)
+        if bg and bg != '#FFFFFF':
+            st['bg'] = bg
+    f = x.font
+    if f is not None:
+        if f.b:
+            st['b'] = 1
+        if f.i:
+            st['i'] = 1
+        fc = _color(f.color, theme)
+        if fc and fc != '#000000':
+            st['fc'] = fc
+    a = x.alignment
+    if a is not None:
+        if a.horizontal in ('center', 'centerContinuous', 'right', 'left'):
+            st['h'] = 'center' if a.horizontal.startswith('center') else a.horizontal
+        if a.vertical in ('top', 'bottom'):
+            st['va'] = a.vertical
+    bd = x.border
+    if bd is not None:
+        w = [_BORDER_W.get(getattr(bd, side).style, 0) if getattr(bd, side) is not None else 0
+             for side in ('top', 'right', 'bottom', 'left')]
+        if any(w):
+            st['bd'] = w
+    return st
+
+
 def xlsx_preview(path_or_file):
-    """엑셀을 화면 표로: 시트마다 [[{v, rs, cs}|None]] (None = 병합에 덮인 칸). 값은 계산된 값."""
+    """엑셀을 화면 표로: 시트마다 [[{v, rs, cs, s}|None]] (None = 병합에 덮인 칸). 값은 계산된 값.
+    s = styles 목록 번호 (배경·글자색·굵게·정렬·테두리, 2026-12-15 원본 모양 그대로)."""
     import datetime
 
     import openpyxl
@@ -453,6 +528,7 @@ def xlsx_preview(path_or_file):
     except Exception:
         raise ValidationError('엑셀 파일을 열 수 없습니다.')
     sheets = []
+    theme = _theme_colors(wb)
     for ws in wb.worksheets:
         if ws.sheet_state != 'visible':
             continue
@@ -474,7 +550,24 @@ def xlsx_preview(path_or_file):
                 for c in range(rng.min_col, min(rng.max_col, nc) + 1):
                     if (r, c) != (rng.min_row, rng.min_col):
                         covered.add((r, c))
-        rows = []
+        rows, styles, style_ix = [], [], {}
+
+        def style_of(x, rs=1, cs=1):
+            st = _cell_style(x, theme)
+            if rs > 1 or cs > 1:   # 병합 칸 테두리: 오른쪽·아래는 끝 칸 기준
+                end = _cell_style(ws.cell(x.row + rs - 1, x.column + cs - 1), theme).get('bd', [0, 0, 0, 0])
+                bd = st.get('bd', [0, 0, 0, 0])
+                bd = [bd[0], max(bd[1], end[1]), max(bd[2], end[2]), bd[3]]
+                if any(bd):
+                    st['bd'] = bd
+            if not st:
+                return None
+            key = repr(sorted(st.items()))
+            if key not in style_ix:
+                style_ix[key] = len(styles)
+                styles.append(st)
+            return style_ix[key]
+
         for r in range(1, nr + 1):
             line = []
             for c in range(1, nc + 1):
@@ -491,10 +584,15 @@ def xlsx_preview(path_or_file):
                 cell = {'v': '' if v is None else str(v)}
                 if (r, c) in span:
                     cell['rs'], cell['cs'] = span[(r, c)]
+                si = style_of(ws.cell(r, c), cell.get('rs', 1), cell.get('cs', 1))
+                if si is not None:
+                    cell['s'] = si
+                if isinstance(ws.cell(r, c).value, (int, float)) and not isinstance(ws.cell(r, c).value, bool):
+                    cell['n'] = 1   # 숫자: 정렬 지정이 없으면 오른쪽
                 line.append(cell)
             rows.append(line)
         widths = [round((ws.column_dimensions[get_column_letter(c)].width or 9) * 7) for c in range(1, nc + 1)]
-        sheets.append({'name': ws.title, 'rows': rows, 'widths': widths,
+        sheets.append({'name': ws.title, 'rows': rows, 'widths': widths, 'styles': styles,
                        'cut': max_r > nr or max_c > nc})
     return {'sheets': sheets}
 

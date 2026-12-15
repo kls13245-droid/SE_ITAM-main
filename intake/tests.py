@@ -383,9 +383,38 @@ class IntakeSetupTest(TestCase):
         d = self.c.get(f'/api/intake/files/{fid}/preview/').json()
         rows = d['sheets'][0]['rows']
         self.assertEqual(d['sheets'][0]['name'], 'IRIS')
-        self.assertEqual(rows[5][2], {'v': 'T-MST-A', 'rs': 2, 'cs': 1})   # C6:C7 병합
+        self.assertEqual({k: rows[5][2][k] for k in ('v', 'rs', 'cs')}, {'v': 'T-MST-A', 'rs': 2, 'cs': 1})   # C6:C7 병합
         self.assertIsNone(rows[6][2])
         self.assertEqual(rows[3][10]['cs'], 2)                          # K4:L4 병합
+
+    def test_xlsx_preview_styles(self):
+        """엑셀 원본 모양(배경·테마 색·굵게·정렬·테두리)을 그대로 넘긴다."""
+        import io
+
+        import openpyxl
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+        from openpyxl.styles.colors import Color
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws['A1'] = 'HOSTNAME'
+        ws['A1'].fill = PatternFill('solid', fgColor='DAE3F3')
+        ws['A1'].font = Font(bold=True)
+        ws['A1'].alignment = Alignment(horizontal='center', vertical='center')
+        ws['A1'].border = Border(top=Side('thin'), bottom=Side('medium'))
+        ws['B1'] = 'Storage'
+        ws['B1'].fill = PatternFill('solid', fgColor=Color(theme=7, tint=0.8))
+        ws['A2'] = 12
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        from intake.services import xlsx_preview
+        sh = xlsx_preview(buf)['sheets'][0]
+        a1, b1, a2 = sh['rows'][0][0], sh['rows'][0][1], sh['rows'][1][0]
+        self.assertEqual(sh['styles'][a1['s']], {'bg': '#DAE3F3', 'b': 1, 'h': 'center', 'bd': [1, 0, 2, 0]})
+        self.assertTrue(sh['styles'][b1['s']]['bg'].startswith('#'))
+        self.assertNotEqual(sh['styles'][b1['s']]['bg'], '#FFFFFF')
+        self.assertNotIn('s', a2)
+        self.assertEqual(a2['n'], 1)
 
     def test_linked_reviews(self):
         from reviews.models import ReviewCase, ReviewCasePjt, SpecItem
