@@ -1,7 +1,10 @@
 from django.urls import path
 from . import views
 
+from . import rear_views
+
 urlpatterns = [
+    path('api/rear/<str:scope>/<int:dev_id>/', rear_views.device_rear, name='device_rear'),
     # ⭐️ 프론트엔드 로그인 인증 API
     path('api/csrf/', views.api_csrf, name='api_csrf'),
     path('api/login/', views.api_login, name='api_login'),

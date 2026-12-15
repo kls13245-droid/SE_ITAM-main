@@ -52,6 +52,8 @@ class IntakeServer(models.Model):
     # 셋업 자료(랙 셋업 정보 엑셀)에서 읽은 값 (2026-12-15): ip·bmc(iDRAC/iLO)·gpu·note·vms[{name, core, mem, os,
     #   volumes{C:..}, private_ip, public_ip, note}]·file(읽은 파일 id)·file_name. 계정·비밀번호는 넣지 않는다.
     setup = models.JSONField(default=dict, blank=True, verbose_name="셋업 정보")
+    # 후면 포트 구성·연결 (assets/rear.py, 사이트 현황과 같은 형식, 2026-12-15)
+    rear = models.JSONField(default=dict, blank=True, verbose_name="후면 포트")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="만든 시각")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="수정 시각")
     history = HistoricalRecords()

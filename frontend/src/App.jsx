@@ -25,6 +25,7 @@ import MasterData from './components/MasterData';
 import IncidentReports from './components/IncidentReports';
 import Receiving from './components/Receiving';
 import Intake from './components/Intake';
+import RearPanel from './components/RearPanel';
 import WorkBoard from './components/WorkBoard';
 import Lifecycle from './components/Lifecycle';
 import DeleteConfirmModal from './components/DeleteConfirmModal';
@@ -1409,7 +1410,7 @@ export default function App() {
                     
                     {selectedServer.specs?.asset_type === 'switch' ? (
                       <>
-                        {renderSwitchPorts(selectedServer.specs?.switch_ports || {}, false)}
+                        <div className="mb-6"><RearPanel key={`rear-${selectedServer.id}`} scope="site" deviceId={selectedServer.id} showToast={showToast} onChanged={() => fetchSiteData(true)} /></div>
                         
                         <div className="pt-2 border-t border-slate-100 flex-1">
                           <h4 className="font-bold text-slate-800 mb-4 flex items-center"><Info size={18} className="mr-2 text-blue-600"/> 스위치 기본 정보</h4>
@@ -1433,6 +1434,9 @@ export default function App() {
                           )}
                         </div>
                         
+                        {(selectedServer.specs?.asset_type || 'server') === 'server' && (
+                          <div className="mb-8"><RearPanel key={`rear-${selectedServer.id}`} scope="site" deviceId={selectedServer.id} showToast={showToast} onChanged={() => fetchSiteData(true)} /></div>
+                        )}
                         <div className="pt-6 border-t border-slate-100 flex-1">
                           <h4 className="font-bold text-slate-800 mb-4 flex items-center"><Activity size={18} className="mr-2 text-blue-600"/> 네트워킹 및 관리 정보</h4>
                           <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-sm">
