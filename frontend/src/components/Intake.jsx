@@ -8,6 +8,7 @@ import RackDiagram from './RackDiagram';
 import { PjtPicker } from './Receiving';
 import RearPanel from './RearPanel';
 import { btnGhost, btnPrimary, input, fmtDate } from './receivingUi';
+import MenuIcon from './MenuIcon';
 
 /*
  * 유지보수 › 4 사내 입고 (2026-12-15 박동인)
@@ -584,7 +585,7 @@ export default function Intake({ showToast, onOpenReview }) {
     <div className="flex-1 flex flex-col min-h-0 p-4 gap-3 overflow-auto">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
-          <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2"><Boxes className="text-emerald-600" size={22} /> 사내 입고</h2>
+          <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2"><MenuIcon view="intake" size={22} /> 사내 입고</h2>
           <p className="text-sm text-slate-500">회사 셋업실의 사내 입고 전용 랙입니다. 랙 칸을 눌러 장비를 올리고, 셋업 정보·MAC·Parts·납품확인서를 붙여 둡니다.</p>
         </div>
         <button className={btnPrimary} onClick={() => setForm({ kind: 'newRack' })}><Plus size={15} /> 랙 추가</button>

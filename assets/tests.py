@@ -918,3 +918,70 @@ class QueryCountTest(FieldAssetTest):
         self.assertEqual(few, many)
         self.assertIn('랙', [c['field'] for c in data[0]['changes']])
         self.assertNotEqual(data[0]['user'], 'System')
+
+
+class MoveRackTest(BaseTest):
+    """랙을 통째로 다른 건물로: POST /api/rack/<id>/move/ {building_id, dry_run} (2026-12-16, 강민수 요청)
+    랙 안 장비는 그대로 따라가고, 연결된 서버 현황 기록의 단지·현장은 장비 하나 옮길 때와 같은 규칙으로 바뀐다."""
+
+    def setUp(self):
+        super().setUp()
+        self.other_b = Building.objects.create(campus=Campus.objects.create(name='평택'), name='P2 F동')
+        self.same_campus_b = Building.objects.create(campus=self.campus, name='S2')
+        self.a = ServerAsset.objects.get(id=self.add('SVC01', 24, 2).json()['id'])
+        self.b = ServerAsset.objects.get(id=self.add('DB01', 30, 2).json()['id'])
+        self.fa = FieldAsset.objects.create(hostname='SVC01', complex='기흥', site_group='S1 MMS')
+        ServerAsset.objects.filter(id=self.a.id).update(field_asset=self.fa)
+
+    def move(self, building, dry_run=False, rack=None):
+        return self.post(f'/api/rack/{(rack or self.rack).id}/move/', {'building_id': building.id, 'dry_run': dry_run})
+
+    def test_dry_run_reports_without_saving(self):
+        d = self.move(self.other_b, dry_run=True).json()
+        self.assertEqual(d['problems'], [])
+        self.assertEqual(d['servers'], 2)
+        self.assertEqual(d['from'], '기흥 › S1')
+        self.assertEqual(d['to'], '평택 › P2 F동')
+        self.assertEqual(d['field_changes'], [{'hostname': 'SVC01', 'from': '기흥 › S1 MMS', 'to': '평택 › P2 F동 MMS'}])
+        self.rack.refresh_from_db(); self.fa.refresh_from_db()
+        self.assertEqual(self.rack.building_id, self.building.id)             # 저장 안 함
+        self.assertEqual(self.fa.complex, '기흥')
+
+    def test_move_rack_with_servers_and_field_assets(self):
+        r = self.move(self.other_b)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.rack.refresh_from_db(); self.a.refresh_from_db(); self.b.refresh_from_db(); self.fa.refresh_from_db()
+        self.assertEqual(self.rack.building_id, self.other_b.id)
+        self.assertEqual((self.a.rack_id, self.a.start_u, self.b.start_u), (self.rack.id, 24, 30))   # 자리 그대로
+        self.assertEqual((self.fa.complex, self.fa.site_group), ('평택', 'P2 F동 MMS'))
+        self.assertEqual(r.json()['field_changed'], 1)
+        self.assertEqual(self.a.history.first().history_change_reason, '랙 이동: 기흥 › S1 › R01 → 평택 › P2 F동 › R01')
+        self.assertIn('랙 R01 이동에 따라 위치 변경', self.fa.history.first().history_change_reason)
+
+    def test_same_building_and_same_campus(self):
+        self.assertEqual(self.move(self.building).status_code, 400)            # 이미 그 건물
+        r = self.move(self.same_campus_b)                                       # 같은 캠퍼스 다른 건물: 현장만 바뀜
+        self.assertEqual(r.status_code, 200, r.content)
+        self.fa.refresh_from_db()
+        self.assertEqual((self.fa.complex, self.fa.site_group), ('기흥', 'S2 MMS'))
+
+    def test_refused_on_clash(self):
+        Rack.objects.create(building=self.other_b, name='r01', total_u_space=42)  # 같은 랙 이름 (대소문자 무시)
+        d = self.move(self.other_b, dry_run=True).json()
+        self.assertTrue(any('같은 이름의 랙' in p for p in d['problems']), d)
+        Rack.objects.filter(building=self.other_b).update(name='R99')
+        other = Rack.objects.get(building=self.other_b)
+        ServerAsset.objects.create(rack=other, hostname='db01', start_u=1, size_u=1)  # 호스트명 겹침
+        r = self.move(self.other_b)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('DB01', r.json()['error'])
+        self.rack.refresh_from_db()
+        self.assertEqual(self.rack.building_id, self.building.id)
+
+    def test_empty_rack_and_missing_building(self):
+        empty = Rack.objects.create(building=self.building, name='R05', total_u_space=42)
+        d = self.move(self.other_b, dry_run=True, rack=empty).json()
+        self.assertEqual((d['servers'], d['field_changes'], d['problems']), (0, [], []))
+        self.assertEqual(self.move(self.other_b, rack=empty).status_code, 200)
+        r = self.post(f'/api/rack/{self.rack.id}/move/', {'building_id': 99999})
+        self.assertIn(r.status_code, (400, 404))

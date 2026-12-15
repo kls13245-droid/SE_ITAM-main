@@ -24,6 +24,7 @@ urlpatterns = [
     path('api/building/delete/<int:building_id>/', views.delete_building, name='delete_building'),
     path('api/rack/add/', views.add_rack, name='add_rack'),
     path('api/rack/update/<int:rack_id>/', views.update_rack, name='update_rack'),
+    path('api/rack/<int:rack_id>/move/', views.move_rack, name='move_rack'),
     path('api/rack/delete/<int:rack_id>/', views.delete_rack, name='delete_rack'),
     path('api/server/import/', views.import_servers, name='import_servers'),
     path('api/server/import/template/', views.import_template, name='import_template'),

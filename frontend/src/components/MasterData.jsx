@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  Library, Upload, Search, Database, CheckCircle, Loader2, X,
-} from 'lucide-react';
+import { Upload, Search, Database, CheckCircle, Loader2, X } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 import { CIS_OK, btnGhost, btnPrimary, input, upload } from './reviewUi';
 import FileButton from './FileButton';
@@ -10,6 +8,7 @@ import SlotSpecs from './SlotSpecs';
 import ModelSpecs from './ModelSpecs';
 import PartRegister from './PartRegister';
 import PjtCodes from './PjtCodes';
+import MenuIcon from './MenuIcon';
 
 /*
  * 기준정보 메뉴: 심의·입고·셋업이 같이 쓰는 목록 (원래 'ADB 심의' 메뉴 안의 탭이던 것)
@@ -30,7 +29,7 @@ export default function MasterData({ showToast, askDelete, initialTab = 'codes',
   return (
     <div className="flex-1 flex flex-col min-w-0 animate-in fade-in duration-300">
       <div className="flex items-center justify-between mb-5">
-        <h2 className="text-2xl font-bold text-slate-800 flex items-center"><Library className="mr-2 text-teal-500" /> 기준정보</h2>
+        <h2 className="text-2xl font-bold text-slate-800 flex items-center"><MenuIcon view="master" size={24} className="mr-2" /> 기준정보</h2>
         <div className="flex bg-white border border-slate-200 rounded-lg p-1 shadow-sm">
           {TABS.map(([k, label]) => (
             <button key={k} onClick={() => setTab(k)}

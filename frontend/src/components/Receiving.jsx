@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { PackageCheck, Plus, Loader2, X, FileText, AlertTriangle, RefreshCw, ChevronRight, Trash2, Search, CheckCircle2 } from 'lucide-react';
+import { Plus, Loader2, X, FileText, AlertTriangle, RefreshCw, ChevronRight, Trash2, Search, CheckCircle2 } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 import ReceivingDelivery from './ReceivingDelivery';
 import ReceivingCompare from './ReceivingCompare';
 import { btnGhost, btnPrimary, input, fmtDate, BLOCK_LABEL } from './receivingUi';
+import MenuIcon from './MenuIcon';
 
 /*
  * 입고·셋업 › 발주·납품 비교 (입고 1-2)
@@ -261,7 +262,7 @@ export default function Receiving({ showToast, askDelete, focusCode = null }) {
     <div className="flex-1 flex gap-5 min-w-0 animate-in fade-in duration-300">
       <aside className="w-64 shrink-0">
         <div className="flex items-center justify-between mb-3">
-          <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2"><PackageCheck className="text-emerald-600" size={20} /> 발주·납품 비교</h2>
+          <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2"><MenuIcon view="receiving" size={20} /> 발주·납품 비교</h2>
           <button className={btnGhost} onClick={() => setAdding(true)} title="새 프로젝트"><Plus size={14} /></button>
         </div>
         <div className="space-y-1">

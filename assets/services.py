@@ -7,6 +7,7 @@ import csv
 import io
 import ipaddress
 import re
+from types import SimpleNamespace
 
 from .models import ServerAsset
 
@@ -940,3 +941,68 @@ def move_server(server, rack, start_u, new_hostname=None):
             asset._change_reason = "랙 이동에 따라 위치 변경: " + " · ".join(notes)
             asset.save()
     return server, before, after, changed, renamed
+
+
+# ---------------------------------------------------------------------------
+# 랙 통째로 다른 건물로 옮기기 (사이트 현황 '랙 옮기기' 창, 2026-12-16 강민수)
+# ---------------------------------------------------------------------------
+def building_label(building):
+    return f"{building.campus.name} › {building.name}"
+
+
+def rack_move_check(rack, building):
+    """랙을 building 으로 옮기기 전 검사. 장비는 랙 안 자리 그대로 따라간다.
+    문제: 이미 그 건물 / 옮길 건물에 같은 이름의 랙 / 랙 안 장비와 같은 호스트명이 옮길 건물에 있음 /
+          서버 현황에 같은 호스트명·바뀔 현장이 이미 있음 (장비 하나 옮길 때와 같은 규칙)
+    field_changes: 연결된 서버 현황 기록의 단지·현장이 어떻게 바뀌는지 (field_location_after)"""
+    from .models import FieldAsset, Rack
+    problems = []
+    if building.id == rack.building_id:
+        problems.append(f"이미 {building.name}에 있는 랙입니다.")
+    elif Rack.objects.filter(building=building, name__iexact=rack.name.strip()).exists():
+        problems.append(f"{building.name}에 같은 이름의 랙({rack.name})이 이미 있습니다. 랙 이름을 먼저 바꿔 주세요.")
+    servers = list(rack.servers.select_related("field_asset").order_by("-start_u"))
+    changes = []
+    if building.id != rack.building_id:
+        for sv in servers:
+            if sv.hostname and hostname_taken(sv.hostname, exclude_id=sv.id, building=building):
+                problems.append(f"{building.name}에 같은 호스트명의 장비가 이미 있습니다: {sv.hostname}")
+            f = sv.field_asset if sv.field_asset_id else None
+            if not f:
+                continue
+            new_complex, new_site = field_location_after(f, SimpleNamespace(building=building))  # 옮긴 뒤 랙 자리
+            if (new_complex, new_site) == (f.complex, f.site_group):
+                continue
+            norm = re.sub(r"\s+", " ", new_site.strip()).lower()
+            if any(re.sub(r"\s+", " ", (o.site_group or "").strip()).lower() == norm
+                   for o in FieldAsset.objects.filter(hostname__iexact=f.hostname).exclude(id=f.id)):
+                problems.append(f"서버 현황에 같은 호스트명·현장({f.hostname} · {new_site})이 이미 있습니다.")
+            changes.append({"asset": f, "hostname": f.hostname, "from": f"{f.complex} › {f.site_group}",
+                            "to": f"{new_complex} › {new_site}", "complex": new_complex, "site_group": new_site})
+    return {"problems": problems, "servers": len(servers), "from": building_label(rack.building),
+            "to": building_label(building), "field_changes": changes}
+
+
+def move_rack(rack, building):
+    """랙(과 안의 장비)을 building 으로 옮긴다. 랙을 잠그고 다시 검사한 뒤 저장.
+    장비마다 변경 이력에 '랙 이동: 출발 → 도착', 서버 현황 기록은 단지·현장을 바꾸고 이력을 남긴다."""
+    from django.db import transaction
+    from .models import Rack
+    with transaction.atomic():
+        rack = Rack.objects.select_for_update().select_related("building__campus").get(id=rack.id)
+        check = rack_move_check(rack, building)
+        if check["problems"]:
+            raise ValidationError(check["problems"][0])
+        before = rack_label(rack)
+        rack.building = building
+        rack.save()
+        after = rack_label(rack)
+        for sv in rack.servers.all():
+            sv._change_reason = f"랙 이동: {before} → {after}"
+            sv.save()
+        for ch in check["field_changes"]:
+            asset = ch["asset"]
+            asset.complex, asset.site_group = ch["complex"], ch["site_group"]
+            asset._change_reason = f"랙 {rack.name} 이동에 따라 위치 변경: {ch['from']} → {ch['to']}"
+            asset.save()
+    return rack, before, after, check

@@ -1,9 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  FileText, Plus, Upload, Download, Presentation, FileSpreadsheet, Trash2, Save, Search,
-  AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Loader2, X, Pencil, CheckCircle2, RotateCcw, Eye, CopyPlus, Receipt,
-  FileUp, GitCompare,
-} from 'lucide-react';
+import { Plus, Upload, Download, Presentation, FileSpreadsheet, Trash2, Save, Search, AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Loader2, X, Pencil, CheckCircle2, RotateCcw, Eye, CopyPlus, Receipt, FileUp, GitCompare } from 'lucide-react';
 import { apiFetch, apiJson, jsonBody, API_BASE_URL } from '../api/client';
 import RevisionDiff from './RevisionDiff';
 import GenerateConfirm from './GenerateConfirm';
@@ -13,6 +9,7 @@ import { btn, btnGhost, btnPrimary, input, upload, projectColor, pickLabel } fro
 import FileButton from './FileButton';
 import SpecEditor from './SpecEditor';
 import PjtMulti from './PjtMulti';
+import MenuIcon from './MenuIcon';
 
 /*
  * ADB 심의 (ADB-Doc)
@@ -60,7 +57,7 @@ export default function ReviewDocs({ showToast, askDelete, pick = null, onPick =
   return (
     <div className="flex-1 flex flex-col min-w-0 animate-in fade-in duration-300">
       <div className="flex items-center justify-between mb-5">
-        <h2 className="text-2xl font-bold text-slate-800 flex items-center"><FileText className="mr-2 text-violet-500" /> ADB 심의</h2>
+        <h2 className="text-2xl font-bold text-slate-800 flex items-center"><MenuIcon view="reviews" size={24} className="mr-2" /> ADB 심의</h2>
       </div>
       <Cases showToast={showToast} askDelete={askDelete} pick={pick} onPick={onPick} focusId={focusId} />
     </div>

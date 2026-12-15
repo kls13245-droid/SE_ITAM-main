@@ -5,6 +5,7 @@ import { btnGhost, btnPrimary, input } from './reviewUi';
 import SpecEditor from './SpecEditor';
 import PjtMulti from './PjtMulti';
 import QuoteEditor from './QuoteEditor';
+import MenuIcon from './MenuIcon';
 
 /**
  * H/W SPEC 산정 › 견적서 (2026-12-11)
@@ -31,7 +32,7 @@ export default function QuoteList({ showToast }) {
       <div className="flex flex-wrap items-end gap-3">
         <div className="mr-auto">
           <div className="text-xs text-slate-500">H/W SPEC 산정</div>
-          <h1 className="text-2xl font-bold text-slate-800 flex items-center gap-2"><Receipt size={22} className="text-violet-600" /> 견적서</h1>
+          <h1 className="text-2xl font-bold text-slate-800 flex items-center gap-2"><MenuIcon view="quotes" size={22} /> 견적서</h1>
         </div>
         <div className="relative">
           <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />

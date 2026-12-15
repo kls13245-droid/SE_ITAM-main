@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  AlertTriangle, Plus, Search, FileText, Loader2, X, Save, Trash2, Pencil, ArrowUp, ArrowDown,
-  Copy, EyeOff, RefreshCw,
-} from 'lucide-react';
+import { Plus, Search, FileText, Loader2, X, Save, Trash2, Pencil, ArrowUp, ArrowDown, Copy, EyeOff, RefreshCw } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
+import MenuIcon from './MenuIcon';
 
 /*
  * 장애·유지보수 보고
@@ -342,7 +340,7 @@ export default function IncidentReports({ showToast, askDelete, focusId = null }
   return (
     <div className="w-full max-w-6xl mx-auto">
       <div className="flex flex-wrap items-center gap-2 mb-4">
-        <h2 className="text-xl font-bold text-slate-800 mr-auto flex items-center gap-2"><AlertTriangle className="text-red-500" size={22} /> 장애·유지보수 보고</h2>
+        <h2 className="text-xl font-bold text-slate-800 mr-auto flex items-center gap-2"><MenuIcon view="incidents" size={22} /> 장애·유지보수 보고</h2>
         <button className={btnGhost} onClick={() => setPanel('report')}><FileText size={14} /> 주간보고 글</button>
         <button className={btnPrimary} onClick={() => setForm({ ...EMPTY })}><Plus size={14} /> 새 건</button>
       </div>

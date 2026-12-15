@@ -11,6 +11,7 @@ import { PARTS, STATUS_STYLE } from './fieldAssetConstants';
 import '@fontsource/ibm-plex-sans-kr/400.css';
 import '@fontsource/ibm-plex-sans-kr/500.css';
 import '@fontsource/ibm-plex-sans-kr/600.css';
+import MenuIcon from './MenuIcon';
 
 // monday 'SE파트 - PM 현황' 보드 (항목 링크용)
 const MONDAY_ITEM_URL = 'https://mirero-company.monday.com/boards/9255835900/pulses/';
@@ -244,7 +245,7 @@ export default function FieldAssets({ showToast, focusId, onFocusHandled, askDel
       {/* 제목 */}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold text-slate-800 tracking-tight flex items-center"><MapPin className="text-orange-500 mr-2" size={22} /> 서버 현황</h2>
+          <h2 className="text-2xl font-bold text-slate-800 tracking-tight flex items-center"><MenuIcon view="field" size={22} className="mr-2" /> 서버 현황</h2>
           <p className="text-slate-500 text-sm mt-1">
             고객사 현장에 설치된 서버와 PM 현황입니다. 여러 대를 체크하면 한꺼번에 PM 기록·정보를 바꿀 수 있습니다. · 마지막 CSV 등록 <b>{fmtDateTime(data.last_imported_at)}</b>
           </p>
