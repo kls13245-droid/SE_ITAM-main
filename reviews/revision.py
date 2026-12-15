@@ -430,11 +430,11 @@ LABELS = {'name': '장비명', 'kind': '유형', 'maker': '제조사', 'model': 
           'note': '비고', 'origin': '기존/신규', 'data.os': 'OS', 'data.cpu': 'CPU', 'data.cpu_qty': 'CPU 수',
           'data.mem': '메모리', 'data.mem_qty': '메모리 수', 'data.mem_add': '메모리 증설', 'data.disks': '디스크',
           'data.nics': 'NIC', 'data.hbas': 'HBA', 'data.gpus': 'GPU', 'data.vm_win': 'Windows VM 수',
-          'data.vm_linux': 'Linux VM 수', 'data.core': 'Core', 'data.sw': 'SW 수량', 'data.spec': 'Spec',
+          'data.vm_linux': 'RHEL VM 수', 'data.vm_free': '무상 Linux VM 수', 'data.core': 'Core', 'data.sw': 'SW 수량', 'data.spec': 'Spec',
           'data.version': '버전', 'data.edition': 'Edition', 'data.basis': '수량 기준', 'data.ppt_use': 'PPT 용도'}
 # PPT에는 없거나 추정으로만 읽는 항목 (2026-12-14): 호스트별 OS·라이선스 매핑은 PPT 표에 없고(OS는 SW 구성도 글자로 추정),
 # VM 수·Core·호스트별 SW 수량·라이선스 수량 기준은 비워 읽으며, 비고에는 VM 추정 글자가 섞임 → PPT 비교에서는 빼고 엑셀에서만 비교
-PPT_SKIP = {'data.os', 'data.sw', 'data.vm_win', 'data.vm_linux', 'data.core', 'data.basis', 'note'}
+PPT_SKIP = {'data.os', 'data.sw', 'data.vm_win', 'data.vm_linux', 'data.vm_free', 'data.core', 'data.basis', 'note'}
 RES_LABELS = {c: label for c, label, _ in resource.HOST_FIELDS}
 RES_LABELS.update({c: label for c, label, _ in resource.GUEST_FIELDS})
 

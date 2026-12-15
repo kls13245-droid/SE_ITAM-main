@@ -485,7 +485,7 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
             model_raw = board['spec'] or re.sub(r'\s*' + DASH + r'\s*Mainboard\s*$', '', board['prod'], flags=re.I)
             maker = matched(maker, where, '제조사', '제조사_서버')
             model = matched(model_raw, where, '모델', f'서버모델_{maker}', cis=board['cis'])
-            d = {'os': '', 'cpu': '', 'cpu_qty': '', 'mem': '', 'mem_qty': '', 'vm_win': '', 'vm_linux': '', 'core': '',
+            d = {'os': '', 'cpu': '', 'cpu_qty': '', 'mem': '', 'mem_qty': '', 'vm_win': '', 'vm_linux': '', 'vm_free': '', 'core': '',
                  'sw': {}, 'disks': [], 'hbas': [], 'nics': [], 'gpus': []}
             for r, p in zip(g['rows'], prods):
                 if p == 'CPU':

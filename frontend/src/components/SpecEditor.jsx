@@ -924,14 +924,15 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
       {/* SW-수량산정 */}
       <div className="border border-violet-200 rounded-xl overflow-hidden">
         <div className="px-3 py-2 bg-violet-50 border-b border-violet-200">
-          <div className="text-sm font-bold text-violet-800">SW 수량 산정 <span className="font-normal text-violet-600/80">서버마다 OS·VM 수와 코어 수를 넣으면 라이선스 수량이 계산됩니다. 빈 칸은 서버 OS·CPU로 채운 회색 값(베어메탈 Windows·RHEL = 대수)을 씁니다.</span></div>
+          <div className="text-sm font-bold text-violet-800">SW 수량 산정 <span className="font-normal text-violet-600/80">서버마다 OS·VM 수와 코어 수를 넣으면 라이선스 수량이 계산됩니다. 빈 칸은 서버 OS·CPU로 채운 회색 값(베어메탈 Windows·RHEL·무상 Linux = 대수)을 씁니다. 무상 Linux(Ubuntu·CentOS·Rocky 등)는 VM 수에만 들어가고 라이선스는 잡지 않습니다.</span></div>
         </div>
         <div className="overflow-x-auto">
           <table className="text-xs">
             <thead className="bg-white border-b border-slate-100"><tr>
               <th className={th}>장비명</th><th className={th} title="기존 장비 서버에서 나온 수량은 이미 보유한 라이선스로 보고 구매 수량에서 뺍니다.">기존/신규</th><th className={th}>VM 설치</th><th className={th}>CPU 수</th>
               <th className={th} title="베어메탈이면 Windows 서버 1대 = 1, VM 호스트면 Windows VM 수">Windows</th>
-              <th className={th} title="베어메탈이면 Linux 서버 1대 = 1, VM 호스트면 Linux VM 수">Linux</th>
+              <th className={th} title="RHEL(유상) — 베어메탈이면 RHEL 서버 1대 = 1, VM 호스트면 RHEL VM 수. RHEL 라이선스가 계산됩니다.">RHEL</th>
+              <th className={th} title="무상 Linux(Ubuntu·CentOS·Rocky·Alma 등) — 베어메탈이면 1대 = 1, VM 호스트면 VM 수. 라이선스는 잡지 않고, SW 아키텍처에 VM OS 칸이 생깁니다.">무상 Linux</th>
               <th className={th}>Core 수</th>
               {swProducts.map(p => (
                 <th key={p.key} className={`${th} ${p.rule === 'manual' ? '' : 'bg-slate-50'}`} title={`${p.name}\n${p.unit}${p.rule === 'manual' ? ' (직접 입력)' : ' (자동 계산)'}`}>
@@ -939,7 +940,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
               ))}
             </tr></thead>
             <tbody>
-              {servers.length === 0 && <tr><td colSpan={7 + swProducts.length} className="p-4 text-center text-slate-400">서버 줄을 먼저 추가해 주세요.</td></tr>}
+              {servers.length === 0 && <tr><td colSpan={8 + swProducts.length} className="p-4 text-center text-slate-400">서버 줄을 먼저 추가해 주세요.</td></tr>}
               {servers.map(it => {
                 const d = it.data, k = it._k, cc = calcOf[k];
                 return (
@@ -951,6 +952,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                     {/* 비워 두면 서버 OS·CPU로 채운 회색 값(자동)을 씁니다. 입력하면 입력값이 우선 */}
                     <td className={td}><Inp v={d.vm_win} on={v => setData(k, 'vm_win', v)} w="w-14" ph={autoPh(cc.sw_auto?.vm_win)} /></td>
                     <td className={td}><Inp v={d.vm_linux} on={v => setData(k, 'vm_linux', v)} w="w-14" ph={autoPh(cc.sw_auto?.vm_linux)} /></td>
+                    <td className={td}><Inp v={d.vm_free} on={v => setData(k, 'vm_free', v)} w="w-14" ph={autoPh(cc.sw_auto?.vm_free)} /></td>
                     <td className={td}><Inp v={d.core} on={v => setData(k, 'core', v)} w="w-14" ph={autoPh(cc.sw_auto?.core)} /></td>
                     {swProducts.map(p => (
                       <td key={p.key} className={`${td} ${p.rule === 'manual' ? '' : 'bg-slate-50 text-center'}`}>

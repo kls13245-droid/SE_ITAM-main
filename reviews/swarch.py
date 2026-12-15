@@ -25,10 +25,17 @@ SW_LABEL = {   # SW-수량산정 제품 키 → 박스 글 (위→아래 순서�
     'oracle_ee': 'Oracle Enter. 19C', 'oracle_se': 'Oracle Std. 19C', 'mssql': 'MS-SQL 2022',
     'vsphere': 'VMware vSphere Standard',
 }
-BOX_FIELDS = ('title', 'os', 'programs', 'vms', 'public', 'private', 'row')   # + 'pair'(합침 여부, 후보가 있는 박스만, 2026-12-10)
+BOX_FIELDS = ('title', 'os', 'vm_os', 'programs', 'vms', 'public', 'private', 'row')   # vm_os: VM들의 OS (무상 Linux 호스트, 2026-12-14)   # + 'pair'(합침 여부, 후보가 있는 박스만, 2026-12-10)
 SPLITS = ('one', 'two')   # AS-IS·TO-BE 쪽: 한 쪽 / 두 쪽 (없으면 자동: 장비가 많을 때만 나눔)
 ROWS = ('asis', 'tobe')
 MAX_BOXES, MAX_PROGRAMS, MAX_VMS = 40, 20, 20
+FREE_VM_OS = 'Linux'   # 무상 Linux VM이 있는 호스트의 VM OS 기본 글 (화면에서 'Ubuntu 22.04' 등으로 고침)
+
+
+def vm_os_line(name):
+    """PPT 박스 막대 글: 'OS Ubuntu 22.04' (사용자가 'OS '를 붙여 적어도 한 번만)"""
+    s = re.sub(r'^OS\s+', '', text(name), flags=re.I)
+    return f'OS {s}' if s else ''
 
 
 def os_label(os_):
@@ -79,6 +86,8 @@ def auto_boxes(items, res_data=None):
             if any(num((calc_of[id(it)].get('sw') or {}).get(k)) for it in its) and SW_LABEL[k] not in progs:
                 progs.append(SW_LABEL[k])
         names = [n for it in its for n in guests.get(str(it.get('id')), [])]
+        free = any(num((calc_of[id(it)].get('sw_used') or {}).get('vm_free')) for it in its)
+        vm_host = any(calc_of[id(it)].get('vm') for it in its)
         key = g['host']
         while key in seen:
             key += '*'
@@ -88,7 +97,9 @@ def auto_boxes(items, res_data=None):
             'programs': progs, 'vms': [{'name': n, 'programs': []} for n, _ in _group(names)] if names else [],
             'public': any(lan.get(it.get('id'), 0) > 0 for it in its), 'private': True,
             'origin': g.get('origin', '신규'), 'members': g['members'], 'group': str(its[0].get('project') or '') if its else '',
-            'vm_host': any(calc_of[id(it)].get('vm') for it in its),
+            'vm_host': vm_host,
+            'free_linux': free,   # SW-수량산정 '무상 Linux'가 있는 서버 (화면 표시)
+            'vm_os': FREE_VM_OS if free and vm_host else '',
             'row': 'asis' if g.get('origin') == '기존' else 'tobe',
         })
     return out
@@ -98,7 +109,7 @@ def _clean_box(v):
     e = {}
     if not isinstance(v, dict):
         return e
-    for f in ('title', 'os'):
+    for f in ('title', 'os', 'vm_os'):
         if f in v and isinstance(v[f], str):
             e[f] = text(v[f])[:80]
     if isinstance(v.get('programs'), list):
@@ -121,7 +132,7 @@ def _clean_box(v):
 
 
 def blank_box(key, title='', row='tobe'):
-    return {'key': key, 'title': title or 'SW', 'os': '', 'programs': [], 'vms': [], 'public': False, 'private': True,
+    return {'key': key, 'title': title or 'SW', 'os': '', 'vm_os': '', 'free_linux': False, 'programs': [], 'vms': [], 'public': False, 'private': True,
             'row': row, 'origin': '추가', 'members': [], 'group': '', 'vm_host': False, 'manual': True}
 
 
@@ -341,7 +352,7 @@ def write_sheet(ws, lay):
             for p in vm['programs']:
                 ws[f'A{r}'], ws[f'B{r}'] = 'VPRG', p
                 r += 1
-        for p in b['programs']:
+        for p in b['programs'] + ([vm_os_line(b['vm_os'])] if vm_os_line(b.get('vm_os')) else []):   # VM OS 막대는 하이퍼바이저(OS) 바로 위
             ws[f'A{r}'], ws[f'B{r}'] = 'PRG', p
             r += 1
     ws[f'A{r}'], ws[f'B{r}'], ws[f'C{r}'] = 'OPT', 'tobe', 'full'   # 엔진: TO-BE 박스를 시트 그대로

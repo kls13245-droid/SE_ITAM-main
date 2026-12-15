@@ -1577,11 +1577,11 @@ class SwAutoFillTest(TestCase):
                  self.srv('Ubuntu 22.04'), self.srv('Windows 2022', vm_win='0', core='32')]
         calc = spec.compute(items, m)
         used = [r['sw_used'] for r in calc['rows']]
-        self.assertEqual(used[0], {'vm_win': 2, 'vm_linux': None, 'core': 16})   # 베어메탈 Windows 2대, 8코어 × 2
-        self.assertEqual(used[1], {'vm_win': None, 'vm_linux': 1, 'core': 16})   # 베어메탈 RHEL
-        self.assertEqual(used[2], {'vm_win': None, 'vm_linux': None, 'core': 16})  # VM 호스트는 VM 수를 모름
-        self.assertEqual(used[3], {'vm_win': None, 'vm_linux': None, 'core': 16})  # Ubuntu는 RHEL 라이선스 아님
-        self.assertEqual(used[4], {'vm_win': 0, 'vm_linux': None, 'core': 32})    # 입력값(0 포함)이 우선
+        self.assertEqual(used[0], {'vm_win': 2, 'vm_linux': None, 'vm_free': None, 'core': 16})   # 베어메탈 Windows 2대, 8코어 × 2
+        self.assertEqual(used[1], {'vm_win': None, 'vm_linux': 1, 'vm_free': None, 'core': 16})   # 베어메탈 RHEL
+        self.assertEqual(used[2], {'vm_win': None, 'vm_linux': None, 'vm_free': None, 'core': 16})  # VM 호스트는 VM 수를 모름
+        self.assertEqual(used[3], {'vm_win': None, 'vm_linux': None, 'vm_free': 1, 'core': 16})  # Ubuntu = 무상 Linux (RHEL 아님)
+        self.assertEqual(used[4], {'vm_win': 0, 'vm_linux': None, 'vm_free': None, 'core': 32})    # 입력값(0 포함)이 우선
         self.assertEqual(calc['rows'][0]['sw']['win_vl'], 16)   # 2대 × 16Core / 2
         self.assertEqual(calc['rows'][1]['sw']['rhel'], 1)
         self.assertEqual(calc['rows'][4]['sw']['win_vl'], 0)
@@ -4961,7 +4961,7 @@ class RevisionUnitTest(TestCase):
         cur = [dict(sv, id=2)]
         self.assertEqual(_diff_items([sv], [no_os], cur, cur, 'pptx'), [])
         got = {c['label'] for c in _diff_items([sv], [no_os], cur, cur, 'xlsx')}
-        self.assertEqual(got, {'OS', 'Linux VM 수', '비고'})
+        self.assertEqual(got, {'OS', 'RHEL VM 수', '비고'})
 
     def test_merge_excel_replaces_own_sheets_only(self):
         from .revision import merge_excel
@@ -4982,3 +4982,77 @@ class RevisionUnitTest(TestCase):
         self.assertTrue(wb[spec.SRC_SHEET].column_dimensions['AF'].hidden)
         self.assertEqual(wb['사람 시트']['A1'].value, 'keep')
         self.assertIn('그대로 둔 시트: 사람 시트', log[0])
+
+
+class FreeLinuxTest(TestCase):
+    """무상 Linux (Ubuntu·CentOS·Rocky 등, 2026-12-14): VM 수에만 들어가고 RHEL 라이선스는 없음, SW 아키텍처에 VM OS 칸"""
+
+    def srv(self, name, os_name, **data):
+        return {'id': name, 'block': 'server', 'name': name, 'qty': 1, 'origin': 'new', 'model': 'R760',
+                'data': {'os': os_name, 'cpu': 'Xeon Gold 5515', 'cpu_qty': 2, **data}}
+
+    def test_names(self):
+        for n in ('Ubuntu 22.04', 'CentOS 7.9', 'centos', 'Rocky Linux 9', 'AlmaLinux 9', 'Oracle Linux 8'):
+            self.assertTrue(spec.is_free_linux(n), n)
+        for n in ('RHEL 9.5', 'Red Hat Enterprise Linux', 'Windows 2022', 'vSphere 8.0', ''):
+            self.assertFalse(spec.is_free_linux(n), n)
+
+    def test_counts(self):
+        m = spec.Master({'Xeon Gold 5515': ('3.2', '8')})
+        items = [self.srv('H1', 'vSphere 8.0', vm_win='2', vm_linux='2', vm_free='4'),
+                 self.srv('H2', 'vSphere 8.0', vm_free='4'),
+                 self.srv('B1', 'Windows 2022', vm_linux='0')]
+        rows = spec.compute(items, m)['rows']
+        self.assertEqual((rows[0]['guest'], rows[0]['sw']['rhel']), (8, 1))   # 무상 VM도 VM 수, RHEL은 RHEL VM만
+        self.assertEqual((rows[1]['guest'], rows[1]['sw']['rhel']), (4, 0))
+        self.assertEqual(rows[2]['sw']['rhel'], 0)   # 베어메탈 Linux 0 → RHEL 0 (예전: CPU 수로 1)
+
+    def test_excel_round_trip(self):
+        m = spec.Master({'Xeon Gold 5515': ('3.2', '8')})
+        items = [self.srv('H1', 'vSphere 8.0', vm_linux='2', vm_free='3')]
+        wb = spec.build_workbook('T', items, m)
+        got, warns = spec.read_items(wb, wb)
+        d = next(it for it in got if it['name'] == 'H1')['data']
+        self.assertEqual((d['vm_linux'], d['vm_free']), (2, 3))
+        self.assertFalse([w for w in warns if '무상' in w])
+
+    def test_old_sheet_without_free_column(self):
+        """무상 칸이 없는 예전 엑셀: RHEL 라이선스가 0인 Linux VM = 무상 Linux로 (2024 P4 양식 등)"""
+        m = spec.Master({'Xeon Gold 5515': ('3.2', '8')})
+        items = [self.srv('H1', 'vSphere 8.0', vm_linux='4'), self.srv('H2', 'vSphere 8.0', vm_linux='2')]
+        wb = spec.build_workbook('T', items, m)
+        ws = wb[spec.SW_SHEET]
+        hdr = {c: ' '.join(str(ws.cell(r, c).value or '') for r in range(1, 5)) for c in range(1, ws.max_column + 1)}
+        free_c = next(c for c, h in hdr.items() if '무상' in h)
+        rhel_c = next(c for c, h in hdr.items() if 'Red Hat' in h)
+        name_c = next(c for c, h in hdr.items() if '장비명' in h)
+        for m in [str(m) for m in ws.merged_cells.ranges if m.min_col == free_c]:
+            ws.unmerge_cells(m)
+        for r in range(1, ws.max_row + 1):
+            ws.cell(r, free_c).value = None
+            if ws.cell(r, name_c).value == 'H1':
+                ws.cell(r, rhel_c).value = 0
+        got, warns = spec.read_items(wb, wb)
+        by = {it['name']: it['data'] for it in got if it['block'] == 'server'}
+        self.assertEqual((by['H1']['vm_linux'], by['H1']['vm_free']), (0, 4))
+        self.assertEqual(by['H2']['vm_linux'], 2)   # RHEL 라이선스가 있으면 그대로 RHEL
+        self.assertTrue(any('무상 Linux' in w and 'H1' in w for w in warns))
+
+    def test_sw_arch_vm_os(self):
+        from . import swarch
+        from .engine import make_ppt
+        items = [self.srv('DAM-MST-01', 'vSphere 8.0', vm_free='4'), self.srv('DAM-WIN', 'Windows 2022')]
+        lay = swarch.layout(items, {})
+        by = {b['title']: b for b in lay['boxes']}
+        mst = by['DAM-MST-01']
+        self.assertEqual((mst['vm_os'], mst['free_linux']), ('Linux', True))
+        self.assertEqual((by['DAM-WIN']['vm_os'], by['DAM-WIN']['free_linux']), ('', False))
+        data = swarch.clean_data({'boxes': {mst['key']: {'vm_os': 'Ubuntu 22.04'}}}, items)
+        self.assertEqual(data, {'boxes': {mst['key']: {'vm_os': 'Ubuntu 22.04'}}})
+        wb = spec.build_workbook('T', items, spec.Master(), sw_data=data)
+        cfg = make_ppt.read_sw_config(wb)
+        box = next(b for b in cfg['boxes'] if b['title'] == 'DAM-MST-01')
+        self.assertEqual(box['programs'][-1], 'OS Ubuntu 22.04')   # 하이퍼바이저(OS) 바로 위 막대
+        self.assertTrue(box['os'].startswith('VMware'))
+        self.assertEqual(swarch.vm_os_line('OS Rocky 9'), 'OS Rocky 9')
+        self.assertEqual(swarch.vm_os_line(' '), '')
