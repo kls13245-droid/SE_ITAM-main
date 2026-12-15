@@ -31,5 +31,5 @@ def backward(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-    dependencies = [('reviews', '0025_output_file_version'), ('catalog', '0006_sw_kind_mirero')]
+    dependencies = [('reviews', '0026_diagram_ppt_dbms_kind'), ('catalog', '0007_sw_kind_mirero')]
     operations = [migrations.RunPython(forward, backward)]
