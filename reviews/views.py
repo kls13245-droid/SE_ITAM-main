@@ -14,7 +14,7 @@ from .models import PptTemplate, ReviewCase, ReviewOutput
 from catalog.models import CpuSpec, MasterList, ModelSpecLink, PartCode, ServerSlotSpec
 from . import cis_sync, master_check, master_edit, model_specs, slots, spec
 from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, add_list_values, alias_dict, save_aliases, attach_ppt, attach_source, build_spec_excel, calc_items,
-                       case_items, case_projects, check_upload, clean_rack_data, rack_payload, save_rack, clean_items, generate, preview_excel, preview_pdf, preview_tables, import_items, import_master, import_ppt_items, is_ppt,
+                       case_items, case_projects, check_upload, clean_rack_data, rack_payload, save_rack, clean_items, generate, preview_excel, preview_pdf, preview_tables, use_drafts, import_items, import_master, import_ppt_items, is_ppt,
                        list_dict, missing_codes, read_ppt, safe_stem, save_items, save_projects, set_source_skip, copy_case, next_version)
 
 CASE_FIELDS = ('title', 'line', 'product', 'year', 'status', 'note', 'input_mode')
@@ -420,22 +420,36 @@ def case_generate(request, case_id):
     return JsonResponse({'output': output_dict(output), 'case': case_dict(case, outputs=True)})
 
 
+def _drafts(request):
+    """미리 보기 본문의 저장 전 편집값 {drafts: {...}} (JSON 본문일 때만, 빈 요청·폼이면 없음)"""
+    if not (request.content_type or '').startswith('application/json'):
+        return None
+    return body(request).get('drafts')
+
+
 @api('POST')
 def case_preview(request, case_id):
-    """미리 보기: 지금 입력값으로 PPT를 만들어 표를 슬라이드별로 돌려준다 ('만든 자료'에 남기지 않음)"""
-    return JsonResponse(preview_tables(ReviewCase.objects.get(id=case_id)))
+    """미리 보기: 지금 입력값으로 PPT를 만들어 표를 슬라이드별로 돌려준다 ('만든 자료'에 남기지 않음)
+    본문 {drafts: {res|rack|hw|sw|ppt: data}}: 구성도 편집 창에서 아직 저장하지 않은 값으로 (2026-12-15)"""
+    case = ReviewCase.objects.get(id=case_id)
+    with use_drafts(case, _drafts(request)):
+        return JsonResponse(preview_tables(case))
 
 
 @api('POST')
 def case_preview_excel(request, case_id):
     """엑셀 미리 보기: 내려받는 구매 사양 엑셀의 시트를 표로 (템플릿·PPT 없이 바로)"""
-    return JsonResponse(preview_excel(ReviewCase.objects.get(id=case_id)))
+    case = ReviewCase.objects.get(id=case_id)
+    with use_drafts(case, _drafts(request)):
+        return JsonResponse(preview_excel(case))
 
 
 @api('POST')
 def case_preview_pdf(request, case_id):
     """미리 보기 슬라이드 PDF (LibreOffice 필요). 브라우저 창에서 바로 연다"""
-    data = preview_pdf(ReviewCase.objects.get(id=case_id))
+    case = ReviewCase.objects.get(id=case_id)
+    with use_drafts(case, _drafts(request)):
+        data = preview_pdf(case)
     res = HttpResponse(data, content_type='application/pdf')
     res['Content-Disposition'] = 'inline; filename="preview.pdf"'
     return res
@@ -471,6 +485,34 @@ def case_res(request, case_id):
     if request.method == 'PUT':
         return JsonResponse(save_res(case, body(request).get('data') or {}, request.user))
     return JsonResponse(res_payload(case))
+
+
+@api('GET', 'PUT', 'POST')
+def case_dbms(request, case_id):
+    """DBMS 구성 (2026-12-15). GET: 쪽 값(자동 + 고친 칸), PUT {data}: 저장, POST {data, drafts}: 저장하지 않고 다시 계산"""
+    from .services import clean_dbms_data, dbms_payload, save_dbms
+    case = ReviewCase.objects.get(id=case_id)
+    if request.method == 'PUT':
+        return JsonResponse(save_dbms(case, body(request).get('data') or {}, request.user))
+    if request.method == 'POST':
+        b = body(request)
+        with use_drafts(case, {k: v for k, v in (b.get('drafts') or {}).items() if k != 'dbms'}):
+            return JsonResponse(dbms_payload(case, clean_dbms_data(case, b.get('data') or {})))
+    return JsonResponse(dbms_payload(case))
+
+
+@api('GET', 'PUT', 'POST')
+def case_ppt(request, case_id):
+    """PPT 문구·도형 (2026-12-15). GET: 쪽·도형 목록(자동값) + 저장한 편집값, PUT {data}: 저장,
+    POST {drafts}: 저장하지 않은 다른 탭 값으로 PPT를 만들어 목록 (템플릿 필요)"""
+    from .services import ppt_payload, save_ppt
+    case = ReviewCase.objects.get(id=case_id)
+    if request.method == 'PUT':
+        return JsonResponse(save_ppt(case, body(request).get('data') or {}, request.user))
+    if request.method == 'POST':
+        with use_drafts(case, _drafts(request)):
+            return JsonResponse(ppt_payload(case))
+    return JsonResponse(ppt_payload(case))
 
 
 @api('GET', 'PUT')

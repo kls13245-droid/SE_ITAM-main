@@ -876,7 +876,7 @@ def _hide_empty_groups(ws, header_rows):
 
 
 def build_workbook(case_title, items, master=None, cpus=None, dist=False, projects=None, rack_data=None, product='', line='',
-                   res_data=None, sw_data=None, hw_data=None, prices=None):
+                   res_data=None, sw_data=None, hw_data=None, prices=None, dbms_data=None):
     """화면 입력값 → 엑셀(openpyxl Workbook). 수식 대신 계산값을 넣는다
 
     prices: 채택 견적 금액 {구매 사양 줄 id: {'svr','cpu','ram','disks','gpu','war','sto','sto_disks','etc','sw'}}
@@ -1288,6 +1288,11 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
         lay = swarch.layout(items, sw_data, res_data, case_title, product, projects)
         if lay['boxes']:   # 서버가 없어도 화면에서 직접 넣은 박스가 있으면 그림 (S/W만 구매, 2026-12-09)
             swarch.write_sheet(wb.create_sheet(swarch.SHEET), lay)
+    if dbms_data is not None:   # DBMS 구성 쪽 (구성도 편집값, 2026-12-15). 엔진 fill_dbms가 이 시트로 그 쪽을 채움
+        from . import dbms
+        pl = dbms.pages(items, dbms_data, res_data, master, projects, case_title)
+        if pl:
+            dbms.write_sheet(wb.create_sheet(dbms.SHEET), pl)
     if projects:
         _project_sheet(wb.create_sheet(PROJECT_SHEET), case_title, projects, hidden=dist)
     # 'CPU 호환 모델' 시트는 넣지 않는다 (K·L열에 클럭·코어 값을 넣으므로 PPT 엔진도 필요 없음)
@@ -1527,6 +1532,11 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None, master=Non
             for col, (a, b, cc) in {'U': ('L', 'M', 'R'), 'V': ('L', 'N', 'R'),
                                     'AB': ('W', 'X', 'Z'), 'AC': ('W', 'Y', 'Z')}.items():
                 ws[f'{col}{r}'] = f'=IFERROR({a}{r}*{b}{r}/{cc}{r},"")'
+        if gpus:   # GPU 예상 사용율 = 기준 GPU MEM × 사용율 ÷ 신규 GPU MEM (매크로 엑셀 V2.1-GPU 예시와 같은 식, 2026-12-15)
+            ws[f'AN{r}'] = f'=IFERROR(AG{r}*AH{r}/AM{r},"")'
+            ws[f'AO{r}'] = f'=IFERROR(AG{r}*AI{r}/AM{r},"")'
+            for col in ('AH', 'AI', 'AN', 'AO'):
+                ws[f'{col}{r}'].number_format = '0.0%'
         _box(ws, r, 'B', 'AP')
         _inputs(ws, r, RES_HOST_INPUT)
         saved = saved_rows.get(str(it.get('id'))) or {}
@@ -1803,7 +1813,28 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None, master=Non
     if not has_vm:   # vCore·vCore Spec·VM 메모리는 VM이 있을 때만 쓰는 칸
         for col in ('S', 'T', 'AA'):
             ws.column_dimensions[col].hidden = True
+    if not res_gpu_used(ws, new, srv_last):   # 신규 서버 GPU가 모두 비면 GPU 칸(AD~AO) 숨김 (2026-12-15)
+        for cc in range(column_index_from_string(RES_GPU_COLS[0]), column_index_from_string(RES_GPU_COLS[1]) + 1):
+            ws.column_dimensions[get_column_letter(cc)].hidden = True
     ws.freeze_panes = f'E{RES_FIRST_ROW}'
+    from . import resource   # 엑셀 미리 보기에서 채운 아래 표 노란 칸 (2026-12-15)
+    resource.apply_cells(ws, (res_data or {}).get('cells'))
+
+
+RES_GPU_COLS = ('AD', 'AO')   # 리소스 산정 서버 리소스 표의 GPU 칸 (기준서버·신규)
+
+
+def res_gpu_used(ws, new, last_row):
+    """신규 서버에 GPU가 있거나 서버 리소스 표 GPU 칸에 사람이 넣은 값(수식 아님)이 있으면 True"""
+    if any(server_parts(it.get('data') or {})['gpus'] for it, _, _ in new):
+        return True
+    c1, c2 = column_index_from_string(RES_GPU_COLS[0]), column_index_from_string(RES_GPU_COLS[1])
+    for rr in range(RES_FIRST_ROW, last_row + 1):
+        for cc in range(c1, c2 + 1):
+            v = ws.cell(rr, cc).value
+            if v not in (None, '') and not (isinstance(v, str) and v.startswith('=')):
+                return True
+    return False
 
 
 def _num_or_text(v):

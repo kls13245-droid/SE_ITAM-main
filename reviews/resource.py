@@ -8,6 +8,7 @@
     'guests'가 없으면 기본 줄 수(빈 칸)로 만든다.
   - VM GUEST 이름(E열)은 PPT 엔진이 HW 구성도에 VM을 그릴 때 읽고, SW 아키텍처 탭의 VM 박스 기본값이 된다.
 """
+import json
 import re
 
 from .spec import text, num, clean_num
@@ -18,7 +19,11 @@ HOST_FIELDS = [
     ('L', '기준 CPU Spec', 'n'), ('M', 'CPU Peak', 'p'), ('N', 'CPU AVG', 'p'),
     ('R', '신규 CPU Spec', 'n'), ('S', 'Hypervisor vCore', 'n'),
     ('W', '기준 메모리(GB)', 'n'), ('X', '메모리 Peak', 'p'), ('Y', '메모리 AVG', 'p'), ('AA', 'Hypervisor 메모리(GB)', 'n'),
+    # GPU (2026-12-15): 기준서버 GPU 모델·수량·FP32·MEM·사용율, 신규 GPU FP32·MEM (모델·수량은 구매 사양)
+    ('AD', '기준 GPU 모델', 't'), ('AE', '기준 GPU 수량', 'n'), ('AF', '기준 GPU FP32', 'n'), ('AG', '기준 GPU MEM(GB)', 'n'),
+    ('AH', 'GPU Peak', 'p'), ('AI', 'GPU AVG', 'p'), ('AL', '신규 GPU FP32', 'n'), ('AM', '신규 GPU MEM(GB)', 'n'),
 ]
+GPU_COLS = ('AD', 'AE', 'AF', 'AG', 'AH', 'AI', 'AL', 'AM')
 GUEST_FIELDS = [
     ('E', 'VM 이름', 't'), ('C', '기준서버 HOST', 't'), ('I', '기준 Model & Qty', 't'), ('J', '기준 vCore', 'n'),
     ('K', '기준 Thread', 'n'), ('L', '기준 CPU Spec', 'n'), ('M', 'CPU Peak', 'p'), ('N', 'CPU AVG', 'p'),
@@ -130,7 +135,133 @@ def clean_data(data, items=None):
                 e['guests'] = guests
         if e:
             out[str(key)] = e
-    return {'rows': out} if out else {}
+    res = {'rows': out} if out else {}
+    cells = clean_cells(data.get('cells'))
+    if cells:
+        res['cells'] = cells
+    return res
+
+
+# ---------------------------------------------------------------------------
+# 아래 표(디스크·스토리지·DB·VM 외부 스토리지) 노란 칸 (엑셀 미리 보기에서 직접 입력, 2026-12-15)
+#   저장 형식: data['cells'] = {'<줄 이름표 JSON>': {열: 값}}
+#   줄 이름표 = (■ 제목, B열 묶음, ITAMS가 쓴 글자들, 같은 이름표 순번) — '수정본 올리기'가 노란 칸을 옮길 때 쓰는 것과 같음
+#   (구매 사양이 바뀌어 줄이 밀려도 같은 줄을 찾는다. 찾지 못한 줄의 값은 쓰지 않음)
+# ---------------------------------------------------------------------------
+MAX_CELL_ROWS = 500
+COL_RE = re.compile(r'[A-Z]{1,3}')
+
+
+def sig_key(sig):
+    section, group, label, n = sig[0], sig[1], sig[2], sig[3]
+    return json.dumps([section, group, list(label), n], ensure_ascii=False)
+
+
+def _cell_value(v):
+    """아래 표 칸 값: 숫자(쉼표·% 허용)는 숫자로, 아니면 글(200자). 빈 값은 None"""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return clean_num(v) if -10 ** 9 <= v <= 10 ** 9 else None
+    s = str(v).strip()
+    if not s or s.startswith('='):   # 수식은 받지 않음 (엑셀에서 넣은 수식 칸은 ITAMS가 만듦)
+        return None
+    t = s.replace(',', '')
+    pct = t.endswith('%')
+    try:
+        n = float(t[:-1] if pct else t)
+        return clean_num(round(n / 100, 6)) if pct else clean_num(n)   # '20%' → 0.2
+    except ValueError:
+        return s[:200]
+
+
+def clean_cells(raw):
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for key, vals in list(raw.items())[:MAX_CELL_ROWS]:
+        try:
+            sig = json.loads(key)
+        except (TypeError, ValueError):
+            continue
+        if not (isinstance(sig, list) and len(sig) == 4 and isinstance(sig[2], list) and isinstance(sig[3], int)):
+            continue
+        if not isinstance(vals, dict):
+            continue
+        row = {}
+        for col, v in vals.items():
+            if not COL_RE.fullmatch(str(col)):
+                continue
+            cv = _cell_value(v)
+            if cv is not None:
+                row[str(col)] = cv
+        if row:
+            out[key] = row
+    return out
+
+
+def _sigs(ws):
+    from . import revision
+    return {sig_key(sig): r for sig, r in revision._row_sigs(ws).items()}
+
+
+def _is_input(cell):
+    from . import revision
+    return revision._is_input(cell)
+
+
+def apply_cells(ws, cells):
+    """저장한 아래 표 노란 칸 값을 시트에 넣는다. 넣은 칸 수"""
+    from openpyxl.cell.cell import MergedCell
+    if not cells:
+        return 0
+    rows = _sigs(ws)
+    n = 0
+    for key, vals in cells.items():
+        r = rows.get(key)
+        if r is None:
+            continue
+        for col, v in vals.items():
+            cell = ws[f'{col}{r}']
+            if isinstance(cell, MergedCell) or not _is_input(cell):
+                continue
+            if isinstance(v, (int, float)) and '%' in (cell.number_format or '') and v > 1:
+                v = v / 100           # % 칸에 20을 넣으면 20%
+            cell.value = v
+            n += 1
+    return n
+
+
+def input_map(ws, items, data=None):
+    """엑셀 미리 보기에서 고칠 수 있는 노란 칸 {(행, 열): 키}
+    키: 'h|<줄 id>|<열>' 서버 리소스 호스트 줄, 'g|<줄 id>|<VM 순번>|<열>' VM 줄, 'c|<줄 이름표>|<열>' 아래 표"""
+    from openpyxl.cell.cell import MergedCell
+    from . import spec
+    out = {}
+    # 1) 서버 리소스 표: 시트 줄 순서 = 신규 서버 순서 (호스트 줄 + VM 줄)
+    order = [str(it.get('id')) for it, _ in servers(items)]
+    cur, gi, hi = None, 0, 0
+    for r in range(spec.RES_FIRST_ROW, ws.max_row + 1):
+        b = text(ws[f'B{r}'].value)
+        if b.startswith('■'):
+            break
+        if text(ws[f'D{r}'].value):
+            cur = order[hi] if hi < len(order) else None
+            hi, gi = hi + 1, 0
+            if cur:
+                for col in HOST_KIND:
+                    out[(r, col)] = f'h|{cur}|{col}'
+        elif text(ws[f'F{r}'].value).upper() == 'VM' and cur:
+            for col in GUEST_KIND:
+                out[(r, col)] = f'g|{cur}|{gi}|{col}'
+            gi += 1
+    # 2) 아래 표: 노란 칸 전부
+    for key, r in _sigs(ws).items():
+        for c in ws[r]:
+            if isinstance(c, MergedCell) or not _is_input(c):
+                continue
+            out[(r, c.column_letter)] = f'c|{key}|{c.column_letter}'
+    return out
 
 
 def guest_names(items, data):
@@ -147,7 +278,7 @@ def filled_count(data):
     n = 0
     for v in ((data or {}).get('rows') or {}).values():
         n += len(v.get('host') or {}) + sum(len(g) for g in v.get('guests') or [])
-    return n
+    return n + sum(len(v) for v in ((data or {}).get('cells') or {}).values())
 
 
 def put_values(ws, r, vals, kinds):

@@ -5207,3 +5207,256 @@ class CpuSpecScoreSheetTest(TestCase):
         rows = {r['host']: r for r in resource.rows(self.items, None, spec.Master.from_db())}
         self.assertEqual(rows['DB-A']['auto']['R'], round((160 + 250 + 12 + 170) / 4, 1))
         self.assertIn('5515+', rows['DB-A']['auto']['R_note'])
+
+
+class WorkspaceDraftTest(ReviewBase):
+    """구성도 편집 + 미리 보기 한 창 (2026-12-15): 저장 전 편집값으로 미리 보기, 엑셀 노란 칸 입력, PPT 문구·도형, GPU 칸 숨김"""
+
+    def setUp(self):
+        super().setUp()
+        self.case_id = self.json('post', '/api/reviews/', {'title': 'DMS25', 'product': 'DMS'}).json()['id']
+        self.json('put', f'/api/reviews/{self.case_id}/items/', {'items': SAMPLE_ITEMS})
+        self.c.post('/api/reviews/template/', {'file': SimpleUploadedFile('template.pptx', blank_template())},
+                    HTTP_X_CSRFTOKEN=self.token)
+        self.case = ReviewCase.objects.get(id=self.case_id)
+
+    def excel(self, drafts=None):
+        from unittest import mock
+        from . import services
+        with mock.patch.object(services, 'recalc_values', return_value=None):
+            r = self.json('post', f'/api/reviews/{self.case_id}/preview/excel/', {'drafts': drafts} if drafts else {})
+        self.assertEqual(r.status_code, 200, r.content)
+        return {s['name']: s for s in r.json()['sheets']}
+
+    def test_excel_preview_uses_unsaved_res_and_marks_inputs(self):
+        from . import resource
+        key = next(r['key'] for r in resource.rows(self.case.spec_items and services_items(self.case)) if r['host'] == 'DB-A')
+        sh = self.excel({'res': {'rows': {key: {'host': {'C': 'OLD-DB', 'M': 40}}}}})[spec.RESOURCE_SHEET]
+        cells = [c for row in sh['rows'] for c in row]
+        host = next(c for c in cells if c.get('k') == f'h|{key}|C')
+        self.assertEqual((host['t'], host['v']), ('OLD-DB', 'OLD-DB'))
+        self.assertEqual(next(c for c in cells if c.get('k') == f'h|{key}|M')['p'], 1)
+        self.assertTrue(any(c.get('k', '').startswith('g|') for c in cells))     # VM 줄
+        lower = [c for c in cells if c.get('k', '').startswith('c|')]
+        self.assertTrue(lower)                                                  # 디스크·스토리지 표 노란 칸
+        self.assertFalse(ReviewDiagram.objects.exists())                        # 저장하지 않음
+        # 아래 표 칸: 이름표 키로 저장 → 시트에 들어감 (% 칸은 20 → 0.2)
+        pct = next((c for c in lower if c.get('p')), None)
+        plain = next(c for c in lower if not c.get('p'))
+        cells_raw = {}
+        for c, v in ((plain, '123'), (pct, '25') if pct else (None, None)):
+            if c is None:
+                continue
+            _, sig, col = c['k'].split('|')
+            cells_raw.setdefault(sig, {})[col] = v
+        r = self.json('put', f'/api/reviews/{self.case_id}/diagrams/res/', {'data': {'cells': cells_raw}})
+        self.assertEqual(r.status_code, 200, r.content)
+        saved = r.json()['data']['cells']
+        sh = self.excel()[spec.RESOURCE_SHEET]
+        got = {c['k']: c for row in sh['rows'] for c in row if c.get('k')}
+        self.assertEqual(got[plain['k']]['v'], 123)
+        if pct:
+            self.assertEqual(got[pct['k']]['v'], 0.25)
+            self.assertEqual(got[pct['k']]['t'], '25%')
+        self.assertEqual(len(saved), len(cells_raw))
+        # 리소스 산정 탭 저장(rows만 보냄)으로 아래 표 칸이 지워지지 않도록 화면은 cells를 같이 보냄 → 서버도 cells 유지
+        r = self.json('put', f'/api/reviews/{self.case_id}/diagrams/res/', {'data': {'rows': {key: {'host': {'C': 'X'}}}, 'cells': saved}})
+        self.assertEqual(r.json()['data']['cells'], saved)
+
+    def test_gpu_columns_hidden_when_no_gpu(self):
+        ws = spec.build_workbook('T', SAMPLE_ITEMS, spec.Master())[spec.RESOURCE_SHEET]
+        self.assertTrue(all(ws.column_dimensions[c].hidden for c in ('AD', 'AJ', 'AO')))
+        gpu = server('GPU-01', gpus=[{'model': 'NVIDIA L40S', 'qty': 2}])
+        ws = spec.build_workbook('T', SAMPLE_ITEMS + [gpu], spec.Master())[spec.RESOURCE_SHEET]
+        self.assertFalse(any(ws.column_dimensions[c].hidden for c in ('AD', 'AJ', 'AO')))
+
+    def test_preview_tables_with_rack_draft_and_titles(self):
+        from unittest import mock
+        from . import services
+        with mock.patch.object(services, 'soffice_path', return_value=None):
+            base = self.json('post', f'/api/reviews/{self.case_id}/preview/', {}).json()
+            titles = [t['title'] for t in base['titles']]   # 표 없는 쪽(SW·HW 구성도)까지 모든 쪽
+            self.assertIn('[별첨] DMS25 Rack 실장도', titles)
+            self.assertTrue(any('SW Configuration' in t for t in titles))
+            lay = self.c.get(f'/api/reviews/{self.case_id}/diagrams/rack/').json()['layout']
+            dev = lay['devices'][0]
+            r = self.json('post', f'/api/reviews/{self.case_id}/preview/',
+                          {'drafts': {'rack': {'units': {dev['key']: {'w': 9999}}}}})
+        self.assertEqual(r.status_code, 200, r.content)
+        flat = json.dumps(r.json()['slides'], ensure_ascii=False)
+        self.assertIn('9999', flat)
+        self.assertNotIn('9999', json.dumps(base['slides'], ensure_ascii=False))
+        self.assertFalse(ReviewDiagram.objects.exists())
+
+    def test_bad_draft_is_rejected(self):
+        r = self.json('post', f'/api/reviews/{self.case_id}/preview/excel/', {'drafts': {'ppt': {'slides': 'x'}}})
+        self.assertEqual(r.status_code, 400)
+
+    def test_ppt_text_and_position_edit(self):
+        from unittest import mock
+        from . import services
+        url = f'/api/reviews/{self.case_id}/diagrams/ppt/'
+        d = self.c.get(url).json()
+        sl = next(x for x in d['slides'] if x['title'] == '[별첨] DMS25 Rack 실장도')
+        no = sl['no'] - 1
+        tx = next(s for s in sl['shapes'] if s['top'] and s['text'] and s['kind'] == 'shape')
+        data = {'slides': {sl['key']: {tx['key']: {'text': '새 제목\n둘째 줄', 'x': 3.5, 'y': '', 'w': -1}}}}
+        r = self.json('put', url, {'data': data})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['data'], {'slides': {sl['key']: {tx['key']: {'text': '새 제목\n둘째 줄', 'x': 3.5}}}})
+        # 목록은 편집 전 자동값 + 편집값
+        d2 = self.c.get(url).json()
+        s2 = next(s for s in d2['slides'][no]['shapes'] if s['key'] == tx['key'])
+        self.assertEqual((s2['text'], s2['edit']['x']), (tx['text'], 3.5))
+        # PPT 만들기에 반영 (쪽 제목이 바뀌어도 키는 만들기 전 제목으로 찾음)
+        r = self.c.post(f'/api/reviews/{self.case_id}/generate/', HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertIn('[편집] PPT 문구·도형 편집값 1개 반영', r.json()['output']['log'])
+        prs = Presentation(ReviewOutput.objects.get().pptx.path)
+        texts = [sh.text_frame.text for sh in prs.slides[no].shapes if sh.has_text_frame]
+        self.assertTrue(any(t.startswith('새 제목') and '둘째 줄' in t for t in texts))
+        moved = next(sh for sh in prs.slides[no].shapes if sh.name == tx['name'])
+        self.assertEqual(round(moved.left / 360000, 2), 3.5)
+        # 사라진 키는 쓰지 않고 목록에 '사라짐'
+        self.json('put', url, {'data': {'slides': {'없는 쪽#0': {'x#0': {'x': 1}}}}})
+        self.assertEqual(self.c.get(url).json()['stale'], ['없는 쪽#0 · x#0'])
+        with mock.patch.object(services, 'soffice_path', return_value=None):
+            r = self.json('post', f'/api/reviews/{self.case_id}/preview/', {'drafts': {'ppt': data}})
+        self.assertIn('[편집] PPT 문구·도형 편집값 1개 반영', r.json()['log'])
+
+
+def services_items(case):
+    from .services import case_items
+    return case_items(case)
+
+
+def dbms_template():
+    """'Ⅰ. 과제 개요 – 3. DBMS 구성' 견본 쪽이 있는 템플릿 (제목 + 구성 종류 글 + 오른쪽 서버 그림 + 견본 표)"""
+    from PIL import Image
+    from pptx.util import Inches
+    prs = Presentation()
+    prs.slide_width, prs.slide_height = Inches(13.33), Inches(7.5)
+    sl = prs.slides.add_slide(prs.slide_layouts[5])
+    sl.shapes.title.text = 'Ⅰ. 과제 개요 – 3. DBMS 구성'
+    sl.shapes.title.top, sl.shapes.title.height = 0, Inches(0.9)
+    tb = sl.shapes.add_textbox(Inches(0.5), Inches(1.0), Inches(5), Inches(0.4))
+    tb.text_frame.text = '■ DBMS 구성 종류'
+    sl.shapes.add_table(3, 3, Inches(0.5), Inches(2), Inches(5), Inches(3)).table.cell(1, 2).text = '견본 100명'
+    buf = io.BytesIO()
+    Image.new('RGB', (40, 60), (200, 200, 200)).save(buf, 'PNG')
+    buf.seek(0)
+    sl.shapes.add_picture(buf, Inches(9), Inches(2.5), Inches(0.8), Inches(1.2))
+    out = io.BytesIO()
+    prs.save(out)
+    return out.getvalue()
+
+
+class DbmsPageTest(TestCase):
+    """DBMS 구성 쪽 (2026-12-15): DB 서버 고르기·기본값·발생량 계산·그림 형태·엔진이 그 쪽을 채움"""
+
+    def setUp(self):
+        self.items = aegis_items()
+        for it in self.items:
+            if it['name'] == 'P4M-AGS-DB-A/S':
+                it['data']['sw'] = {'oracle_ee': 1}
+                it['data']['os'] = 'RHEL 9'
+        self.res = {'cells': {json.dumps(['■ Storage 용량 산정 근거', '', ['x'], 0], ensure_ascii=False):
+                              {'E': 'DM DB', 'F': 365, 'G': 1700, 'H': 0.2}}}
+
+    def page(self, items=None, data=None):
+        from . import dbms
+        return dbms.pages(items or self.items, data or {}, self.res, spec.Master(), None, 'AEGIS')
+
+    def test_auto_values(self):
+        p = self.page()[0]
+        v = p['val']
+        self.assertEqual([g['name'] for g in p['groups']], ['P4M-AGS-DB-A/S'])     # DBMS 라이선스가 잡힌 서버
+        self.assertEqual((v['kind'], v['mode'], v['arch']), ('신규', 'Active/Standby', 'san'))   # SAN 스위치가 있음
+        self.assertEqual((v['rto'], v['hours'], v['trans'], v['source']), ('4시간 이내', '상시(24hr)', 'OLTP', '정규형'))
+        self.assertEqual((v['backup'], v['dr'], v['users']), ('스토리지 스냅샷 기능 활용', '없음', ''))
+        self.assertEqual((v['dbtype'], v['os']), ('Oracle Enterprise 19c', 'RHEL 9'))
+        self.assertEqual((v['daily'], v['total']), ('4.66GB / 12개월', '2.1TB'))   # 1700 ÷ 365, 1700 ÷ 0.8
+        self.assertTrue(v['storage'].startswith('PureStorage X20, Usable'))
+
+    def test_name_rule_and_pick_and_shapes(self):
+        from . import dbms
+        items = json.loads(json.dumps(self.items))
+        for it in items:
+            it.get('data', {}).pop('sw', None)
+        self.assertEqual(dbms.auto_db_ids(items), [it['id'] for it in items if it['name'] == 'P4M-AGS-DB-A/S'])   # 이름에 DB
+        no_san = [it for it in items if not (it['block'] == 'etc' and it.get('kind') == 'SAN')]
+        self.assertEqual(self.page(no_san)[0]['val']['arch'], 'das')
+        one = next(it for it in items if it['name'] == 'P4M-AGS-CTR')
+        p = self.page(items, {'servers': [one['id']], 'pages': {'': {'async': True}}})[0]
+        self.assertEqual((p['n'], p['val']['arch'], p['val']['mode']), (1, 'single', 'Active'))
+        self.assertEqual(p['val']['dr'], 'DR Storage에 A-Sync')
+
+    def test_kind_change(self):
+        items = json.loads(json.dumps(self.items))
+        old = dict(next(it for it in items if it['name'] == 'P4M-AGS-DB-A/S'), id=999, name='OLD-DB-A/S', origin='existing')
+        self.assertEqual(self.page(items + [old])[0]['val']['kind'], '변경(교체)')
+
+    def test_clean_and_strip_auto(self):
+        from . import dbms
+        raw = {'pages': {'': {'users': '100명 / 50명', 'rto': '4시간 이내', 'kind': '없는값', 'zz': 1, 'arch': 'das'}}}
+        data = dbms.clean_data(raw, self.items)
+        data = dbms.strip_auto(data, self.page(data=data))
+        self.assertEqual(data, {'pages': {'': {'users': '100명 / 50명', 'arch': 'das'}}})   # 기본값과 같은 RTO·모르는 칸은 버림
+
+    def test_engine_fills_template_page(self):
+        from . import dbms
+        data = {'pages': {'': {'users': '100명 / 50명'}}}
+        wb = spec.build_workbook('AEGIS', self.items, spec.Master(), product='DM', res_data=self.res, dbms_data=data)
+        self.assertEqual(wb[dbms.SHEET].sheet_state, 'hidden')
+        with tempfile.TemporaryDirectory() as d:
+            x, t, o = Path(d) / 'a.xlsx', Path(d) / 't.pptx', Path(d) / 'o.pptx'
+            wb.save(x)
+            t.write_bytes(dbms_template())
+            _, log = make_ppt.run(x, t, o)
+            self.assertIn('[완료] DBMS 구성: 슬라이드 1', log)
+            sl = Presentation(str(o)).slides[0]
+            texts = '\n'.join(sh.text_frame.text for sh in sl.shapes if sh.has_text_frame)
+            self.assertIn('DBMS 구성', sl.shapes.title.text_frame.text)          # 제목 띠는 그대로
+            self.assertIn('Oracle Enterprise 19c', texts)
+            self.assertIn('SAN\nSwitch', texts)
+            tbl = next(sh.table for sh in sl.shapes if sh.has_table)
+            cells = [tbl.cell(r, 2).text for r in range(len(tbl.rows))]
+            self.assertIn('100명 / 50명', cells)
+            self.assertNotIn('견본 100명', cells)                                   # 견본 표는 지움
+            self.assertEqual(sum(1 for sh in sl.shapes if sh.shape_type == 13), 2)   # 템플릿 서버 그림을 2대로
+
+    def test_not_made_until_saved(self):
+        wb = spec.build_workbook('AEGIS', self.items, spec.Master(), res_data=self.res)   # dbms_data 없음
+        from . import dbms
+        self.assertNotIn(dbms.SHEET, wb.sheetnames)
+
+    def test_gpu_formula(self):
+        gpu = server('GPU-01', gpus=[{'model': 'L40', 'qty': 1}])
+        ws = spec.build_workbook('T', [gpu], spec.Master())[spec.RESOURCE_SHEET]
+        r = spec.RES_FIRST_ROW
+        self.assertEqual(ws[f'AN{r}'].value, f'=IFERROR(AG{r}*AH{r}/AM{r},"")')
+        self.assertEqual(ws[f'AJ{r}'].value, 'L40')
+
+
+class DbmsApiTest(ReviewBase):
+    def test_get_save_and_preview_draft(self):
+        from unittest import mock
+        from . import services
+        cid = self.json('post', '/api/reviews/', {'title': 'AEGIS', 'product': 'DM'}).json()['id']
+        items = aegis_items()
+        self.json('put', f'/api/reviews/{cid}/items/', {'items': items})
+        self.c.post('/api/reviews/template/', {'file': SimpleUploadedFile('template.pptx', blank_template())}, HTTP_X_CSRFTOKEN=self.token)
+        url = f'/api/reviews/{cid}/diagrams/dbms/'
+        d = self.c.get(url).json()
+        self.assertFalse(d['saved'])
+        self.assertEqual(len(d['pages']), 1)
+        with mock.patch.object(services, 'soffice_path', return_value=None):
+            r = self.json('post', f'/api/reviews/{cid}/preview/', {})
+            self.assertFalse(any('DBMS' in t['title'] for t in r.json()['titles']))   # 저장 전엔 안 만듦
+            r = self.json('post', f'/api/reviews/{cid}/preview/', {'drafts': {'dbms': {'pages': {'': {'users': '10명'}}}}})
+            self.assertTrue(any('DBMS' in t['title'] for t in r.json()['titles']))     # 화면 값으로 미리 보기
+        r = self.json('put', url, {'data': {'pages': {'': {'users': '10명', 'rto': '4시간 이내'}}}})
+        self.assertEqual(r.json()['data'], {'pages': {'': {'users': '10명'}}})
+        self.assertTrue(r.json()['saved'])
+        r = self.c.post(f'/api/reviews/{cid}/generate/', HTTP_X_CSRFTOKEN=self.token)
+        self.assertIn('[완료] DBMS 구성: 슬라이드', r.json()['output']['log'])

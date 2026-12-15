@@ -1,6 +1,6 @@
 """올린 원본 PPT에 ITAMS가 만드는 부분만 바꿔 끼우기.
 
-PPT로 만든 심의건은 다른 파트가 고친 쪽(과제 상세·추진 일정·DBMS·상면·실장도 등)을 지키기 위해
+PPT로 만든 심의건은 다른 파트가 고친 쪽(과제 상세·추진 일정·DBMS·상면·실장도 등. DBMS는 구성도 편집 DBMS 탭을 저장한 심의건만 바꿈)을 지키기 위해
 템플릿 대신 '올린 원본 PPT'를 바탕으로 내려받는다.
 
   1) 지금처럼 템플릿으로 새 PPT를 만든다 (make_ppt.run)
@@ -12,6 +12,7 @@ PPT로 만든 심의건은 다른 파트가 고친 쪽(과제 상세·추진 일
        - 구성도(SW·HW): ITAMS가 실제로 다시 그린 쪽만 쪽 전체를 바꾼다.
        - 랙 실장도(2026-12-08): '실장도' 글이 있는 쪽을 바꾸고, 없으면 맨 뒤에 넣는다 (구성도 편집 기능).
        - LAN/IP 필요 사항(2026-12-08): 'LAN/IP 필요' 제목 쪽을 바꾸고, 없으면 맨 뒤에 넣는다.
+       - DBMS 구성(2026-12-15): n번째 DBMS 쪽을 바꾸고, 없으면 '과제 개요' 쪽 뒤에 넣는다 (구성도 편집 DBMS 탭).
        - 수량 산정 근거(2026-12-08): 그 글이 있는 쪽을 바꾸고, 없으면 마지막 '자원 현황' 쪽 뒤에 넣는다.
   3) 원본에서 찾지 못한 부분은 넣지 않고 경고만 남긴다 (원본 그대로).
   4) (2026-12-09) 미리 보기에서 뺀 쪽(원본 슬라이드 id)은 맨 먼저 지우고, 원본에 남는 쪽 제목의 업무명도
@@ -519,6 +520,34 @@ def merge_lanip(orig, gen, engine_log, log):
             log.append(f'[추가] LAN/IP 필요 사항: 올린 PPT에 그 쪽이 없어 맨 뒤에 넣음 (슬라이드 {_index(orig, new) + 1})')
 
 
+def merge_dbms(orig, gen, engine_log, log):
+    """DBMS 구성 쪽 (2026-12-15, 구성도 편집 'DBMS 구성' 탭): 원본의 n번째 DBMS 쪽을 새로 그린 쪽으로 바꾸고,
+    없으면 원본 '과제 개요' 쪽 뒤에 넣는다"""
+    drawn = [int(m.group(1)) for m in map(make_ppt.DBMS_DONE.match, engine_log) if m]
+    H = orig.slide_height
+    for k, no in enumerate(drawn):
+        if no > len(gen.slides):
+            continue
+        g = gen.slides[no - 1]
+        found = make_ppt._dbms_slides(orig)
+        if k < len(found):
+            o = found[k]
+            new = copy_slide_into(orig, g, o.slide_layout, _index(orig, o))
+            if new is None:
+                log.append(f'[원본 유지] DBMS 구성: 옮길 수 없는 내용이 있어 슬라이드 {_index(orig, o) + 1}은 원본 그대로 둠')
+                continue
+            make_ppt.delete_slide(orig, o)
+            log.append(f'[바꿈] DBMS 구성: 슬라이드 {_index(orig, new) + 1} 쪽 전체')
+        else:
+            heads = [i for i, sl in enumerate(orig.slides) if any(
+                sh.has_text_frame and re.search(r'과제\s*개요', sh.text_frame.text) and (sh.top or 0) < H * 0.2 for sh in sl.shapes)]
+            after = heads[-1] if heads else min(0, len(orig.slides) - 1)
+            layout = orig.slides[after].slide_layout if len(orig.slides) else orig.slide_layouts[0]
+            new = copy_slide_into(orig, g, layout, after)
+            if new is not None:
+                log.append(f'[추가] DBMS 구성: 올린 PPT에 그 쪽이 없어 넣음 (슬라이드 {_index(orig, new) + 1})')
+
+
 TITLE_DONE = re.compile(r"^\[완료\] 제목 업무명 → '(.*)' \(\d+곳\)$")
 
 
@@ -627,6 +656,10 @@ def merge(original_path, generated_path, out_path, engine_log, skip=()):
         merge_lanip(orig, gen, engine_log, log)
     except Exception as e:
         log.append(f'[오류] LAN/IP 필요 사항 바꿔 끼우기: {e!r} (원본 그대로)')
+    try:
+        merge_dbms(orig, gen, engine_log, log)
+    except Exception as e:
+        log.append(f'[오류] DBMS 구성 바꿔 끼우기: {e!r} (원본 그대로)')
     try:   # 원본에 남은 쪽의 소제목 굵기도 맞춤 (2026-12-10)
         sub = []
         make_ppt.bold_subheads(orig, sub)

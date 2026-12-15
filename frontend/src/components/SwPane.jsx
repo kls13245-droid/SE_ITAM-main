@@ -34,7 +34,7 @@ function tobeBoxes(boxes) {
   return [...out, ...news.filter(n => !taken.has(n.key)).map(n => ({ ...n, added: mark }))];
 }
 
-export default function SwPane({ c, showToast, onDirty }) {
+export default function SwPane({ c, showToast, onDirty, onDraft, bindRef }) {
   const [lay, setLay] = useState(null);
   const [titles, setTitles] = useState({});   // 바깥 틀(과제·제품) 제목 {틀 키: 제목}
   const [boxes, setBoxes] = useState([]);
@@ -113,6 +113,8 @@ export default function SwPane({ c, showToast, onDirty }) {
       showToast?.('SW 아키텍처를 저장했습니다. PPT·엑셀 만들기에 반영됩니다.');
     } catch (err) { showToast?.(err.message, 'error'); } finally { setBusy(''); }
   };
+  useEffect(() => { onDraft?.(dirty ? payload() : null); }, [dirty, cur]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (bindRef) bindRef.current = { save: dirty ? save : null }; });
   const loadData = async (data) => {   // 저장한 버전·모두 자동값 (저장은 하지 않음)
     try {
       const d = await apiJson(`${url}calc/`, jsonBody('POST', { data }));

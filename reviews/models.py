@@ -155,9 +155,12 @@ class ReviewDiagram(models.Model):
       res: 리소스 산정 탭 {'rows': {'<줄 id>': {'host': {열: 값}, 'guests': [{열: 값}]}}} (reviews/resource.py)
       sw: SW 아키텍처 탭 {'title', 'order', 'boxes': {박스 키: {고친 칸}}} (reviews/swarch.py)
       hw: HW 아키텍처 탭 {'order', 'boxes': {키: {status, nets}}} (reviews/hwarch.py). VM은 '리소스 산정' 이름
+      dbms: DBMS 구성 탭 {'servers': [줄 id], 'pages': {쪽 키: {칸: 값}}} (reviews/dbms.py, 2026-12-15)
+      ppt: PPT 문구·도형 탭 {'slides': {쪽 키: {도형 키: {text, x, y, w, h}}}} (reviews/pptedit.py, 2026-12-15)
     변경 이력(history)이 '저장한 버전'이 된다.
     """
-    KIND_CHOICES = [('rack', '랙 실장도'), ('res', '리소스 산정'), ('hw', 'HW 구성'), ('sw', 'SW 아키텍처')]
+    KIND_CHOICES = [('rack', '랙 실장도'), ('res', '리소스 산정'), ('hw', 'HW 구성'), ('sw', 'SW 아키텍처'),
+                    ('ppt', 'PPT 문구·도형'), ('dbms', 'DBMS 구성')]
 
     case = models.ForeignKey(ReviewCase, on_delete=models.CASCADE, related_name='diagrams', verbose_name="심의건")
     kind = models.CharField(max_length=10, choices=KIND_CHOICES, verbose_name="종류")

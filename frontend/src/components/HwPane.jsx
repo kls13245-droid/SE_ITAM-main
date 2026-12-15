@@ -44,7 +44,7 @@ function tobeServers(rows) {
 }
 const FILL = { 신규: 'bg-sky-100', 증설: 'bg-green-100', 해지: 'bg-slate-300', 투자없음: 'bg-white' };
 
-export default function HwPane({ c, showToast, onDirty }) {
+export default function HwPane({ c, showToast, onDirty, onDraft, bindRef }) {
   const [lay, setLay] = useState(null);
   const [rows, setRows] = useState([]);       // 서버 묶음 (순서 포함)
   const [devs, setDevs] = useState([]);
@@ -110,6 +110,9 @@ export default function HwPane({ c, showToast, onDirty }) {
       showToast?.('HW 아키텍처를 저장했습니다. PPT·엑셀 만들기에 반영됩니다.');
     } catch (err) { showToast?.(err.message, 'error'); } finally { setBusy(''); }
   };
+  // 한 창 미리 보기: 저장 전 값(고쳤을 때만)과 '모두 저장'용 저장 함수를 위로 알림 (2026-12-15)
+  useEffect(() => { onDraft?.(dirty ? payload() : null); }, [dirty, cur]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (bindRef) bindRef.current = { save: dirty ? save : null }; });
   const reset = () => { push(); setSplit('auto'); setRows(rows.map(x => ({ ...x, ...clone(x.auto) }))); setDevs(devs.map(x => ({ ...x, ...clone(x.auto) }))); };
   const pickVersion = (v) => {   // 저장한 버전: 서버 계산 없이 화면에서 바로 얹음
     push();
