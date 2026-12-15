@@ -711,8 +711,10 @@ def _license(eq, maker, prod, spec_text, qty, lists, check, cis=''):
     kind = _sw_kind(eq, maker, prod)
     version, edition = _split_version(spec_text)
     where = prod
+    if spec.is_mirero(maker):   # '미래로'·'(주)미래로시스템'·'mirero' → '미래로시스템' (유형 SW, 2026-12-15)
+        maker = spec.MIRERO
     m_maker, ok = lists.match(maker, f'제조사_{kind}', '제조사_SW', '제조사_License')
-    check(ok or kind == 'SW', where, '제조사', m_maker)
+    check(ok, where, '제조사', m_maker)   # 유형 SW도 제조사_SW 목록과 맞춰 보고, 없으면 화면에 '목록에 없음'
     hit = _by_cis_sw(cis, m_maker, lists, prod) if cis else None
     if hit:
         model, v2, e2 = hit
@@ -730,7 +732,7 @@ def _license(eq, maker, prod, spec_text, qty, lists, check, cis=''):
     if not ok:
         model2, ok2 = lists.match(prod, f'SW_{m_maker}')
         model, ok = (model2, True) if ok2 else (clean(base.replace('_', ' ')), False)
-    check(ok or kind == 'SW', where, '제품', model)
+    check(ok, where, '제품', model)
     if version:
         version = lists.match(version, f'{_us(model)}_ver')[0]
     if edition:

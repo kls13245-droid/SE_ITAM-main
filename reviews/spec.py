@@ -97,10 +97,30 @@ def origin_of(item):
 
 ETC_KINDS = ['SAN', 'Rack', 'PDU', 'KVM']
 NW_KINDS = ['1G L2 Switch', '10G L2 Switch', '25G L3 Switch']
-# 자사SW: 미래로 제품(DM·MMS·MiDEWS 등) 라이선스 (2026-12-09). 제조사 목록 '제조사_자사SW', 제품 목록 'SW_<제조사>'
-OWN_SW_KIND = '자사SW'
-LICENSE_KINDS = ['OS', 'HyperVisor', 'HA', 'DBMS', OWN_SW_KIND]
-LICENSE_KIND_KEYS = {k.upper() for k in LICENSE_KINDS}
+# SW: OS·HyperVisor·HA·DBMS가 아닌 S/W (미래로 제품 DM·MMS·MiDEWS 등 포함). 제조사 목록 '제조사_SW', 제품 목록 'SW_<제조사>'
+#   예전 유형 '자사SW'(2026-12-09)는 'SW'로 합침 (2026-12-15). 자사 제품인지는 제조사(미래로시스템)로 판단
+SW_KIND = 'SW'
+OLD_OWN_SW_KIND = '자사SW'
+LICENSE_KINDS = ['OS', 'HyperVisor', 'HA', 'DBMS', SW_KIND]
+# 자사(미래로시스템) 제조사 표기: 저장 값은 '미래로시스템'. 아래 표기는 모두 같은 회사로 본다
+MIRERO = '미래로시스템'
+MIRERO_KEYS = {'미래로시스템', '미래로', 'MIRERO', 'MIREROSYSTEM', 'MIREROSYSTEMS', '미래로시스템즈'}
+
+
+def is_mirero(maker):
+    """'미래로' = '(주)미래로시스템' = 'mirero' = '미래로 시스템'"""
+    s = re.sub(r'\(주\)|주식회사|㈜|\(株\)|\bCO\.?,?\s*LTD\.?|\bINC\.?', '', str(maker or ''), flags=re.I)
+    return re.sub(r'[^0-9A-Z가-힣]', '', s.upper()) in MIRERO_KEYS
+
+
+def normalize_license(it):
+    """License 줄 표기 맞춤 (저장·가져오기 때): 유형 '자사SW' → 'SW', 미래로 제조사 표기 → '미래로시스템'"""
+    if text(it.get('kind')).replace(' ', '').upper() == OLD_OWN_SW_KIND.upper():
+        it['kind'] = SW_KIND
+    if is_mirero(it.get('maker')):
+        it['maker'] = MIRERO
+    return it
+LICENSE_KIND_KEYS = {k.upper() for k in LICENSE_KINDS} | {OLD_OWN_SW_KIND.upper()}   # 예전 엑셀의 '자사SW'도 License로 읽음
 
 
 # ---------------------------------------------------------------------------
@@ -177,6 +197,8 @@ class Master:
         self.missing = {}
         # 계산하면서 찾아 본 품목 전부: {(KEY 대문자, 벤더): (품목, key, CIS 코드 또는 None=품목 없음, 벤더)} (PPT CIS 비교에 씀)
         self.seen = {}
+        # 심의 화면의 줄 종류로 정한 분류 {KEY 대문자: PartCode.category} ('품목 없음' 줄을 추가할 때 분류를 미리 채움, 2026-12-15)
+        self.cats = {}
 
     @classmethod
     def from_db(cls):
@@ -211,11 +233,14 @@ class Master:
             return None
         return self.by_upper.get(name.upper()) or self.by_model.get(self.model_no(name))
 
-    def code(self, key, name='', vendor=''):
+    def code(self, key, name='', vendor='', cat=''):
         """CIS 코드. 이름이 없으면 '확인필요', 이름은 있는데 코드가 비어 있으면 빈칸 (엑셀 수식과 같은 결과)
         name: 화면에 보여 줄 품목 이름 (없는 품목을 CIS 코드 관리에서 바로 추가할 때 씀)
-        vendor: 서버·스토리지 제조사. 같은 벤더 줄이 있으면 그 코드, 없으면 공통 줄"""
+        vendor: 서버·스토리지 제조사. 같은 벤더 줄이 있으면 그 코드, 없으면 공통 줄
+        cat: 이 품목의 분류 (server·cpu·memory·disk·gpu·warranty·storage·etc·software·mirero). 심의 줄 종류로 정함"""
         K, V = key.upper(), norm_vendor(vendor)
+        if cat and K != 'CODE_':
+            self.cats.setdefault(K, cat)
         found = (K, V) in self.vendor_codes if V else False
         value = self.vendor_codes[(K, V)] if found else self.codes.get(K)
         if K != 'CODE_':
@@ -363,19 +388,19 @@ def server_calc(item, master):
         'clock': text(clock) or '-', 'cores': text(cores) or '-',
         'mem_total': clean_num(mem_gb * num(d.get('mem_qty'))) if mem_gb is not None and num(d.get('mem_qty')) is not None else None,
         'disks': [{'total': _mul(p.get('size'), p.get('qty')),
-                   'code': master.code(_disk_key(p.get('type'), p.get('size')), _disk_name(p.get('type'), p.get('size')), maker) if p.get('type') else ''}
+                   'code': master.code(_disk_key(p.get('type'), p.get('size')), _disk_name(p.get('type'), p.get('size')), maker, 'disk') if p.get('type') else ''}
                   for p in parts['disks']],
-        'gpus': [{'code': master.code(_code_key(text(p.get('model')), ' .-'), text(p.get('model')), maker) if text(p.get('model')) else ''}
+        'gpus': [{'code': master.code(_code_key(text(p.get('model')), ' .-'), text(p.get('model')), maker, 'gpu') if text(p.get('model')) else ''}
                  for p in parts['gpus']],
         'guest': guest,
         'sw': {k: clean_num(v) for k, v in sw.items()},
         'sw_auto': auto,                    # 빈 칸에 쓴 자동 값 (화면 회색 글자·엑셀 SW-수량산정)
         'sw_used': {'vm_win': clean_num(win), 'vm_linux': clean_num(linux), 'vm_free': clean_num(free), 'core': clean_num(core)},
         'codes': {
-            'svr': master.code(_code_key((item.get('model') or '').strip(), ' .-('), (item.get('model') or '').strip(), maker) if item.get('model') else '',
-            'cpu': master.code(_code_key(d.get('cpu') or '', ' .-'), d.get('cpu'), maker) if d.get('cpu') else '',
-            'ram': master.code(_code_key(d.get('mem') or '', ' .-'), d.get('mem'), maker) if d.get('mem') else '',
-            'war': master.code(f"code_{item.get('maker')}서버_WAR", f"{item.get('maker')}서버 WAR") if item.get('maker') else '',
+            'svr': master.code(_code_key((item.get('model') or '').strip(), ' .-('), (item.get('model') or '').strip(), maker, 'server') if item.get('model') else '',
+            'cpu': master.code(_code_key(d.get('cpu') or '', ' .-'), d.get('cpu'), maker, 'cpu') if d.get('cpu') else '',
+            'ram': master.code(_code_key(d.get('mem') or '', ' .-'), d.get('mem'), maker, 'memory') if d.get('mem') else '',
+            'war': master.code(f"code_{item.get('maker')}서버_WAR", f"{item.get('maker')}서버 WAR", cat='warranty') if item.get('maker') else '',
         },
     }
 
@@ -451,7 +476,7 @@ def storage_calc(item, master):
             'total': clean_num(size * count) if size is not None and count is not None else None,
             'usable': clean_num(size * (count - 2) * ratio) if None not in (size, count, ratio) else None,
             'ratio': ratio,
-            'code': master.code(_disk_key(dk.get('type'), dk.get('size')), _disk_name(dk.get('type'), dk.get('size')), maker) if dk.get('type') else '',
+            'code': master.code(_disk_key(dk.get('type'), dk.get('size')), _disk_name(dk.get('type'), dk.get('size')), maker, 'disk') if dk.get('type') else '',
             'add': disk_add(item, dk),
         })
     for ix in disk_groups(raw):
@@ -469,8 +494,8 @@ def storage_calc(item, master):
         disks[ix[0]]['usable'] = clean_num(round(u, 3))
     model = (item.get('model') or '').strip()
     return {'disks': disks, 'codes': {
-        'war': master.code(_code_key(f'{model}_WAR', ' .-('), f'{model} WAR') if model else '',
-        'sto': master.code(_code_key(model, ' .-('), model) if model else '',
+        'war': master.code(_code_key(f'{model}_WAR', ' .-('), f'{model} WAR', cat='warranty') if model else '',
+        'sto': master.code(_code_key(model, ' .-('), model, cat='storage') if model else '',
     }}
 
 
@@ -567,7 +592,7 @@ def _compute_one(items, master):
             if it['block'] in ('etc', 'nw'):
                 name, use = default_name(it)
                 c['name'], c['usage'] = name, use
-                c['codes'] = {'etc': master.code(_code_key((it.get('model') or '').strip(), ' .-('), (it.get('model') or '').strip())}
+                c['codes'] = {'etc': master.code(_code_key((it.get('model') or '').strip(), ' .-('), (it.get('model') or '').strip(), cat='etc')}
         c['origin'] = origin_of(it)
         if it['block'] == 'storage' and any(d.get('add') for d in c.get('disks') or []):
             c['origin'] = 'mixed'   # 기존 스토리지 + 디스크·DAE 증설 = 변경(증설)
@@ -600,7 +625,7 @@ def _compute_one(items, master):
         basis_empty = basis in SW_BY_KEY and not (sw_total.get(basis) or 0)
         if basis_empty:
             basis = ''
-        # 자사SW(미래로 제품)는 수량을 비워 둘 수 있음: 줄은 PPT·엑셀 표에 그대로 넣고 수량 칸만 빈칸
+        # 자사 SW(제조사 미래로시스템)는 수량을 비워 둘 수 있음: 줄은 PPT·엑셀 표에 그대로 넣고 수량 칸만 빈칸
         #   (심의 문서를 만든 뒤 영업에서 수량을 적음, 2026-12-09)
         own_blank = basis not in SW_BY_KEY and num(it.get('qty')) is None and is_own_sw(it)
         if basis in SW_BY_KEY:
@@ -633,7 +658,8 @@ def _compute_one(items, master):
         ukey = basis if basis in SW_BY_KEY else (basis_of(it) or basis_for(it.get('model'), d.get('edition')))
         c['unit'] = SW_BY_KEY[ukey]['unit'] if ukey in SW_BY_KEY else ''
         sw_name = ' '.join(x for x in (text(it.get('model')), text(d.get('version')), text(d.get('edition'))) if x)
-        c['codes'] = {'sw': master.code(_code_key(sw_name, ' .-()'), sw_name) if sw_name else ''}
+        sw_cat = 'mirero' if is_mirero(it.get('maker')) else 'software'   # 제조사 미래로시스템 → 분류 '미래로'
+        c['codes'] = {'sw': master.code(_code_key(sw_name, ' .-()'), sw_name, cat=sw_cat) if sw_name else ''}
     return {'rows': rows, 'sw_total': sw_total, 'sw_existing': sw_existing,
             'license_needs': license_needs(items, sw_total)}
 
@@ -651,7 +677,9 @@ def purchase_kind(items):
 
 
 def is_own_sw(item):
-    return text(item.get('kind')).replace(' ', '').upper() == OWN_SW_KIND.upper()
+    """자사 SW 줄: 유형 SW(예전 자사SW) + 제조사 미래로시스템 (2026-12-15)"""
+    kind = text(item.get('kind')).replace(' ', '').upper()
+    return kind == OLD_OWN_SW_KIND.upper() or (kind == SW_KIND and is_mirero(item.get('maker')))
 
 
 def basis_of(item):
@@ -2099,6 +2127,7 @@ def read_items(values_wb, formulas_wb=None):
               'qty': num(raw(r, 'G')), 'note': note, 'data': {}}
         it['origin'] = 'existing' if origin_c and text(ws.cell(r, origin_c).value) == '기존' else 'new'
         if block == 'license' or b.upper().replace(' ', '') in LICENSE_KIND_KEYS:
+            normalize_license(it)
             # License: '기존'·'변경(증설)'은 기존 줄 (수량 = 보유 수량. 증설분은 SW 수량 산정의 신규 서버분으로 다시 계산)
             #          그 밖(신규)은 자동 (수량 = 구매 수량)
             label = text(ws.cell(r, origin_c).value) if origin_c else ''

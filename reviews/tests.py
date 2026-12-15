@@ -809,6 +809,29 @@ class CisCodeAdminTest(ReviewBase):
         calc = self.c.get(f'/api/reviews/{case.id}/items/').json()['calc']
         self.assertEqual(calc['rows'][0]['codes']['sw'], '')
 
+    def test_missing_codes_category_from_line_kind(self):
+        """'품목 없음' 줄의 분류는 심의 줄 종류로 채운다: License 유형 자사SW → 미래로, 서버 메모리 → 메모리 등 (2026-12-15)"""
+        case = ReviewCase.objects.create(title='DAMS')
+        SpecItem.objects.create(case=case, block='server', name='A', model='R650', maker='HPE',
+                                data={'cpu': 'Xeon Silver 4309Y', 'mem': 'DDR4 32', 'mem_qty': 4,
+                                      'disks': [{'type': 'NVMe', 'size': '3.2'}]})
+        SpecItem.objects.create(case=case, block='license', kind='자사SW', maker='미래로', model='DAMS',
+                                qty=1, data={'version': '3.0'})
+        SpecItem.objects.create(case=case, block='license', kind='OS', maker='RedHat', model='RedHatLinux 구독', qty=1, data={})
+        SpecItem.objects.create(case=case, block='nw', kind='1G', model='JL815A InstantOn 1830', qty=1, data={})
+        by = {m['name']: m for m in self.c.get('/api/reviews/master/?missing=1').json()['missing_codes']}
+        got = {n: by[n]['category'] for n in by}
+        self.assertEqual(got['DAMS 3.0'], 'mirero')
+        self.assertEqual(got['RedHatLinux 구독'], 'software')
+        self.assertEqual(got['R650'], 'server')
+        self.assertEqual(got['Xeon Silver 4309Y'], 'cpu')
+        self.assertEqual(got['DDR4 32'], 'memory')
+        self.assertEqual(got['NVMe 3.2'], 'disk')
+        self.assertEqual(got['JL815A InstantOn 1830'], 'etc')
+        self.assertEqual(got['HPE서버 WAR'], 'warranty')
+        self.assertEqual(by['DDR4 32']['vendor'], 'HPE')        # 메모리·디스크는 벤더도 그대로
+        self.assertEqual(by['R650']['vendor'], '')
+
 
 class PartRegisterTest(ReviewBase):
     def test_lists_by_category_and_edit_values(self):
@@ -1133,7 +1156,7 @@ class PptApiTest(ReviewBase):
         self.assertTrue(case.source_ppt)   # 올린 PPT는 내려받기 바탕으로 보관
         self.assertEqual(d['source_ppt_name'], '마스크_DMS_IRB.pptx')
         # 기준정보는 자동으로 추가하지 않음 (마이그레이션이 넣는 자사SW 목록 2개만 있음)
-        self.assertEqual(MasterList.objects.exclude(name__in=['제조사_자사SW', 'SW_미래로시스템']).count(), 0)
+        self.assertEqual(MasterList.objects.exclude(name__in=['제조사_SW', 'SW_미래로시스템']).count(), 0)
         # 기존 '구매 사양 엑셀' 내려받기가 그대로 동작
         r = self.c.get(f'/api/reviews/{case.id}/items/excel/')
         self.assertEqual(r.status_code, 200)
@@ -3710,10 +3733,13 @@ class BugFix1209Test(ReviewBase):
         return prs, out['log']
 
     def test_own_sw_kind_and_sw_only_tables(self):
-        """6번: License 유형 '자사SW' / 2번: 서버 없이 S/W만 사도 SW 자원 현황·비용·업무명"""
-        self.assertIn('자사SW', self.c.get(f"/api/reviews/{self.make_case('X', [])}/items/").json()['kinds']['license'])
-        self.assertEqual(MasterList.objects.get(name='제조사_자사SW').values, ['미래로시스템'])
-        items = [{'block': 'license', 'kind': '자사SW', 'maker': '미래로시스템', 'model': 'BATCH+', 'qty': 1, 'data': {}},
+        """6번: 자사 SW(유형 SW + 제조사 미래로시스템, 2026-12-15 '자사SW'에서 바꿈) / 2번: 서버 없이 S/W만 사도 SW 자원 현황·비용·업무명"""
+        kinds = self.c.get(f"/api/reviews/{self.make_case('X', [])}/items/").json()['kinds']['license']
+        self.assertIn('SW', kinds)
+        self.assertNotIn('자사SW', kinds)
+        self.assertEqual(MasterList.objects.get(name='제조사_SW').values, ['미래로시스템'])
+        self.assertFalse(MasterList.objects.filter(name='제조사_자사SW').exists())
+        items = [{'block': 'license', 'kind': 'SW', 'maker': '미래로시스템', 'model': 'BATCH+', 'qty': 1, 'data': {}},
                  {'block': 'license', 'kind': 'OS', 'maker': 'MicroSoft', 'model': 'Windows Server Volume', 'qty': 4, 'data': {}}]
         wb = spec.build_workbook('BATCH+', items, spec.Master())
         self.assertEqual(wb.properties.title, 'BATCH+')
@@ -3955,6 +3981,62 @@ class EmbedCopy1209Test(ReviewBase):
         items[0]['qty'] = 3
         sh = make_ppt.Sheet(spec.build_workbook('BATCH+', items, spec.Master())[make_ppt.SRC_SHEET])
         self.assertEqual([r['cells'][10] for b in make_ppt.build_SW(sh)[0] for r in b], ['3'])
+
+
+class SwKindMirero1215Test(ReviewBase):
+    """License 유형 '자사SW' → 'SW' 통일, 미래로 제조사 표기 → '미래로시스템' (2026-12-15)"""
+
+    def test_mirero_names(self):
+        for m in ['미래로', '미래로시스템', '(주)미래로시스템', '㈜ 미래로 시스템', '주식회사 미래로시스템', 'mirero', 'MIRERO', 'Mirero System']:
+            self.assertTrue(spec.is_mirero(m), m)
+        for m in ['', 'RedHat', '미래', 'MicroSoft']:
+            self.assertFalse(spec.is_mirero(m), m)
+
+    def test_save_normalizes_kind_and_maker(self):
+        """화면·API로 저장하면 예전 '자사SW'·'미래로'도 'SW'·'미래로시스템'으로 저장"""
+        case = ReviewCase.objects.create(title='DAMS')
+        r = self.json('put', f'/api/reviews/{case.id}/items/', {'items': [
+            {'block': 'license', 'kind': '자사SW', 'maker': '미래로', 'model': 'DAMS', 'qty': 1, 'data': {}},
+            {'block': 'license', 'kind': 'SW', 'maker': 'mirero', 'model': 'BATCH+', 'qty': None, 'data': {}},
+            {'block': 'license', 'kind': 'OS', 'maker': 'RedHat', 'model': 'RedHatLinux 구독', 'qty': 1, 'data': {}}]})
+        self.assertEqual(r.status_code, 200, r.content)
+        got = list(SpecItem.objects.filter(case=case).order_by('order', 'id').values_list('kind', 'maker'))
+        self.assertEqual(got, [('SW', '미래로시스템'), ('SW', '미래로시스템'), ('OS', 'RedHat')])
+        rows = self.c.get(f'/api/reviews/{case.id}/items/').json()['calc']['rows']
+        self.assertTrue(rows[1]['qty_blank_ok'])           # 자사 SW 수량 빈칸 허용은 제조사로 판단
+        self.assertFalse(rows[2].get('qty_blank_ok'))
+
+    def test_own_sw_by_maker_blank_qty(self):
+        """유형 SW + 제조사 미래로시스템 = 수량 빈칸 허용. 다른 회사 SW는 '수량 없음'"""
+        items = [{'block': 'license', 'kind': 'SW', 'maker': '미래로시스템', 'model': 'BATCH+', 'qty': None, 'data': {}},
+                 {'block': 'license', 'kind': 'SW', 'maker': 'Veeam', 'model': 'Backup', 'qty': None, 'data': {}}]
+        rows = spec.compute(items)['rows']
+        self.assertEqual((rows[0]['qty_blank_ok'], rows[0]['qty_missing']), (True, False))
+        self.assertEqual((rows[1]['qty_blank_ok'], rows[1]['qty_missing']), (False, True))
+        sh = make_ppt.Sheet(spec.build_workbook('BATCH+', items, spec.Master())[make_ppt.SRC_SHEET])
+        self.assertEqual([(r['cells'][2], r['cells'][10]) for b in make_ppt.build_SW(sh)[0] for r in b], [('BATCH+', '')])
+        cost = [r['cells'] for b in make_ppt.build_비용(sh, make_ppt.CpuDB(sh.ws.parent))[0] for r in b if len(r['cells']) > 3]
+        self.assertIn(('BATCH+', ''), [(c[3], c[5]) for c in cost])
+
+    def test_ppt_import_mirero_maker(self):
+        """PPT 제조사 '미래로'·'(주)미래로시스템'·'mirero' → 유형 SW, 제조사 미래로시스템, 제품 목록과 맞춤"""
+        MasterList.objects.filter(name='SW_미래로시스템').update(values=['DAMS', 'BATCH+'])
+        MasterList.objects.create(name='DAMS_ver', values=['3.0'])
+        ppt = make_cost_ppt([
+            ['SW', 'License', '미래로', 'DAMS', '3.0', '1', '', '', 'Q430-200001', 'N/A', '', ''],
+            ['', 'License', '(주)미래로시스템', 'BATCH+', '-', '1', '', '', 'Q430-200002', 'N/A', '', ''],
+            ['', 'License', 'mirero', 'RED+', '-', '1', '', '', '', 'N/A', '', '']])
+        f = SimpleUploadedFile('DAMS.pptx', ppt, content_type=PPTX)
+        r = self.c.post('/api/reviews/', {'file': f, 'title': 'DAMS'}, HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 201, r.content)
+        lic = list(SpecItem.objects.filter(case_id=r.json()['id'], block='license').order_by('order', 'id')
+                   .values_list('kind', 'maker', 'model'))
+        self.assertEqual(lic, [('SW', '미래로시스템', 'DAMS'), ('SW', '미래로시스템', 'BATCH+'), ('SW', '미래로시스템', 'RED+')])
+        warns = r.json()['import_warnings']
+        self.assertFalse(any('제조사' in w and '미래로' in w for w in warns), warns)   # 제조사는 목록과 맞음
+        self.assertTrue(any('RED+' in w for w in warns), warns)                          # 목록에 없는 제품은 알려 줌
+        # PPT 비용 표 CIS로 자동 등록된 자사 품목은 분류 '미래로'
+        self.assertEqual(PartCode.objects.get(cis_code='Q430-200002').category, 'mirero')
 
 
 class Page1Title1209Test(TestCase):
