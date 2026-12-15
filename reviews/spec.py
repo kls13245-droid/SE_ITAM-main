@@ -158,8 +158,9 @@ def norm_vendor(v):
 class Master:
     """기준정보 조회 (CPU 클럭·코어, CIS 코드)"""
 
-    def __init__(self, cpus=None, codes=None, vendor_codes=None):
+    def __init__(self, cpus=None, codes=None, vendor_codes=None, spec_scores=None):
         # cpus: {이름: (클럭, 코어)}, codes: {이름 관리자 이름(code_*): CIS 코드} (공통)
+        # spec_scores: CPU 점수 조회 (catalog.spec_score.Table 같은 것, score(이름, 칩 수) 메서드). 'db'면 처음 쓸 때 DB에서 읽음
         # vendor_codes: {(이름 관리자 이름, 벤더): CIS 코드} (벤더마다 다른 코드. 서버·스토리지 제조사로 먼저 찾음)
         self.cpus = cpus or {}
         self.by_upper = {k.upper(): v for k, v in self.cpus.items()}
@@ -171,6 +172,7 @@ class Master:
         # 엑셀 이름 관리자처럼 대소문자를 구분하지 않음 (code_Unity380H = code_UNITY380H)
         self.codes = {k.upper(): v for k, v in (codes or {}).items()}
         self.vendor_codes = {(k.upper(), norm_vendor(vd)): v for (k, vd), v in (vendor_codes or {}).items()}
+        self._spec_scores = spec_scores
         # 이름 관리자에 없어 '확인필요'가 된 것: {KEY 대문자: (품목, key, 벤더)} (CIS 코드 관리 화면에 '품목 없음'으로 보여 줌)
         self.missing = {}
         # 계산하면서 찾아 본 품목 전부: {(KEY 대문자, 벤더): (품목, key, CIS 코드 또는 None=품목 없음, 벤더)} (PPT CIS 비교에 씀)
@@ -182,7 +184,21 @@ class Master:
         codes = list(PartCode.objects.exclude(key=''))
         return cls({c.name: (c.clock, c.cores) for c in CpuSpec.objects.all()},
                    {p.key: p.cis_code for p in codes if not p.vendor},
-                   {(p.key, p.vendor): p.cis_code for p in codes if p.vendor})
+                   {(p.key, p.vendor): p.cis_code for p in codes if p.vendor}, spec_scores='db')
+
+    def cpu_score(self, name, chips):
+        """CPU 성능 점수 (SPEC CPU2017, catalog.spec_score). 조회 수단이 없으면 None,
+        결과 파일이 아직 없으면 {'score': None, 'no_data': True}"""
+        if self._spec_scores == 'db':
+            from catalog import spec_score
+            self._spec_scores = spec_score.table() or False
+        if self._spec_scores is None:
+            return None
+        if self._spec_scores is False:
+            return {'score': None, 'no_data': True}
+        if not text(name):
+            return None
+        return self._spec_scores.score(name, chips)
 
     @staticmethod
     def model_no(txt):
@@ -1242,7 +1258,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
         ws[f'G{rr}'] = f"='{SW_SHEET}'!{get_column_letter(SW_FIRST_COL - 1 + SW_KEYS.index(key))}{sw_total_row}"
     _resource_sheet(wb.create_sheet(RESOURCE_SHEET), case_title,
                     [(it, c, proj(it) or case_title) for it, c in sw_rows],
-                    [(it, calc_of[id(it)], proj(it) or case_title) for it in storages], res_data)
+                    [(it, calc_of[id(it)], proj(it) or case_title) for it in storages], res_data, master)
     if rack_data is not None:   # 랙 실장도 (구성도 편집값, 2026-12-08). PPT 엔진이 이 시트로 랙 실장도 쪽을 그림
         from . import rack
         lay = rack.layout(items, rack_data, product)
@@ -1457,9 +1473,11 @@ def _disk_groups(new):
     return [_pair_label(names) for _, names in groups]
 
 
-def _resource_sheet(ws, case_title, servers, storages, res_data=None):
+def _resource_sheet(ws, case_title, servers, storages, res_data=None, master=None):
     """'리소스 산정' 시트. servers: [(구매 사양 서버 줄, 계산값, 업무 칸 글)], storages: [(스토리지 줄, 계산값, 업무)]
-    신규 서버만 넣는다 (기존 장비는 제외). VM 호스트는 VM 수(Windows + Linux)만큼 VM GUEST 칸을 만든다."""
+    신규 서버만 넣는다 (기존 장비는 제외). VM 호스트는 VM 수(Windows + Linux)만큼 VM GUEST 칸을 만든다.
+    신규 CPU Spec(R열)은 SPEC CPU2017 점수로 채운다 (master.cpu_score, 2026-12-15). 노란 칸 그대로 두어 고칠 수 있고,
+    화면에서 직접 넣은 값이 있으면 그 값이 우선. 계산 근거는 화면(리소스 산정 탭 칸 설명)에서 보여 준다."""
     from . import resource
     new = [(it, c, lb) for it, c, lb in servers if c.get('origin') != 'existing']
     saved_rows = (res_data or {}).get('rows') or {}   # 구성도 편집 '리소스 산정' 탭에서 채운 값 (2026-12-08)
@@ -1491,8 +1509,14 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None):
                 'AJ': text(gpus[0].get('model')) if gpus else None,
                 'AK': clean_num(num(gpus[0].get('qty'))) if gpus else None}
         qty = num(it.get('qty')) or 1
-        if qty > 1:
-            vals['AP'] = f'{clean_num(qty)}대 (대별로 나눠 적어 주세요)'
+        remarks = [f'{clean_num(qty)}대 (대별로 나눠 적어 주세요)'] if qty > 1 else []
+        score = master.cpu_score(cpu, cpu_qty) if master is not None and cpu else None
+        if score is not None:   # 신규 CPU Spec = SPEC CPU2017 점수 (CPU 모델 × 칩 수). 셀 메모는 넣지 않음 (2026-12-15 강재규)
+            vals['R'] = score.get('score')
+            if score.get('score') is None:
+                remarks.append('CPU Spec 직접 입력 (SPEC 점수 없음)')
+        if remarks:
+            vals['AP'] = ' / '.join(remarks)
         for col, v in vals.items():
             _put(ws, f'{col}{r}', v)
         for col in ('G', 'H'):

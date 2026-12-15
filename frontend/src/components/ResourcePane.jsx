@@ -108,7 +108,7 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved }) {
                 const v = vals[r.key];
                 if (!v) return null;
                 const h = v.host;
-                const R = h.R, Q = r.auto.Q;
+                const R = n(h.R) ?? r.auto.R, Q = r.auto.Q;   // 신규 CPU Spec: 직접 넣은 값 > SPEC 점수 (2026-12-15)
                 const hostCpu = r.vm ? [null, null] : [pct(h.L, h.M, R), pct(h.L, h.N, R)];
                 const hostMem = r.vm ? [null, null] : [pct(h.W, h.X, r.auto.Z), pct(h.W, h.Y, r.auto.Z)];
                 return [
@@ -124,7 +124,8 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved }) {
                     <Cell v={h.M} on={x => setVal(r.key, null, 'M', x)} />
                     <Cell v={h.N} on={x => setVal(r.key, null, 'N', x)} />
                     <Auto>{r.auto.O || '-'}{r.auto.P ? ` · ${r.auto.P}/${r.auto.Q}` : ''}</Auto>
-                    <Cell v={h.R} on={x => setVal(r.key, null, 'R', x)} />
+                    <Cell v={h.R} on={x => setVal(r.key, null, 'R', x)} placeholder={r.auto.R ?? ''}
+                      title={r.auto.R_note || ''} warn={r.auto.R == null && n(h.R) == null && !!r.auto.R_note} />
                     {r.vm ? <Cell v={h.S} on={x => setVal(r.key, null, 'S', x)} title="하이퍼바이저 몫 vCore (예: 2)" /> : <Auto />}
                     <Auto />
                     <Use v={hostCpu} />
@@ -168,6 +169,7 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved }) {
             </tbody>
           </table>
         </div>
+        <p className="text-xs text-slate-500">신규 CPU Spec은 비워 두면 <b className="text-indigo-600">SPEC CPU2017 점수</b>(CPU 모델 × 칩 수, 4종 Base 평균의 평균)가 들어갑니다. 칸에 마우스를 올리면 계산 근거가 보이고, 직접 넣으면 그 값을 씁니다. 노란 칸은 SPEC 결과가 없는 CPU라 직접 입력이 필요합니다.</p>
         <p className="text-xs text-slate-500">예상 사용율 = 기준 CPU Spec × 사용율 ÷ 신규 CPU Spec (VM은 vCore Spec = 호스트 CPU Spec ÷ 호스트 Thread × vCore). 메모리도 같은 방식. 관리 기준 {LIMIT}%를 넘으면 빨간색.</p>
         <div className="max-w-[520px]"><Versions versions={versions} cur={JSON.stringify(vals)} onPick={pickVersion} label="채운 칸" /></div>
       </div>
@@ -175,11 +177,11 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved }) {
   );
 }
 
-function Cell({ v, on, w = 56, text = false, title }) {
+function Cell({ v, on, w = 56, text = false, title, placeholder, warn = false }) {
   return (
     <td className="px-0.5 py-0.5">
-      <input value={v ?? ''} onChange={e => on(e.target.value)} inputMode={text ? 'text' : 'decimal'} title={title}
-        style={{ width: w }} className={`border border-slate-200 rounded px-1.5 py-1 ${text ? '' : 'text-right'} focus:border-violet-400 outline-none`} />
+      <input value={v ?? ''} onChange={e => on(e.target.value)} inputMode={text ? 'text' : 'decimal'} title={title} placeholder={placeholder}
+        style={{ width: w }} className={`border rounded px-1.5 py-1 ${text ? '' : 'text-right'} placeholder:text-indigo-500 placeholder:font-semibold focus:border-violet-400 outline-none ${warn ? 'border-amber-300 bg-amber-50' : 'border-slate-200'}`} />
     </td>
   );
 }

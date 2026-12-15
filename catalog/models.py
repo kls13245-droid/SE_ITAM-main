@@ -221,3 +221,53 @@ class DirectPrice(models.Model):
 
     def __str__(self):
         return f"{self.key} {self.unit_price or ''}"
+
+
+# ---------------------------------------------------------------------------
+# CPU 성능 점수 (SPEC CPU 결과, 2026-12-15 강재규)
+#   spec.org 'Dump All Records As CSV' 파일을 받은 그대로(필요한 칸만) 넣어 두고 점수는 계산해서 쓴다.
+#   고객사(삼성전자) 계산식: CPU 모델 + Chips 수가 같은 결과 → 4종(int·fp × rate·speed)마다 Base 평균 → 그 4개 값의 평균.
+#   SPEC CPU 2017은 2026-11-17 은퇴 → 마지막 파일(2026-12-14)을 고정본으로 보관 (이전 세대 CPU 비교용).
+#   CPU 2026 결과는 점수 단위가 달라 2017과 섞지 않는다 (같이 보관만).
+# ---------------------------------------------------------------------------
+class SpecSnapshot(models.Model):
+    """spec.org에서 받은 결과 파일 한 개 (받은 날짜별)"""
+    SUITE_CHOICES = [('cpu2017', 'SPEC CPU 2017'), ('cpu2026', 'SPEC CPU 2026')]
+    suite = models.CharField(max_length=10, choices=SUITE_CHOICES, verbose_name="벤치마크")
+    file_name = models.CharField(max_length=200, verbose_name="파일 이름")
+    downloaded_on = models.DateField(null=True, blank=True, verbose_name="받은 날짜 (파일 이름 기준)")
+    row_count = models.PositiveIntegerField(default=0, verbose_name="결과 건수")
+    is_active = models.BooleanField(default=False, verbose_name="점수 계산에 사용")
+    note = models.CharField(max_length=255, blank=True, verbose_name="메모")
+    imported_at = models.DateTimeField(auto_now=True, verbose_name="가져온 시각")
+
+    class Meta:
+        ordering = ['suite', '-downloaded_on']
+        unique_together = [('suite', 'file_name')]
+        verbose_name = verbose_name_plural = "SPEC 결과 파일"
+
+    def __str__(self):
+        return f"{self.get_suite_display()} {self.downloaded_on or self.file_name}"
+
+
+class SpecResult(models.Model):
+    """SPEC 결과 1건 (spec.org CSV 한 줄)"""
+    snapshot = models.ForeignKey(SpecSnapshot, on_delete=models.CASCADE, related_name='results', verbose_name="결과 파일")
+    benchmark = models.CharField(max_length=20, verbose_name="종류 (CINT2017rate 등)")
+    processor = models.CharField(max_length=150, verbose_name="Processor")
+    chips = models.PositiveSmallIntegerField(null=True, verbose_name="# Chips")
+    cores = models.PositiveIntegerField(null=True, verbose_name="# Cores")
+    threads_per_core = models.PositiveSmallIntegerField(null=True, verbose_name="# Threads per core")
+    base = models.FloatField(null=True, verbose_name="Base Result")
+    peak = models.FloatField(null=True, verbose_name="Peak Result")
+    vendor = models.CharField(max_length=100, blank=True, verbose_name="Hardware Vendor")
+    system = models.CharField(max_length=255, blank=True, verbose_name="System")
+    published = models.CharField(max_length=10, blank=True, verbose_name="Published (예: Jan-2025)")
+    disclosure = models.CharField(max_length=150, blank=True, verbose_name="결과 페이지 (spec.org 경로)")
+
+    class Meta:
+        indexes = [models.Index(fields=['snapshot', 'processor', 'chips'])]
+        verbose_name = verbose_name_plural = "SPEC 결과"
+
+    def __str__(self):
+        return f"{self.processor} ×{self.chips} {self.benchmark} {self.base}"

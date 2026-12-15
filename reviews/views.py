@@ -606,6 +606,8 @@ def template_file(request):
 def master(request):
     lists = list(MasterList.objects.all())
     cpu_lists = [m for m in lists if m.name.startswith('List_')]
+    from catalog import spec_score
+    spec_tbl = spec_score.table()   # CPU 사양 탭: SPEC CPU2017 점수 (칩 수별, 2026-12-15)
     out = {}
     if request.GET.get('missing'):  # CIS 코드 관리: 심의건에서 'CIS 확인'으로 나오는데 품목이 없는 것
         out['missing_codes'] = missing_codes()
@@ -613,7 +615,10 @@ def master(request):
         **out,
         'codes': [master_edit.code_dict(p) for p in PartCode.objects.all()],
         'lists': [list_dict(m) for m in lists],
-        'cpus': [master_edit.cpu_dict(c, cpu_lists) for c in CpuSpec.objects.all()],
+        'cpus': [{**master_edit.cpu_dict(c, cpu_lists), 'spec': spec_tbl.chips_scores(c.name) if spec_tbl else {}}
+                 for c in CpuSpec.objects.all()],
+        'spec_info': ({'file': spec_tbl.snap.file_name, 'date': spec_tbl.snap.downloaded_on,
+                       'count': spec_tbl.snap.row_count} if spec_tbl else None),
         'part_categories': [{'key': k, 'label': v} for k, v in master_edit.PART_CATEGORIES],
         'model_specs': [model_specs.short_dict(o) for o in ModelSpecLink.objects.all()],
     })

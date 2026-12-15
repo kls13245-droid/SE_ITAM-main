@@ -60,12 +60,19 @@ def rows(items, data=None, master=None, project_name=None):
         gpus = spec.server_parts(d)['gpus']
         n = default_guests(c)
         guests = s.get('guests') if isinstance(s.get('guests'), list) else [{} for _ in range(max(n, 1) if c.get('vm') else 0)]
+        score = master.cpu_score(cpu, cpu_qty) if master is not None and cpu else None   # SPEC CPU2017 점수 (2026-12-15)
+        if score is not None:
+            from catalog.spec_score import note as score_note
+            score_text = score_note(None if score.get('no_data') else score)
+        else:
+            score_text = ''
         out.append({
             'key': key, 'host': spec._host_name(it), 'qty': clean_num(num(it.get('qty'))) or 1, 'vm': bool(c.get('vm')),
             'project': (project_name or {}).get(it.get('project'), ''), 'os': text(d.get('os')),
             'auto': {'O': f'{cpu} * {cpu_qty}' if cpu and cpu_qty else cpu, 'P': clean_num(core),
                      'Q': clean_num(core * 2) if core else None, 'Z': c.get('mem_total'),
-                     'AJ': text(gpus[0].get('model')) if gpus else '', 'AK': clean_num(num(gpus[0].get('qty'))) if gpus else None},
+                     'AJ': text(gpus[0].get('model')) if gpus else '', 'AK': clean_num(num(gpus[0].get('qty'))) if gpus else None,
+                     'R': (score or {}).get('score'), 'R_note': score_text},
             'guest_auto': n, 'host_vals': s.get('host') or {}, 'guests': guests,
         })
     return out
