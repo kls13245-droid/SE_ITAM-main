@@ -306,12 +306,7 @@ def _edit_output(case_id, output_id):
     return ReviewOutput.objects.select_related('case').get(id=output_id, case_id=case_id, kind='edit')
 
 
-@api('POST')
-def case_revision(request, case_id):
-    """수정본 올리기 {file: PPT·배포용 엑셀 1~2개, force} → {case, output, report, paired}.
-    함께 올리면 한 세트, 하나만 올리면 짝이 빈 최근 수정본에 묶음. 다른 심의건 파일이면 409 (force=1이면 그래도 올림)"""
-    from . import revision
-    case = ReviewCase.objects.get(id=case_id)
+def _revision_files(request):
     files = request.FILES.getlist('file')
     if not files:
         raise ValidationError('올릴 파일을 골라 주세요.')
@@ -319,15 +314,45 @@ def case_revision(request, case_id):
         raise ValidationError('PPT와 배포용 엑셀을 한 개씩, 최대 두 개까지 올릴 수 있습니다.')
     if sum(f.size for f in files) > 80 * 1024 * 1024:
         raise ValidationError('파일이 너무 큽니다 (합계 80MB 이하).')
+    return [(f.read(), f.name) for f in files]
+
+
+@api('POST')
+def case_revision_check(request, case_id):
+    """수정본 올리기 전 확인 (2026-12-15) {file, force, base} → {plan, report}. 아무것도 저장하지 않음"""
+    from . import revision
+    case = ReviewCase.objects.get(id=case_id)
+    try:
+        return JsonResponse(revision.check(case, _revision_files(request), force=request.POST.get('force') in ('1', 'true'),
+                                           base=request.POST.get('base') or None))
+    except revision.Mismatch as e:
+        return error(f'{e} 그래도 이 심의건의 바탕으로 쓸까요?', 409, mismatch=True)
+
+
+@api('POST')
+def case_revision(request, case_id):
+    """수정본 올리기 {file: PPT·배포용 엑셀 1~2개, force, keys(JSON 목록), base} → {case, output, report, paired, applied}.
+    함께 올리면 한 세트, 하나만 올리면 짝이 빈 최근 수정본에 묶음. 다른 심의건 파일이면 409 (force=1이면 그래도 올림).
+    keys가 있으면 올린 뒤 그 변경을 바로 ITAM에 반영 (확인 창에서 고른 것, 2026-12-15)"""
+    from . import revision
+    case = ReviewCase.objects.get(id=case_id)
+    files = _revision_files(request)
+    try:
+        keys = json.loads(request.POST.get('keys') or '[]')
+    except ValueError:
+        keys = []
+    base = request.POST.get('base') or None
     user = request.user if request.user.is_authenticated else None
     try:
-        out, paired = revision.upload(case, [(f.read(), f.name) for f in files], user,
-                                      force=request.POST.get('force') in ('1', 'true'))
+        with transaction.atomic():
+            out, paired = revision.upload(case, files, user, force=request.POST.get('force') in ('1', 'true'))
+            applied, report = (revision.apply(case, out, [str(k) for k in keys], user, base=base)
+                               if isinstance(keys, list) and keys else (0, revision.compare(case, out, base=base)))
     except revision.Mismatch as e:
         return error(f'{e} 그래도 이 심의건의 바탕으로 쓸까요?', 409, mismatch=True)
     case.refresh_from_db()
     return JsonResponse({'case': case_dict(case, outputs=True), 'output': output_dict(out), 'paired': paired,
-                         'report': revision.compare(case, out)})
+                         'report': report, 'applied': applied})
 
 
 @api('POST')
