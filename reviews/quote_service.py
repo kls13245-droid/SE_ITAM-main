@@ -12,6 +12,7 @@
 - ETC·NW·License: 매핑한 줄 금액 합.
 - OS·Oracle(직접 구매): 견적에 매핑된 줄(OEM)이 있으면 견적 금액, 없으면 DirectPrice 단가 × 사양 수량.
 """
+import json
 import re
 
 from django.db import transaction
@@ -554,10 +555,37 @@ def ensure_round(case, user=None):
     return case.quote_rounds.order_by('-no').first() or create_round(case, user)
 
 
-def set_pjts(case, codes):
-    """PJT 코드 목록 저장 (monday PJT 표 끝 01 코드만, 대소문자 무시 중복 제거, 순서 유지)"""
-    from core.models import PjtCode
+def pjts_of(data):
+    """요청의 PJT 코드 목록 (없으면 None = 바꾸지 않음). multipart로 오면 JSON 글자 (ADB 심의, 2026-12-15)"""
+    if 'pjts' not in data:
+        return None
+    rows = data.get('pjts')
+    if isinstance(rows, str):
+        try:
+            rows = json.loads(rows or '[]')
+        except ValueError:
+            raise ValidationError('PJT 코드 형식이 잘못되었습니다.')
+    if not isinstance(rows, list):
+        raise ValidationError('PJT 코드 형식이 잘못되었습니다.')
+    return rows
+
+
+def set_pjts(case, codes, rows=None):
+    """PJT 코드 목록 저장 (monday PJT 표 끝 01 코드만, 대소문자 무시 중복 제거, 순서 유지)
+    rows: resolve_pjts로 미리 확인해 둔 목록 (파일을 저장하기 전에 코드부터 검사할 때)"""
     from .models import ReviewCasePjt
+    if rows is None:
+        rows = resolve_pjts(codes)
+    with transaction.atomic():
+        case.pjts.all().delete()
+        for i, p in enumerate(rows):
+            ReviewCasePjt.objects.create(case=case, order=i, code=p.code, pjt=p)
+    return [p.code for p in rows]
+
+
+def resolve_pjts(codes):
+    """PJT 코드 글자 목록 → monday PjtCode 목록 (없는 코드면 ValidationError). 저장은 하지 않음"""
+    from core.models import PjtCode
     rows, seen = [], set()
     for raw in codes or []:
         code = str(raw or '').strip()
@@ -568,11 +596,7 @@ def set_pjts(case, codes):
             raise ValidationError(f'monday PJT 코드 목록에 없는 코드입니다: {code}')
         seen.add(code.upper())
         rows.append(p)
-    with transaction.atomic():
-        case.pjts.all().delete()
-        for i, p in enumerate(rows):
-            ReviewCasePjt.objects.create(case=case, order=i, code=p.code, pjt=p)
-    return [p.code for p in rows]
+    return rows
 
 
 def _sheet_title(name, used):
