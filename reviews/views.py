@@ -469,9 +469,12 @@ def case_preview_excel(request, case_id):
 def case_preview_pdf(request, case_id):
     """미리 보기 슬라이드 PDF (LibreOffice 필요). 브라우저 창에서 바로 연다"""
     case = ReviewCase.objects.get(id=case_id)
+    meta = {}
     with use_drafts(case, _drafts(request)):
-        data = preview_pdf(case)
+        data = preview_pdf(case, meta)
     res = HttpResponse(data, content_type='application/pdf')
+    from urllib.parse import quote
+    res['X-Preview-Meta'] = quote(json.dumps(meta, ensure_ascii=False))   # 쪽 제목·바탕 PPT 쪽 목록 (2026-12-15)
     res['Content-Disposition'] = 'inline; filename="preview.pdf"'
     return res
 

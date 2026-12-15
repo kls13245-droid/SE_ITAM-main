@@ -504,7 +504,8 @@ class SpecApiTest(ReviewBase):
             r = self.c.post(url, HTTP_X_CSRFTOKEN=self.token)
             self.assertEqual(r.status_code, 200, r.content)
             # 빈 템플릿이라 템플릿 표는 없고, 새로 만드는 랙 실장도 쪽만 (2026-12-08)
-            self.assertEqual([s['title'] for s in r.json()['slides']], ['[별첨] DMS25 Rack 실장도', '[별첨] DMS25 LAN/IP 필요 사항'])
+            # 미리 보기는 저장 전에도 DBMS 구성 쪽이 나옴 (2026-12-15)
+            self.assertEqual([s['title'] for s in r.json()['slides']], ['Ⅰ. 과제 개요 –  3. DBMS 구성', '[별첨] DMS25 Rack 실장도', '[별첨] DMS25 LAN/IP 필요 사항'])
             self.assertFalse(r.json()['pdf'])
             self.assertIn('[입력] 화면에서 입력한 구매 사양', r.json()['log'])
             r = self.c.post(f'{url}pdf/', HTTP_X_CSRFTOKEN=self.token)
@@ -5395,6 +5396,8 @@ class WorkspaceDraftTest(ReviewBase):
         self.assertEqual(r.status_code, 200, r.content)
         self.assertIn('[편집] PPT 문구·도형 편집값 1개 반영', r.json()['output']['log'])
         prs = Presentation(ReviewOutput.objects.get().pptx.path)
+        no = next(i for i, x in enumerate(prs.slides)   # 만든 PPT에선 쪽 번호가 다를 수 있음 (미리 보기엔 DBMS 쪽이 더 있음)
+                  if any(sh.has_text_frame and sh.text_frame.text.startswith('새 제목') for sh in x.shapes))
         texts = [sh.text_frame.text for sh in prs.slides[no].shapes if sh.has_text_frame]
         self.assertTrue(any(t.startswith('새 제목') and '둘째 줄' in t for t in texts))
         moved = next(sh for sh in prs.slides[no].shapes if sh.name == tx['name'])
@@ -5477,6 +5480,12 @@ class DbmsPageTest(TestCase):
         items = json.loads(json.dumps(self.items))
         old = dict(next(it for it in items if it['name'] == 'P4M-AGS-DB-A/S'), id=999, name='OLD-DB-A/S', origin='existing')
         self.assertEqual(self.page(items + [old])[0]['val']['kind'], '변경(교체)')
+        # 같은 용도 서버를 더하면 증설 (ADMS27: 기존 DB + 신규 DB-S)
+        same = json.loads(json.dumps(items))
+        db = next(it for it in same if it['name'] == 'P4M-AGS-DB-A/S')
+        db.update(name='MANL-ADMS-DB-S', qty=1)
+        same.append(dict(db, id=998, name='MANL-ADMS-DB', origin='existing'))
+        self.assertEqual(self.page(same)[0]['val']['kind'], '변경(증설)')
 
     def test_clean_and_strip_auto(self):
         from . import dbms
@@ -5534,7 +5543,10 @@ class DbmsApiTest(ReviewBase):
         self.assertEqual(len(d['pages']), 1)
         with mock.patch.object(services, 'soffice_path', return_value=None):
             r = self.json('post', f'/api/reviews/{cid}/preview/', {})
-            self.assertFalse(any('DBMS' in t['title'] for t in r.json()['titles']))   # 저장 전엔 안 만듦
+            self.assertTrue(any('DBMS' in t['title'] for t in r.json()['titles']))    # 미리 보기는 저장 전에도 보임
+        r = self.c.post(f'/api/reviews/{cid}/generate/', HTTP_X_CSRFTOKEN=self.token)
+        self.assertNotIn('DBMS 구성: 슬라이드', r.json()['output']['log'])                 # PPT 만들기는 저장한 뒤에만
+        with mock.patch.object(services, 'soffice_path', return_value=None):
             r = self.json('post', f'/api/reviews/{cid}/preview/', {'drafts': {'dbms': {'pages': {'': {'users': '10명'}}}}})
             self.assertTrue(any('DBMS' in t['title'] for t in r.json()['titles']))     # 화면 값으로 미리 보기
         r = self.json('put', url, {'data': {'pages': {'': {'users': '10명', 'rto': '4시간 이내'}}}})
@@ -5542,3 +5554,46 @@ class DbmsApiTest(ReviewBase):
         self.assertTrue(r.json()['saved'])
         r = self.c.post(f'/api/reviews/{cid}/generate/', HTTP_X_CSRFTOKEN=self.token)
         self.assertIn('[완료] DBMS 구성: 슬라이드', r.json()['output']['log'])
+
+
+class DbmsBaseValuesTest(DbmsPageTest):
+    """기준 파일(수정본)의 DBMS 쪽 값을 기본값으로 (2026-12-15): v0.5 PPT에 사람이 채운 사용자 수·발생량이 화면에 비던 것"""
+
+    def made_ppt(self, d, data):
+        wb = spec.build_workbook('AEGIS', self.items, spec.Master(), product='DM', res_data=self.res, dbms_data=data)
+        x, t, o = Path(d) / 'a.xlsx', Path(d) / 't.pptx', Path(d) / 'o.pptx'
+        wb.save(x)
+        t.write_bytes(dbms_template())
+        make_ppt.run(x, t, o)
+        return o
+
+    def test_read_back_from_ppt(self):
+        from . import dbms
+        with tempfile.TemporaryDirectory() as d:
+            o = self.made_ppt(d, {'pages': {'': {'users': 'ADMS27 : 50 / 25명', 'dr': 'DAQ Storage에 A-Sync', 'rto': '1시간 이내'}}})
+            got = dbms.read_ppt_values(o)
+        self.assertEqual(len(got), 1)
+        v = got[0]
+        self.assertEqual((v['users'], v['rto'], v['daily'], v['total']), ('ADMS27 : 50 / 25명', '1시간 이내', '4.66GB / 12개월', '2.1TB'))
+        self.assertEqual((v['backup'], v['dr'], v['dbtype']), ('스토리지 스냅샷 기능 활용', 'DAQ Storage에 A-Sync', 'Oracle Enterprise 19c'))
+        self.assertEqual(v['os'], 'RHEL 9')
+        # 기준 PPT 값이 자동값보다 우선, 화면에서 고친 값이 그보다 우선
+        res, self.res = self.res, {}
+        p = dbms.pages(self.items, {'pages': {'': {'rto': '2시간 이내'}}}, {}, spec.Master(), None, 'AEGIS', base={'ppt': got})[0]
+        self.res = res
+        self.assertEqual((p['val']['users'], p['val']['daily'], p['val']['rto']), ('ADMS27 : 50 / 25명', '4.66GB / 12개월', '2시간 이내'))
+        self.assertEqual((p['src']['users'], p['src']['daily']), ('ppt', 'ppt'))
+
+    def test_excel_cells_used_when_not_saved(self):
+        from . import dbms
+        from . import resource
+        ws = spec.build_workbook('AEGIS', self.items, spec.Master())[spec.RESOURCE_SHEET]
+        sig = next(k.split('|')[1] for k in resource.input_map(ws, self.items).values() if k.startswith('c|') and 'Storage' in k)
+        wb = spec.build_workbook('AEGIS', self.items, spec.Master(),
+                                 res_data={'cells': {sig: {'E': 'DM DB', 'F': 365, 'G': 1700, 'H': 0.2}}})   # 수정본 엑셀에 사람이 넣은 값
+        buf = io.BytesIO()
+        wb.save(buf)
+        cells = dbms.read_excel_cells(buf.getvalue())
+        self.assertTrue(cells)
+        p = dbms.pages(self.items, {}, {}, spec.Master(), None, 'AEGIS', base={'cells': cells})[0]
+        self.assertEqual((p['val']['daily'], p['src']['daily']), ('4.66GB / 12개월', 'excel'))

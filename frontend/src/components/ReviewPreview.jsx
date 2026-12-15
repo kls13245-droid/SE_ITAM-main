@@ -62,14 +62,20 @@ export default function PreviewPanel({ c, drafts, sig, auto = true, view, setVie
         throw new Error(msg);
       }
       const blob = await res.blob();
-      if (id !== reqRef.current.p) return;
+      if (id !== reqRef.current.p) return true;
+      try {   // 쪽 제목·바탕 PPT 쪽 목록 (표 API를 다시 부르지 않음, 2026-12-15)
+        const meta = JSON.parse(decodeURIComponent(res.headers.get('X-Preview-Meta') || '') || '{}');
+        if (meta.titles) setData(d => ({ ...(d || { slides: [], pdf: true }), titles: meta.titles, ...(meta.pages ? { pages: meta.pages } : {}) }));
+      } catch { /* 머리글 없음 */ }
       const url = URL.createObjectURL(blob);
       if (pdfRef.current) URL.revokeObjectURL(pdfRef.current);
       pdfRef.current = url;
       setPdfUrl(url);
       setPdfState({ loading: false, error: '' });
+      return true;
     } catch (err) {
       if (id === reqRef.current.p) setPdfState({ loading: false, error: err.message });
+      return false;
     }
   }, [c.id]);
 
@@ -86,10 +92,11 @@ export default function PreviewPanel({ c, drafts, sig, auto = true, view, setVie
     }
   }, [c.id]);
 
+  // 슬라이드는 PDF 하나만 만든다 (쪽 제목은 응답 머리글로). PDF를 못 만들면(LibreOffice 없음) 표 보기로 — PPT를 두 번 만들던 것 (2026-12-15)
   const loadSlides = useCallback(async () => {
     setSlidesStale(false);
-    const d = await loadTables();
-    if (d?.pdf) loadPdf();
+    const ok = await loadPdf();
+    if (!ok) loadTables();
   }, [loadTables, loadPdf]);
 
   // 지금 보는 쪽만 다시 만들고, 다른 쪽은 '오래됨'으로 두었다가 볼 때 만든다

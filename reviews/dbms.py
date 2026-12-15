@@ -90,15 +90,17 @@ def _keep(days):
     return f'{clean_num(round(days / 30.4))}개월' if days >= 60 else f'{d}일'
 
 
-def storage_rows(res_data):
-    """리소스 산정 'Storage 용량 산정 근거' 표에서 채운 줄 [{use, days, need, margin}] (엑셀 미리 보기 노란 칸)"""
+def storage_rows(res_data, extra_cells=None):
+    """리소스 산정 'Storage 용량 산정 근거' 표에서 채운 줄 [{use, days, need, margin}]
+    MiSM에 저장한 노란 칸(res.cells)이 우선, 없으면 기준 엑셀(수정본)의 값(extra_cells, 2026-12-15)"""
     out = []
-    for key, vals in ((res_data or {}).get('cells') or {}).items():
+    cells = {**(extra_cells or {}), **((res_data or {}).get('cells') or {})}
+    for key, vals in cells.items():
         try:
             sig = json.loads(key)
         except (TypeError, ValueError):
             continue
-        if 'Storage' not in str(sig[0]) or not isinstance(vals, dict):
+        if 'Storage 용량 산정' not in str(sig[0]) or not isinstance(vals, dict):
             continue
         use = text(vals.get('E')) or ' '.join(str(x) for x in sig[2])
         days, need = num(vals.get('F')), num(vals.get('G'))
@@ -109,9 +111,9 @@ def storage_rows(res_data):
     return out
 
 
-def _data_values(res_data):
+def _data_values(res_data, extra_cells=None):
     """(1일 발생량 / 보관 주기, 총 필요 용량) — 용도에 'DB'가 들어간 줄 (없고 줄이 하나면 그 줄)"""
-    rows = storage_rows(res_data)
+    rows = storage_rows(res_data, extra_cells)
     db = [r for r in rows if 'DB' in r['use'].upper()] or (rows if len(rows) == 1 else [])
     if not db:
         return '', ''
@@ -133,10 +135,13 @@ def _join(groups, key):
     return '\n'.join(f'{n} : {v}' for n, v in vals)
 
 
-def pages(items, data=None, res_data=None, master=None, projects=None, case_title=''):
-    """화면·엑셀용 쪽 목록 [{key, title, groups, auto, val, edited, candidates}] (DB 서버가 없으면 [])"""
+def pages(items, data=None, res_data=None, master=None, projects=None, case_title='', base=None):
+    """화면·엑셀용 쪽 목록 [{key, title, groups, auto, val, edited, src, candidates}] (DB 서버가 없으면 [])
+    base: 기준 파일에서 읽은 값 {'ppt': [쪽마다 {칸: 값}], 'cells': 기준 엑셀 Storage 표 칸} (2026-12-15)
+      값 우선순위: 화면에서 고친 값 > 기준 PPT(수정본)의 DBMS 쪽 값 > 기준 엑셀 > 자동 계산"""
     from . import spec
     data = data or {}
+    base = base or data.get('_base') or {}
     if not items:
         return []
     calc = spec.compute(items, master)
@@ -187,7 +192,8 @@ def pages(items, data=None, res_data=None, master=None, projects=None, case_titl
         auto['os'] = _join(groups, 'os')
         auto['server'] = _join(groups, 'server')
         auto['users'] = ''
-        auto['daily'], auto['total'] = _data_values(res_data)
+        auto['daily'], auto['total'] = _data_values(res_data, base.get('cells'))
+        src = {k: 'excel' for k in ('daily', 'total') if auto[k] and not _data_values(res_data)[0 if k == 'daily' else 1]}
         if sto_db:
             it, c = sto_db[0]
             usable = sum(num(dk.get('usable')) or 0 for dk in c.get('disks') or [])
@@ -207,7 +213,10 @@ def pages(items, data=None, res_data=None, master=None, projects=None, case_titl
         new_srv = any(g['origin'] != 'existing' for g in groups)
         old_srv = any(g['origin'] == 'existing' for g in groups)
         sto_orig = {c.get('origin') for _, c in sto_db}
-        if new_srv and old_srv:
+        roles = lambda o: {_role(g['name'].split('/')[0]).upper() for g in groups if (g['origin'] == 'existing') == o}   # noqa: E731
+        if new_srv and old_srv and roles(True) & roles(False):
+            auto['kind'] = '변경(증설)'   # 기존 DB에 같은 용도 서버를 더함 (예: DB + DB-S 이중화 증설, 2026-12-15 ADMS27)
+        elif new_srv and old_srv:
             auto['kind'] = '변경(교체)'
         elif new_srv:
             auto['kind'] = '신규'
@@ -217,6 +226,11 @@ def pages(items, data=None, res_data=None, master=None, projects=None, case_titl
             auto['kind'] = '변경(교체)'
         else:
             auto['kind'] = '신규'
+        ppt_vals = (base.get('ppt') or [])[len(out)] if len(base.get('ppt') or []) > len(out) else {}
+        for k, v in ppt_vals.items():   # 기준 PPT(사람이 고친 수정본) 값이 자동값보다 우선
+            if k in FIELD_KEYS and v not in (None, ''):
+                auto[k] = v
+                src[k] = 'ppt'
         key = '' if pk is None else str(pk)
         edited = {k: v for k, v in ((data.get('pages') or {}).get(key) or {}).items() if k in FIELD_KEYS}
         val = {**auto, **edited}
@@ -226,7 +240,7 @@ def pages(items, data=None, res_data=None, master=None, projects=None, case_titl
             val['caption'] = caption(val['arch'], n, bool(val['storage_label']), val['mode'])
         auto['caption'] = caption(auto['arch'], n, bool(auto['storage_label']), auto['mode'])
         out.append({'key': key, 'title': names.get(pk) or case_title, 'n': n, 'groups': groups, 'auto': auto, 'val': val,
-                    'edited': sorted(edited), 'candidates': candidates})
+                    'edited': sorted(edited), 'src': src, 'candidates': candidates})
     return out
 
 
@@ -307,3 +321,89 @@ def write_sheet(ws, page_list):
     """엔진(make_ppt.read_dbms)이 읽는 시트: A1 = 쪽 목록 JSON (사람이 볼 시트가 아니므로 숨김)"""
     ws['A1'] = json.dumps([{'title': p['title'], 'n': p['n'], **p['val']} for p in page_list], ensure_ascii=False)
     ws.sheet_state = 'hidden'
+
+
+# ---------------------------------------------------------------------------
+# 기준 파일(수정본)에서 값 읽기 (2026-12-15)
+#   사람이 PPT에서 직접 채운 DBMS 쪽 값(사용자 수·1일 발생량 등)이 MiSM 화면에 비어 보이던 것
+# ---------------------------------------------------------------------------
+ROW_KEYS = [   # 표 '상세 작성 항목' 글 → 칸 (앞에서부터 처음 맞는 것)
+    (('사용자',), 'users'), (('RTO',), 'rto'), (('장애',), 'rto'), (('시간대',), 'hours'), (('발생량',), 'daily'),
+    (('STORAGE', '용량'), 'total'), (('필요', '용량'), 'total'), (('트랜잭션',), 'trans'), (('SOURCE',), 'source'),
+    (('가동',), 'mode'), (('백업',), 'backup'), (('종류',), 'dbtype'),
+]
+LINE_KEYS = {'OS': 'os', '서버': 'server', '스토리지': 'storage'}
+
+
+def _cell_text(cell):
+    return '\n'.join(p.text for p in cell.text_frame.paragraphs).strip()
+
+
+def _split_backup(v):
+    """'스토리지 스냅샷 / DR 구성 없음' → (백업, DR)"""
+    if '/' not in v:
+        return v.strip(), None
+    a, b = v.split('/', 1)
+    b = re.sub(r'^\s*DR\s*(구성)?\s*[:：]?\s*', '', b.strip())
+    return a.strip(), (b.strip() or None)
+
+
+def read_ppt_values(path):
+    """PPT의 DBMS 구성 쪽마다 {칸: 값} (표의 구성 근거 칸·오른쪽 아래 글)"""
+    from pptx import Presentation
+    from .engine import make_ppt
+    out = []
+    for sl in make_ppt._dbms_slides(Presentation(str(path))):
+        v = {}
+        for sh in sl.shapes:
+            if getattr(sh, 'has_table', False) and sh.has_table:
+                tbl = sh.table
+                head = ' '.join(_cell_text(c) for c in tbl.rows[0].cells)
+                if '구성' not in head or '근거' not in head:
+                    continue
+                for row in list(tbl.rows)[1:]:
+                    cells = [_cell_text(c) for c in row.cells]
+                    if len(cells) < 2:
+                        continue
+                    label, val = cells[-2].upper().replace(' ', ''), cells[-1].strip()
+                    for words, key in ROW_KEYS:
+                        if all(w.replace(' ', '') in label for w in words) and key not in v:
+                            if key == 'backup':
+                                v['backup'], dr = _split_backup(val)
+                                if dr:
+                                    v['dr'] = '없음' if dr in ('없음', '구성 없음') else dr
+                            else:
+                                v[key] = val
+                            break
+            elif sh.has_text_frame:
+                for p in sh.text_frame.paragraphs:
+                    m = re.match(r'^[\s\-–—·]*([^:：]+?)\s*[:：]\s*(.+)$', p.text.strip())
+                    if m and m.group(1).strip() in LINE_KEYS and p.text.strip()[:1] in '-–—·':
+                        v.setdefault(LINE_KEYS[m.group(1).strip()], m.group(2).strip())
+        out.append({k: x for k, x in v.items() if x})
+    return out
+
+
+def read_excel_cells(data):
+    """기준 엑셀(수정본) '리소스 산정' Storage 표의 칸 값 {'<줄 이름표>': {열: 값}} (수식은 저장된 계산값)"""
+    import io
+    import openpyxl
+    from . import revision, spec
+    wb = openpyxl.load_workbook(io.BytesIO(data))
+    if spec.RESOURCE_SHEET not in wb.sheetnames:
+        return {}
+    vb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
+    ws, wv = wb[spec.RESOURCE_SHEET], vb[spec.RESOURCE_SHEET]
+    out = {}
+    for sig, r in revision._row_sigs(ws).items():
+        if 'Storage 용량 산정' not in str(sig[0]):   # '■ Storage 용량 산정 근거' 표만 ('■ DB서버 Storage' 표 제외)
+            continue
+        vals = {c: wv[f'{c}{r}'].value for c in 'EFGH' if wv[f'{c}{r}'].value not in (None, '')}
+        if vals:
+            out[sig_key_of(sig)] = vals
+    return out
+
+
+def sig_key_of(sig):
+    from .resource import sig_key
+    return sig_key(sig)

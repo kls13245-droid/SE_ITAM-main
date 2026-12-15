@@ -51,8 +51,9 @@ export default function DbmsPane({ c, showToast, onDirty, onDraft, bindRef, draf
   const cur = JSON.stringify([servers, edits]);
   const dirty = !!d && cur !== saved;
   const pending = !!d && (dirty || !d.saved);
-  useEffect(() => { onDirty?.(pending); }, [pending, onDirty]);
-  useEffect(() => { onDraft?.(pending ? payload() : null); }, [pending, cur]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // 고쳤을 때만 미리 보기를 다시 만든다 (저장 전 심의건도 미리 보기에는 DBMS 쪽이 나옴 — 창을 열 때 한 번 더 만들던 것, 2026-12-15)
+  useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
+  useEffect(() => { onDraft?.(dirty ? payload() : null); }, [dirty, cur]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   // DB 서버를 바꾸면 쪽(묶음·자동값)을 서버에서 다시 계산
   const recalc = async (sv) => {
@@ -86,7 +87,7 @@ export default function DbmsPane({ c, showToast, onDirty, onDraft, bindRef, draf
     <>
       <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-slate-200">
         <div className="text-xs text-slate-500 mr-auto max-w-[680px]">
-          'Ⅰ. 과제 개요 – 3. DBMS 구성' 쪽입니다. <b>회색</b> = 자동값·기본값, <b>노란 칸</b> = 고친 값(비우면 다시 자동). 1일 발생량·총 필요 용량은 리소스 산정 'Storage 용량 산정 근거'에서 용도에 DB가 들어간 줄로 계산합니다.
+          'Ⅰ. 과제 개요 – 3. DBMS 구성' 쪽입니다. <b>회색</b> = 자동값·기본값(<span className="text-sky-700">원본 PPT</span> 표시는 기준 PPT 수정본에 적힌 값), <b>노란 칸</b> = 고친 값(비우면 다시 자동). 1일 발생량·총 필요 용량은 리소스 산정 'Storage 용량 산정 근거'에서 용도에 DB가 들어간 줄로 계산합니다.
           {!d.saved && <b className="text-amber-700"> 한 번 저장해야 PPT에 이 쪽이 들어갑니다.</b>}
         </div>
         <Btn onClick={() => { const [sv, pg] = JSON.parse(saved); recalc(sv); setEdits(pg); }} disabled={!dirty}><Undo2 size={14} /> 변경 취소</Btn>
@@ -156,7 +157,8 @@ export default function DbmsPane({ c, showToast, onDirty, onDraft, bindRef, draf
                   {ROWS.map(([group, keys]) => keys.map((k, i) => (
                     <tr key={k} className="border-t border-slate-100">
                       {i === 0 && <td rowSpan={keys.length} className="w-24 align-middle text-xs font-bold text-slate-600 bg-slate-50 px-2">{group}</td>}
-                      <td className="w-56 px-2 py-1 text-xs text-slate-600">{label[k] || k}</td>
+                      <td className="w-56 px-2 py-1 text-xs text-slate-600">{label[k] || k}
+                        {!ed(k) && p.src?.[k] && <span className="ml-1 px-1 rounded bg-sky-100 text-sky-700 text-[10px]" title={p.src[k] === 'ppt' ? '기준 PPT(수정본)의 DBMS 쪽에 적힌 값' : '기준 엑셀(수정본) 리소스 산정 Storage 표에서 계산'}>{p.src[k] === 'ppt' ? '원본 PPT' : '기준 엑셀'}</span>}</td>
                       <td className="px-1 py-1">{inp(k)}</td>
                       <td className="w-8">{ed(k) && <button title="자동값으로" onClick={() => setField(p.key, k, p.auto[k], p.auto[k])} className="p-1 text-slate-400 hover:text-violet-600"><RotateCcw size={13} /></button>}</td>
                     </tr>

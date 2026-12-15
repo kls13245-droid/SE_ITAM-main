@@ -1190,8 +1190,9 @@ def strip_clear_text_outline(ppt_path):
     return n
 
 
-def preview_pdf(case):
-    """미리 보기 PDF 바이트. LibreOffice가 없으면 ValidationError"""
+def preview_pdf(case, meta=None):
+    """미리 보기 PDF 바이트. LibreOffice가 없으면 ValidationError
+    meta(dict)를 주면 쪽 제목(titles)·바탕 PPT 쪽 목록(pages)도 채움 → 표 API를 따로 부르지 않아 PPT를 한 번만 만듦 (2026-12-15)"""
     import subprocess
     exe = soffice_path()
     if not exe:
@@ -1200,6 +1201,10 @@ def preview_pdf(case):
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         ppt_path, _ = _preview_ppt(case, tmp)
+        if meta is not None:
+            meta['titles'] = slide_titles(ppt_path)
+            if case.source_ppt:
+                meta['pages'] = output_pages(case, tmp, ppt_path)
         strip_clear_text_outline(ppt_path)
         # 사용자 프로필을 임시 폴더에 두어 동시에 여러 개를 바꿔도 서로 막지 않게 한다
         cmd = [exe, f'-env:UserInstallation=file://{tmp / "lo_profile"}', '--headless', '--norestore',
@@ -1250,10 +1255,13 @@ def diagram_saved(case, kind):
     """한 번이라도 저장했거나(빈 값 포함) 미리 보기 중 화면 값이 있으면 그 값, 아니면 None
     (DBMS 구성 쪽은 DBA가 고친 원본 쪽을 덮어쓰므로 탭에서 한 번 저장한 심의건만 만든다, 2026-12-15)"""
     drafts = _DRAFTS.get()
-    if drafts is not None and drafts[0] == case.pk and kind in drafts[1]:
+    preview = drafts is not None and drafts[0] == case.pk
+    if preview and kind in drafts[1]:
         return drafts[1][kind]
     from .models import ReviewDiagram
     d = ReviewDiagram.objects.filter(case=case, kind=kind).first()
+    if d is None and preview:
+        return {}   # 미리 보기는 저장 전에도 그 쪽을 보여 줌 (화면에서 고치지 않았어도)
     return (d.data or {}) if d else None
 
 
@@ -1263,9 +1271,8 @@ DRAFT_KINDS = ('res', 'rack', 'hw', 'sw', 'dbms', 'ppt')   # 검사 순서: HW·
 @contextlib.contextmanager
 def use_drafts(case, raw):
     """구성도 편집 창에서 저장 전 값으로 미리 보기: {종류: data} (없는 종류는 저장한 값). 값은 저장할 때처럼 검사"""
-    if not isinstance(raw, dict) or not raw:
-        yield
-        return
+    if not isinstance(raw, dict):
+        raw = {}
     cleaners = {'res': clean_res_data, 'rack': clean_rack_data, 'hw': clean_hw_data, 'sw': clean_sw_data,
                 'ppt': clean_ppt_data, 'dbms': clean_dbms_data}
     got = {}
@@ -1287,8 +1294,13 @@ def rack_args(case):
     """build_workbook에 넘길 구성도 편집 인수 (랙 실장도·리소스 산정·SW 아키텍처)"""
     return {'rack_data': diagram_data(case, 'rack'), 'product': rack_product(case), 'line': case.line,
             'res_data': diagram_data(case, 'res'), 'sw_data': diagram_data(case, 'sw'), 'hw_data': diagram_data(case, 'hw'),
-            'dbms_data': diagram_saved(case, 'dbms'), 'prices': quote_prices(case)}
+            'dbms_data': _dbms_with_base(case), 'prices': quote_prices(case)}
     # HW·SW 아키텍처는 저장하지 않아도 자동값으로 그림 (저장 전엔 적용이 안 되던 것, 2026-12-08)
+
+
+def _dbms_with_base(case):
+    data = diagram_saved(case, 'dbms')
+    return None if data is None else {**data, '_base': dbms_base(case)}
 
 
 def user_args(case):
@@ -1414,9 +1426,33 @@ def save_sw(case, raw, user=None):
 
 
 # DBMS 구성 탭 (2026-12-15): 'Ⅰ. 과제 개요 – 3. DBMS 구성' 쪽 값
+def dbms_base(case):
+    """기준 파일(수정본)에서 읽은 DBMS 쪽 값 {'ppt': [쪽마다 {칸: 값}], 'cells': 기준 엑셀 Storage 표} (2026-12-15)
+    사람이 v0.5 같은 수정본 PPT에 채운 사용자 수·1일 발생량 등이 MiSM 화면·미리 보기에서 비어 보이던 것"""
+    from . import dbms
+    out = {}
+    if case.source_ppt:
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp) / 'source.pptx'
+                with case.source_ppt.open('rb') as f, open(src, 'wb') as o:
+                    shutil.copyfileobj(f, o)
+                out['ppt'] = dbms.read_ppt_values(src)
+        except Exception:
+            pass
+    if case.base_excel:
+        try:
+            with case.base_excel.open('rb') as f:
+                out['cells'] = dbms.read_excel_cells(f.read())
+        except Exception:
+            pass
+    return out
+
+
 def dbms_pages(case, data):
     from . import dbms
-    return dbms.pages(case_items(case), data, diagram_data(case, 'res'), spec.Master.from_db(), ppt_projects(case), case.title)
+    return dbms.pages(case_items(case), data, diagram_data(case, 'res'), spec.Master.from_db(), ppt_projects(case), case.title,
+                      base=dbms_base(case))
 
 
 def dbms_payload(case, data=None):
