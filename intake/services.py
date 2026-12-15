@@ -3,10 +3,11 @@ import re
 
 from django.db import transaction
 from django.db.models import Count
+from django.utils import timezone
 
 from assets.services import ValidationError
 
-from .models import MAC_FIND, IntakeFile, IntakeMac, IntakeRack, IntakeServer, normalize_mac
+from .models import MAC_FIND, IntakeFile, IntakeMac, IntakePart, IntakeRack, IntakeServer, normalize_mac
 
 MAX_UPLOAD = 20 * 1024 * 1024   # nginx client_max_body_size 20m 과 맞춤
 ALLOWED_EXT = {'.xlsx', '.xlsm', '.xls', '.csv', '.pdf', '.txt', '.docx', '.zip', '.png', '.jpg', '.jpeg'}
@@ -15,8 +16,9 @@ ALLOWED_EXT = {'.xlsx', '.xlsm', '.xls', '.csv', '.pdf', '.txt', '.docx', '.zip'
 # ---------- 화면용 데이터 ----------
 
 def file_dict(f):
+    from django.utils import timezone
     return {'id': f.id, 'kind': f.kind, 'kind_label': f.get_kind_display(), 'file_name': f.file_name,
-            'size': f.size, 'note': f.note, 'uploaded_at': f.uploaded_at.isoformat(),
+            'size': f.size, 'note': f.note, 'uploaded_at': timezone.localtime(f.uploaded_at).isoformat(),
             'uploaded_by': f.uploaded_by.username if f.uploaded_by_id else '',
             'url': f'/api/intake/files/{f.id}/'}
 
@@ -25,18 +27,32 @@ def mac_dict(m):
     return {'id': m.id, 'port': m.port, 'mac': m.mac, 'note': m.note}
 
 
-def server_dict(s, macs=None, files=None):
+def part_dict(p):
+    return {'id': p.id, 'category': p.category, 'maker': p.maker, 'part_no': p.part_no, 'model': p.model,
+            'qty': p.qty, 'serials': p.serials, 'source': p.source_id}
+
+
+def server_dict(s, macs=None, files=None, parts=None, matched=None):
+    """files = 이 장비의 Parts 파일 (예전 장비별로 올린 것 + 랙에 올려 짝지어진 것)"""
+    files = list(files if files is not None else s.files.select_related('uploaded_by'))
+    matched = list(matched if matched is not None else s.matched_files.select_related('uploaded_by'))
+    seen, all_files = set(), []
+    for f in files + matched:
+        if f.id not in seen:
+            seen.add(f.id)
+            all_files.append(file_dict(f))
     return {'id': s.id, 'rack': s.rack_id, 'start_u': s.start_u, 'size_u': s.size_u, 'asset_type': s.asset_type,
             'hostname': s.hostname, 'maker': s.maker, 'model_name': s.model_name,
             'serial_number': s.serial_number or '', 'note': s.note,
             'macs': [mac_dict(m) for m in (macs if macs is not None else s.macs.all())],
-            'files': [file_dict(f) for f in (files if files is not None else s.files.select_related('uploaded_by'))]}
+            'parts': [part_dict(p) for p in (parts if parts is not None else s.parts.all())],
+            'files': all_files}
 
 
 def rack_summary(r):
     return {'id': r.id, 'name': r.name, 'purpose': r.purpose, 'pjt_code': r.pjt_code, 'location': r.location,
             'total_u': r.total_u, 'note': r.note, 'server_count': getattr(r, 'n_servers', None),
-            'updated_at': r.updated_at.isoformat()}
+            'updated_at': timezone.localtime(r.updated_at).isoformat()}
 
 
 def pjt_info(code):
@@ -44,6 +60,7 @@ def pjt_info(code):
     발주·납품 비교에 같은 PJT로 올린 납품확인서 (끌어오기)"""
     if not code:
         return None
+    from django.utils import timezone
     from core.models import PjtCode
     from receiving.models import Project, SourceDoc
     p = PjtCode.objects.filter(code__iexact=code).order_by('-is_active', '-sales_year').first()
@@ -53,7 +70,7 @@ def pjt_info(code):
     if recv:
         for d in SourceDoc.objects.filter(project=recv, kind='DELIVERY').order_by('-created_at'):
             linked.append({'id': d.id, 'doc_no': d.doc_no, 'vendor': d.vendor, 'file_name': d.file_name,
-                           'has_file': bool(d.file), 'created_at': d.created_at.isoformat(),
+                           'has_file': bool(d.file), 'created_at': timezone.localtime(d.created_at).isoformat(),
                            'url': f'/api/intake/receiving-docs/{d.id}/file/' if d.file else ''})
     return {'code': p.code if p else code, 'known': bool(p),
             'customer': p.customer if p else '', 'line': p.line if p else '', 'product': p.product if p else '',
@@ -64,10 +81,15 @@ def pjt_info(code):
 
 
 def rack_detail(r):
-    servers = list(r.servers.prefetch_related('macs', 'files__uploaded_by'))
+    servers = list(r.servers.prefetch_related('macs', 'files__uploaded_by', 'parts', 'matched_files__uploaded_by'))
+    rack_files = list(r.files.select_related('uploaded_by').prefetch_related('matched_servers'))
+    parts_files = [{**file_dict(f), 'matched': [m.id for m in f.matched_servers.all()]}
+                   for f in rack_files if f.kind == 'PARTS']
     return {**rack_summary(r), 'server_count': len(servers),
-            'servers': [server_dict(s, list(s.macs.all()), list(s.files.all())) for s in servers],
-            'files': [file_dict(f) for f in r.files.filter(kind='RACK_SETUP').select_related('uploaded_by')],
+            'servers': [server_dict(s, list(s.macs.all()), list(s.files.all()), list(s.parts.all()),
+                                    list(s.matched_files.all())) for s in servers],
+            'files': [file_dict(f) for f in rack_files if f.kind == 'RACK_SETUP'],
+            'parts_files': parts_files,
             'project': pjt_info(r.pjt_code)}
 
 
@@ -295,6 +317,8 @@ def add_file(kind, target, f, user=None, note=''):
     """kind 에 맞는 곳(target: PJT 코드 / 랙 / 장비)에 파일을 붙인다."""
     if kind not in IntakeFile.KIND_TARGET:
         raise ValidationError('파일 종류가 올바르지 않습니다.')
+    if kind == 'PARTS':
+        raise ValidationError("Parts 정보는 랙 탭의 'Parts 정보 올리기'에서 읽어 장비와 짝지은 뒤 저장합니다.")
     check_upload(f)
     obj = IntakeFile(kind=kind, file_name=f.name[:255], size=f.size, uploaded_by=user, note=str(note or '')[:200])
     where = IntakeFile.KIND_TARGET[kind]
@@ -319,3 +343,93 @@ def delete_file(obj):
     obj.delete()
     if name and storage.exists(name):
         storage.delete(name)
+
+
+# ---------- Parts 정보 (랙에 올려 읽고 장비와 짝짓기, 2026-12-15) ----------
+
+def _ext(name):
+    import os
+    return os.path.splitext(name or '')[1].lower()
+
+
+def _server_label(s):
+    return f"U{s.start_u} {s.hostname or s.model_name or '(이름 없음)'}" + (f" · {s.serial_number}" if s.serial_number else '')
+
+
+def preview_parts(rack, f):
+    """파일을 읽어 장비별 부품과 짝지을 랙 장비를 돌려준다 (저장 안 함).
+    엑셀은 표로 읽고, PDF·CSV·TXT는 글자 안에 호스트명·S/N이 나오는 장비만 짝짓는다."""
+    from . import parts_read
+    check_upload(f)
+    servers = list(rack.servers.all())
+    data = f.read()
+    ext = _ext(f.name)
+    base = {'file_name': f.name,
+            'servers': [{'id': s.id, 'label': _server_label(s), 'type': s.asset_type} for s in servers]}
+    if ext in ('.xlsx', '.xlsm'):
+        read = parts_read.read_parts_xlsx(data)
+        devices = parts_read.match_devices(read['devices'], servers)
+        for i, d in enumerate(devices):
+            d['idx'] = i
+            d['is_rack'] = d['name'].strip().lower() in ('rack', '랙')
+        return {**base, 'kind': 'table', 'meta': read['meta'], 'devices': devices}
+    text = parts_read.text_of(data, ext)
+    return {**base, 'kind': 'text', 'matched': parts_read.match_by_text(text, servers), 'has_text': bool(text.strip())}
+
+
+@transaction.atomic
+def apply_parts(rack, f, mapping, fill_blank=True, user=None):
+    """mapping: 표 = {장비 순번: 랙 장비 id 또는 None}, 글자 = [랙 장비 id …].
+    짝지은 장비의 부품 목록을 이 파일 것으로 통째로 바꾸고, 비어 있는 S/N·제조사·모델은 파일 값으로 채운다."""
+    preview = preview_parts(rack, f)
+    f.seek(0)
+    servers = {s.id: s for s in rack.servers.all()}
+    obj = IntakeFile(kind='PARTS', rack=rack, pjt_code=rack.pjt_code, file_name=f.name[:255], size=f.size,
+                     uploaded_by=user)
+    obj.file.save(f.name, f, save=False)
+    obj.save()
+    warnings = []
+    if preview['kind'] == 'text':
+        ids = [int(x) for x in (mapping or []) if int(x) in servers]
+        if not ids:
+            raise ValidationError('짝지을 장비를 하나 이상 골라 주세요.')
+        obj.matched_servers.set(ids)
+        return {'file': obj, 'servers': len(ids), 'parts': 0, 'warnings': warnings}
+    mapping = mapping if isinstance(mapping, dict) else {}
+    used, n_parts = set(), 0
+    for d in preview['devices']:
+        sid = mapping.get(str(d['idx']), d['server_id'])
+        if not sid:
+            continue
+        sid = int(sid)
+        if sid not in servers:
+            raise ValidationError(f"'{d['name']}'을(를) 짝지을 장비가 이 랙에 없습니다.")
+        if sid in used:
+            raise ValidationError(f"'{servers[sid]}' 장비에 파일 장비가 두 개 짝지어졌습니다. 하나만 골라 주세요.")
+        used.add(sid)
+        s = servers[sid]
+        s.parts.all().delete()
+        IntakePart.objects.bulk_create([
+            IntakePart(server=s, source=obj, order=i, category=p['category'][:50], maker=p['maker'][:60],
+                       part_no=p['part_no'][:100], model=p['model'][:255], qty=p['qty'], serials=p['serials'])
+            for i, p in enumerate(d['parts'])])
+        n_parts += len(d['parts'])
+        obj.matched_servers.add(s)
+        if fill_blank:
+            changed = False
+            sn = d['serials'][0] if len(d['serials']) == 1 else ''
+            if sn and not s.serial_number:
+                other = IntakeServer.objects.filter(serial_number__iexact=sn).exclude(id=s.id).first()
+                if other:
+                    warnings.append(f"S/N {sn}은(는) 이미 '{other}'에 있어 '{s}'에 넣지 않았습니다.")
+                else:
+                    s.serial_number, changed = sn, True
+            if d['maker'] and not s.maker:
+                s.maker, changed = d['maker'][:50], True
+            if d['model'] and not s.model_name:
+                s.model_name, changed = d['model'][:150], True
+            if changed:
+                s.save()
+    if not used:
+        raise ValidationError('짝지은 장비가 없습니다. 파일 장비마다 랙 장비를 골라 주세요.')
+    return {'file': obj, 'servers': len(used), 'parts': n_parts, 'warnings': warnings}

@@ -20,8 +20,9 @@ import { btnGhost, btnPrimary, input, fmtDate } from './receivingUi';
 
 const TYPES = [['server', '서버', Server], ['storage', '스토리지', Database], ['switch', '스위치', Network]];
 const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
-const ready = (s) => !!(s.serial_number && s.macs.length && s.files.length);
-const missing = (s) => [!s.serial_number && 'S/N', !s.macs.length && 'MAC', !s.files.length && 'Parts'].filter(Boolean);
+const hasParts = (s) => !!(s.parts.length || s.files.length);
+const ready = (s) => !!(s.serial_number && s.macs.length && hasParts(s));
+const missing = (s) => [!s.serial_number && 'S/N', !s.macs.length && 'MAC', !hasParts(s) && 'Parts'].filter(Boolean);
 const label = 'block text-xs font-semibold text-slate-600 mb-1';
 
 function Modal({ title, onClose, children, wide }) {
@@ -204,7 +205,127 @@ function PasteMacs({ rack, onClose, onDone, showToast }) {
   );
 }
 
-function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs, onUpload, onDeleteFile }) {
+// 장비의 부품 목록 (Parts 정보에서 읽음) + 짝지어진 원본 파일
+function PartsList({ server }) {
+  const [open, setOpen] = useState(null);
+  return (
+    <section className="border border-slate-200 rounded-xl p-3">
+      <h4 className="text-sm font-bold text-slate-800 flex items-center gap-1.5"><FileSpreadsheet size={15} className="text-emerald-600" />Parts 정보</h4>
+      <p className="text-xs text-slate-500 mt-0.5">랙 탭에서 랙 전체 Parts 파일을 올리면 이 장비와 짝지어져 여기에 부품이 들어옵니다.</p>
+      {server.parts.length > 0 && (
+        <table className="w-full text-sm mt-2">
+          <thead><tr className="text-xs text-slate-500 text-left"><th className="py-1 font-semibold">구분</th><th className="py-1 font-semibold">모델</th><th className="py-1 font-semibold">Part No</th><th className="py-1 font-semibold text-right">수량</th></tr></thead>
+          <tbody className="divide-y divide-slate-100">
+            {server.parts.map((p) => (
+              <tr key={p.id} className="align-top">
+                <td className="py-1.5 pr-2 whitespace-nowrap text-slate-600">{p.category}</td>
+                <td className="py-1.5 pr-2">
+                  <div>{p.model || '—'}</div>
+                  {p.serials.length > 0 && (open === p.id
+                    ? <div className="text-[11px] font-mono text-slate-500 mt-0.5 break-all">{p.serials.join(' · ')} <button className="underline" onClick={() => setOpen(null)}>접기</button></div>
+                    : <button className="text-[11px] text-blue-700 underline" onClick={() => setOpen(p.id)}>S/N {p.serials.length}개 보기</button>)}
+                </td>
+                <td className="py-1.5 pr-2 font-mono text-xs text-slate-600 whitespace-nowrap">{p.part_no}</td>
+                <td className="py-1.5 text-right font-semibold">{p.qty}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <ul className="mt-2 text-xs space-y-1">
+        {server.files.map((f) => (
+          <li key={f.id} className="flex items-center gap-2"><Download size={12} className="text-slate-400" /><a className="text-blue-700 hover:underline truncate" href={`${API_BASE_URL}${f.url}`}>{f.file_name}</a><span className="text-slate-400">{fmtDate(f.uploaded_at).slice(5)}</span></li>
+        ))}
+        {!server.parts.length && !server.files.length && <li className="text-slate-400">아직 짝지어진 Parts 정보가 없습니다.</li>}
+      </ul>
+    </section>
+  );
+}
+
+// Parts 파일 읽기 → 장비 짝짓기 미리 보기 → 저장
+function PartsImport({ rack, file, onClose, onDone, showToast }) {
+  const [p, setP] = useState(null);
+  const [map, setMap] = useState({});
+  const [fill, setFill] = useState(true);
+  const [busy, setBusy] = useState(true);
+  const post = (extra) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    Object.entries(extra || {}).forEach(([k, v]) => fd.append(k, v));
+    return apiFetch(`/api/intake/racks/${rack.id}/parts/`, { method: 'POST', body: fd })
+      .then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || `서버 오류 (${r.status})`); return d; });
+  };
+  useEffect(() => {
+    post().then((d) => {
+      setP(d);
+      if (d.kind === 'table') setMap(Object.fromEntries(d.devices.map((x) => [x.idx, x.server_id || ''])));
+      else setMap(Object.fromEntries(d.matched.map((id) => [id, true])));
+    }).catch((e) => { showToast(e.message, 'error'); onClose(); }).finally(() => setBusy(false));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const save = () => {
+    setBusy(true);
+    const mapping = p.kind === 'table' ? Object.fromEntries(Object.entries(map).map(([k, v]) => [k, v ? Number(v) : null]))
+      : Object.keys(map).filter((k) => map[k]).map(Number);
+    post({ apply: '1', mapping: JSON.stringify(mapping), fill: fill ? '1' : '0' })
+      .then((d) => { showToast(`장비 ${d.result.servers}대에 Parts 정보를 넣었습니다.${d.result.parts ? ` (부품 ${d.result.parts}줄)` : ''}`); onDone(d); })
+      .catch((e) => showToast(e.message, 'error')).finally(() => setBusy(false));
+  };
+  const picked = p?.kind === 'table' ? Object.values(map).filter(Boolean) : [];
+  const dup = picked.length !== new Set(picked).size;
+  const unmatched = p?.kind === 'table' ? p.servers.filter((s) => !picked.map(String).includes(String(s.id))) : [];
+  const summary = (parts) => Object.entries(parts.reduce((a, x) => ({ ...a, [x.category]: (a[x.category] || 0) + x.qty }), {})).map(([k, n]) => `${k} ${n}`).join(' · ');
+  return (
+    <Modal title={`Parts 정보 읽기 · ${file.name}`} onClose={onClose} wide>
+      {!p ? <div className="py-10 text-center text-slate-400"><Loader2 className="animate-spin inline" /> 파일을 읽는 중…</div> : p.kind === 'text' ? (
+        <div>
+          <p className="text-sm text-slate-600">{p.has_text ? '표로 읽을 수 없는 파일이라, 파일 글자 안에 호스트명·S/N이 나오는 장비를 골라 두었습니다. 이 파일을 붙일 장비를 확인해 주세요.' : '파일에서 글자를 꺼내지 못했습니다(스캔본 등). 이 파일을 붙일 장비를 직접 골라 주세요.'}</p>
+          <ul className="mt-3 grid grid-cols-2 gap-1.5">
+            {p.servers.map((s) => (
+              <li key={s.id}><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!map[s.id]} onChange={(e) => setMap({ ...map, [s.id]: e.target.checked })} /> <span className="font-mono">{s.label}</span></label></li>
+            ))}
+          </ul>
+        </div>
+      ) : (
+        <div>
+          {Object.keys(p.meta).length > 0 && <p className="text-sm text-slate-600 mb-2">{Object.entries(p.meta).map(([k, v]) => `${k}: ${v}`).join(' · ')}</p>}
+          <div className="border rounded-lg overflow-auto max-h-[50vh]">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-50 sticky top-0"><tr className="text-left text-xs text-slate-500"><th className="px-2 py-1.5">파일 장비</th><th className="px-2 py-1.5">모델 · S/N</th><th className="px-2 py-1.5">부품</th><th className="px-2 py-1.5 w-64">랙 장비</th></tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {p.devices.map((d) => (
+                  <tr key={d.idx} className={map[d.idx] ? '' : 'bg-slate-50/60 text-slate-500'}>
+                    <td className="px-2 py-1.5 font-semibold whitespace-nowrap">{d.name}</td>
+                    <td className="px-2 py-1.5"><div className="truncate max-w-[16rem]">{d.model || d.part_no}</div><div className="font-mono text-[11px] text-slate-500">{d.serials.join(', ')}</div></td>
+                    <td className="px-2 py-1.5 text-xs">{summary(d.parts) || '—'}</td>
+                    <td className="px-2 py-1.5">
+                      <select className={`${input} w-full py-1`} value={map[d.idx] || ''} onChange={(e) => setMap({ ...map, [d.idx]: e.target.value })}>
+                        <option value="">{d.is_rack ? '랙 자체 (건너뜀)' : '건너뛰기'}</option>
+                        {p.servers.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                      </select>
+                      {d.match && String(map[d.idx]) === String(d.server_id) && <div className="text-[11px] text-emerald-700 mt-0.5">{d.match}로 찾음</div>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {dup && <p className="text-sm text-red-600 mt-2">한 랙 장비에 파일 장비가 두 개 골라져 있습니다.</p>}
+          {unmatched.length > 0 && <p className="text-xs text-amber-700 mt-2">짝이 없는 랙 장비: {unmatched.map((s) => s.label).join(', ')}</p>}
+          <label className="flex items-center gap-2 text-sm mt-3"><input type="checkbox" checked={fill} onChange={(e) => setFill(e.target.checked)} /> 랙 장비의 빈 S/N·제조사·모델을 파일 값으로 채우기</label>
+          <p className="text-xs text-slate-500 mt-1">짝지은 장비의 부품 목록은 이 파일 것으로 바뀝니다. 원본 파일은 랙에 보관됩니다.</p>
+        </div>
+      )}
+      <div className="flex justify-end gap-2 mt-4">
+        <button className={btnGhost} onClick={onClose}>취소</button>
+        <button className={btnPrimary} disabled={busy || !p || dup || (p.kind === 'table' ? !picked.length : !Object.values(map).some(Boolean))} onClick={save}>
+          {busy && p && <Loader2 size={14} className="animate-spin" />} 저장{p?.kind === 'table' ? ` (장비 ${picked.length}대)` : ''}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs }) {
   const [draft, setDraft] = useState(() => ({ ...server }));   // 부모가 key로 새로 그림
   return <>
     <div className="flex items-start justify-between gap-2">
@@ -223,8 +344,7 @@ function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs, onUpload, onD
       <h4 className="text-sm font-bold text-slate-800 mb-2">MAC 주소 (포트별)</h4>
       <MacTable server={server} onSave={onSaveMacs} saving={busy === 'mac'} />
     </section>
-    <FileBox title="Parts 정보" hint="이 장비의 부품 정보 (엑셀·PDF). 양식이 정해지면 부품 목록으로 읽을 예정입니다."
-      files={server.files.filter((f) => f.kind === 'PARTS')} busy={busy === 'file-PARTS'} onUpload={(f) => onUpload('PARTS', server.id, f)} onDelete={onDeleteFile} />
+    <PartsList server={server} />
   </>;
 }
 
@@ -235,6 +355,7 @@ export default function Intake({ showToast }) {
   const [tab, setTab] = useState('rack');
   const [form, setForm] = useState(null);         // {kind:'rack'|'newRack'|'server', ...}
   const [paste, setPaste] = useState(false);
+  const [partsFile, setPartsFile] = useState(null);   // 읽어서 짝짓기 미리 보기 중인 Parts 파일
   const [busy, setBusy] = useState('');
   const dragRef = useRef(null);
 
@@ -382,6 +503,9 @@ export default function Intake({ showToast }) {
                     </div>
                     <FileBox title="랙 셋업 정보" hint="이 랙 장비들의 셋업 정보 엑셀 (프로젝트마다 구성이 조금씩 달라 랙마다 둡니다)"
                       files={rack.files} busy={busy === 'file-RACK_SETUP'} onUpload={(f) => upload('RACK_SETUP', rack.id, f)} onDelete={delFile} />
+                    <FileBox title="Parts 정보" hint="랙 전체 Parts 파일(엑셀·PDF)을 올리면 호스트명·S/N으로 장비와 짝지어 부품 목록을 넣습니다."
+                      files={rack.parts_files.map((f) => ({ ...f, file_name: `${f.file_name} — 장비 ${f.matched.length}대` }))}
+                      busy={!!partsFile} onUpload={(f) => setPartsFile(f)} onDelete={delFile} />
                     {rack.servers.some((s) => !ready(s)) && (
                       <section className="border border-amber-200 bg-amber-50/60 rounded-xl p-3">
                         <h4 className="text-sm font-bold text-amber-800 flex items-center gap-1.5"><AlertTriangle size={15} /> 빠진 것 있는 장비</h4>
@@ -424,7 +548,7 @@ export default function Intake({ showToast }) {
                   </>)}
 
                   {tab === 'server' && server && <ServerPanel key={JSON.stringify(server)} server={server} busy={busy}
-                    onSave={saveServer} onDelete={deleteServer} onSaveMacs={saveMacs} onUpload={upload} onDeleteFile={delFile} />}
+                    onSave={saveServer} onDelete={deleteServer} onSaveMacs={saveMacs} />}
                 </div>
               </div>
             </>
@@ -444,6 +568,8 @@ export default function Intake({ showToast }) {
           </div>
         </Modal>
       )}
+      {partsFile && rack && <PartsImport rack={rack} file={partsFile} showToast={showToast} onClose={() => setPartsFile(null)}
+        onDone={(d) => { take(d); setPartsFile(null); }} />}
       {paste && rack && <PasteMacs rack={rack} showToast={showToast} onClose={() => setPaste(false)} onDone={(d) => { take(d); setPaste(false); }} />}
     </div>
   );

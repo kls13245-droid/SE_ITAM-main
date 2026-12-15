@@ -7,6 +7,7 @@ POST /api/intake/racks/<id>/servers/      장비 올리기
 PUT/DELETE /api/intake/servers/<id>/      장비 고치기 / 지우기 (MAC·Parts 파일도 함께)
 PUT  /api/intake/servers/<id>/macs/       장비 MAC 목록 통째로 저장
 POST /api/intake/racks/<id>/macs/paste/   붙여넣기 {text, apply, replace} — apply 없으면 미리 보기만
+POST /api/intake/racks/<id>/parts/        Parts 정보: multipart file (+apply, mapping JSON, fill) — apply 없으면 읽어서 미리 보기만
 POST /api/intake/files/                   파일 올리기 (multipart: kind, target, file, note)
 GET/DELETE /api/intake/files/<id>/        파일 내려받기 / 지우기
 GET  /api/intake/receiving-docs/<id>/file/  발주·납품 비교에 올린 납품확인서 원본 내려받기 (끌어오기)
@@ -90,6 +91,19 @@ def mac_paste(request, rack_id):
         return JsonResponse({'rows': sv.parse_mac_paste(rack, data.get('text'))})
     result = sv.apply_mac_paste(rack, data.get('text'), replace=bool(data.get('replace')))
     return _rack_response(rack, result=result)
+
+
+@api('POST')
+def parts(request, rack_id):
+    """Parts 정보 파일을 랙에 올림: 읽기 → 미리 보기(장비 짝짓기) → apply=1 이면 저장"""
+    import json
+    rack = IntakeRack.objects.get(id=rack_id)
+    f = request.FILES.get('file')
+    if request.POST.get('apply') != '1':
+        return JsonResponse(sv.preview_parts(rack, f) if f else sv.check_upload(None))
+    mapping = json.loads(request.POST.get('mapping') or '{}')
+    res = sv.apply_parts(rack, f, mapping, fill_blank=request.POST.get('fill', '1') == '1', user=request.user)
+    return _rack_response(rack, result={'servers': res['servers'], 'parts': res['parts']}, warnings=res['warnings'])
 
 
 @api('POST')
