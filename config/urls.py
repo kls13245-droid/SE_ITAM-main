@@ -17,4 +17,5 @@ urlpatterns = [
     path('', include('workboard.urls')),
     path('', include('core.urls')),
     path('', include('lifecycle.urls')),
+    path('', include('intake.urls')),
 ]

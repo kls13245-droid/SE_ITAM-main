@@ -24,6 +24,7 @@ import QuoteList from './components/QuoteList';
 import MasterData from './components/MasterData';
 import IncidentReports from './components/IncidentReports';
 import Receiving from './components/Receiving';
+import Intake from './components/Intake';
 import WorkBoard from './components/WorkBoard';
 import Lifecycle from './components/Lifecycle';
 import DeleteConfirmModal from './components/DeleteConfirmModal';
@@ -1134,6 +1135,8 @@ export default function App() {
             <Lifecycle showToast={showToast} askDelete={askDelete} onOpenLicenses={() => setView('swlicense')} />
           ) : view === 'swlicense' ? (
             <Lifecycle key="sw" only="licenses" showToast={showToast} askDelete={askDelete} />
+          ) : view === 'intake' ? (
+            <Intake showToast={showToast} />
           ) : COMING_SOON[view] ? (
             <ComingSoon {...COMING_SOON[view]} />
           ) : view === 'workboard' ? (

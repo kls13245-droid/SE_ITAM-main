@@ -1,0 +1,450 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Boxes, Plus, Loader2, X, Upload, Download, Trash2, ClipboardPaste, FileSpreadsheet, Server, Network, Database,
+  AlertTriangle, ExternalLink, Save,
+} from 'lucide-react';
+import { apiJson, apiFetch, jsonBody, API_BASE_URL } from '../api/client';
+import RackDiagram from './RackDiagram';
+import { PjtPicker } from './Receiving';
+import { btnGhost, btnPrimary, input, fmtDate } from './receivingUi';
+
+/*
+ * 유지보수 › 4 사내 입고 (2026-12-15 박동인)
+ *  회사 셋업실의 '사내 입고 전용 랙'(사이트 현황과 따로)에 장비를 올려 셋업하는 동안의 기록.
+ *  랙마다 용도·프로젝트(PJT, 기준정보에서 고름).
+ *  첨부: 표준 셋업 구성(프로젝트마다) · 랙 셋업 정보(랙마다) · Parts 정보(장비마다) · 납품확인서(프로젝트마다,
+ *        발주·납품 비교에 같은 PJT로 올린 납품확인서도 함께 보여 줌)
+ *  MAC: 장비마다 포트별 여러 줄, 엑셀·표 붙여넣기로 한꺼번에 (호스트명 또는 S/N로 장비를 찾음)
+ *  랙 그림 색: 초록 = S/N·MAC·Parts 모두 있음, 노랑 = 빠진 것 있음
+ */
+
+const TYPES = [['server', '서버', Server], ['storage', '스토리지', Database], ['switch', '스위치', Network]];
+const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
+const ready = (s) => !!(s.serial_number && s.macs.length && s.files.length);
+const missing = (s) => [!s.serial_number && 'S/N', !s.macs.length && 'MAC', !s.files.length && 'Parts'].filter(Boolean);
+const label = 'block text-xs font-semibold text-slate-600 mb-1';
+
+function Modal({ title, onClose, children, wide }) {
+  return (
+    <div className="fixed inset-0 bg-slate-900/40 z-50 flex items-center justify-center p-4" onMouseDown={onClose}>
+      <div className={`bg-white rounded-xl shadow-xl w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} max-h-[90vh] flex flex-col`} onMouseDown={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-5 py-3 border-b shrink-0">
+          <h3 className="font-bold text-slate-800">{title}</h3>
+          <button onClick={onClose} className="p-1 rounded hover:bg-slate-100" aria-label="닫기"><X size={18} /></button>
+        </div>
+        <div className="p-5 overflow-auto">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+// 첨부 파일 묶음: 목록(내려받기·지우기) + 올리기
+function FileBox({ title, hint, files, onUpload, onDelete, busy, disabled, disabledText }) {
+  const ref = useRef(null);
+  return (
+    <section className="border border-slate-200 rounded-xl p-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h4 className="text-sm font-bold text-slate-800 flex items-center gap-1.5"><FileSpreadsheet size={15} className="text-emerald-600" />{title}</h4>
+          {hint && <p className="text-xs text-slate-500 mt-0.5">{hint}</p>}
+        </div>
+        <input ref={ref} type="file" className="hidden" accept=".xlsx,.xlsm,.xls,.csv,.pdf,.txt,.docx,.zip,.png,.jpg,.jpeg"
+          onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onUpload(f); }} />
+        <button className={btnGhost} disabled={disabled || busy} title={disabled ? disabledText : ''} onClick={() => ref.current?.click()}>
+          {busy ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} 올리기
+        </button>
+      </div>
+      {disabled && disabledText && <p className="text-xs text-amber-700 mt-2">{disabledText}</p>}
+      <ul className="mt-2 divide-y divide-slate-100">
+        {files.map((f) => (
+          <li key={f.id} className="py-1.5 flex items-center gap-2 text-sm">
+            <a className="text-blue-700 hover:underline truncate flex-1 min-w-0" href={`${API_BASE_URL}${f.url}`} title="내려받기">{f.file_name}</a>
+            <span className="text-xs text-slate-400 whitespace-nowrap">{fmtSize(f.size)} · {f.uploaded_by || '—'} · {fmtDate(f.uploaded_at).slice(5)}</span>
+            <a className="p-1 rounded hover:bg-slate-100 text-slate-500" href={`${API_BASE_URL}${f.url}`} aria-label="내려받기"><Download size={14} /></a>
+            {onDelete && <button className="p-1 rounded hover:bg-red-50 text-slate-400 hover:text-red-600" onClick={() => onDelete(f)} aria-label="지우기"><Trash2 size={14} /></button>}
+          </li>
+        ))}
+        {!files.length && <li className="py-2 text-xs text-slate-400">올린 파일이 없습니다.</li>}
+      </ul>
+    </section>
+  );
+}
+
+function RackForm({ rack, onSave, onClose, saving }) {
+  const [f, setF] = useState({ name: rack?.name || '', purpose: rack?.purpose || '', location: rack?.location || '', total_u: rack?.total_u || 42, note: rack?.note || '' });
+  const [pjt, setPjt] = useState(rack?.pjt_code ? { code: rack.pjt_code } : null);
+  const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
+  return (
+    <Modal title={rack ? '랙 정보 고치기' : '새 사내 입고 랙'} onClose={onClose}>
+      <div className="space-y-3">
+        <div className="grid grid-cols-3 gap-3">
+          <div className="col-span-2"><label className={label}>랙 이름 *</label><input className={`${input} w-full`} value={f.name} autoFocus={!rack} onChange={(e) => set('name', e.target.value)} placeholder="예: 셋업실-RACK-01" /></div>
+          <div><label className={label}>총 U</label><input className={`${input} w-full`} type="number" min="1" max="60" value={f.total_u} onChange={(e) => set('total_u', e.target.value)} /></div>
+        </div>
+        <div><label className={label}>용도 (무슨 목적의 랙인지)</label><input className={`${input} w-full`} value={f.purpose} onChange={(e) => set('purpose', e.target.value)} placeholder="예: P2 ADC60 신규 납품 셋업" /></div>
+        <div><label className={label}>프로젝트 (PJT 코드 · 비워도 됨)</label>
+          <PjtPicker value={pjt} onPick={setPjt} />
+          {pjt && <button type="button" className="text-xs text-slate-500 underline mt-1" onClick={() => setPjt(null)}>프로젝트 빼기</button>}
+        </div>
+        <div><label className={label}>위치</label><input className={`${input} w-full`} value={f.location} onChange={(e) => set('location', e.target.value)} placeholder="예: 본사 3층 셋업실 Row A" /></div>
+        <div><label className={label}>메모</label><textarea className={`${input} w-full`} rows={2} value={f.note} onChange={(e) => set('note', e.target.value)} /></div>
+        <div className="flex justify-end gap-2 pt-1">
+          <button className={btnGhost} onClick={onClose}>취소</button>
+          <button className={btnPrimary} disabled={saving || !f.name.trim()} onClick={() => onSave({ ...f, pjt_code: pjt?.code || '' })}>
+            {saving && <Loader2 size={14} className="animate-spin" />} 저장
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function ServerFields({ value, onChange }) {
+  const set = (k, v) => onChange({ ...value, [k]: v });
+  return (
+    <div className="space-y-3">
+      <div className="flex gap-1.5">
+        {TYPES.map(([k, t, Icon]) => (
+          <button key={k} type="button" onClick={() => set('asset_type', k)}
+            className={`flex-1 inline-flex items-center justify-center gap-1 py-1.5 rounded-lg border text-sm ${value.asset_type === k ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-300'}`}>
+            <Icon size={14} /> {t}
+          </button>
+        ))}
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div className="col-span-2"><label className={label}>호스트명</label><input className={`${input} w-full font-mono`} value={value.hostname} onChange={(e) => set('hostname', e.target.value)} placeholder="예: T1-ADC-DB-A" /></div>
+        <div className="col-span-2"><label className={label}>제조사 S/N (겹치면 저장 안 됨)</label><input className={`${input} w-full font-mono`} value={value.serial_number} onChange={(e) => set('serial_number', e.target.value)} /></div>
+        <div><label className={label}>제조사</label><input className={`${input} w-full`} value={value.maker} onChange={(e) => set('maker', e.target.value)} /></div>
+        <div><label className={label}>모델</label><input className={`${input} w-full`} value={value.model_name} onChange={(e) => set('model_name', e.target.value)} /></div>
+        <div><label className={label}>시작 U</label><input className={`${input} w-full`} type="number" min="1" value={value.start_u} onChange={(e) => set('start_u', e.target.value)} /></div>
+        <div><label className={label}>크기 (U)</label><input className={`${input} w-full`} type="number" min="1" value={value.size_u} onChange={(e) => set('size_u', e.target.value)} /></div>
+        <div className="col-span-2"><label className={label}>메모</label><textarea className={`${input} w-full`} rows={2} value={value.note} onChange={(e) => set('note', e.target.value)} /></div>
+      </div>
+    </div>
+  );
+}
+
+const blankServer = (u) => ({ asset_type: 'server', hostname: '', serial_number: '', maker: '', model_name: '', start_u: u, size_u: 1, note: '' });
+
+// 장비 MAC 표 (포트별 여러 줄)
+function MacTable({ server, onSave, saving }) {
+  const [rows, setRows] = useState(() => server.macs.map((m) => ({ ...m })));   // 부모가 key로 새로 그림
+  const set = (i, k, v) => setRows((r) => r.map((x, j) => (j === i ? { ...x, [k]: v } : x)));
+  const dirty = JSON.stringify(rows.map(({ port, mac }) => [port, mac])) !== JSON.stringify(server.macs.map(({ port, mac }) => [port, mac]));
+  return (
+    <div>
+      <table className="w-full text-sm">
+        <thead><tr className="text-xs text-slate-500 text-left"><th className="py-1 font-semibold w-2/5">포트</th><th className="py-1 font-semibold">MAC 주소</th><th className="w-8" /></tr></thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={i}>
+              <td className="pr-2 py-0.5"><input className={`${input} w-full py-1`} value={r.port} onChange={(e) => set(i, 'port', e.target.value)} placeholder="NIC1-1, iLO" /></td>
+              <td className="pr-1 py-0.5"><input className={`${input} w-full py-1 font-mono`} value={r.mac} onChange={(e) => set(i, 'mac', e.target.value)} placeholder="AA:BB:CC:DD:EE:FF" /></td>
+              <td><button className="p-1 text-slate-400 hover:text-red-600" onClick={() => setRows((x) => x.filter((_, j) => j !== i))} aria-label="줄 지우기"><X size={14} /></button></td>
+            </tr>
+          ))}
+          {!rows.length && <tr><td colSpan={3} className="py-2 text-xs text-slate-400">MAC이 없습니다. 줄을 더하거나 랙 위 '붙여넣기'로 한꺼번에 넣으세요.</td></tr>}
+        </tbody>
+      </table>
+      <div className="flex justify-between mt-2">
+        <button className={btnGhost} onClick={() => setRows((r) => [...r, { port: '', mac: '' }])}><Plus size={14} /> 줄 더하기</button>
+        <button className={btnPrimary} disabled={!dirty || saving} onClick={() => onSave(rows)}>{saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} MAC 저장</button>
+      </div>
+    </div>
+  );
+}
+
+function PasteMacs({ rack, onClose, onDone, showToast }) {
+  const [text, setText] = useState('');
+  const [rows, setRows] = useState(null);
+  const [replace, setReplace] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const url = `/api/intake/racks/${rack.id}/macs/paste/`;
+  const preview = () => {
+    setBusy(true);
+    apiJson(url, jsonBody('POST', { text })).then((r) => setRows(r.rows)).catch((e) => showToast(e.message, 'error')).finally(() => setBusy(false));
+  };
+  const apply = () => {
+    setBusy(true);
+    apiJson(url, jsonBody('POST', { text, apply: true, replace }))
+      .then((d) => { showToast(`MAC ${d.result.added}개를 장비 ${d.result.servers}대에 넣었습니다.${d.result.skipped ? ` (이미 있는 ${d.result.skipped}개 건너뜀)` : ''}`); onDone(d); })
+      .catch((e) => showToast(e.message, 'error')).finally(() => setBusy(false));
+  };
+  const bad = rows?.filter((r) => r.error).length || 0;
+  return (
+    <Modal title={`MAC 붙여넣기 · ${rack.name}`} onClose={onClose} wide>
+      <p className="text-sm text-slate-600">엑셀에서 <b>호스트명(또는 S/N) · 포트 · MAC</b> 칸을 복사해 붙여 넣으세요. 장비 칸이 비어 있으면 위 줄 장비로 봅니다(병합 칸). 머리글 줄은 건너뜁니다.</p>
+      <textarea className={`${input} w-full mt-3 font-mono text-xs`} rows={8} value={text} onChange={(e) => { setText(e.target.value); setRows(null); }}
+        placeholder={'T1-ADC-DB-A\tiLO\tAA:BB:CC:00:00:01\n\tNIC1-1\tAA:BB:CC:00:00:02\nSGH222\tNIC1-1\taabb.cc00.0003'} autoFocus />
+      {rows && (
+        <div className="mt-3 max-h-64 overflow-auto border rounded-lg">
+          <table className="w-full text-xs">
+            <thead className="bg-slate-50 sticky top-0"><tr className="text-left text-slate-500"><th className="px-2 py-1">줄</th><th className="px-2 py-1">장비</th><th className="px-2 py-1">포트</th><th className="px-2 py-1">MAC</th></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.line} className={r.error ? 'bg-red-50' : ''}>
+                  <td className="px-2 py-1 text-slate-400">{r.line}</td>
+                  {r.error ? <td colSpan={3} className="px-2 py-1 text-red-700">{r.error}</td> : <>
+                    <td className="px-2 py-1 font-mono">{r.server}</td><td className="px-2 py-1">{r.port || '—'}</td><td className="px-2 py-1 font-mono">{r.mac}</td>
+                  </>}
+                </tr>
+              ))}
+              {!rows.length && <tr><td colSpan={4} className="px-2 py-2 text-slate-500">MAC 주소가 있는 줄을 찾지 못했습니다.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <label className="flex items-center gap-2 text-sm mt-3"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /> 붙여 넣은 장비의 기존 MAC은 지우고 새로 넣기 (끄면 뒤에 덧붙임)</label>
+      <div className="flex justify-end gap-2 mt-4">
+        <button className={btnGhost} onClick={onClose}>취소</button>
+        <button className={btnGhost} disabled={busy || !text.trim()} onClick={preview}>{busy && !rows ? <Loader2 size={14} className="animate-spin" /> : null} 미리 보기</button>
+        <button className={btnPrimary} disabled={busy || !rows?.length || bad > 0} title={bad ? '빨간 줄을 고친 뒤 넣을 수 있습니다' : ''} onClick={apply}>넣기{rows?.length ? ` (${rows.length - bad}줄)` : ''}</button>
+      </div>
+    </Modal>
+  );
+}
+
+function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs, onUpload, onDeleteFile }) {
+  const [draft, setDraft] = useState(() => ({ ...server }));   // 부모가 key로 새로 그림
+  return <>
+    <div className="flex items-start justify-between gap-2">
+      <div>
+        <div className="text-xs text-slate-500">U{server.start_u}{server.size_u > 1 ? `~U${server.start_u + server.size_u - 1}` : ''} · {TYPES.find((t) => t[0] === server.asset_type)?.[1]}</div>
+        <h3 className="text-xl font-bold font-mono text-slate-800">{server.hostname || server.model_name || '(이름 없음)'}</h3>
+        {!ready(server) && <p className="text-xs text-amber-700 mt-0.5">{missing(server).join(' · ')} 없음</p>}
+      </div>
+      <button className={`${btnGhost} text-red-600`} onClick={onDelete}><Trash2 size={14} /> 지우기</button>
+    </div>
+    <section className="border border-slate-200 rounded-xl p-3">
+      <ServerFields value={draft} onChange={setDraft} />
+      <div className="flex justify-end mt-3"><button className={btnPrimary} disabled={busy === 'server' || JSON.stringify(draft) === JSON.stringify(server)} onClick={() => onSave(draft)}>{busy === 'server' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} 장비 정보 저장</button></div>
+    </section>
+    <section className="border border-slate-200 rounded-xl p-3">
+      <h4 className="text-sm font-bold text-slate-800 mb-2">MAC 주소 (포트별)</h4>
+      <MacTable server={server} onSave={onSaveMacs} saving={busy === 'mac'} />
+    </section>
+    <FileBox title="Parts 정보" hint="이 장비의 부품 정보 (엑셀·PDF). 양식이 정해지면 부품 목록으로 읽을 예정입니다."
+      files={server.files.filter((f) => f.kind === 'PARTS')} busy={busy === 'file-PARTS'} onUpload={(f) => onUpload('PARTS', server.id, f)} onDelete={onDeleteFile} />
+  </>;
+}
+
+export default function Intake({ showToast }) {
+  const [racks, setRacks] = useState(null);
+  const [rack, setRack] = useState(null);
+  const [selId, setSelId] = useState(null);
+  const [tab, setTab] = useState('rack');
+  const [form, setForm] = useState(null);         // {kind:'rack'|'newRack'|'server', ...}
+  const [paste, setPaste] = useState(false);
+  const [busy, setBusy] = useState('');
+  const dragRef = useRef(null);
+
+  const take = useCallback((d) => {
+    if (d.racks) setRacks(d.racks);
+    if (d.rack) setRack(d.rack);
+    if (d.selected) { setSelId(d.selected); setTab('server'); }
+    (d.warnings || []).forEach((w) => showToast(w, 'warning'));
+  }, [showToast]);
+  const fail = (e) => showToast(e.message, 'error');
+  const call = (key, p) => { setBusy(key); return p.then(take).catch(fail).finally(() => setBusy('')); };
+
+  useEffect(() => {
+    apiJson('/api/intake/').then((d) => {
+      setRacks(d.racks);
+      if (d.racks.length) apiJson(`/api/intake/racks/${d.racks[0].id}/`).then(take).catch(fail);
+    }).catch(fail);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const server = rack?.servers.find((s) => s.id === selId) || null;
+
+  const openRack = (id) => { setSelId(null); setTab('rack'); apiJson(`/api/intake/racks/${id}/`).then(take).catch(fail); };
+  const saveRack = (data) => call('rack', apiJson(form.kind === 'newRack' ? '/api/intake/racks/' : `/api/intake/racks/${rack.id}/`,
+    jsonBody(form.kind === 'newRack' ? 'POST' : 'PUT', data))).then(() => setForm(null));
+  const deleteRack = () => {
+    if (!window.confirm(`'${rack.name}' 랙을 지울까요? (랙 셋업 정보 파일도 함께 지워집니다)`)) return;
+    apiJson(`/api/intake/racks/${rack.id}/`, { method: 'DELETE' })
+      .then((d) => { setRacks(d.racks); setRack(null); setSelId(null); if (d.racks.length) openRack(d.racks[0].id); })
+      .catch(fail);
+  };
+  const addServer = (data) => call('server', apiJson(`/api/intake/racks/${rack.id}/servers/`, jsonBody('POST', data))).then(() => setForm(null));
+  const saveServer = (draft) => call('server', apiJson(`/api/intake/servers/${server.id}/`, jsonBody('PUT', draft)));
+  const deleteServer = () => {
+    if (!window.confirm(`'${server.hostname || server.model_name || `U${server.start_u}`}' 장비를 지울까요? MAC·Parts 파일도 함께 지워집니다.`)) return;
+    call('server', apiJson(`/api/intake/servers/${server.id}/`, { method: 'DELETE' })).then(() => setSelId(null));
+  };
+  const saveMacs = (rows) => call('mac', apiJson(`/api/intake/servers/${server.id}/macs/`, jsonBody('PUT', { macs: rows })))
+    .then(() => showToast('MAC을 저장했습니다.'));
+  const upload = (kind, target, file) => {
+    const fd = new FormData();
+    fd.append('kind', kind); fd.append('target', target); fd.append('file', file); fd.append('rack', rack.id);
+    setBusy(`file-${kind}`);
+    apiFetch('/api/intake/files/', { method: 'POST', body: fd })
+      .then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || `서버 오류 (${r.status})`); take(d); showToast(`${file.name}을(를) 올렸습니다.`); })
+      .catch(fail).finally(() => setBusy(''));
+  };
+  const delFile = (f) => {
+    if (!window.confirm(`${f.file_name}을(를) 지울까요?`)) return;
+    call('file', apiJson(`/api/intake/files/${f.id}/?rack=${rack.id}`, { method: 'DELETE' }));
+  };
+  // 랙 그림에서 끌어 옮기기 (같은 랙 안)
+  const onDrop = (e, u) => {
+    e.preventDefault();
+    const s = dragRef.current; dragRef.current = null;
+    if (!s || s.start_u === u) return;
+    call('server', apiJson(`/api/intake/servers/${s.id}/`, jsonBody('PUT', { ...s, start_u: u })));
+  };
+
+  if (racks === null) return <div className="flex-1 flex items-center justify-center text-slate-400"><Loader2 className="animate-spin" /></div>;
+
+  const pj = rack?.project;
+  const diagramServers = (rack?.servers || []).map((s) => ({ ...s, status: ready(s) ? 'OPER' : 'WAIT', specs: { asset_type: s.asset_type } }));
+  const TABS = [['rack', '랙'], ['project', '프로젝트'], ['server', server ? '장비' : '장비 (고르세요)']];
+
+  return (
+    <div className="flex-1 flex flex-col min-h-0 p-4 gap-3 overflow-auto">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div>
+          <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2"><Boxes className="text-emerald-600" size={22} /> 사내 입고</h2>
+          <p className="text-sm text-slate-500">회사 셋업실의 사내 입고 전용 랙입니다. 랙 칸을 눌러 장비를 올리고, 셋업 정보·MAC·Parts·납품확인서를 붙여 둡니다.</p>
+        </div>
+        <button className={btnPrimary} onClick={() => setForm({ kind: 'newRack' })}><Plus size={15} /> 랙 추가</button>
+      </div>
+
+      {!racks.length ? (
+        <div className="flex-1 flex items-center justify-center">
+          <div className="text-center bg-white border border-slate-200 rounded-xl px-8 py-10 max-w-md">
+            <Boxes className="mx-auto text-slate-300" size={32} />
+            <p className="mt-3 font-bold text-slate-700">아직 사내 입고 랙이 없습니다</p>
+            <p className="text-sm text-slate-500 mt-1">셋업실 랙을 추가하고 용도·프로젝트를 적어 두세요.</p>
+            <button className={`${btnPrimary} mt-4`} onClick={() => setForm({ kind: 'newRack' })}><Plus size={15} /> 첫 랙 추가</button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex gap-4 min-h-0 flex-1 flex-col xl:flex-row">
+          {/* 랙 목록 */}
+          <div className="xl:w-64 shrink-0 flex xl:flex-col gap-2 overflow-auto">
+            {racks.map((r) => (
+              <button key={r.id} onClick={() => openRack(r.id)}
+                className={`text-left rounded-xl border p-3 min-w-[200px] transition ${rack?.id === r.id ? 'bg-slate-900 text-white border-slate-900' : 'bg-white border-slate-200 hover:border-emerald-400'}`}>
+                <div className="font-bold font-mono text-sm truncate">{r.name}</div>
+                <div className={`text-xs mt-0.5 truncate ${rack?.id === r.id ? 'text-emerald-300' : 'text-emerald-700'}`}>{r.purpose || '용도 미입력'}</div>
+                <div className={`text-[11px] mt-1 flex justify-between gap-2 ${rack?.id === r.id ? 'text-slate-300' : 'text-slate-500'}`}>
+                  <span className="font-mono truncate">{r.pjt_code || 'PJT 없음'}</span><span className="whitespace-nowrap">장비 {r.server_count}</span>
+                </div>
+              </button>
+            ))}
+          </div>
+
+          {rack && (
+            <>
+              {/* 랙 그림 */}
+              <div className="flex flex-col gap-2 min-h-[600px]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs text-slate-500 flex items-center gap-3">
+                    <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-emerald-500" /> S/N·MAC·Parts 다 있음</span>
+                    <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-amber-400" /> 빠진 것 있음</span>
+                  </div>
+                  <button className={btnGhost} disabled={!rack.servers.length} onClick={() => setPaste(true)}><ClipboardPaste size={14} /> MAC 붙여넣기</button>
+                </div>
+                <RackDiagram rack={{ ...rack, total_u_space: rack.total_u }} servers={diagramServers} selectedServerId={selId}
+                  onEmptyUClick={(u) => setForm({ kind: 'server', value: blankServer(u) })}
+                  onServerClick={(s) => { setSelId(s.id); setTab('server'); }}
+                  onDragStart={(e, s) => { dragRef.current = rack.servers.find((x) => x.id === s.id); e.dataTransfer.effectAllowed = 'move'; }}
+                  onDragOver={(e) => e.preventDefault()} onDrop={onDrop}
+                  onRackNameClick={() => setTab('rack')} onCopyImage={() => showToast('사내 입고 랙은 그림 복사를 지원하지 않습니다.', 'warning')} />
+              </div>
+
+              {/* 오른쪽: 랙 · 프로젝트 · 장비 */}
+              <div className="flex-1 min-w-0 bg-white rounded-2xl border border-slate-200 flex flex-col">
+                <div className="flex border-b border-slate-200 px-3 pt-2 gap-1">
+                  {TABS.map(([k, t]) => (
+                    <button key={k} onClick={() => setTab(k)} disabled={k === 'server' && !server}
+                      className={`px-3 py-2 text-sm font-semibold border-b-2 -mb-px disabled:opacity-40 ${tab === k ? 'border-emerald-600 text-emerald-700' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>{t}</button>
+                  ))}
+                </div>
+                <div className="p-4 space-y-4 overflow-auto">
+                  {tab === 'rack' && <>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs text-slate-500">사내 입고 랙 · {rack.total_u}U{rack.location ? ` · ${rack.location}` : ''}</div>
+                        <h3 className="text-2xl font-bold font-mono text-slate-800">{rack.name}</h3>
+                        <p className="text-emerald-700 font-semibold mt-1">{rack.purpose || <span className="text-slate-400 font-normal">용도를 적어 주세요</span>}</p>
+                        {rack.note && <p className="text-sm text-slate-600 mt-1 whitespace-pre-wrap">{rack.note}</p>}
+                      </div>
+                      <div className="flex gap-2 shrink-0">
+                        <button className={btnGhost} onClick={() => setForm({ kind: 'rack' })}>고치기</button>
+                        <button className={`${btnGhost} text-red-600`} onClick={deleteRack} disabled={rack.servers.length > 0} title={rack.servers.length ? '장비가 있으면 지울 수 없습니다' : ''}><Trash2 size={14} /></button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-center">
+                      {[['장비', rack.servers.length], ['준비 끝', rack.servers.filter(ready).length], ['빠진 것 있음', rack.servers.filter((s) => !ready(s)).length]].map(([t, n]) => (
+                        <div key={t} className="rounded-xl bg-slate-50 border border-slate-200 py-2"><div className="text-xl font-bold text-slate-800">{n}</div><div className="text-xs text-slate-500">{t}</div></div>
+                      ))}
+                    </div>
+                    <FileBox title="랙 셋업 정보" hint="이 랙 장비들의 셋업 정보 엑셀 (프로젝트마다 구성이 조금씩 달라 랙마다 둡니다)"
+                      files={rack.files} busy={busy === 'file-RACK_SETUP'} onUpload={(f) => upload('RACK_SETUP', rack.id, f)} onDelete={delFile} />
+                    {rack.servers.some((s) => !ready(s)) && (
+                      <section className="border border-amber-200 bg-amber-50/60 rounded-xl p-3">
+                        <h4 className="text-sm font-bold text-amber-800 flex items-center gap-1.5"><AlertTriangle size={15} /> 빠진 것 있는 장비</h4>
+                        <ul className="mt-1 text-sm">
+                          {rack.servers.filter((s) => !ready(s)).map((s) => (
+                            <li key={s.id}><button className="hover:underline font-mono" onClick={() => { setSelId(s.id); setTab('server'); }}>U{s.start_u} {s.hostname || s.model_name || '(이름 없음)'}</button> <span className="text-amber-700 text-xs">— {missing(s).join(' · ')} 없음</span></li>
+                          ))}
+                        </ul>
+                      </section>
+                    )}
+                  </>}
+
+                  {tab === 'project' && (!pj ? (
+                    <div className="text-sm text-slate-500 py-6 text-center">이 랙에 프로젝트(PJT)가 없습니다. <button className="underline text-emerald-700" onClick={() => setForm({ kind: 'rack' })}>랙 정보 고치기</button>에서 PJT 코드를 골라 주세요.</div>
+                  ) : <>
+                    <div>
+                      <div className="text-xs text-slate-500">프로젝트 (기준정보 PJT)</div>
+                      <h3 className="text-lg font-bold font-mono text-slate-800">{pj.code}</h3>
+                      <p className="text-sm text-slate-600">{[pj.customer && `고객사 ${pj.customer}`, pj.line && `라인 ${pj.line}`, pj.product && `제품 ${pj.product}`].filter(Boolean).join(' · ')}</p>
+                    </div>
+                    <FileBox title="표준 셋업 구성" hint="이 프로젝트의 표준 셋업 구성 (같은 PJT의 모든 랙에서 함께 보임)"
+                      files={pj.files.filter((f) => f.kind === 'STD_SETUP')} busy={busy === 'file-STD_SETUP'} onUpload={(f) => upload('STD_SETUP', pj.code, f)} onDelete={delFile} />
+                    <FileBox title="납품확인서" hint="PDF 원본. 발주·납품 비교에서 올린 것은 아래에 함께 보입니다."
+                      files={pj.files.filter((f) => f.kind === 'DELIVERY')} busy={busy === 'file-DELIVERY'} onUpload={(f) => upload('DELIVERY', pj.code, f)} onDelete={delFile} />
+                    <section className="border border-slate-200 rounded-xl p-3">
+                      <h4 className="text-sm font-bold text-slate-800 flex items-center gap-1.5"><ExternalLink size={14} className="text-blue-600" /> 발주·납품 비교에서 가져온 납품확인서</h4>
+                      {!pj.receiving_project ? <p className="text-xs text-slate-500 mt-1">발주·납품 비교에 이 PJT 프로젝트가 아직 없습니다. 그곳에서 납품확인서를 올리면 여기에도 보입니다.</p> : (
+                        <ul className="mt-1 divide-y divide-slate-100">
+                          {pj.receiving_docs.map((d) => (
+                            <li key={d.id} className="py-1.5 text-sm flex items-center gap-2">
+                              <span className="flex-1 truncate">{d.doc_no || '번호 없음'} · {d.vendor || '공급사 미입력'}</span>
+                              <span className="text-xs text-slate-400">{fmtDate(d.created_at).slice(0, 10)}</span>
+                              {d.has_file ? <a className="text-blue-700 hover:underline text-xs inline-flex items-center gap-1" href={`${API_BASE_URL}${d.url}`}><Download size={13} /> {d.file_name || '원본'}</a> : <span className="text-xs text-slate-400">원본 파일 없음</span>}
+                            </li>
+                          ))}
+                          {!pj.receiving_docs.length && <li className="py-1.5 text-xs text-slate-500">아직 납품확인서가 없습니다.</li>}
+                        </ul>
+                      )}
+                    </section>
+                  </>)}
+
+                  {tab === 'server' && server && <ServerPanel key={JSON.stringify(server)} server={server} busy={busy}
+                    onSave={saveServer} onDelete={deleteServer} onSaveMacs={saveMacs} onUpload={upload} onDeleteFile={delFile} />}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {(form?.kind === 'newRack' || form?.kind === 'rack') && (
+        <RackForm rack={form.kind === 'rack' ? rack : null} saving={busy === 'rack'} onClose={() => setForm(null)} onSave={saveRack} />
+      )}
+      {form?.kind === 'server' && (
+        <Modal title={`U${form.value.start_u}에 장비 올리기 · ${rack.name}`} onClose={() => setForm(null)}>
+          <ServerFields value={form.value} onChange={(v) => setForm({ ...form, value: v })} />
+          <div className="flex justify-end gap-2 mt-4">
+            <button className={btnGhost} onClick={() => setForm(null)}>취소</button>
+            <button className={btnPrimary} disabled={busy === 'server'} onClick={() => addServer(form.value)}>{busy === 'server' && <Loader2 size={14} className="animate-spin" />} 올리기</button>
+          </div>
+        </Modal>
+      )}
+      {paste && rack && <PasteMacs rack={rack} showToast={showToast} onClose={() => setPaste(false)} onDone={(d) => { take(d); setPaste(false); }} />}
+    </div>
+  );
+}
