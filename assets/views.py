@@ -346,6 +346,14 @@ def update_server(request, server_id):
     with transaction.atomic():
         Rack.objects.select_for_update().filter(id=server.rack_id).first()
         clean = validate_server_payload(server.rack, merged, exclude_id=server.id)
+        # 후면 포트(specs.rear)는 후면 편집기만 고친다 — 장비 수정 창의 옛 specs로 덮이지 않게 (2026-12-15)
+        if isinstance(clean.get('specs'), dict):
+            if (server.specs or {}).get('rear') is not None:
+                clean['specs']['rear'] = server.specs['rear']
+                if (server.specs or {}).get('switch_ports') is not None:
+                    clean['specs']['switch_ports'] = server.specs['switch_ports']
+            else:
+                clean['specs'].pop('rear', None)
         for k, v in clean.items():
             setattr(server, k, v)
         server.model_name = merged['model_name']

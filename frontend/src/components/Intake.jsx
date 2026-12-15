@@ -6,6 +6,7 @@ import {
 import { apiJson, apiFetch, jsonBody, API_BASE_URL } from '../api/client';
 import RackDiagram from './RackDiagram';
 import { PjtPicker } from './Receiving';
+import RearPanel from './RearPanel';
 import { btnGhost, btnPrimary, input, fmtDate } from './receivingUi';
 
 /*
@@ -474,7 +475,7 @@ function SetupInfo({ setup }) {
   );
 }
 
-function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs }) {
+function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs, showToast }) {
   const [draft, setDraft] = useState(() => ({ ...server }));   // 부모가 key로 새로 그림
   return <>
     <div className="flex items-start justify-between gap-2">
@@ -496,6 +497,7 @@ function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs }) {
         <MacTable server={server} onSave={onSaveMacs} saving={busy === 'mac'} />
       </section>
     )}
+    {['server', 'switch'].includes(server.asset_type) && <RearPanel scope="intake" deviceId={server.id} showToast={showToast} />}
     <PartsList server={server} />
   </>;
 }
@@ -721,7 +723,7 @@ export default function Intake({ showToast, onOpenReview }) {
                   </>)}
 
                   {tab === 'server' && server && <ServerPanel key={JSON.stringify(server)} server={server} busy={busy}
-                    onSave={saveServer} onDelete={deleteServer} onSaveMacs={saveMacs} />}
+                    onSave={saveServer} onDelete={deleteServer} onSaveMacs={saveMacs} showToast={showToast} />}
                 </div>
               </div>
             </>
