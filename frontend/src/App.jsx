@@ -1136,7 +1136,7 @@ export default function App() {
           ) : view === 'swlicense' ? (
             <Lifecycle key="sw" only="licenses" showToast={showToast} askDelete={askDelete} />
           ) : view === 'intake' ? (
-            <Intake showToast={showToast} />
+            <Intake showToast={showToast} onOpenReview={(id) => { setReviewPick(null); setSearchFocus((f) => ({ view: 'reviews', id, n: (f?.n || 0) + 1 })); setView('reviews'); setSearchTerm(''); }} />
           ) : COMING_SOON[view] ? (
             <ComingSoon {...COMING_SOON[view]} />
           ) : view === 'workboard' ? (
