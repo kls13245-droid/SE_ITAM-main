@@ -21,7 +21,10 @@ const STATUS = {
   MAINT: { label: '장애·점검', badge: 'bg-rose-50 text-rose-600 border-rose-200' },
   WAIT: { label: '셋업 대기', badge: 'bg-amber-50 text-amber-700 border-amber-200' },
   IDLE: { label: '유휴', badge: 'bg-slate-100 text-slate-600 border-slate-200' },
+  SETUP: { label: '셋업 진행', badge: 'bg-sky-50 text-sky-700 border-sky-200' },
+  HOLD: { label: '셋업 보류', badge: 'bg-orange-50 text-orange-700 border-orange-200' },
 };
+const SETUP_STAGE = ['WAIT', 'SETUP', 'HOLD'];
 const isAuto = (s) => /자동\s*배치/.test(s.description || '');
 const uRange = (s) => {
   const a = Number(s.start_u) || 0; const n = Number(s.size_u) || 1;
@@ -92,8 +95,8 @@ function Drawer({ item, open, onClose, onOpenServer, onOpenIncidents }) {
   const specs = Object.entries(s.specs || {}).filter(([k, v]) => v && !/ip$/i.test(k) && k !== 'serial_number');
   const steps = [
     ['랙 실장', 'done'],
-    ['셋업', s.status === 'WAIT' ? 'now' : 'done'],
-    ['정상 운영', s.status === 'OPER' ? 'now' : s.status === 'WAIT' ? 'todo' : s.status === 'MAINT' ? 'warn' : 'todo'],
+    ['셋업', SETUP_STAGE.includes(s.status) ? 'now' : 'done'],
+    ['정상 운영', s.status === 'OPER' ? 'now' : SETUP_STAGE.includes(s.status) ? 'todo' : s.status === 'MAINT' ? 'warn' : 'todo'],
   ];
   const row = (k, v, cls = 'text-slate-800 font-semibold') => (
     <div className="flex justify-between gap-4 p-3.5"><span className="text-slate-500 shrink-0">{k}</span><span className={`text-right break-all ${cls}`}>{v || <span className="text-slate-300 font-normal">—</span>}</span></div>
@@ -137,9 +140,9 @@ function Drawer({ item, open, onClose, onOpenServer, onOpenIncidents }) {
 
           <div className="p-6 overflow-y-auto flex-1 space-y-5 text-xs">
             {tab === 'info' && <>
-              {(s.status === 'MAINT' || s.status === 'WAIT') && (
+              {(s.status === 'MAINT' || SETUP_STAGE.includes(s.status)) && (
                 <div className={`p-4 rounded-xl border leading-relaxed ${s.status === 'MAINT' ? 'bg-rose-50/70 border-rose-200/80 text-rose-800' : 'bg-amber-50/70 border-amber-200/80 text-amber-800'}`}>
-                  <strong className="block font-bold mb-1">{s.status === 'MAINT' ? '장애·점검 대상' : '셋업 대기'}</strong>
+                  <strong className="block font-bold mb-1">{s.status === 'MAINT' ? '장애·점검 대상' : st.label}</strong>
                   {s.description || (s.status === 'MAINT' ? '등록된 장애 내용이 없습니다.' : '랙에 실장되었고 셋업을 기다리는 장비입니다.')}
                 </div>
               )}

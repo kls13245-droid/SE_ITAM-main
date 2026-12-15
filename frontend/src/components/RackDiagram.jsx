@@ -10,6 +10,8 @@ function getStatusLED(status) {
     case 'MAINT': return 'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.9)] animate-pulse';
     case 'IDLE': return 'bg-slate-400';
     case 'WAIT': return 'bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.8)]';
+    case 'SETUP': return 'bg-sky-500 shadow-[0_0_6px_rgba(14,165,233,0.8)]';
+    case 'HOLD': return 'bg-orange-500';
     default: return 'bg-slate-300';
   }
 }
@@ -30,6 +32,10 @@ function statusBorderClass(status) {
       return 'border-l-4 border-l-slate-400 border-y-slate-300 border-r-slate-300 text-slate-600';
     case 'WAIT':
       return 'border-l-4 border-l-amber-400 border-y-amber-200 border-r-amber-200 text-amber-900 bg-amber-50';
+    case 'SETUP':
+      return 'border-l-4 border-l-sky-500 border-y-sky-200 border-r-sky-200 text-sky-900 bg-sky-50';
+    case 'HOLD':
+      return 'border-l-4 border-l-orange-500 border-y-orange-200 border-r-orange-200 text-orange-900 bg-orange-50';
     default:
       return 'border-slate-300 text-slate-800';
   }

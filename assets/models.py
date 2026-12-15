@@ -30,6 +30,7 @@ class ServerAsset(models.Model):
     STATUS_CHOICES = [
         ('WAIT', '입고 대기'),
         ('SETUP', '셋업 진행'),
+        ('HOLD', '셋업 보류'),   # 2026-12-11 작업 보드 '보류' 칸
         ('OPER', '납품/운영'),
         ('MAINT', '장애/수리'),
         ('IDLE', '유휴/폐기'),
@@ -46,6 +47,9 @@ class ServerAsset(models.Model):
     
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='WAIT', verbose_name="현재 상태")
     setup_year = models.CharField(max_length=4, blank=True, verbose_name="도입년도")
+    # 셋업 단계(입고 대기·셋업 진행·셋업 보류) → 납품/운영으로 바뀐 날. 작업 보드 '완료' 칸은 올해 이 날짜가 있는 장비만 보여 준다
+    #   (운영 장비 전체가 완료 칸에 쌓이지 않도록). 다시 셋업 단계로 돌리면 지운다. save()가 채움.
+    setup_done_on = models.DateField(null=True, blank=True, verbose_name="셋업 완료일")
     description = models.TextField(blank=True, verbose_name="자산 용도/설명")
     
     # 상세 제원 (CPU, RAM, GPU, IP 등은 JSON으로 유연하게 저장)
@@ -72,6 +76,7 @@ class ServerAsset(models.Model):
     def from_db(cls, db, field_names, values):
         obj = super().from_db(db, field_names, values)
         obj._loaded_specs = dict(obj.specs) if isinstance(obj.specs, dict) else {}
+        obj._loaded_status = obj.status if 'status' in field_names else None
         return obj
 
     def sync_spec_columns(self):
@@ -103,10 +108,25 @@ class ServerAsset(models.Model):
             specs['field_asset_id'] = self.field_asset_id
         self.specs = specs
 
+    SETUP_STAGE = ('WAIT', 'SETUP', 'HOLD')   # 셋업 단계 상태
+
+    def mark_setup_done(self):
+        """셋업 단계 → 납품/운영이면 셋업 완료일 = 오늘, 다시 셋업 단계면 지움 (어느 화면에서 바꿔도 같게)"""
+        before = getattr(self, '_loaded_status', None)
+        if self.status in self.SETUP_STAGE:
+            self.setup_done_on = None
+        elif self.status == 'OPER' and before in self.SETUP_STAGE and not self.setup_done_on:
+            from django.utils import timezone
+            self.setup_done_on = timezone.localdate()
+
     def save(self, *args, **kwargs):
         self.sync_spec_columns()
+        self.mark_setup_done()
+        if kwargs.get('update_fields') is not None and 'status' in kwargs['update_fields']:
+            kwargs['update_fields'] = set(kwargs['update_fields']) | {'setup_done_on'}
         super().save(*args, **kwargs)
         self._loaded_specs = dict(self.specs)
+        self._loaded_status = self.status
 
     def __str__(self):
         return f"{self.hostname or self.model_name} ({self.rack.name if self.rack else '미실장'})"

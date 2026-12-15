@@ -35,7 +35,7 @@ def guess_size_u(model_name):
 STATUS_CODES = {code for code, _ in ServerAsset.STATUS_CHOICES}
 # CSV에 한글 상태명으로 적어도 인식되도록
 STATUS_ALIASES = {label.replace(" ", ""): code for code, label in ServerAsset.STATUS_CHOICES}
-STATUS_ALIASES.update({"입고대기": "WAIT", "셋업": "SETUP", "운영": "OPER", "장애": "MAINT", "수리": "MAINT", "유휴": "IDLE", "폐기": "IDLE"})
+STATUS_ALIASES.update({"입고대기": "WAIT", "셋업": "SETUP", "운영": "OPER", "장애": "MAINT", "수리": "MAINT", "유휴": "IDLE", "폐기": "IDLE", "보류": "HOLD"})
 
 ASSET_TYPES = {"server", "storage", "switch"}
 IP_FIELDS = ("public_ip", "virtual_ip", "private_ip", "mgmt_ip")
@@ -192,7 +192,7 @@ CSV_COLUMNS = [
     ("hostname", "호스트명 (필수)", "kr-gh-web01", ["호스트명", "호스트", "host"]),
     ("model_name", "모델명", "PowerEdge R660", ["model", "모델", "모델명", "product"]),
     ("asset_type", "장비 종류 server/storage/switch", "server", ["type", "종류", "장비종류"]),
-    ("status", "상태 WAIT/SETUP/OPER/MAINT/IDLE", "OPER", ["상태"]),
+    ("status", "상태 WAIT/SETUP/HOLD/OPER/MAINT/IDLE", "OPER", ["상태"]),
     ("start_u", "시작 U (장비의 가장 아래 U, 필수)", "40", ["start", "시작u", "u", "위치"]),
     ("size_u", "크기 U (비우면 모델명으로 추정)", "1", ["size", "크기", "높이"]),
     ("setup_year", "도입년도", "2025", ["year", "도입년도"]),
@@ -361,7 +361,7 @@ def validate_import(rack, parsed_rows):
             raw_status = (row.get("status") or "WAIT").strip()
             status = raw_status.upper() if raw_status.upper() in STATUS_CODES else STATUS_ALIASES.get(raw_status.replace(" ", ""))
             if not status:
-                raise ValidationError(f"알 수 없는 상태값: '{raw_status}' (WAIT/SETUP/OPER/MAINT/IDLE 중 하나)")
+                raise ValidationError(f"알 수 없는 상태값: '{raw_status}' (WAIT/SETUP/HOLD/OPER/MAINT/IDLE 중 하나)")
 
             asset_type = (row.get("asset_type") or "server").strip().lower()
             if asset_type not in ASSET_TYPES:

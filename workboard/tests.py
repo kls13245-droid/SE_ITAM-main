@@ -124,21 +124,42 @@ class WorkboardMoveTest(TestCase):
         inc.refresh_from_db()
         self.assertEqual((inc.status, inc.done_on), ('WAIT', None))
 
-    def test_setup_only_wait_and_doing(self):
+    def test_setup_all_columns(self):
+        """셋업도 대기·진행·보류·완료 모두 (2026-12-11). 완료 = 납품/운영 + 셋업 완료일"""
         s = ServerAsset.objects.create(hostname='new-01', status='WAIT')
+        ServerAsset.objects.create(hostname='run-01', status='OPER')   # 예전부터 운영 → 완료 칸에 안 나옴
         tid = f'srv-{s.id}'
-        self.move(tid, 'doing')
+        self.assertEqual(self.card(self.c.get('/api/workboard/').json(), tid)['moves'], ['wait', 'doing', 'hold', 'done'])
+        for col, status in (('doing', 'SETUP'), ('hold', 'HOLD')):
+            d = self.move(tid, col)
+            s.refresh_from_db()
+            self.assertEqual((s.status, s.setup_done_on), (status, None))
+            self.assertEqual(self.card(d, tid)['status'], col)
+        d = self.move(tid, 'done')
         s.refresh_from_db()
-        self.assertEqual(s.status, 'SETUP')
-        self.assertIn('옮길 수 없습니다', self.move(tid, 'done', 400)['error'])
-        self.move(tid, 'hold', 400)
+        self.assertEqual((s.status, s.setup_done_on), ('OPER', self.today))
+        self.assertEqual(self.card(d, tid)['status'], 'done')
+        self.assertIn('셋업 완료', self.card(d, tid)['date'])
+        self.assertNotIn('run-01', {t['title'] for t in d['tasks']})
+        self.assertEqual(d['summary']['setup'], {'wait': 0, 'doing': 0, 'hold': 0, 'done': 1})
+        self.move(tid, 'wait')
         s.refresh_from_db()
-        self.assertEqual(s.status, 'SETUP')
+        self.assertEqual((s.status, s.setup_done_on), ('WAIT', None))
+        # 장애·유휴 장비는 보드에 없으므로 옮기지 않음
+        s.status = 'MAINT'
+        s.save()
+        self.move(tid, 'doing', 400)
+
+    def test_setup_done_date_from_rack_screen(self):
+        """랙 화면 등 다른 곳에서 셋업 단계 → 납품/운영으로 바꿔도 셋업 완료일이 들어간다"""
+        s = ServerAsset.objects.create(hostname='new-02', status='SETUP')
+        s = ServerAsset.objects.get(id=s.id)
         s.status = 'OPER'
         s.save()
-        self.move(tid, 'wait', 400)   # 이미 운영 장비가 된 것은 보드에서 바꾸지 않음
-        s.refresh_from_db()
-        self.assertEqual(s.status, 'OPER')
+        self.assertEqual(s.setup_done_on, self.today)
+        s.status = 'MAINT'   # 운영 중 장애 → 완료일은 그대로
+        s.save()
+        self.assertEqual(s.setup_done_on, self.today)
 
     def test_review_doing_and_done(self):
         case = ReviewCase.objects.create(title='AEGIS', status='REVIEW', year='2026')
