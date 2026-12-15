@@ -5154,3 +5154,56 @@ class FreeLinuxTest(TestCase):
         self.assertTrue(box['os'].startswith('VMware'))
         self.assertEqual(swarch.vm_os_line('OS Rocky 9'), 'OS Rocky 9')
         self.assertEqual(swarch.vm_os_line(' '), '')
+
+
+class CpuSpecScoreSheetTest(TestCase):
+    """'리소스 산정' 신규 CPU Spec(R열) = SPEC CPU2017 점수 (2026-12-15 강재규)"""
+
+    def setUp(self):
+        from catalog import spec_score
+        from catalog.tests import SAMPLE, row, write_csv
+        spec_score.import_file(write_csv(SAMPLE + [
+            row(b, 'Intel Xeon Gold 5515+', 2, v) for b, v in
+            (('CINT2017rate', 180), ('CFP2017rate', 250), ('CINT2017', 12), ('CFP2017', 170))]))
+        self.items = [server('DB-A', vm_win=1, core=16), server('VM-HOST', os_name='vSphere 8.0', vm_win=2, core=8)]
+        self.items[0]['id'], self.items[1]['id'] = 11, 12
+
+    def sheet(self, items=None, res=None):
+        wb = spec.build_workbook('DMS25', items or self.items, spec.Master.from_db(), res_data=res)
+        ws = wb[spec.RESOURCE_SHEET]
+        hosts = [ws[f'D{r}'].value for r in range(1, ws.max_row + 1)]
+        return ws, {h: i + 1 for i, h in enumerate(hosts) if h}
+
+    def test_r_filled_with_score(self):
+        ws, at = self.sheet()
+        r = at['DB-A']
+        # 5515+(2칩): (180 + 250 + 12 + 170 + int rate 샘플 200·100) → int rate 평균 (200+100+180)/3 = 160
+        self.assertEqual(ws[f'R{r}'].value, round((160 + 250 + 12 + 170) / 4, 1))
+        self.assertIsNone(ws[f'R{r}'].comment)                          # 셀 메모는 넣지 않음
+        self.assertEqual(ws[f'R{r}'].fill.fgColor.rgb[-6:], 'FFF2CC')   # 노란 칸 그대로 (고칠 수 있음)
+        h = at['VM-HOST']
+        self.assertEqual(ws[f'R{h}'].value, ws[f'R{r}'].value)         # VM 호스트도 (vCore Spec 계산에 씀)
+        self.assertTrue(str(ws[f'T{h + 1}'].value).startswith(f'=IFERROR($R${h}/$Q${h}'))
+
+    def test_saved_value_wins(self):
+        ws, at = self.sheet(res={'rows': {'11': {'host': {'R': 123.4}}}})
+        self.assertEqual(ws[f"R{at['DB-A']}"].value, 123.4)
+
+    def test_unknown_cpu_left_for_user(self):
+        items = [dict(self.items[0], data=dict(self.items[0]['data'], cpu='Xeon Gold 9999'))]
+        ws, at = self.sheet(items)
+        r = at['DB-A']
+        self.assertIsNone(ws[f'R{r}'].value)
+        self.assertIn('SPEC 점수 없음', ws[f'AP{r}'].value)
+
+    def test_no_lookup_no_change(self):
+        """기준정보 없이 만든 엑셀(Master())은 예전처럼 빈 칸"""
+        ws = spec.build_workbook('DMS25', self.items, spec.Master())[spec.RESOURCE_SHEET]
+        self.assertIsNone(ws[f'R{spec.RES_FIRST_ROW}'].value)
+        self.assertIsNone(ws[f'R{spec.RES_FIRST_ROW}'].comment)
+
+    def test_resource_tab_rows(self):
+        from . import resource
+        rows = {r['host']: r for r in resource.rows(self.items, None, spec.Master.from_db())}
+        self.assertEqual(rows['DB-A']['auto']['R'], round((160 + 250 + 12 + 170) / 4, 1))
+        self.assertIn('5515+', rows['DB-A']['auto']['R_note'])

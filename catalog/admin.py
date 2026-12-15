@@ -1,7 +1,8 @@
 from django.contrib import admin
 from simple_history.admin import SimpleHistoryAdmin
 
-from .models import CpuSpec, DirectPrice, MasterList, ModelLifecycle, ModelSpecLink, PartCode, ServerSlotSpec, ValueAlias
+from .models import (CpuSpec, DirectPrice, MasterList, ModelLifecycle, ModelSpecLink, PartCode, ServerSlotSpec, SpecSnapshot,
+                     ValueAlias)
 
 
 @admin.register(PartCode)
@@ -53,3 +54,11 @@ class ModelLifecycleAdmin(SimpleHistoryAdmin):
 @admin.register(DirectPrice)
 class DirectPriceAdmin(SimpleHistoryAdmin):
     list_display = ('key', 'unit_price', 'unit_note', 'base_date', 'updated_at')
+
+
+@admin.register(SpecSnapshot)
+class SpecSnapshotAdmin(admin.ModelAdmin):
+    """SPEC 결과 파일 (넣기는 python3 manage.py load_spec_results)"""
+    list_display = ('suite', 'file_name', 'downloaded_on', 'row_count', 'is_active', 'imported_at')
+    list_filter = ('suite', 'is_active')
+    readonly_fields = ('suite', 'file_name', 'downloaded_on', 'row_count', 'imported_at')

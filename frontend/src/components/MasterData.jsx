@@ -228,14 +228,25 @@ function Master({ showToast }) {
               </div>
             )}
             {sub === 'cpus' && (
-              <table className="w-full text-sm">
-                <thead className="bg-slate-50 text-slate-500 text-xs sticky top-0"><tr><th className="text-left px-4 py-2">CPU</th><th className="text-left px-4 py-2">클럭 (GHz)</th><th className="text-left px-4 py-2">코어</th></tr></thead>
-                <tbody>
-                  {data.cpus.filter(c => match(c.name)).map(c => (
-                    <tr key={c.id} className="border-t border-slate-50"><td className="px-4 py-2 font-medium">{c.name}</td><td className="px-4 py-2">{c.clock}</td><td className="px-4 py-2">{c.cores}</td></tr>
-                  ))}
-                </tbody>
-              </table>
+              <>
+                <div className="px-4 py-2 text-xs text-slate-500 border-b border-slate-100">
+                  SPEC 점수 = SPEC CPU2017 결과 중 CPU 모델·칩 수가 같은 것의 4종(int·fp × rate·speed) Base 평균을 다시 평균한 값 (고객사 계산식).
+                  리소스 산정 시트의 CPU Spec 칸에 씁니다.{' '}
+                  {data.spec_info ? <span className="font-medium text-slate-600">기준 파일: {data.spec_info.file} ({data.spec_info.count.toLocaleString()}건)</span>
+                    : <span className="font-medium text-amber-600">SPEC 결과 파일이 없습니다 — 서버에서 python3 manage.py load_spec_results 를 실행해 주세요.</span>}
+                </div>
+                <table className="w-full text-sm">
+                  <thead className="bg-slate-50 text-slate-500 text-xs sticky top-0"><tr><th className="text-left px-4 py-2">CPU</th><th className="text-left px-4 py-2">클럭 (GHz)</th><th className="text-left px-4 py-2">코어</th><th className="text-left px-4 py-2">SPEC 점수 (칩 수별)</th></tr></thead>
+                  <tbody>
+                    {data.cpus.filter(c => match(c.name)).map(c => (
+                      <tr key={c.id} className="border-t border-slate-50"><td className="px-4 py-2 font-medium">{c.name}</td><td className="px-4 py-2">{c.clock}</td><td className="px-4 py-2">{c.cores}</td>
+                        <td className="px-4 py-2">{Object.keys(c.spec || {}).length
+                          ? Object.entries(c.spec).map(([k, v]) => <span key={k} className="mr-3"><span className="text-slate-400">{k}칩</span> <b className="text-indigo-700">{v}</b></span>)
+                          : <span className="text-slate-300">-</span>}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
             )}
           </div>
         </div>
