@@ -9,7 +9,7 @@
 - 원래 건물 이름에 더 있던 글('P2 F동'의 F동)은 랙 위치 앞에 원래 건물 이름으로 남긴다.
 - 서버 현황(FieldAsset)의 단지·현장 글자는 바꾸지 않는다 (임시 정리). 랙 장비에는 변경 이력을 남긴다.
 - 옮길 건물에 같은 이름 랙이 있으면 '랙 이름 (원래 건물)'로 이름을 바꿔 옮긴다.
-- 랙 안 장비와 같은 호스트명이 옮길 건물에 이미 있으면 그 랙은 옮기지 않고 알려 준다.
+- 랙 안 장비와 같은 호스트명이 옮길 건물에 이미 있어도 옮긴다 (랙이 달라 구분됨, 보고에 '같은 호스트명'으로 남김).
 - 옮기고 나서 비게 된 (기준표에 없는) 건물·캠퍼스는 지운다. 랙이 없던 빈 건물도 낱말이 맞으면 그 사이트로 옮긴다.
 - 한 일은 모두 백업(JSON)에 남기고 undo() 로 되돌린다.
 """
@@ -88,9 +88,8 @@ def arrange(apply=False):
                 continue
             clash = [s.hostname for s in rack.servers.all()
                      if s.hostname and hostname_taken(s.hostname, exclude_id=s.id, building=dest)]
-            if clash:
-                report["skipped"].append(f"{where} → {campus.name} › {dest.name}: 같은 호스트명 있음 ({', '.join(clash[:3])})")
-                continue
+            if clash:   # 랙이 달라 구분되므로 옮긴다 (2026-12-16), 보고에만 남김
+                report["skipped"].append(f"{where} → {campus.name} › {dest.name}: 같은 호스트명 있음 ({', '.join(clash[:3])}) — 그대로 옮김")
             new_name = rack.name
             if Rack.objects.filter(building=dest, name__iexact=new_name).exists():
                 base, n = f"{rack.name} ({src.name})", 2

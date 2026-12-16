@@ -965,18 +965,21 @@ class MoveRackTest(BaseTest):
         self.fa.refresh_from_db()
         self.assertEqual((self.fa.complex, self.fa.site_group), ('기흥', 'S2 MMS'))
 
-    def test_refused_on_clash(self):
+    def test_rack_name_clash_refused_hostname_clash_warns(self):
         Rack.objects.create(building=self.other_b, name='r01', total_u_space=42)  # 같은 랙 이름 (대소문자 무시)
         d = self.move(self.other_b, dry_run=True).json()
         self.assertTrue(any('같은 이름의 랙' in p for p in d['problems']), d)
         Rack.objects.filter(building=self.other_b).update(name='R99')
         other = Rack.objects.get(building=self.other_b)
         ServerAsset.objects.create(rack=other, hostname='db01', start_u=1, size_u=1)  # 호스트명 겹침
+        # (2026-12-16) 랙을 통째로 옮길 때 같은 호스트명은 막지 않고 경고만 — 랙이 달라 구분됨
+        d = self.move(self.other_b, dry_run=True).json()
+        self.assertEqual(d['problems'], [])
+        self.assertTrue(any('DB01' in w for w in d['warnings']), d)
         r = self.move(self.other_b)
-        self.assertEqual(r.status_code, 400)
-        self.assertIn('DB01', r.json()['error'])
+        self.assertEqual(r.status_code, 200, r.content)
         self.rack.refresh_from_db()
-        self.assertEqual(self.rack.building_id, self.building.id)
+        self.assertEqual(self.rack.building_id, self.other_b.id)
 
     def test_empty_rack_and_missing_building(self):
         empty = Rack.objects.create(building=self.building, name='R05', total_u_space=42)

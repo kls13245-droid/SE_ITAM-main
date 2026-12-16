@@ -32,9 +32,9 @@ class Command(BaseCommand):
         r = arrange(apply=apply)
         w = self.stdout.write
         w(self.style.SUCCESS(f"{'' if apply else '[확인만] '}옮김 {len(r['moved'])}개 · 그대로 {len(r['kept'])}개 · "
-                             f"건너뜀 {len(r['skipped'])}개 · 빈 건물 옮김 {len(r['buildings_moved'])}개 · 지움 {len(r['deleted'])}개"))
+                             f"같은 호스트명 {len(r['skipped'])}개 · 빈 건물 옮김 {len(r['buildings_moved'])}개 · 지움 {len(r['deleted'])}개"))
         for title, key in (("옮길 랙" if not apply else "옮긴 랙", 'moved'), ("빈 건물", 'buildings_moved'),
-                           ("그대로 둔 랙 (화면의 미분류·기타)", 'kept'), ("건너뛴 랙", 'skipped'), ("지운 것", 'deleted')):
+                           ("그대로 둔 랙 (화면의 미분류)", 'kept'), ("같은 호스트명이 있는 랙 (옮김)", 'skipped'), ("지운 것", 'deleted')):
             if r[key]:
                 w(self.style.WARNING(f"\n{title} {len(r[key])}:") if key in ('kept', 'skipped') else f"\n{title} {len(r[key])}:")
                 for x in r[key]:
