@@ -270,3 +270,59 @@ class SetupGuestMoveTest(SetupDocReviewValuesTest):
         sto = rows[3]
         r = self.c.post(f"/api/setup-docs/guests/{g['id']}/move/", {'unit': sto['id']}, content_type='application/json')
         self.assertEqual(r.status_code, 400)   # 스토리지로는 못 옮김
+
+
+class SetupVmSourceTest(TestCase):
+    """VM 호스트인데 리소스 산정 VM 줄이 없을 때 (12/16: 'DM Server' 문서에서 VM이 미리 안 만들어짐)"""
+
+    def setUp(self):
+        User.objects.create_user('u', password='pw')
+        self.c = Client()
+        self.c.login(username='u', password='pw')
+        CpuSpec.objects.create(name='Xeon Gold 6430', clock='2.1', cores='16')
+        self.case = ReviewCase.objects.create(title='DM Server', product='DM', line='S1L', status='DONE')
+        vm = dict(cpu='Xeon Gold 6430', cpu_qty='2', mem='DDR5 32', mem_qty='4', os='vSphere 8.0')
+        self.items = [SpecItem.objects.create(case=self.case, block='server', order=i, name=f'T1-DM25-SVR-0{i}', qty=1,
+                                              maker='Dell', model='R760', data=dict(vm)) for i in (1, 2, 3)]
+
+    def post(self, url, data=None):
+        r = self.c.post(url, data or {}, content_type='application/json')
+        self.assertEqual(r.status_code, 200, r.content.decode())
+        return r.json()
+
+    def make(self):
+        return self.post('/api/setup-docs/', {'source': 'review', 'case': self.case.id})['doc']
+
+    def test_vms_from_sw_architecture(self):
+        from reviews import swarch
+        from reviews.services import case_items
+        box = swarch.layout(case_items(self.case))['boxes'][0]
+        self.assertEqual(len(box['members']), 3)   # SVR-01~03 한 박스
+        ReviewDiagram.objects.create(case=self.case, kind='sw', data={'boxes': {box['key']: {'vms': [
+            {'name': 'T1-DM25-IFR-01'}, {'name': 'T1-DM25-IFR-02'}, {'name': 'T1-DM25-IFR-03'}, {'name': 'T1-DM25-MGR'}]}}})
+        rows = self.make()['unit_rows']
+        self.assertEqual([[g['hostname'] for g in u['guests']] for u in rows],
+                         [['T1-DM25-IFR-01', 'T1-DM25-MGR'], ['T1-DM25-IFR-02'], ['T1-DM25-IFR-03']])
+        self.assertTrue(rows[0]['vm_host'])
+
+    def test_blank_vms_from_counts_and_hint(self):
+        for it in self.items:
+            it.data = dict(it.data, vm_win='1', vm_linux='2')
+            it.save()
+        rows = self.make()['unit_rows']
+        self.assertEqual([g['os'] for g in rows[1]['guests']], ['Windows Server', 'RHEL', 'RHEL'])
+
+    def test_refill_after_review_filled(self):
+        d = self.make()
+        self.assertEqual([len(u['guests']) for u in d['unit_rows']], [0, 0, 0])   # 심의에 VM 정보 없음
+        self.assertTrue(all(u['vm_host'] for u in d['unit_rows']))
+        ReviewDiagram.objects.create(case=self.case, kind='res', data={'rows': {
+            str(self.items[0].id): {'guests': [{'E': 'WEB', 'S': 8, 'AA': 16}]},
+            str(self.items[2].id): {'guests': [{'E': 'DB', 'S': 16, 'AA': 64}]}}})
+        keep = d['unit_rows'][2]
+        self.c.put(f"/api/setup-docs/units/{keep['id']}/", {'guests': [{'hostname': '손으로 넣은 VM'}]}, content_type='application/json')
+        r = self.post(f"/api/setup-docs/{d['id']}/refill-vms/")
+        self.assertEqual(r['added'], 1)
+        self.assertEqual([[g['hostname'] for g in u['guests']] for u in r['doc']['unit_rows']],
+                         [['WEB'], [], ['손으로 넣은 VM']])   # VM 줄이 있는 서버는 그대로
+        self.assertEqual(r['doc']['unit_rows'][0]['guests'][0]['core'], '8')
