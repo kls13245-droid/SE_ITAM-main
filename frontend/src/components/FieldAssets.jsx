@@ -490,7 +490,7 @@ export default function FieldAssets({ hwType = 'server', onHwType, showToast, fo
           onDelete={() => deleteAsset(selected)} onAssetChanged={applyAsset} showToast={showToast} />, document.body)}
       {formAsset && createPortal(
         <FieldAssetForm asset={formAsset} options={options} onCancel={() => setFormAsset(null)} onSave={saveAsset} />, document.body)}
-      {bulkOpen && createPortal(<FieldAssetBulk assets={checkedAssets} onCancel={() => setBulkOpen(false)} onSave={saveBulk} />, document.body)}
+      {bulkOpen && createPortal(<FieldAssetBulk assets={checkedAssets} pool={data.items} onCancel={() => setBulkOpen(false)} onSave={saveBulk} />, document.body)}
       {placeState && createPortal(<PlaceConfirm state={placeState} onCancel={() => setPlaceState(null)} onCommit={commitPlace} />, document.body)}
       {importState && createPortal(<ImportConfirm state={importState} onCancel={() => setImportState(null)} onCommit={commitImport} />, document.body)}
     </div>

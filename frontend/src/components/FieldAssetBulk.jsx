@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { X, ClipboardCheck, Loader2 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { X, ClipboardCheck, Loader2, Search, Check, Plus } from 'lucide-react';
 import { FIELD_STATUSES, HEALTH_VALUES, IPMI_STATUSES, PARTS, PM_STATUSES } from './fieldAssetConstants';
 
 /*
@@ -24,14 +24,70 @@ const FIELDS = [
   ['status', '상태', 'select', FIELD_STATUSES],
   ['ipmi_status', 'IPMI 상태', 'select', IPMI_STATUSES],
   ['warranty_end', '워런티 종료', 'date'],
-  ['site_group', '현장', 'text'],
-  ['complex', '단지', 'text'],
-  ['product', '제품', 'text'],
-  ['model_name', 'Model', 'text'],
+  ['site_group', '현장', 'pick'],
+  ['complex', '단지', 'pick'],
+  ['product', '제품', 'pick'],
+  ['model_name', 'Model', 'pick'],
   ['note', '비고 (덮어씀)', 'textarea'],
 ];
 
-export default function FieldAssetBulk({ assets, onCancel, onSave }) {
+// 지금 데이터에 있는 값 목록에서 스크롤해 고르기 (2026-12-16 강민수): 찾기 칸 + 값(대수) 목록, 목록에 없으면 「＋ 새 값」
+function PickList({ label, values, value, onPick, disabled }) {
+  const [q, setQ] = useState('');
+  const t = q.trim().toLowerCase();
+  const shown = t ? values.filter(([v]) => v.toLowerCase().includes(t)) : values;
+  const exact = values.some(([v]) => v.toLowerCase() === t);
+  const row = (v, n, extra) => {
+    const on = !disabled && value === v;
+    return (
+      <li key={extra || v}>
+        <button type="button" role="option" aria-selected={on} onClick={() => onPick(v)}
+          className={`w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-sm ${on ? 'bg-blue-600 text-white' : 'hover:bg-blue-50 text-slate-700'}`}>
+          <span className="w-3.5 shrink-0">{on && <Check size={14} />}</span>
+          <span className={`truncate ${extra === 'empty' ? 'italic text-slate-400' : ''} ${on && extra === 'empty' ? 'text-white' : ''}`}>{extra === 'empty' ? '(비움)' : v}</span>
+          {n != null && <span className={`ml-auto text-xs shrink-0 ${on ? 'text-blue-100' : 'text-slate-400'}`}>{n}대</span>}
+        </button>
+      </li>
+    );
+  };
+  return (
+    <div className={`rounded-lg border ${disabled ? 'border-slate-200 bg-slate-50' : 'border-blue-300 bg-white'}`}>
+      <div className="flex items-center gap-1.5 px-2.5 border-b border-slate-200">
+        <Search size={13} className="text-slate-400 shrink-0" />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`${label} 찾기 · 없으면 새로 입력`} aria-label={`${label} 찾기`}
+          className="flex-1 min-w-0 py-1.5 text-sm outline-none bg-transparent" />
+        {!disabled && value && <span className="text-xs text-blue-700 font-semibold truncate max-w-[45%]" title={value}>→ {value}</span>}
+      </div>
+      <ul role="listbox" aria-label={`${label} 값`} className="max-h-40 overflow-y-auto py-1">
+        {t && !exact && (
+          <li>
+            <button type="button" onClick={() => onPick(q.trim())} className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-sm text-blue-700 hover:bg-blue-50">
+              <Plus size={14} className="shrink-0" /> 새 값으로: <b className="truncate">{q.trim()}</b>
+            </button>
+          </li>
+        )}
+        {shown.map(([v, n]) => row(v, n))}
+        {!shown.length && !t && <li className="px-2.5 py-1.5 text-xs text-slate-400">값이 없습니다</li>}
+        {!t && row('', null, 'empty')}
+      </ul>
+    </div>
+  );
+}
+
+const countValues = (list, key) => {
+  const m = new Map();
+  for (const a of list) { const v = (a[key] || '').trim(); if (v) m.set(v, (m.get(v) || 0) + 1); }
+  return [...m.entries()].sort((x, y) => x[0].localeCompare(y[0], 'ko', { numeric: true }));
+};
+
+export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) {
+  // 고를 값: 지금 H/W 현황에 있는 값 (현장·단지·제품은 서버·스토리지 전체, Model 은 고른 장비와 같은 종류만)
+  const pickValues = useMemo(() => {
+    const types = new Set(assets.map(a => (a.hw_type === 'storage' ? 'storage' : 'server')));
+    const sameType = pool.filter(a => types.has(a.hw_type === 'storage' ? 'storage' : 'server'));
+    return { site_group: countValues(pool, 'site_group'), complex: countValues(pool, 'complex'),
+      product: countValues(pool, 'product'), model_name: countValues(sameType, 'model_name') };
+  }, [assets, pool]);
   const [doPm, setDoPm] = useState(true);
   const [pm, setPm] = useState({
     pm_date: today(), pm_status: '완료', worker: currentUser(), note: '',
@@ -151,6 +207,9 @@ export default function FieldAssetBulk({ assets, onCancel, onSave }) {
                       <option value="">(비움)</option>
                       {opts.map(v => <option key={v}>{v}</option>)}
                     </select>
+                  ) : type === 'pick' ? (
+                    <PickList label={label} values={pickValues[k] || []} value={fields[k] ?? ''} disabled={!on[k]}
+                      onPick={(v) => { setFields({ ...fields, [k]: v }); setOn({ ...on, [k]: true }); }} />
                   ) : type === 'textarea' ? (
                     <textarea rows={2} disabled={!on[k]} value={fields[k] ?? ''} onChange={(e) => setFields({ ...fields, [k]: e.target.value })} className={inputCls} />
                   ) : (
