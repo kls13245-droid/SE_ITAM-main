@@ -185,6 +185,13 @@ class PreviewMatchTest(TestCase):
         self.assertEqual(kept[0]['title'], 'Ⅲ. Architecture – 3. Technical Architecture 변화 (HW Configuration)')
 
 
+def _fill(sh):
+    try:
+        return str(sh.fill.fore_color.rgb)
+    except (TypeError, AttributeError):
+        return ''
+
+
 def _all_shapes(shapes):
     for sh in shapes:
         yield sh
@@ -291,3 +298,45 @@ class SourcePptApiTest(TestCase):
         # 고치지 않고 저장하면 편집값 없음 (원본 값은 자동값)
         saved = services.save_sw(case, {'boxes': {b['key']: {f: b[f] for f in ('programs', 'vms', 'os')} for b in sw['layout']['boxes']}})
         self.assertNotIn('boxes', saved['data'])
+
+
+class HwLargeLayoutTest(TestCase):
+    """서버 묶음이 많은 쪽 (Taylor DM·MiDEWS 규모, 2026-12-16): 실제 심의 문서와 비교해 고친 것"""
+
+    def test_devices_avoid_vm_columns(self):
+        prs = Presentation()
+        prs.slide_width, prs.slide_height = Emu(12192000), Emu(6858000)
+        sl = prs.slides.add_slide(prs.slide_layouts[6])
+        nets = {'act': True, 'stb': True, 'mgmt': True, 'san': True, 'mir': True}
+        vm = lambda p, k: [(f'{p}-0{i}', [f'{p}0{i}-MST-A', f'{p}0{i}-HUGE01', f'{p}0{i}-SP01']) for i in range(1, k + 1)]  # noqa: E731
+        servers = [{'title': t, 'lines': ['(DELL/R660', '2.0GHz, 2P/16C, 128GB MEM)'], 'qty': q, 'status': '신규', 'nets': nets,
+                    'vmhosts': v} for t, q, v in (('DM-DB-A/S', 2, []), ('DM-SVR-01/02/03', 3, vm('DM', 3)), ('DM-CTR', 3, []),
+                                                   ('IPS-01/02/03', 3, vm('IPS', 3)), ('RSS-A/S', 2, vm('RSS', 2)),
+                                                   ('IPS-G1', 1, []), ('RSS-G1', 1, []), ('MDW-CTR', 1, []))]
+        devs = [{'title': 'Storage A', 'lines': ['DELL PowerScale H700'], 'qty': 1, 'status': '신규', 'kind': 'storage', 'nets': {'san': True, 'mgmt': True}},
+                {'title': 'Storage B', 'lines': ['PURESTORAGE X50'], 'qty': 1, 'status': '신규', 'kind': 'storage', 'nets': {'san': True, 'mgmt': True}},
+                {'title': 'SAN Switch', 'lines': ['Cisco MDS9148T'], 'qty': 2, 'status': '신규', 'kind': 'san', 'nets': {'san': True}},
+                {'title': '10G L2 Switch', 'lines': ['Arista'], 'qty': 1, 'status': '신규', 'kind': 'switch', 'nets': {'mir': True}}]
+        make_ppt._draw_hw(sl, (1350000, 1250000, 10500000, 5300000), servers, devs, None, make_ppt._id_gen(sl))
+        flat = list(_all_shapes(sl.shapes))
+        vm_boxes = [sh for sh in flat if sh.shape_type == 1 and _fill(sh) == 'FDE3D3']
+        self.assertTrue(vm_boxes)
+        for sh in flat:   # VM 이름은 한 줄
+            if sh.shape_type == 1 and _fill(sh) == 'F7C4A6':
+                self.assertFalse(sh.text_frame.word_wrap)
+        # 장비에서 올라가는 세로선은 VM 칸을 지나가지 않음
+        for g in (sh for sh in sl.shapes if sh.shape_type == 6 and sh.name in ('HW Storage A', 'HW Storage B', 'HW SAN Switch', 'HW 10G L2 Switch')):
+            for ln in (x for x in g.shapes if x.shape_type == 9 and x.width < 20000 and x.height > 0):
+                for vb in vm_boxes:
+                    crosses = vb.left < ln.left < vb.left + vb.width and ln.top < vb.top + vb.height and ln.top + ln.height > vb.top
+                    self.assertFalse(crosses, f'{g.name} 선이 VM 칸을 지나감')
+        # 스토리지는 SAN 스위치를 거쳐 연결 (주황 직접 선 없음), 관리 회선은 직접
+        sto = next(sh for sh in sl.shapes if sh.shape_type == 6 and sh.name == 'HW Storage A')
+        colors = {str(x.line.color.rgb) for x in sto.shapes if x.shape_type == 9}
+        self.assertNotIn('ED7D31', colors)
+        self.assertIn('595959', colors)
+
+    def test_storage_default_nets(self):
+        from . import hwarch
+        dev = next(d for d in hwarch.auto_items(items())[1] if d['kind'] == 'storage')
+        self.assertEqual({k for k, v in dev['nets'].items() if v}, {'san', 'mgmt'})

@@ -28,7 +28,7 @@ ROWS = ['asis', 'tobe']
 ROW_LABEL = {'asis': 'AS-IS', 'tobe': 'TO-BE'}
 FIELDS = ('status', 'nets', 'row', 'usable', 'pair')
 USABLE_BLANK = 'ooTB'   # 스토리지 usable을 모를 때 PPT에 쓰는 자리 글 (사용자가 채움, 2026-12-10)
-DEV_NETS = {'storage': ['san'], 'san': ['san'], 'switch': ['mir']}
+DEV_NETS = {'storage': ['san', 'mgmt'], 'san': ['san'], 'switch': ['mir']}   # 스토리지 관리 포트 = 관리 회선 (2026-12-16, 실제 심의 문서)
 
 
 def _mem_text(it):
