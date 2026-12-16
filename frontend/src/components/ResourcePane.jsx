@@ -7,6 +7,7 @@ import { clone } from './diagramUtil';
 /**
  * 구성도 편집 · 리소스 산정 탭 (2026-12-08)
  *  - 엑셀 '리소스 산정' 시트의 서버 리소스 표(신규 서버만)를 화면에서 채운다 (reviews/resource.py)
+ *  - 2026-12-16: 기존 VM 호스트도 VM 이름을 받음(HW 신규 없이 SW만 바뀌는 심의). 원본 엑셀·PPT의 VM 이름이 기본값
  *  - 회색 칸 = 구매 사양으로 ITAM이 채움, 흰 칸 = 직접 입력 (엑셀의 노란 칸). 예상 사용율은 엑셀 수식과 같은 계산
  *  - VM 호스트는 VM 줄이 붙는다 (기본 줄 수 = SW-수량산정 VM 수). VM 이름은 PPT HW 구성도의 VM과 SW 아키텍처 탭 VM 박스가 된다
  */
@@ -98,7 +99,7 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved, onDraft, 
 
   if (busy === 'load') return <Center><Loader2 className="animate-spin text-violet-500" /> 신규 서버를 읽는 중입니다…</Center>;
   if (error) return <Center><Warn>{error}</Warn></Center>;
-  if (!rows.length) return <Center>구매 사양에 신규 서버가 없습니다.</Center>;
+  if (!rows.length) return <Center>구매 사양에 신규 서버나 기존 VM 호스트가 없습니다.</Center>;
 
   return (
     <>
@@ -146,7 +147,8 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved, onDraft, 
                   <tr key={r.key} className="bg-indigo-50/60 border-t-2 border-slate-300">
                     <td className="px-2 py-1 text-slate-500 whitespace-nowrap">{r.project || c.title}</td>
                     <td className="px-2 font-bold text-slate-800 whitespace-nowrap">{r.host}
-                      <span className="ml-1 font-normal text-slate-500">{r.vm ? `VM 호스트 · ${r.os}` : `B.M · ${r.os}`}{r.qty > 1 ? ` · ${r.qty}대` : ''}</span></td>
+                      <span className="ml-1 font-normal text-slate-500">{r.vm ? `VM 호스트 · ${r.os}` : `B.M · ${r.os}`}{r.qty > 1 ? ` · ${r.qty}대` : ''}</span>
+                      {r.existing && <span className="ml-1 rounded bg-slate-100 text-slate-600 px-1.5 py-0.5 text-[10px] font-bold" title="기존 VM 호스트: VM 이름만 받아 SW·HW 구성도와 LAN/IP 별첨에 씁니다. 엑셀 '리소스 산정' 시트에는 신규 서버만 들어갑니다.">기존 · VM 이름용</span>}</td>
                     <Cell v={h.C} on={x => setVal(r.key, null, 'C', x)} w={110} text />
                     <Cell v={h.I} on={x => setVal(r.key, null, 'I', x)} w={120} text />
                     <Cell v={h.J} on={x => setVal(r.key, null, 'J', x)} />

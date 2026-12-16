@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, Save, Wand2, Eraser, Undo2, ChevronUp, ChevronDown, Server, Cpu, Boxes, Network, Type, Database, FileSearch, ArrowLeft, Eye } from 'lucide-react';
+import { X, Loader2, Save, Wand2, Eraser, Undo2, ChevronUp, ChevronDown, Server, Cpu, Boxes, Network, Type, Database, FileSearch, ArrowLeft, Eye, Plus, Trash2 } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 import { Btn, Center, Warn, Versions } from './diagramUi';
 import { clone, EDIT_CELL } from './diagramUtil';
@@ -30,6 +30,8 @@ const KIND_STYLE = {
   switch: 'bg-[#23262f] bg-[radial-gradient(circle,#9ad_1.2px,transparent_1.6px)] bg-[length:7px_7px]',
   kvm: 'bg-[linear-gradient(90deg,#1c1f27_0_30%,#3d4250_30%)]',
   storage: 'bg-[repeating-linear-gradient(60deg,#2b2e36_0_8px,#33363f_8px_16px)]',
+  shelf: 'bg-[repeating-linear-gradient(90deg,#3a3e48_0_5px,#4a4f5b_5px_7px)]',   // 디스크 선반(DAE): 디스크 칸 무늬
+  etc: 'bg-[#8a8f9c]',
 };
 const VALUE_COLS = [['w', '전기'], ['lan', 'LAN'], ['pip', 'P.IP']];
 const FIELDS = [['w', '전기(W)'], ['lan', 'LAN'], ['pip', 'P.IP'], ['ha', 'V.IP HA'], ['vm', 'V.IP VM'], ['priv', 'Private']];
@@ -262,6 +264,26 @@ function RackPane({ c, showToast, onDirty, onDraft, bindRef }) {
     apply(next);
     return true;
   };
+  // 직접 넣는 장비 (구매 사양에 없는 기존 장비 등, 2026-12-16)
+  const addExtra = () => {
+    const next = clone(data);
+    const ex = next.extra || [];
+    let i = 1;
+    while (ex.some(x => x.key === `m${i}`)) i += 1;
+    next.extra = [...ex, { key: `m${i}`, host: `기타 장비 ${i}`, kind: 'etc', model: '', size: 1 }];
+    apply(next); setSel(`m${i}`);
+  };
+  const editExtra = (key, field, v) => {
+    const next = clone(data);
+    next.extra = (next.extra || []).map(x => (x.key === key ? { ...x, [field]: v } : x));
+    apply(next);
+  };
+  const removeExtra = (key) => {
+    const next = clone(data);
+    next.extra = (next.extra || []).filter(x => x.key !== key);
+    if (next.units) delete next.units[key];
+    apply(next); setSel(null);
+  };
   const autoPlace = () => {
     const next = clone(data);
     Object.values(next.units || {}).forEach(e => { delete e.u; delete e.rack; });
@@ -292,6 +314,7 @@ function RackPane({ c, showToast, onDirty, onDraft, bindRef }) {
             <div className="text-xs text-slate-500">✥ 장비 = 끌어서 U 위치 이동 · 노란 점선 칸 = 눌러서 바로 입력(비우면 자동값) · 합계·요약표 = 자동 집계(고칠 수 없음)</div>
           </div>
           <Btn onClick={back} disabled={!undo.length}><Undo2 size={14} /> 한 단계 되돌리기</Btn>
+          <Btn onClick={addExtra} disabled={!lay} title="구매 사양에 없는 장비(기존 장비·부속 등)를 랙에 직접 넣습니다"><Plus size={14} /> 장비 직접 추가</Btn>
           <Btn onClick={autoPlace} disabled={!lay}><Wand2 size={14} /> 자동 배치 다시</Btn>
           <Btn onClick={() => apply({})} disabled={!lay}><Eraser size={14} /> 모든 값 자동으로</Btn>
           <button onClick={save} disabled={!dirty || busy === 'save'}
@@ -323,7 +346,7 @@ function RackPane({ c, showToast, onDirty, onDraft, bindRef }) {
                       <RackSheet rack={rack} devs={devs} sel={sel} setSel={setSel} moveTo={moveTo} edit={edit} />
                     </div>
                     <div className="flex-1 min-w-[340px] max-w-[520px] space-y-4">
-                      <Detail dev={selDev} racks={lay.racks} edit={edit} moveTo={moveTo} />
+                      <Detail dev={selDev} racks={lay.racks} edit={edit} moveTo={moveTo} editExtra={editExtra} removeExtra={removeExtra} />
                       <Summary lay={lay} />
                       <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
                         <div className="text-sm font-bold text-slate-700">SPEC (랙 {rackNo})</div>
@@ -444,7 +467,8 @@ function NumInput({ value, onCommit, label }) {
   );
 }
 
-function Detail({ dev, racks, edit, moveTo }) {
+const EXTRA_KINDS = [['etc', '기타 장비'], ['storage', '스토리지'], ['shelf', '디스크 선반(DAE)'], ['switch', '스위치'], ['server', '서버'], ['kvm', 'KVM']];
+function Detail({ dev, racks, edit, moveTo, editExtra, removeExtra }) {
   if (!dev) {
     return <div className="bg-white rounded-xl border border-slate-200 p-4 text-sm text-slate-500">랙 그림이나 V.IP 칸을 누르면 자동값의 근거와 함께 여기서 고칠 수 있습니다.</div>;
   }
@@ -453,6 +477,30 @@ function Detail({ dev, racks, edit, moveTo }) {
     <div className="bg-white rounded-xl border border-slate-200 p-4">
       <div className="text-base font-bold text-slate-800">{dev.host}{dev.existing && <span className="ml-1 text-xs font-normal text-slate-500">기존 장비</span>}</div>
       <div className="text-xs text-slate-500 mb-3">{[dev.maker, dev.model, `${dev.size}U`].filter(Boolean).join(' · ')}</div>
+      {dev.manual && (
+        <div className="rounded-lg border border-violet-200 bg-violet-50/40 p-2 mb-3 space-y-1.5 text-sm">
+          <div className="flex items-center text-xs font-bold text-violet-700">직접 넣은 장비
+            <button onClick={() => removeExtra(dev.key)} className="ml-auto inline-flex items-center gap-1 text-slate-500 hover:text-red-600"><Trash2 size={12} /> 삭제</button></div>
+          {[['host', '이름'], ['model', '모델']].map(([f, l]) => (
+            <label key={f} className="grid grid-cols-[48px_1fr] items-center gap-2"><span className="text-slate-500">{l}</span>
+              <input key={`${dev.key}-${f}-${dev[f]}`} defaultValue={f === 'host' ? dev.host : dev.model} onBlur={e => e.target.value !== (f === 'host' ? dev.host : dev.model) && editExtra(dev.key, f, e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} className="border border-slate-200 rounded-md px-2 py-1 bg-white" /></label>
+          ))}
+          <label className="grid grid-cols-[48px_1fr] items-center gap-2"><span className="text-slate-500">종류</span>
+            <select value={dev.kind} onChange={e => editExtra(dev.key, 'kind', e.target.value)} className="border border-slate-200 rounded-md px-2 py-1 bg-white">
+              {EXTRA_KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+        </div>
+      )}
+      {dev.kind === 'storage' && (
+        <div className="grid grid-cols-[80px_80px_1fr] gap-2 items-center py-1.5 text-sm">
+          <span className="text-slate-600" title="디스크 선반(DAE). 심의에는 스토리지 1식으로 나와도 랙에는 선반이 따로 들어갑니다">디스크 선반</span>
+          <input key={`${dev.key}-shelf-${dev.shelf}`} defaultValue={dev.shelf ?? 0} inputMode="numeric"
+            onBlur={e => String(e.target.value) !== String(dev.shelf ?? 0) && edit(dev.key, 'shelf', e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+            className={`border rounded-md px-2 py-1 text-right ${EDIT_CELL} ${dev.edited.includes('shelf') ? 'bg-amber-50 border-amber-300' : 'border-slate-200'}`} />
+          <span className="text-xs text-slate-500 leading-tight">자동 {dev.auto_shelf ?? 0} · {dev.why?.shelf}</span>
+        </div>
+      )}
       <div className="flex items-center gap-2 mb-3 text-sm">
         <Btn onClick={() => moveTo(dev, dev.u + 1)} title="한 칸 위로"><ChevronUp size={14} /></Btn>
         <Btn onClick={() => moveTo(dev, dev.u - 1)} title="한 칸 아래로"><ChevronDown size={14} /></Btn>

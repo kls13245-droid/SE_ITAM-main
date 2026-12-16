@@ -1257,9 +1257,15 @@ def keep_slides(ppt_path, match):
     prs = Presentation(str(ppt_path))
     ids = prs.slides._sldIdLst
     kept = []
+    H = prs.slide_height
     for no, (sid, sl) in enumerate(zip(list(ids), list(prs.slides)), 1):
         title = slide_title(sl)
-        if rx.search(title or ''):
+        # 첫 글상자가 범례('신규' 등)인 쪽은 제목을 못 찾던 것 (2026-12-16, DAMS HW 구성도): 쪽 위쪽 글 전체로도 찾음
+        head = '\n'.join(sh.text_frame.text.strip() for sh in sl.shapes
+                        if sh.has_text_frame and sh.text_frame.text.strip() and (sh.top or 0) < H * 0.15)
+        if rx.search(title or '') or rx.search(head):
+            title = title if rx.search(title or '') else next(
+                (ln for ln in head.splitlines() if rx.search(ln)), head)[:120]
             kept.append({'no': no, 'title': title})
         else:
             prs.part.drop_rel(sid.rId)      # 관계까지 끊어야 저장할 때 쪽 파일도 빠진다
@@ -1422,7 +1428,7 @@ def rack_product(case):
 def rack_args(case):
     """build_workbook에 넘길 구성도 편집 인수 (랙 실장도·리소스 산정·SW 아키텍처)"""
     return {'rack_data': diagram_data(case, 'rack'), 'product': rack_product(case), 'line': case.line,
-            'res_data': diagram_data(case, 'res'), 'sw_data': diagram_data(case, 'sw'), 'hw_data': diagram_data(case, 'hw'),
+            'res_data': res_data_of(case), 'sw_data': {**diagram_data(case, 'sw'), '_base': sw_base(case)}, 'hw_data': diagram_data(case, 'hw'),
             'dbms_data': _dbms_with_base(case), 'prices': quote_prices(case)}
     # HW·SW 아키텍처는 저장하지 않아도 자동값으로 그림 (저장 전엔 적용이 안 되던 것, 2026-12-08)
 
@@ -1434,7 +1440,7 @@ def _dbms_with_base(case):
 
 def user_args(case):
     """사람이 보는 엑셀(내려받기·배포용·미리 보기): 리소스 산정 값만 넣고 엔진 전용 시트는 만들지 않음 (2026-12-08)"""
-    return {'product': rack_product(case), 'line': case.line, 'res_data': diagram_data(case, 'res'),
+    return {'product': rack_product(case), 'line': case.line, 'res_data': res_data_of(case),
             'prices': quote_prices(case)}
 
 
@@ -1477,6 +1483,7 @@ def res_payload(case, data=None):
     from . import resource
     if data is None:
         data = diagram_data(case, 'res')
+    data = resource.with_base_guests(data, base_vm_names(case))   # 저장한 VM 줄이 없으면 원본 VM 이름 (2026-12-16)
     names = {p['id']: p['name'] for p in ppt_projects(case)}
     return {'data': data, 'rows': resource.rows(case_items(case), data, spec.Master.from_db(), names),
             'host_fields': resource.HOST_FIELDS, 'guest_fields': resource.GUEST_FIELDS,
@@ -1500,7 +1507,7 @@ def save_res(case, raw, user=None):
 # HW 아키텍처 탭 (2026-12-08)
 def hw_layout(case, data):
     from . import hwarch
-    return hwarch.layout(case_items(case), data, diagram_data(case, 'res'), spec.Master.from_db())
+    return hwarch.layout(case_items(case), data, res_data_of(case), spec.Master.from_db())
 
 
 def hw_payload(case, data=None):
@@ -1513,7 +1520,7 @@ def hw_payload(case, data=None):
 def clean_hw_data(case, raw):
     from . import hwarch
     try:
-        return hwarch.clean_data(raw, case_items(case), diagram_data(case, 'res'))
+        return hwarch.clean_data(raw, case_items(case), res_data_of(case))
     except ValueError as e:
         raise ValidationError(str(e))
 
@@ -1525,9 +1532,73 @@ def save_hw(case, raw, user=None):
 
 
 # SW 아키텍처 탭 (2026-12-08)
+_SW_BASE_CACHE = {}
+
+
+def sw_base(case, items=None):
+    """바탕(원본) PPT의 SW 구성도에서 읽은 박스 값 (2026-12-16, DAMS: 올린 원본의 프로그램·VM이 SW 탭에 안 보이던 것)
+    같은 파일·같은 서버 이름이면 다시 읽지 않음"""
+    from . import swarch
+    if not case.source_ppt:
+        return []
+    hosts = swarch.base_hosts(case_items(case) if items is None else items)
+    try:
+        size = case.source_ppt.size
+    except Exception:
+        return []
+    key = (case.pk, case.source_ppt.name, size, tuple(hosts))
+    if key not in _SW_BASE_CACHE:
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp) / 'source.pptx'
+                with case.source_ppt.open('rb') as f, open(src, 'wb') as o:
+                    shutil.copyfileobj(f, o)
+                val = swarch.read_ppt_values(src, hosts)
+        except Exception:
+            val = []
+        if len(_SW_BASE_CACHE) > 64:
+            _SW_BASE_CACHE.clear()
+        _SW_BASE_CACHE[key] = val
+    return _SW_BASE_CACHE[key]
+
+
+def base_vm_names(case, items=None):
+    """원본(바탕 엑셀·올린 엑셀의 리소스 산정 시트 → 원본 PPT SW 구성도) VM 이름 {줄 id: [이름]} (2026-12-16)"""
+    from . import resource, swarch
+    from .ppt_read import squash
+    items = case_items(case) if items is None else items
+    out = {}
+    for f in (case.base_excel, case.source_excel):
+        if not f:
+            continue
+        try:
+            with f.open('rb') as fh:
+                names = resource.read_excel_vm_names(fh.read())
+        except Exception:
+            names = {}
+        if names:
+            by = {squash(h): v for h, v in names.items()}
+            for it in items:
+                if it.get('block') == 'server':
+                    v = by.get(squash(spec._host_name(it)))
+                    if v and str(it.get('id')) not in out:
+                        out[str(it.get('id'))] = list(v)
+    for k, v in swarch.base_vm_names(items, sw_base(case, items)).items():
+        out.setdefault(k, v)
+    return out
+
+
+def res_data_of(case, items=None):
+    """리소스 산정 값 + 저장한 VM 줄이 없는 서버는 원본 VM 이름 (SW·HW·랙 탭과 PPT 만들기에 씀)"""
+    from . import resource
+    return resource.with_base_guests(diagram_data(case, 'res'), base_vm_names(case, items))
+
+
 def sw_layout(case, data):
     from . import swarch
-    return swarch.layout(case_items(case), data, diagram_data(case, 'res'), case.title, rack_product(case), ppt_projects(case))
+    items = case_items(case)
+    return swarch.layout(items, data, res_data_of(case), case.title, rack_product(case), ppt_projects(case),
+                         base=sw_base(case, items))
 
 
 def sw_payload(case, data=None):
@@ -1542,8 +1613,9 @@ def sw_payload(case, data=None):
 def clean_sw_data(case, raw):
     from . import swarch
     try:
-        return swarch.clean_data(raw, case_items(case), diagram_data(case, 'res'), case.title, rack_product(case),
-                                 ppt_projects(case))
+        items = case_items(case)
+        return swarch.clean_data(raw, items, res_data_of(case), case.title, rack_product(case),
+                                 ppt_projects(case), base=sw_base(case, items))
     except ValueError as e:
         raise ValidationError(str(e))
 
@@ -1580,7 +1652,7 @@ def dbms_base(case):
 
 def dbms_pages(case, data):
     from . import dbms
-    return dbms.pages(case_items(case), data, diagram_data(case, 'res'), spec.Master.from_db(), ppt_projects(case), case.title,
+    return dbms.pages(case_items(case), data, res_data_of(case), spec.Master.from_db(), ppt_projects(case), case.title,
                       base=dbms_base(case))
 
 

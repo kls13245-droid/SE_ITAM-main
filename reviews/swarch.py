@@ -27,6 +27,8 @@ SW_LABEL = {   # SW-수량산정 제품 키 → 박스 글 (위→아래 순서�
 }
 BOX_FIELDS = ('title', 'os', 'vm_os', 'programs', 'vms', 'public', 'private', 'row')   # vm_os: VM들의 OS (무상 Linux 호스트, 2026-12-14)   # + 'pair'(합침 여부, 후보가 있는 박스만, 2026-12-10)
 SPLITS = ('one', 'two')   # AS-IS·TO-BE 쪽: 한 쪽 / 두 쪽 (없으면 자동: 장비가 많을 때만 나눔)
+LAYOUTS = ('updown',)     # 배치 (2026-12-16): updown = Public·Private 선을 가운데 두고 박스를 위·아래로 (없으면 선 아래 한 줄)
+FONT_MIN, FONT_MAX = 50, 150   # 글자 크기 % (없으면 100 = 자동 크기)
 ROWS = ('asis', 'tobe')
 MAX_BOXES, MAX_PROGRAMS, MAX_VMS = 40, 20, 20
 FREE_VM_OS = 'Linux'   # 무상 Linux VM이 있는 호스트의 VM OS 기본 글 (화면에서 'Ubuntu 22.04' 등으로 고침)
@@ -52,8 +54,8 @@ def _group(names):
     return [(g['host'], g['members']) for g in gs]
 
 
-def auto_boxes(items, res_data=None):
-    """자동 박스 목록 (편집 전)"""
+def auto_boxes(items, res_data=None, base=None):
+    """자동 박스 목록 (편집 전). base = read_ppt_values 결과 (원본 PPT에 그려진 값이 있으면 그 값이 기본값, 2026-12-16)"""
     from . import spec, rack, resource
     from .engine.make_ppt import group_servers_by_role
     if not items:
@@ -102,6 +104,14 @@ def auto_boxes(items, res_data=None):
             'vm_os': FREE_VM_OS if free and vm_host else '',
             'row': 'asis' if g.get('origin') == '기존' else 'tobe',
         })
+    for k, v in match_base(out, base).items():   # 원본 PPT 값 (2026-12-16)
+        b = next(x for x in out if x['key'] == k)
+        b['os'] = v['os'] or b['os']
+        b['vm_os'] = v['vm_os'] if v['vms'] else b['vm_os']
+        b['programs'] = list(v['programs'])
+        if v['vms']:
+            b['vms'] = [{'name': m['name'], 'programs': list(m['programs'])} for m in v['vms']]
+        b['src'] = 'ppt'
     return out
 
 
@@ -158,11 +168,11 @@ def default_title(case_title, product):
     return ' - '.join(x for x in (text(case_title), text(product)) if x)
 
 
-def clean_data(data, items=None, res_data=None, case_title='', product='', projects=None):
+def clean_data(data, items=None, res_data=None, case_title='', product='', projects=None, base=None):
     """편집값 검사. 자동값과 같은 칸은 버린다 (저장은 고친 값만)"""
     if not isinstance(data, dict):
         raise ValueError('SW 아키텍처 편집값 형식이 잘못되었습니다.')
-    auto = {b['key']: b for b in auto_boxes(items, res_data)} if items is not None else None
+    auto = {b['key']: b for b in auto_boxes(items, res_data, base)} if items is not None else None
     boxes = {}
     for k, v in (data.get('boxes') or {}).items():
         k = text(k)[:100]
@@ -192,6 +202,11 @@ def clean_data(data, items=None, res_data=None, case_title='', product='', proje
         out['order'] = order
     if data.get('split') in SPLITS:
         out['split'] = data['split']
+    if data.get('layout') in LAYOUTS:
+        out['layout'] = data['layout']
+    font = clean_font(data.get('font'))
+    if font:
+        out['font'] = font
     title = text(data.get('title'))[:120] if isinstance(data.get('title'), str) else ''
     if title and title != default_title(case_title, product):
         out['title'] = title
@@ -208,6 +223,15 @@ def clean_data(data, items=None, res_data=None, case_title='', product='', proje
     return out
 
 
+def clean_font(v):
+    """글자 크기 % (50~150, 100은 기본이라 저장 안 함)"""
+    n = num(v)
+    if n is None:
+        return None
+    n = int(round(max(FONT_MIN, min(FONT_MAX, n))))
+    return None if n == 100 else n
+
+
 def frames_of(projects, case_title='', product=''):
     """바깥 틀 목록 [{key, auto_title}]. 과제(제품)가 둘 이상이면 과제마다 틀 하나 (예: AMADEUS 가상화 - AMD_가상화 | AMADEUS LLM - LLM)"""
     if projects and len(projects) >= 2:
@@ -216,10 +240,12 @@ def frames_of(projects, case_title='', product=''):
     return [{'key': '', 'auto_title': default_title(case_title, product)}]
 
 
-def layout(items, data=None, res_data=None, case_title='', product='', projects=None):
+def layout(items, data=None, res_data=None, case_title='', product='', projects=None, base=None):
     """화면·엑셀용: 자동값에 편집값을 얹은 박스 목록 + 바깥 틀(과제·제품별)"""
     data = data or {}
-    auto = auto_boxes(items, res_data) + clean_extra(data.get('extra'))
+    if base is None:
+        base = data.get('_base')   # PPT 만들기: 엑셀 시트를 만들 때 원본 PPT 값을 data에 실어 보냄 (DBMS와 같은 방식)
+    auto = auto_boxes(items, res_data, base) + clean_extra(data.get('extra'))
     by_key = {b['key']: b for b in auto}
     order = [k for k in data.get('order') or [] if k in by_key]
     order += [b['key'] for b in auto if b['key'] not in order]
@@ -258,7 +284,8 @@ def layout(items, data=None, res_data=None, case_title='', product='', projects=
     frames = [f for f in frames if f['boxes']]
     return {'title': frames[0]['title'] if frames else default_title(case_title, product),
             'auto_title': default_title(case_title, product), 'boxes': boxes, 'frames': frames, 'stale': stale,
-            'moved': bool(data.get('order')), 'split': data.get('split') if data.get('split') in SPLITS else 'auto'}
+            'moved': bool(data.get('order')), 'split': data.get('split') if data.get('split') in SPLITS else 'auto',
+            'layout': data.get('layout') if data.get('layout') in LAYOUTS else '', 'font': clean_font(data.get('font')) or 100}
 
 
 def _role(title):
@@ -313,7 +340,7 @@ def tobe_boxes(boxes):
 
 
 def edited_count(data):
-    return (1 if (data or {}).get('split') else 0) + len((data or {}).get('extra') or []) + sum(len(v) for v in ((data or {}).get('boxes') or {}).values()) + (1 if (data or {}).get('order') else 0) \
+    return (1 if (data or {}).get('split') else 0) + (1 if (data or {}).get('layout') else 0) + (1 if (data or {}).get('font') else 0) + len((data or {}).get('extra') or []) + sum(len(v) for v in ((data or {}).get('boxes') or {}).values()) + (1 if (data or {}).get('order') else 0) \
         + (1 if (data or {}).get('title') else 0) + len((data or {}).get('titles') or {})
 
 
@@ -359,5 +386,213 @@ def write_sheet(ws, lay):
     r += 1
     if lay.get('split') in SPLITS:
         ws[f'A{r}'], ws[f'B{r}'], ws[f'C{r}'] = 'OPT', 'split', lay['split']
+        r += 1
+    if lay.get('layout') in LAYOUTS:
+        ws[f'A{r}'], ws[f'B{r}'], ws[f'C{r}'] = 'OPT', 'layout', lay['layout']
+        r += 1
+    if lay.get('font') and lay['font'] != 100:
+        ws[f'A{r}'], ws[f'B{r}'], ws[f'C{r}'] = 'OPT', 'font', lay['font']
     ws.column_dimensions['A'].width = 8
     ws.column_dimensions['B'].width = 36
+
+
+# ---------------------------------------------------------------------------
+# 원본 PPT의 SW 구성도 읽기 (2026-12-16, DAMS)
+#   기존 심의 PPT를 올렸을 때 SW 탭이 원본에 그려진 프로그램·VM을 몰라 비어 보이던 것.
+#   손으로 그린 쪽을 도형 위치로 읽는다: 호스트 이름 글상자 → 그 아래 빈 사각형(호스트 틀) → 안의 VM 이름·VM 틀·막대.
+#   읽은 값은 자동 박스의 기본값(원본 PPT 값)으로 쓰고, 화면에서 고친 값이 그보다 우선.
+# ---------------------------------------------------------------------------
+SW_SLIDE = re.compile(r'SW\s*Configuration|S/W\s*구성|SW\s*구성', re.I)
+_MARK = re.compile(r'^\[\s*(AS-IS|TO-BE)\s*\]$', re.I)
+
+
+def _sq(s):
+    from .ppt_read import squash
+    return squash(s)
+
+
+def _inside(px, py, r, pad=0):
+    x, y, w, h = r
+    return x - pad <= px <= x + w + pad and y - pad <= py <= y + h + pad
+
+
+def _clean_bar(t):
+    return re.sub(r'\s+', ' ', t).strip()
+
+
+def _strip_os(t):
+    return re.sub(r'^OS\s+', '', t, flags=re.I).strip()
+
+
+def read_ppt_values(path, hosts=None):
+    """원본 PPT SW 구성도 → [{'title', 'row'(asis/tobe), 'os', 'vm_os', 'programs', 'vms': [{name, programs}]}]
+    hosts: 호스트 이름 후보(구매 사양 서버·묶음 이름). 이 이름과 같은 글상자만 호스트로 본다 (없으면 'XXX-YYY' 모양 전부)"""
+    from pptx import Presentation
+    from .ppt_read import _iter_shapes, clean
+    prs = Presentation(str(path))
+    want = {_sq(h) for h in hosts or [] if text(h)}
+    out = []
+    for sl in prs.slides:
+        flat = list(_iter_shapes(sl.shapes))
+        heads = [clean(sh.text_frame.text) for sh, x, y, w, h in flat
+                 if getattr(sh, 'has_text_frame', False) and y < prs.slide_height * 0.2]
+        if not any(SW_SLIDE.search(t) for t in heads):
+            continue
+        rects, bars, labels, marks = [], [], [], []
+        for sh, x, y, w, h in flat:
+            t = clean(sh.text_frame.text) if getattr(sh, 'has_text_frame', False) else ''
+            m = _MARK.match(t)
+            if m:
+                marks.append(('asis' if m.group(1).upper() == 'AS-IS' else 'tobe', y))
+                continue
+            if y < prs.slide_height * 0.2:
+                continue
+            st = sh.shape_type
+            if st == 1 and not t and w > 200000 and h > 200000:
+                rects.append((x, y, w, h))
+            elif st == 1 and t:
+                bars.append({'t': _clean_bar(t), 'x': x, 'y': y, 'w': w, 'h': h, 'cx': x + w / 2, 'cy': y + h / 2})
+            elif st == 17 and t:
+                labels.append({'t': _clean_bar(t), 'x': x, 'y': y, 'w': w, 'h': h, 'cx': x + w / 2, 'cy': y + h / 2})
+        if not labels:
+            continue
+        marks.sort(key=lambda m: m[1])
+
+        def row_of(y):
+            if not marks:
+                return 'tobe'
+            if len({m[0] for m in marks}) == 1:
+                return marks[0][0]
+            r = marks[0][0]
+            for name, my in marks:
+                if y >= my - 200000:
+                    r = name
+            return r
+
+        def is_host(lb):
+            k = _sq(lb['t'])
+            if want:
+                return k in want
+            return bool(re.match(r'^[A-Za-z0-9]+[-_][A-Za-z0-9]', lb['t'])) and not lb['t'].lower().startswith('v')
+        hl = [lb for lb in labels if is_host(lb)]
+
+        def frame_of(lb, pool, others):
+            """글상자 바로 아래(또는 테두리에 걸친) 빈 사각형. 다른 호스트 이름이 들어 있는 큰 틀은 뺌"""
+            cands = []
+            for r in pool:
+                x, y, w, h = r
+                if not (x <= lb['cx'] <= x + w):
+                    continue
+                if not (lb['y'] - lb['h'] * 0.5 <= y <= lb['y'] + lb['h'] * 1.8):
+                    continue
+                if any(o is not lb and _inside(o['cx'], o['cy'], r) for o in others):
+                    continue
+                cands.append((abs(y - lb['cy']), w * h, r))
+            return min(cands)[2] if cands else None
+
+        for lb in hl:
+            hr = frame_of(lb, rects, hl)
+            if hr is None:
+                continue
+            inner = [r for r in rects if r != hr and _inside(r[0] + r[2] / 2, r[1] + r[3] / 2, hr)]
+            vls = [v for v in labels if v is not lb and v not in hl and _inside(v['cx'], v['cy'], hr)
+                   and v['t'].lower() not in ('public', 'private')]
+            vms = []
+            for v in sorted(vls, key=lambda v: v['x']):
+                vr = frame_of(v, inner, vls)
+                if vr is not None:
+                    vms.append({'name': v['t'], 'rect': vr, 'progs': []})
+            hb = []
+            for b in bars:
+                if not _inside(b['cx'], b['cy'], hr, pad=hr[3] * 0.02):
+                    continue
+                vm = next((m for m in vms if _inside(b['cx'], b['cy'], m['rect'])), None)
+                (vm['progs'] if vm else hb).append(b)
+            hb.sort(key=lambda b: b['y'])
+            os_, vm_os, progs = '', '', []
+            if hb:
+                os_ = _strip_os(hb[-1]['t']) if not vms else hb[-1]['t']
+                hb = hb[:-1]
+            for b in hb:
+                covered = [m for m in vms if b['x'] - b['w'] * 0.02 <= m['rect'][0] + m['rect'][2] / 2 <= b['x'] + b['w'] * 1.02]
+                if vms and covered and len(covered) < len(vms):
+                    for m in covered:   # 일부 VM 아래 막대 = 그 VM들의 OS (예: vDB·vFile만 Windows)
+                        m['progs'].append(dict(b, t=_strip_os(b['t']), y=m['rect'][1] + m['rect'][3]))
+                elif vms and covered and re.match(r'^OS\s', b['t'], re.I) and not vm_os:
+                    vm_os = _strip_os(b['t'])
+                else:
+                    progs.append(b['t'])
+            out.append({
+                'title': lb['t'], 'row': row_of(lb['y']), 'os': os_, 'vm_os': vm_os, 'programs': progs,
+                'vms': [{'name': m['name'], 'programs': [p['t'] for p in sorted(m['progs'], key=lambda p: p['y'])]} for m in vms],
+            })
+    return out
+
+
+def match_base(boxes, base):
+    """읽은 원본 값을 자동 박스에 맞춤 {박스 키: 원본 값}. 같은 이름(공백·기호 무시) 또는 묶음 구성원 이름. TO-BE 값 우선"""
+    out = {}
+    if not base:
+        return out
+    ordered = sorted(base, key=lambda v: 0 if v.get('row') == 'tobe' else 1)
+    for b in boxes:
+        names = {_sq(b.get('title'))} | {_sq(m) for m in b.get('members') or []}
+        hit = next((v for v in ordered if _sq(v['title']) in names), None)
+        if hit is not None:
+            out[b['key']] = hit
+    return out
+
+
+def base_hosts(items):
+    """원본 읽기용 호스트 이름 후보: 서버 이름 + 묶음 이름"""
+    from . import spec
+    names = [spec._host_name(it) for it in items or [] if it.get('block') == 'server']
+    return names + [g for g, _ in _group(names)] if names else []
+
+
+def _split_vm(name, n):
+    """VM 묶음 이름을 n개로: 'vDB-A/S' → vDB-A, vDB-S / 'vLDR-01~04' → 4개 / 모양을 모르면 None"""
+    from .rack import unit_names
+    names = unit_names(name, n)
+    return names if n > 1 and not names[0].endswith(f'(1/{n})') else None
+
+
+def _vm_count(name):
+    m = re.match(r'^(.*-)([^-/~]+(?:/[^-/~]+)+)$', text(name))
+    if m:
+        return len(m.group(2).split('/'))
+    m = re.match(r'^(.*-)(\d+)~(\d+)$', text(name))
+    if m and int(m.group(3)) >= int(m.group(2)):
+        return int(m.group(3)) - int(m.group(2)) + 1
+    return 1
+
+
+def base_vm_names(items, base):
+    """원본 SW 구성도의 VM 이름을 서버 줄마다 나눔 {줄 id(str): [VM 이름]}
+    묶음 박스(DB-01/02)의 'vDB-A/S'는 구성원 수로 나눠(vDB-A → DB-01, vDB-S → DB-02), 'vLDR-01~04'는 차례로 나눔.
+    모양을 모르면 첫 서버에 그대로"""
+    from . import spec
+    if not base or not items:
+        return {}
+    by_host = {spec._host_name(it): it for it in items if it.get('block') == 'server'}
+    boxes = auto_boxes(items)
+    out = {}
+    for k, v in match_base(boxes, base).items():
+        b = next(x for x in boxes if x['key'] == k)
+        its = [by_host[m] for m in b['members'] if m in by_host]
+        if not its or not v['vms']:
+            continue
+        q = len(its)
+        for vm in v['vms']:
+            c = _vm_count(vm['name'])
+            names = _split_vm(vm['name'], c) if c > 1 else [vm['name']]
+            if names is None:
+                names = [vm['name']]
+            if q > 1 and len(names) % q == 0:
+                per = len(names) // q
+                parts = [names[i * per:(i + 1) * per] for i in range(q)]
+            else:
+                parts = [names] + [[] for _ in range(q - 1)]
+            for it, ns in zip(its, parts):
+                out.setdefault(str(it.get('id')), []).extend(ns)
+    return out

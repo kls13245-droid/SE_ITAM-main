@@ -3,7 +3,7 @@
 심의 PPT 'Technical Architecture 변화 (HW Configuration)' 쪽의 TO-BE 줄을 값으로 편집한다.
   - 서버: SW 아키텍처와 같은 묶음(DB-A·DB-S → DB-A/S). 라벨 = 호스트 / (제조사/모델 / 클럭, CPU/코어, 메모리), 아이콘 = 대수
   - 상태(박스 색): 신규·증설·해지·투자없음. 기본은 신규, 기존 장비는 투자없음
-  - 망 연결(세로선): 서비스 Active·서비스 Standby·관리용(위쪽 선), SAN·미래로(아래쪽 선)
+  - 망 연결(세로선): 서비스 Active·서비스 Standby(위쪽 선), SAN·관리용·미래로(아래쪽 선, 2026-12-16 관리용을 아래로)
       기본: Active = 랙 실장도 LAN이 있는 서버, Standby = LAN 2회선, 관리용 = 모두, SAN = HBA가 있는 서버, 미래로 = 모두
   - 스토리지 라벨: 모델 아래 '(Usable 48TB)'. 구매 사양에서 모르면 '(Usable ooTB)'로 쓰고 화면에서 직접 입력 (2026-12-10)
   - 같은 용도 합치기 (2026-12-10): 신규 'X-S'와 기존 'X'(또는 'X-A')는 TO-BE에서 한 박스 'X-A/S'로 (사양 라벨이 같을 때,
@@ -28,7 +28,7 @@ ROWS = ['asis', 'tobe']
 ROW_LABEL = {'asis': 'AS-IS', 'tobe': 'TO-BE'}
 FIELDS = ('status', 'nets', 'row', 'usable', 'pair')
 USABLE_BLANK = 'ooTB'   # 스토리지 usable을 모를 때 PPT에 쓰는 자리 글 (사용자가 채움, 2026-12-10)
-DEV_NETS = {'storage': ['san'], 'san': ['san'], 'switch': ['mir']}
+DEV_NETS = {'storage': ['san', 'mgmt'], 'san': ['san'], 'switch': ['mir']}   # 스토리지 관리 포트 = 관리 회선 (2026-12-16, 실제 심의 문서)
 
 
 def _mem_text(it):
