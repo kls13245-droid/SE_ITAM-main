@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { RotateCcw, History, AlertTriangle } from 'lucide-react';
 
 // 구성도 편집 탭들이 같이 쓰는 작은 부품 (2026-12-08)
@@ -32,4 +33,33 @@ export function Warn({ children }) {
       <AlertTriangle size={15} className="shrink-0 mt-0.5" /><span className="whitespace-pre-line">{children}</span>
     </div>
   );
+}
+
+// 슬라이드 모양 틀 (편집 탭 공통, 2026-12-16): 남색 제목 띠 + 흰 판. 실제 PPT 모양은 '이 쪽 미리 보기'
+export function SlideFrame({ title, sub, children, className = '' }) {
+  return (
+    <div className={`w-[1100px] bg-white border border-slate-300 shadow-sm flex flex-col ${className}`}>
+      <div className="bg-[#1a2b9c] text-white px-5 py-2 text-xl font-bold">{title} {sub && <span className="text-sm">– {sub}</span>}</div>
+      <div className="flex-1 p-3 min-h-0 text-[12px]">{children}</div>
+    </div>
+  );
+}
+
+// 오른쪽 속성 칸 (편집 탭 공통 폭)
+export function Aside({ children }) {
+  return <aside className="w-[360px] shrink-0 border-l border-slate-200 overflow-y-auto p-4 space-y-3 bg-white">{children}</aside>;
+}
+
+// 슬라이드를 정해진 폭(width px)으로 그리고, 칸이 좁으면 비율대로 줄여 보여 줌 (오른쪽 '이 쪽 미리 보기'를 열어도 배치가 깨지지 않게)
+export function FitWidth({ width = 1100, children }) {
+  const ref = useRef(null);
+  const [zoom, setZoom] = useState(1);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const ro = new ResizeObserver(([e]) => setZoom(Math.min(1, e.contentRect.width / width)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [width]);
+  return <div ref={ref} className="w-full"><div style={{ width, zoom }}>{children}</div></div>;
 }

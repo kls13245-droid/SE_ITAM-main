@@ -905,8 +905,28 @@ SOFFICE_WAIT = 60      # 다른 변환이 끝나길 기다리는 최대 초 (gun
 SOFFICE_RUN = 55       # 변환 한 번의 최대 초
 
 
+def run_soffice(cmd, tmp, timeout=SOFFICE_RUN):
+    """LibreOffice 한 번 실행. 시간을 넘기면 자식까지 모두 끝낸다 (2026-12-16)
+    원인: soffice는 셸 스크립트 → soffice.bin을 띄우므로 subprocess.run(timeout, capture_output)은 스크립트만 죽이고
+    soffice.bin이 쥔 출력 통로를 끝까지 기다려 시간 제한이 듣지 않았음 → gunicorn 120초 강제 종료(502), soffice.bin은 남음.
+    새 프로세스 묶음으로 띄우고 출력은 버려(통로 없음), 넘기면 묶음 전체를 SIGKILL"""
+    import signal
+    import subprocess
+    p = subprocess.Popen(cmd, cwd=tmp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                         env={**os.environ, 'HOME': str(tmp)})
+    try:
+        return p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        p.wait()
+        raise
+
+
 @contextlib.contextmanager
-def soffice_lock(wait=SOFFICE_WAIT):
+def soffice_lock(wait=SOFFICE_WAIT, cancelled=None):
     """LibreOffice 변환은 서버 전체에서 한 번에 하나만 (2026-12-16)
     원인: 미리 보기를 열고 탭을 빠르게 누르면 PDF·엑셀 계산이 한꺼번에 몰려 gunicorn 일꾼 3개가 모두 LibreOffice를 돌리다
     120초를 넘겨 강제 종료 → nginx 502. 일꾼끼리(다른 프로세스) 파일 잠금으로 줄을 세운다. 기다리다 넘치면 안내 오류"""
@@ -920,6 +940,8 @@ def soffice_lock(wait=SOFFICE_WAIT):
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
+                if cancelled and cancelled():
+                    raise ValidationError('미리 보기를 취소했습니다.')
                 if time.monotonic() > end:
                     raise ValidationError('서버가 다른 문서를 PDF·엑셀로 바꾸는 중이라 기다리다 멈췄습니다. 잠시 뒤 다시 눌러 주세요.')
                 time.sleep(0.3)
@@ -1087,7 +1109,6 @@ def recalc_values(wb):
     """수식 계산값: LibreOffice로 한 번 열어 저장한 사본을 data_only로 읽음 ({시트 이름: 시트}). LibreOffice가 없거나 실패하면 None
     (openpyxl로 만든 엑셀은 수식 결과가 없어 미리 보기에 '=IFERROR(…)'가 글자로 보였음, 2026-12-10)"""
     import openpyxl
-    import subprocess
     exe = soffice_path()
     if not exe:
         return None
@@ -1099,7 +1120,7 @@ def recalc_values(wb):
                '--convert-to', 'xlsx', '--outdir', str(out), str(src)]
         try:
             with soffice_lock():
-                subprocess.run(cmd, cwd=tmp, capture_output=True, timeout=SOFFICE_RUN, check=False, env={**os.environ, 'HOME': str(tmp)})
+                run_soffice(cmd, tmp)
             vb = openpyxl.load_workbook(out / 'in.xlsx', data_only=True)
         except Exception:
             return None
@@ -1219,10 +1240,69 @@ def strip_clear_text_outline(ppt_path):
     return n
 
 
-def preview_pdf(case, meta=None):
+PDF_CACHE_KEEP = 24 * 3600    # 만든 PDF를 다시 쓰는 시간 (같은 내용이면 변환 안 함, 2026-12-16)
+PDF_CACHE_MAX = 200
+
+
+def keep_slides(ppt_path, match):
+    """match(정규식)에 제목이 맞는 쪽만 남긴다 → 남긴 쪽 [{no(원래 번호), title}]. 맞는 쪽이 없으면 ValidationError
+    편집 창 '이 쪽 미리 보기': PPT는 전체를 만들되 PDF는 그 쪽만 바꿔 빠르게 (2026-12-16)"""
+    import re
+    from pptx import Presentation
+    from .ppt_merge import slide_title
+    try:
+        rx = re.compile(match, re.I)
+    except re.error:
+        raise ValidationError('미리 볼 쪽 이름이 잘못되었습니다.')
+    prs = Presentation(str(ppt_path))
+    ids = prs.slides._sldIdLst
+    kept = []
+    for no, (sid, sl) in enumerate(zip(list(ids), list(prs.slides)), 1):
+        title = slide_title(sl)
+        if rx.search(title or ''):
+            kept.append({'no': no, 'title': title})
+        else:
+            prs.part.drop_rel(sid.rId)      # 관계까지 끊어야 저장할 때 쪽 파일도 빠진다
+            ids.remove(sid)
+    if not kept:
+        raise ValidationError('이 탭이 그리는 쪽이 지금 문서에 없습니다. 저장했는지, 구매 사양에 해당 장비가 있는지 확인해 주세요.')
+    prs.save(str(ppt_path))
+    return kept
+
+
+def ppt_digest(ppt_path):
+    """PPT 내용의 지문 (만든 시각 등 문서 속성은 빼고). 같으면 PDF도 같으므로 다시 바꾸지 않는다"""
+    import hashlib
+    import zipfile
+    h = hashlib.sha256()
+    with zipfile.ZipFile(ppt_path) as z:
+        for n in sorted(z.namelist()):
+            if n.startswith('docProps/'):
+                continue
+            h.update(n.encode())
+            h.update(z.read(n))
+    return h.hexdigest()
+
+
+def _pdf_cache():
+    d = Path(tempfile.gettempdir()) / 'mism_pdf_cache'
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def _cache_trim(d):
+    import time
+    files = sorted(d.glob('*.pdf'), key=lambda f: f.stat().st_mtime, reverse=True)
+    for i, f in enumerate(files):
+        if i >= PDF_CACHE_MAX or time.time() - f.stat().st_mtime > PDF_CACHE_KEEP:
+            f.unlink(missing_ok=True)
+
+
+def preview_pdf(case, meta=None, wait=SOFFICE_WAIT, run=SOFFICE_RUN, only=None, cancelled=None):
     """미리 보기 PDF 바이트. LibreOffice가 없으면 ValidationError
-    meta(dict)를 주면 쪽 제목(titles)·바탕 PPT 쪽 목록(pages)도 채움 → 표 API를 따로 부르지 않아 PPT를 한 번만 만듦 (2026-12-15)"""
-    import subprocess
+    meta(dict)를 주면 쪽 제목(titles)·바탕 PPT 쪽 목록(pages)도 채움 → 표 API를 따로 부르지 않아 PPT를 한 번만 만듦 (2026-12-15)
+    only(정규식): 그 쪽만 PDF로 (meta['only'] = 남긴 쪽). 내용이 같으면 전에 바꾼 PDF를 그대로 씀 (meta['cached'])"""
+    import os
     exe = soffice_path()
     if not exe:
         raise ValidationError('서버에 LibreOffice가 없어 슬라이드 미리 보기를 만들 수 없습니다. '
@@ -1230,23 +1310,42 @@ def preview_pdf(case, meta=None):
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         ppt_path, _ = _preview_ppt(case, tmp)
-        if meta is not None:
-            meta['titles'] = slide_titles(ppt_path)
-            if case.source_ppt:
-                meta['pages'] = output_pages(case, tmp, ppt_path)
+        if meta is None:
+            meta = {}
+        meta['titles'] = slide_titles(ppt_path)
+        if only:
+            meta['only'] = keep_slides(ppt_path, only)
+        elif case.source_ppt:
+            meta['pages'] = output_pages(case, tmp, ppt_path)
         strip_clear_text_outline(ppt_path)
+        cache = _pdf_cache() / f'{ppt_digest(ppt_path)}.pdf'
+        if cache.exists():
+            os.utime(cache)
+            meta['cached'] = True
+            return cache.read_bytes()
         # 사용자 프로필을 임시 폴더에 두어 동시에 여러 개를 바꿔도 서로 막지 않게 한다
         cmd = [exe, f'-env:UserInstallation=file://{tmp / "lo_profile"}', '--headless', '--norestore',
                '--convert-to', 'pdf', '--outdir', str(tmp), str(ppt_path)]
+        import subprocess
         try:
-            with soffice_lock():
-                subprocess.run(cmd, cwd=tmp, capture_output=True, timeout=SOFFICE_RUN, check=False, env={**os.environ, 'HOME': str(tmp)})
+            with soffice_lock(wait, cancelled):
+                if cancelled and cancelled():
+                    raise ValidationError('미리 보기를 취소했습니다.')
+                run_soffice(cmd, tmp, run)
         except subprocess.TimeoutExpired:
-            raise ValidationError('슬라이드 미리 보기 변환이 너무 오래 걸려 멈췄습니다. 잠시 뒤 다시 해 주세요.')
+            raise ValidationError(f'슬라이드 미리 보기(PDF) 변환이 {run}초를 넘겨 멈췄습니다. 잠시 뒤 다시 해 주세요.')
         pdf = ppt_path.with_suffix('.pdf')
         if not pdf.exists():
             raise ValidationError('슬라이드 미리 보기(PDF)로 바꾸지 못했습니다.')
-        return pdf.read_bytes()
+        data = pdf.read_bytes()
+        try:
+            part = cache.with_suffix('.part')
+            part.write_bytes(data)
+            part.replace(cache)
+            _cache_trim(cache.parent)
+        except OSError:
+            pass
+        return data
 
 
 def merge_into_source(case, tmp, generated, out_path, engine_log):

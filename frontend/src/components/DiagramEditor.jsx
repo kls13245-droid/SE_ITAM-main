@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, Save, Wand2, Eraser, Undo2, ChevronUp, ChevronDown, Server, Cpu, Boxes, Network, Type, Database, FileSearch, ArrowLeft } from 'lucide-react';
+import { X, Loader2, Save, Wand2, Eraser, Undo2, ChevronUp, ChevronDown, Server, Cpu, Boxes, Network, Type, Database, FileSearch, ArrowLeft, Eye } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 import { Btn, Center, Warn, Versions } from './diagramUi';
 import { clone, EDIT_CELL } from './diagramUtil';
@@ -10,6 +10,7 @@ import HwPane from './HwPane';
 import PptPane from './PptPane';
 import DbmsPane from './DbmsPane';
 import PreviewPanel from './ReviewPreview';
+import PagePreview from './PagePreview';
 
 /**
  * 구성도 편집 (전체 화면 창, 2026-12-16 개편 — 시안 'MiSM 구성도 편집 화면 개편 시안')
@@ -61,6 +62,7 @@ export default function DiagramEditor({ c, beforeLoad, onClose, showToast, edita
   const [focus, setFocus] = useState(null);
   const [pptSeen, setPptSeen] = useState(false);   // PPT 탭은 처음 열 때 PPT를 만들어 읽으므로(몇 초) 눌렀을 때부터
   const [saving, setSaving] = useState(false);
+  const [pageOpen, setPageOpen] = useState(false);   // 오른쪽 '이 쪽 미리 보기' (그 쪽 한 장만 PDF)
   const rackRef = useRef(null), resRef = useRef(null), hwRef = useRef(null), swRef = useRef(null), pptRef = useRef(null), dbmsRef = useRef(null);
   useEffect(() => {   // 화면의 구매 사양을 먼저 저장 (한 번)
     (async () => {
@@ -114,6 +116,7 @@ export default function DiagramEditor({ c, beforeLoad, onClose, showToast, edita
     } finally { setSaving(false); }
   };
   const nDirty = Object.values(dirty).filter(Boolean).length;
+  const pageMatch = cur[4].view === 'slides' ? cur[4].match : null;   // 이 탭이 그리는 쪽 (PPT 문구 탭은 모든 쪽이라 없음)
   const paneCls = (k) => (!review && tab === k ? 'flex-1 flex flex-col min-h-0' : 'hidden');
 
   return createPortal(
@@ -148,7 +151,12 @@ export default function DiagramEditor({ c, beforeLoad, onClose, showToast, edita
         {editable && !review && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-2 border-b border-slate-200 bg-slate-50 text-xs">
             <span className="text-sm font-bold text-slate-800">{cur[3]}</span>
-            <span className="text-slate-500">탭을 눌러도 서버에서 다시 만들지 않습니다 · 실제 PPT 모양은 '전체 문서 검토'</span>
+            <span className="text-slate-500">{pageMatch ? "실제 PPT 모양은 '이 쪽 미리 보기'(이 쪽 한 장) · 마지막 확인은 '전체 문서 검토'" : "마지막 확인은 '전체 문서 검토'"}</span>
+            {pageMatch && (
+              <button onClick={() => setPageOpen(o => !o)} title="저장 전 값까지 넣어 이 쪽 한 장만 실제 PPT 모양(PDF)으로 봅니다. 누를 때만 만듭니다"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-bold border ${pageOpen ? 'border-violet-500 bg-violet-600 text-white' : 'border-violet-300 text-violet-700 bg-white hover:bg-violet-50'}`}>
+                <Eye size={13} /> 이 쪽 미리 보기</button>
+            )}
             <span className="flex-1" />
             {LEGEND.map(([cls, label]) => (
               <span key={label} className="inline-flex items-center gap-1.5 text-slate-600"><span className={`w-4 h-3 rounded-sm ${cls}`} />{label}</span>
@@ -158,7 +166,8 @@ export default function DiagramEditor({ c, beforeLoad, onClose, showToast, edita
         {error ? <Center><Warn>{error}</Warn></Center>
           : !ready ? <Center><Loader2 className="animate-spin text-violet-500" /> 구매 사양을 저장하는 중입니다…</Center>
             : (
-              <div className="flex-1 flex flex-col min-h-0">
+              <div className="flex-1 flex min-h-0">
+              <div className="flex-1 flex flex-col min-h-0 min-w-0">
                 {editable && (
                   <>
                     <div className={paneCls('dbms')}><DbmsPane key={swKey} c={c} showToast={showToast} onDirty={onDirty.dbms} onDraft={onDraft.dbms} bindRef={dbmsRef} drafts={drafts} /></div>
@@ -175,6 +184,10 @@ export default function DiagramEditor({ c, beforeLoad, onClose, showToast, edita
                   <PreviewPanel c={c} drafts={drafts} sig={sig} auto view={view} setView={setView} focus={focus}
                     onExcelEdit={editable ? onExcelEdit : null} />
                 )}
+              </div>
+              {editable && !review && pageOpen && pageMatch && (
+                <PagePreview key={tab} c={c} drafts={drafts} sig={sig} match={pageMatch} title={cur[3]} onClose={() => setPageOpen(false)} />
+              )}
               </div>
             )}
       </div>

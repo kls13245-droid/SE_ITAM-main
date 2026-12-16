@@ -14,7 +14,7 @@ from .models import PptTemplate, ReviewCase, ReviewOutput
 from catalog.models import CpuSpec, MasterList, ModelSpecLink, PartCode, ServerSlotSpec
 from . import cis_sync, master_check, master_edit, model_specs, slots, spec
 from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, add_list_values, alias_dict, save_aliases, attach_ppt, attach_source, build_spec_excel, calc_items,
-                       case_items, case_projects, check_upload, clean_rack_data, rack_payload, save_rack, clean_items, generate, preview_excel, preview_pdf, preview_tables, use_drafts, import_items, import_master, import_ppt_items, is_ppt,
+                       case_items, case_projects, check_upload, clean_rack_data, rack_payload, save_rack, clean_items, generate, preview_excel, preview_tables, use_drafts, import_items, import_master, import_ppt_items, is_ppt,
                        list_dict, missing_codes, read_ppt, safe_stem, save_items, save_projects, set_source_skip, copy_case, next_version)
 
 CASE_FIELDS = ('title', 'line', 'product', 'year', 'status', 'note', 'input_mode')
@@ -467,14 +467,31 @@ def case_preview_excel(request, case_id):
 
 @api('POST')
 def case_preview_pdf(request, case_id):
-    """미리 보기 슬라이드 PDF (LibreOffice 필요). 브라우저 창에서 바로 연다"""
+    """전체 문서 검토 PDF 만들기 시작 → {job}. 본문 only(정규식) = 그 쪽만 (편집 창 '이 쪽 미리 보기'). 만들기는 요청 밖에서 (gunicorn 120초 제한·502, 2026-12-16)"""
+    from . import preview_jobs
     case = ReviewCase.objects.get(id=case_id)
-    meta = {}
-    with use_drafts(case, _drafts(request)):
-        data = preview_pdf(case, meta)
-    res = HttpResponse(data, content_type='application/pdf')
+    drafts = _drafts(request)
+    only = body(request).get('only') if (request.content_type or '').startswith('application/json') else None
+    job = preview_jobs.start(case, request.user, lambda: use_drafts(case, drafts), only=only or None)
+    return JsonResponse({'job': job}, status=202)
+
+
+@api('GET', 'DELETE')
+def case_preview_pdf_job(request, case_id, job):
+    """작업 상태 {state: running|error, elapsed, error?} 또는 끝났으면 PDF (머리글 X-Preview-Meta = 쪽 제목·바탕 PPT 쪽 목록)"""
     from urllib.parse import quote
-    res['X-Preview-Meta'] = quote(json.dumps(meta, ensure_ascii=False))   # 쪽 제목·바탕 PPT 쪽 목록 (2026-12-15)
+    from . import preview_jobs
+    case = ReviewCase.objects.get(id=case_id)
+    if request.method == 'DELETE':
+        preview_jobs.cancel(case, request.user, job)
+        return JsonResponse({'ok': True})
+    st, pdf = preview_jobs.status(case, request.user, job)
+    if st['state'] == 'error':
+        raise ValidationError(st.get('error') or 'PDF를 만들지 못했습니다.')
+    if not pdf:
+        return JsonResponse({'state': st['state'], 'elapsed': st['elapsed']})
+    res = HttpResponse(pdf.read_bytes(), content_type='application/pdf')
+    res['X-Preview-Meta'] = quote(json.dumps(st.get('meta') or {}, ensure_ascii=False))
     res['Content-Disposition'] = 'inline; filename="preview.pdf"'
     return res
 

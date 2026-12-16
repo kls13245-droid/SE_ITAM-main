@@ -1,8 +1,10 @@
 import io
 import json
+import os
 import shutil
 import tempfile
 from pathlib import Path
+from urllib.parse import unquote
 
 import openpyxl
 from django.contrib.auth.models import User
@@ -494,6 +496,8 @@ class SpecApiTest(ReviewBase):
         """미리 보기: 지금 입력값으로 PPT를 만들어 표를 보여 주되 '만든 자료'에는 남기지 않는다"""
         from unittest import mock
         from . import services
+        cache = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(services, "_pdf_cache", return_value=cache))   # 지난 실행의 PDF를 쓰지 않게
         tpl = SimpleUploadedFile('template.pptx', blank_template())
         self.c.post('/api/reviews/template/', {'file': tpl}, HTTP_X_CSRFTOKEN=self.token)
         url = f'/api/reviews/{self.case_id}/preview/'
@@ -508,20 +512,64 @@ class SpecApiTest(ReviewBase):
             self.assertEqual([s['title'] for s in r.json()['slides']], ['Ⅰ. 과제 개요 –  3. DBMS 구성', '[별첨] DMS25 Rack 실장도', '[별첨] DMS25 LAN/IP 필요 사항'])
             self.assertFalse(r.json()['pdf'])
             self.assertIn('[입력] 화면에서 입력한 구매 사양', r.json()['log'])
-            r = self.c.post(f'{url}pdf/', HTTP_X_CSRFTOKEN=self.token)
+            with inline_jobs():
+                job = self.c.post(f'{url}pdf/', HTTP_X_CSRFTOKEN=self.token).json()['job']
+            r = self.c.get(f'{url}pdf/{job}/')
             self.assertEqual(r.status_code, 400)
             self.assertIn('LibreOffice', r.json()['error'])
-        # LibreOffice가 있으면 PPT 옆에 생긴 PDF를 돌려준다 (변환은 흉내)
-        def fake_run(cmd, **kw):
+        # LibreOffice가 있으면 PPT 옆에 생긴 PDF를 돌려준다 (변환은 흉내). 만들기는 요청 밖 작업 → 작업 번호로 받음 (2026-12-16)
+        def fake_run(cmd, tmp, timeout=None):
             Path(cmd[-1]).with_suffix('.pdf').write_bytes(b'%PDF-1.4 fake')
-            return mock.Mock(returncode=0)
+            return 0
         with mock.patch.object(services, 'soffice_path', return_value='/usr/bin/soffice'), \
-                mock.patch('subprocess.run', side_effect=fake_run) as run:
+                mock.patch.object(services, 'run_soffice', side_effect=fake_run) as run, inline_jobs():
             r = self.c.post(f'{url}pdf/', HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 202)
+        job = r.json()['job']
+        r = self.c.get(f'{url}pdf/{job}/')
         self.assertEqual((r.status_code, r['Content-Type']), (200, 'application/pdf'))
         self.assertEqual(r.content, b'%PDF-1.4 fake')
+        self.assertIn('titles', json.loads(unquote(r['X-Preview-Meta'])))
         self.assertIn('--headless', run.call_args.args[0])
+        self.assertEqual(run.call_args.args[2], 240)                    # 요청 밖이라 240초까지
         self.assertFalse(ReviewOutput.objects.exists())
+        self.assertEqual(self.c.get(f'{url}pdf/nojob/').status_code, 400)
+        # 같은 내용이면 다시 바꾸지 않는다 (2026-12-16)
+        with mock.patch.object(services, 'soffice_path', return_value='/usr/bin/soffice'), \
+                mock.patch.object(services, 'run_soffice', side_effect=fake_run) as run, inline_jobs():
+            job = self.c.post(f'{url}pdf/', HTTP_X_CSRFTOKEN=self.token).json()['job']
+        r = self.c.get(f'{url}pdf/{job}/')
+        self.assertEqual(r.content, b'%PDF-1.4 fake')
+        self.assertTrue(json.loads(unquote(r['X-Preview-Meta']))['cached'])
+        run.assert_not_called()
+        # 편집 창 '이 쪽 미리 보기': 그 쪽만 PDF로
+        seen = []
+        def fake_one(cmd, tmp, timeout=None):
+            seen.append(len(Presentation(cmd[-1]).slides))
+            return fake_run(cmd, tmp)
+        with mock.patch.object(services, 'soffice_path', return_value='/usr/bin/soffice'), \
+                mock.patch.object(services, 'run_soffice', side_effect=fake_one), inline_jobs():
+            job = self.json('post', f'{url}pdf/', {'only': '실장도'}).json()['job']
+            r = self.c.get(f'{url}pdf/{job}/')
+            meta = json.loads(unquote(r['X-Preview-Meta']))
+            self.assertEqual([t['title'] for t in meta['only']], ['[별첨] DMS25 Rack 실장도'])
+            self.assertGreater(len(meta['titles']), 1)
+            self.assertEqual(seen, [1])
+            job = self.json('post', f'{url}pdf/', {'only': '없는 쪽'}).json()['job']
+            r = self.c.get(f'{url}pdf/{job}/')
+            self.assertEqual(r.status_code, 400)
+            self.assertIn('쪽이 지금 문서에 없습니다', r.json()['error'])
+        # 취소한 작업은 변환하지 않는다
+        from . import preview_jobs
+        with mock.patch.object(services, 'soffice_path', return_value='/usr/bin/soffice'), \
+                mock.patch.object(services, 'run_soffice', side_effect=fake_run) as run, \
+                mock.patch.object(preview_jobs.threading, 'Thread', mock.Mock()) as th:
+            job = self.json('post', f'{url}pdf/', {'only': 'LAN/IP'}).json()['job']
+            self.assertEqual(self.json('delete', f'{url}pdf/{job}/', {}).status_code, 200)
+            th.call_args.kwargs['target']()          # 스레드에서 돌 일을 그 자리에서
+        run.assert_not_called()
+        r = self.c.get(f'{url}pdf/{job}/')
+        self.assertIn('취소', r.json()['error'])
 
     def test_ppt_tables_reads_merged_cells(self):
         from pptx.util import Inches
@@ -5622,3 +5670,37 @@ class SofficeLockTest(TestCase):
         t.join()
         with services.soffice_lock(wait=0.5):   # 앞 변환이 끝나면 들어감
             pass
+
+
+def inline_jobs():
+    """미리 보기 PDF 작업을 스레드 대신 그 자리에서 돌림 (테스트 DB 트랜잭션 안에서 보이게)"""
+    from unittest import mock
+    from . import preview_jobs
+
+    class Now:
+        def __init__(self, target=None, **kw):
+            self.target = target
+
+        def start(self):
+            self.target()
+    return mock.patch.object(preview_jobs.threading, 'Thread', Now)
+
+
+class RunSofficeTest(TestCase):
+    """시간 제한이 손주 프로세스(soffice.bin)까지 끝내는지 (2026-12-16, 운영 PDF 502)"""
+
+    def test_timeout_kills_whole_group(self):
+        import subprocess
+        import tempfile
+        import time
+        from . import services
+        with tempfile.TemporaryDirectory() as tmp:
+            # 셸 → 자식 sleep (soffice → soffice.bin과 같은 모양), 자식이 출력 통로를 쥐고 있음
+            t = time.monotonic()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                services.run_soffice(['sh', '-c', 'sleep 30 & echo $! > pid; wait'], tmp, timeout=1)
+            self.assertLess(time.monotonic() - t, 10)
+            pid = int((Path(tmp) / 'pid').read_text())
+            time.sleep(0.2)
+            st = Path(f'/proc/{pid}/status')
+            self.assertTrue(not st.exists() or 'State:\tZ' in st.read_text())   # 없거나 좀비(이미 죽음)
