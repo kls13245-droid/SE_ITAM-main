@@ -8,12 +8,11 @@
 
 장비 줄 키 (업무 흐름도 '설비 라이프사이클 연결점 분석' 0장·4-1장)
   입고 전 = PJT코드 + HOSTNAME (같은 PJT코드 안에서 hostname이 겹치면 저장 막음)
-  넘기기(발주 확정 또는 사내 입고로) 때 hostname 잠금
+  넘기기(사내 입고로) 때 hostname 잠금
   입고 때 S/N 칸을 채우면 그 줄은 S/N이 키 (줄 id는 그대로라 다른 표의 참조를 고칠 필요 없음)
 
-흐름 (12/16 강재규)
-  심의 기반 → 설계 › 4 발주 → 유지보수 › 5 사내 입고
-  심의 없는 기타 사이트 → 발주 없이 유지보수 › 5 사내 입고 (발주는 구매부서)
+흐름 (12/16 강재규 → 12/16 수정)
+  심의 기반 · 심의 없는 기타 사이트 모두 넘기면 유지보수 › 5 사내 입고 (셋업 문서는 발주를 거치지 않음)
   PJT 코드가 없으면 경고만 띄우고 다음 단계로 넘김 (목록의 'PJT 코드 없음'으로 계속 확인)
 
 템플릿 칸 = 테일러 Setup 문서 (제품별 방화벽 포트 제외)
@@ -29,7 +28,7 @@ class SetupDoc(models.Model):
     SOURCE_CHOICES = [('review', '심의 기반'), ('none', '심의 없음 · 기타 사이트')]
     STATUS_CHOICES = [
         ('DRAFT', '작성 중'),
-        ('HANDED', '넘김 · hostname 잠금'),   # 심의 기반 = 발주로, 심의 없음 = 사내 입고로
+        ('HANDED', '넘김 · hostname 잠금'),   # 사내 입고로 (심의 기반·심의 없음 모두, 12/16 수정)
         ('RECEIVING', '입고 중'),             # S/N을 채우는 중
         ('DONE', '입고 완료'),                # 모든 장비 줄에 S/N
     ]
@@ -68,8 +67,8 @@ class SetupDoc(models.Model):
 
     @property
     def next_step(self):
-        """넘긴 뒤 가는 곳: 심의 기반 = 발주, 심의 없음 = 사내 입고 (발주는 구매부서)"""
-        return 'po' if self.source == 'review' else 'intake'
+        """넘긴 뒤 가는 곳: 심의 기반·심의 없음 모두 유지보수 › 5 사내 입고 (12/16 수정 — 셋업 문서는 발주를 거치지 않음)"""
+        return 'intake'
 
 
 class SetupUnit(models.Model):

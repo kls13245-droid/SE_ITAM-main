@@ -12,7 +12,10 @@ import re
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import get_column_letter  # noqa: F401
+from openpyxl.worksheet.page import PageMargins
+
+from .services import STORAGE_COLORS, storage_colors
 
 THIN = Side(style='thin', color='808080')
 BOX = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
@@ -20,25 +23,42 @@ HEAD = PatternFill('solid', fgColor='D9E1F2')
 GROUP = PatternFill('solid', fgColor='B4C6E7')
 CENTER = Alignment(horizontal='center', vertical='center', wrap_text=True)
 LEFT = Alignment(horizontal='left', vertical='center', wrap_text=True)
-WIDTHS = {'A': 2, 'B': 10, 'C': 20, 'D': 14, 'E': 16, 'F': 10, 'G': 14, 'H': 15, 'I': 20, 'J': 6, 'K': 6, 'L': 13,
-          'M': 14, 'N': 14, 'O': 18, 'P': 10, 'Q': 10, 'R': 8, 'S': 16, 'T': 20, 'U': 14}
+WIDTHS = {'A': 2, 'B': 10, 'C': 20, 'D': 14, 'E': 16, 'F': 12, 'G': 14, 'H': 15, 'I': 20, 'J': 6, 'K': 7, 'L': 17,
+          'M': 15, 'N': 15, 'O': 17, 'P': 15, 'Q': 15, 'R': 8, 'S': 16, 'T': 20, 'U': 14}
+
+
+def _parts(text):
+    """볼륨 글 → 한 줄에 볼륨 하나 (화면은 줄바꿈으로 저장, 예전 '·'·',' 구분도 읽음)"""
+    return [p.strip() for p in re.split(r'\s*[·,]\s*|\n', text or '') if p.strip()]
 
 
 def _split2(text):
-    """'/ 50GB · /home 나머지' → ('/ 50GB', '/home 나머지') (Local Volume 2칸)"""
-    parts = [p.strip() for p in re.split(r'\s*[·,]\s*|\n', text or '') if p.strip()]
-    return (parts[0] if parts else '', ' · '.join(parts[1:]))
+    """'/ : 50GB\n/home : 나머지' → ('/ : 50GB', '/home : 나머지') (Local Volume 2칸, 3개부터는 둘째 칸에 줄바꿈)"""
+    parts = _parts(text)
+    return (parts[0] if parts else '', '\n'.join(parts[1:]))
 
 
 def _split3(text):
-    parts = [p.strip() for p in re.split(r'\s*[·,]\s*|\n', text or '') if p.strip()]
-    return (parts + ['', '', ''])[:3] if len(parts) <= 3 else [parts[0], parts[1], ' · '.join(parts[2:])]
+    parts = _parts(text)
+    return (parts + ['', '', ''])[:3] if len(parts) <= 3 else [parts[0], parts[1], '\n'.join(parts[2:])]
+
+
+def _lines(*vals):
+    return max([1] + [len(str(v).split('\n')) for v in vals if v])
 
 
 def build(doc):
     wb = Workbook()
     ws = wb.active
     ws.title = (doc.product or 'Setup')[:31]
+    # 인쇄용 (셋업 인원에게 종이로 전달, 12/16): A3 가로, 너비 한 장, 머리글 2~4행 반복
+    ws.page_setup.orientation = 'landscape'
+    ws.page_setup.paperSize = ws.PAPERSIZE_A3
+    ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_title_rows = '2:4'
+    ws.page_margins = PageMargins(left=0.3, right=0.3, top=0.5, bottom=0.5)
+    ws.print_options.horizontalCentered = True
     for c, w in WIDTHS.items():
         ws.column_dimensions[c].width = w
 
@@ -80,6 +100,12 @@ def build(doc):
 
     r = 5
     units = list(doc.units.prefetch_related('guests'))
+    colors = storage_colors(units)
+
+    def fill_of(group):
+        i = colors.get((group or '').upper())
+        return PatternFill('solid', fgColor=STORAGE_COLORS[i]) if i is not None else None
+    heights = {}
     servers = [u for u in units if u.kind == 'server']
     others = [u for u in units if u.kind != 'server']
     first = r
@@ -92,8 +118,11 @@ def build(doc):
                 'H': u.hypervisor_ip or ('N/A' if not guests else ''), 'I': u.guest_name or ('N/A' if not guests else ''),
                 'J': u.core, 'K': u.mem, 'L': u.os, 'M': lv[0], 'N': lv[1], 'O': sv[0], 'P': sv[1], 'Q': sv[2],
                 'R': u.ha_volume, 'S': u.public_ip, 'T': u.private_ip or ('N/A' if guests else ''), 'U': u.note}
+        sfill = fill_of(u.storage_group)
         for c, v in vals.items():
-            put(r, ws[f'{c}1'].column, v, align=LEFT if c in ('O', 'U') else CENTER)
+            put(r, ws[f'{c}1'].column, v, sfill if c in 'FGOPQR' else None,
+                align=LEFT if c in ('M', 'N', 'O', 'P', 'Q', 'U') else CENTER)
+        heights[r] = _lines(*lv, *sv)
         for g in guests:
             r += 1
             glv = _split2(g.local_volume)
@@ -103,13 +132,15 @@ def build(doc):
             for col in range(2, 22):
                 ws.cell(r, col).border = BOX
             for c, v in gv.items():
-                put(r, ws[f'{c}1'].column, v)
+                put(r, ws[f'{c}1'].column, v, sfill if c in 'OPQ' else None,
+                    align=LEFT if c in ('M', 'N', 'O', 'P', 'Q', 'U') else CENTER)
+            heights[r] = _lines(*glv, *gsv)
         if r > top:
             for c in 'CDEH':
                 ws.merge_cells(f'{c}{top}:{c}{r}')
         r += 1
     for u in others:
-        put(r, 3, u.hostname)
+        put(r, 3, u.hostname, fill_of(u.hostname) if u.kind == 'storage' else None)
         put(r, 4, u.serial_number or '')
         put(r, 5, u.mgmt_ip)
         info = ' · '.join(x for x in (u.get_kind_display(), u.model_name, f'Usable 용량 : {u.usable}' if u.usable else '',
@@ -130,10 +161,12 @@ def build(doc):
         for row in range(first, last + 1):
             ws.cell(row, 2).border = BOX
     for row in range(5, r):
-        ws.row_dimensions[row].height = 18
+        ws.row_dimensions[row].height = max(18, 15 * heights.get(row, 1) + 3)
     ws.freeze_panes = 'D5'
     ws.cell(r + 1, 2, f'PJT 코드: {doc.pjt_code or "없음 — 회사 발급 전사 코드를 넣어 주세요"}').font = Font(
         color='C00000' if not doc.pjt_code else '000000')
+    if colors:
+        ws.cell(r + 2, 2, '같은 바탕색 = 같은 스토리지의 볼륨 (Storage Group · volume · Storage Volume 칸)').font = Font(color='555555')
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()

@@ -10,5 +10,6 @@ urlpatterns = [
     path('api/setup-docs/<int:doc_id>/hand-over/', views.hand_over, name='setup_doc_hand_over'),
     path('api/setup-docs/<int:doc_id>/excel/', views.excel, name='setup_doc_excel'),
     path('api/setup-docs/units/<int:unit_id>/', views.unit_detail, name='setup_doc_unit'),
+    path('api/setup-docs/guests/<int:guest_id>/move/', views.move_guest, name='setup_doc_move_guest'),
     path('api/setup-docs/units/<int:unit_id>/sn/', views.unit_sn, name='setup_doc_unit_sn'),
 ]

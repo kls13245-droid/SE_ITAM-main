@@ -35,6 +35,9 @@ function Blocked({ info, onClose }) {
 // 프로젝트 코드 = 기준정보 PJT 코드 중 끝이 01 인 것 (2026-12-09). 두 글자쯤 치면 맞는 코드를 보여 주고, 골라야 만들 수 있다.
 export function PjtPicker({ value, onPick }) {
   const [q, setQ] = useState(value?.code || '');
+  const [prevCode, setPrevCode] = useState(value?.code);
+  // 밖에서 코드를 정하면(예: 심의건에 등록된 코드 누름) 검색 칸에도 보이게 (2026-12-16 셋업 문서: 고른 코드가 안 보이던 것)
+  if ((value?.code || undefined) !== (prevCode || undefined)) { setPrevCode(value?.code); if (value?.code) setQ(value.code); }
   const [list, setList] = useState([]);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
