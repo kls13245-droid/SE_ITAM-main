@@ -1,0 +1,467 @@
+"""셋업 문서 업무 규칙 (models.py 머리말 참고)"""
+import re
+
+from django.db import transaction
+from django.db.models import Count, Q
+from django.utils import timezone
+
+from assets.services import ValidationError
+
+from .models import HostnameChange, SetupDoc, SetupGuest, SetupUnit
+
+# ---------------------------------------------------------------------------
+# 템플릿 제품(시트)과 IP 대역
+#   대역표는 아직 정리 전(12/16 강재규: 추후 정리) → 테일러 Setup 문서 값으로 임시 기본값.
+#   한 데이터센터에 제품이 많으면 대역이 다를 수 있어 대역 밖은 경고만 한다 (저장은 됨).
+# ---------------------------------------------------------------------------
+PRODUCTS = ['DM', 'MiDEWS', 'ADC', 'SSAT', 'BLUECATS', 'DAQ', 'MIOS', 'IRIS']
+BANDS = {   # 제품: (MGMT 대역 앞부분, Private 대역 앞부분 목록)
+    'DM': ('100.100.110.', ('100.100.100.',)),
+    'SSAT': ('100.100.110.', ('100.100.100.',)),
+    'BLUECATS': ('100.100.110.', ('100.100.100.',)),
+    'MiDEWS': ('100.100.171.', ('100.100.150.', '100.100.170.')),
+    'ADC': ('100.100.161.', ('100.100.160.',)),
+    'DAQ': ('100.100.161.', ('100.100.160.',)),
+    'MIOS': ('100.100.251.', ('100.100.250.',)),
+    'IRIS': ('100.100.131.', ('100.100.130.',)),
+}
+IP_RE = re.compile(r'\b(\d{1,3}(?:\.\d{1,3}){3})\b')
+
+UNIT_FIELDS = {   # 칸: 최대 길이
+    'hostname': 150, 'mgmt_ip': 200, 'storage_group': 100, 'volume': 300, 'hypervisor_ip': 100, 'guest_name': 150,
+    'core': 20, 'mem': 20, 'os': 60, 'local_volume': 200, 'storage_volume': 300, 'ha_volume': 20,
+    'public_ip': 200, 'private_ip': 300, 'usable': 60, 'used_by': 200, 'note': 300, 'model_name': 150,
+}
+GUEST_FIELDS = {'hostname': 150, 'core': 20, 'mem': 20, 'os': 60, 'local_volume': 200, 'storage_volume': 300,
+                'public_ip': 200, 'private_ip': 300, 'note': 300}
+KINDS = dict(SetupUnit.KIND_CHOICES)
+MAX_UNITS = 300
+MAX_GUESTS = 64
+
+
+def _t(v, n=None):
+    s = '' if v is None else str(v).strip()
+    if isinstance(v, float) and v.is_integer():
+        s = str(int(v))
+    return s[:n] if n else s
+
+
+def guess_product(*texts):
+    """심의 제품·업무명에서 템플릿 제품(시트) 추측. 못 찾으면 ''"""
+    joined = ' '.join(_t(x) for x in texts).upper()
+    for p in sorted(PRODUCTS, key=len, reverse=True):
+        if re.search(rf'(?<![A-Z]){p.upper()}', joined):
+            return p
+    if re.search(r'MDW|MIDEWS', joined):
+        return 'MiDEWS'
+    return ''
+
+
+def ip_warnings(product, field, value):
+    """제품 대역 밖이면 경고 문구 목록"""
+    band = BANDS.get(product)
+    if not band or not value:
+        return []
+    prefixes = (band[0],) if field == 'mgmt_ip' else band[1]
+    out = []
+    for ip in IP_RE.findall(value):
+        if not ip.startswith(prefixes):
+            out.append(f"{ip} — {product} {'MGMT' if field == 'mgmt_ip' else 'Private'} 대역({' / '.join(p + 'x' for p in prefixes)}) 밖")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# PJT 코드: 회사 발급 코드만 (core.PjtCode). 없으면 빈 값 + 경고
+# ---------------------------------------------------------------------------
+def _pick_pjt(code):
+    from core.models import PjtCode
+    code = _t(code)
+    if not code:
+        return '', None
+    p = PjtCode.objects.filter(code__iexact=code).order_by('-is_active', '-id').first()
+    if not p:
+        raise ValidationError(f"PJT 코드 '{code}'는 기준정보(monday)에 없습니다. 회사에서 발급한 전사 코드만 넣을 수 있습니다.")
+    return p.code, p
+
+
+def _hostname_clash(doc, hostname, exclude_id=None):
+    """같은 PJT코드 안(코드가 없으면 같은 문서 안)에서 같은 hostname이 있는 장비 줄"""
+    if not hostname:
+        return None
+    qs = SetupUnit.objects.filter(hostname__iexact=hostname)
+    qs = qs.filter(doc__pjt_code__iexact=doc.pjt_code) if doc.pjt_code else qs.filter(doc=doc)
+    if exclude_id:
+        qs = qs.exclude(id=exclude_id)
+    return qs.select_related('doc').first()
+
+
+# ---------------------------------------------------------------------------
+# 화면용 데이터
+# ---------------------------------------------------------------------------
+def guest_dict(g):
+    return {'id': g.id, **{f: getattr(g, f) for f in GUEST_FIELDS}, 'review': g.review_values or {}}
+
+
+def unit_dict(u, product=''):
+    d = {'id': u.id, 'order': u.order, 'kind': u.kind, 'kind_label': KINDS.get(u.kind, u.kind),
+         'review_name': u.review_name, 'serial_number': u.serial_number or '', 'locked': u.locked,
+         'key': u.key_label, 'key_is_sn': bool(u.serial_number),
+         'sn_filled_at': u.sn_filled_at.isoformat() if u.sn_filled_at else None,
+         'review': u.review_values or {}, 'spec_item': u.spec_item_id,
+         **{f: getattr(u, f) for f in UNIT_FIELDS}}
+    d['guests'] = [guest_dict(g) for g in u.guests.all()]
+    warns = ip_warnings(product, 'mgmt_ip', u.mgmt_ip) + ip_warnings(product, 'private_ip', u.private_ip)
+    for g in u.guests.all():
+        warns += [f'{g.hostname}: {w}' for w in ip_warnings(product, 'private_ip', g.private_ip)]
+    d['ip_warnings'] = warns
+    return d
+
+
+def _diffs(units):
+    """심의와 다르게 고친 칸 [{unit, guest, field, review, now}]"""
+    out = []
+    for u in units:
+        for f, v in (u.review_values or {}).items():
+            if f in UNIT_FIELDS and _t(v) != _t(getattr(u, f)):
+                out.append({'unit': u.id, 'name': u.hostname, 'field': f, 'review': _t(v), 'now': _t(getattr(u, f))})
+        for g in u.guests.all():
+            for f, v in (g.review_values or {}).items():
+                if f in GUEST_FIELDS and _t(v) != _t(getattr(g, f)):
+                    out.append({'unit': u.id, 'guest': g.id, 'name': g.hostname, 'field': f, 'review': _t(v),
+                                'now': _t(getattr(g, f))})
+    return out
+
+
+def checks(doc, units=None):
+    """넘기기 전 확인 [{level: ok|warn|error, text}] — error가 있으면 넘길 수 없음. PJT 코드 없음은 warn(넘김 허용)"""
+    units = list(units if units is not None else doc.units.all())
+    out = []
+    if not doc.pjt_code:
+        out.append({'level': 'warn', 'text': 'PJT 코드 없음 — 넘길 수 있음 (코드 넣을 때까지 계속 경고)'})
+    if not units:
+        out.append({'level': 'error', 'text': '장비 줄이 없습니다.'})
+    empty = [u for u in units if not u.hostname]
+    if empty:
+        out.append({'level': 'error', 'text': f'hostname 빈 장비 줄 {len(empty)}개'})
+    seen, dup = {}, set()
+    for u in units:
+        k = u.hostname.upper()
+        if k and k in seen:
+            dup.add(u.hostname)
+        seen[k] = True
+    if dup:
+        out.append({'level': 'error', 'text': f"문서 안 hostname 중복: {', '.join(sorted(dup))}"})
+    if units and not empty and not dup:
+        out.append({'level': 'ok', 'text': f'대별 hostname {len(units)}대 모두 있음 · 중복 0'})
+    n_ip = sum(len(ip_warnings(doc.product, 'mgmt_ip', u.mgmt_ip) + ip_warnings(doc.product, 'private_ip', u.private_ip))
+               for u in units)
+    if n_ip:
+        out.append({'level': 'warn', 'text': f'제품 대역 밖 IP {n_ip}개 (경고만)'})
+    return out
+
+
+def doc_summary(doc, n_units=None, n_sn=None):
+    return {
+        'id': doc.id, 'title': doc.title, 'source': doc.source, 'source_label': doc.get_source_display(),
+        'case': doc.case_id, 'case_title': doc.case.title if doc.case_id else '',
+        'review_project': doc.review_project_id,
+        'pjt_code': doc.pjt_code, 'pjt_missing': not doc.pjt_code, 'product': doc.product, 'site': doc.site,
+        'kind': doc.kind, 'status': doc.status, 'status_label': doc.get_status_display(), 'version': doc.version,
+        'next_step': doc.next_step, 'note': doc.note,
+        'handed_at': doc.handed_at.isoformat() if doc.handed_at else None,
+        'updated_at': doc.updated_at.isoformat() if doc.updated_at else None,
+        'created_by': doc.created_by.username if doc.created_by_id else '',
+        'units': n_units, 'sn_filled': n_sn,
+    }
+
+
+def doc_list():
+    qs = (SetupDoc.objects.select_related('case', 'created_by')
+          .annotate(n_units=Count('units', distinct=True),
+                    n_sn=Count('units', filter=Q(units__serial_number__isnull=False), distinct=True)))
+    return [doc_summary(d, d.n_units, d.n_sn) for d in qs]
+
+
+def doc_detail(doc):
+    units = list(doc.units.prefetch_related('guests'))
+    changes = HostnameChange.objects.filter(unit__doc=doc).select_related('unit', 'changed_by')[:100]
+    return {
+        **doc_summary(doc, len(units), sum(1 for u in units if u.serial_number)),
+        'unit_rows': [unit_dict(u, doc.product) for u in units],
+        'diffs': _diffs(units),
+        'changes': [{'id': c.id, 'unit': c.unit_id, 'old': c.old, 'new': c.new, 'reason': c.reason,
+                     'version': c.doc_version, 'by': c.changed_by.username if c.changed_by_id else '',
+                     'at': c.changed_at.isoformat()} for c in changes],
+        'checks': checks(doc, units),
+        'bands': {'mgmt': BANDS[doc.product][0] + 'x', 'private': ' / '.join(p + 'x' for p in BANDS[doc.product][1])}
+        if doc.product in BANDS else None,
+    }
+
+
+def sources():
+    """새 문서에서 고를 수 있는 심의건: 완료(DONE·RECEIVED)·승인 이후 상태"""
+    from reviews.models import ReviewCase
+    qs = (ReviewCase.objects.filter(status__in=['DONE', 'RECEIVED', 'APPROVED', 'PURCHASE'])
+          .prefetch_related('projects', 'pjts').order_by('-id')[:200])
+    out = []
+    for c in qs:
+        out.append({'id': c.id, 'title': c.title, 'line': c.line, 'product': c.product, 'status': c.get_status_display(),
+                    'projects': [{'id': p.id, 'name': p.name, 'product': p.product} for p in c.projects.all()],
+                    'pjt_codes': [p.code for p in c.pjts.all()],
+                    'template': guess_product(c.product, c.title)})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 만들기
+# ---------------------------------------------------------------------------
+def _units_from_review(case, project=None):
+    """심의 구매 사양 → 장비 줄 계획 [{kind, spec_item, review_name, hostname, model_name, core, mem, os, guests[]}]
+    서버(기존 장비 제외)·스토리지·NW(스위치)·ETC(KVM·SAN, Rack은 넣지 않음). 수량 n줄은 대별로 펼침(A/S·01~03)."""
+    from catalog.models import CpuSpec
+    from reviews import spec
+    from reviews.models import ReviewDiagram
+    from reviews.rack import unit_names
+    cpus = {c.name.upper(): c.cores for c in CpuSpec.objects.all()}
+    master = spec.Master({c.name: (c.clock, c.cores) for c in CpuSpec.objects.all()})
+    res = ReviewDiagram.objects.filter(case=case, kind='res').first()
+    res_rows = ((res.data if res else {}) or {}).get('rows') or {}
+    items = case.spec_items.all().order_by('order', 'id')
+    if project:
+        items = items.filter(project=project)
+    plan = []
+    for it in items:
+        if it.origin == 'existing':
+            continue
+        if it.block == 'server':
+            kind = 'server'
+        elif it.block == 'storage':
+            kind = 'storage'
+        elif it.block == 'nw':
+            kind = 'switch'
+        elif it.block == 'etc':
+            k = _t(it.kind).upper()
+            if k == 'KVM':
+                kind = 'kvm'
+            elif k == 'SAN':
+                kind = 'san'
+            else:
+                continue   # Rack 등은 장비 줄이 아님
+        else:
+            continue
+        qty = max(1, int(round(it.qty or 1)))
+        names = unit_names(it.name, qty)
+        d = it.data or {}
+        core = mem = os_name = ''
+        if kind == 'server':
+            cpu = master.cpu(d.get('cpu'))
+            per = spec.num(cpu[1]) if cpu else spec.num(cpus.get(_t(d.get('cpu')).upper()))
+            cq = spec.num(d.get('cpu_qty'))
+            core = _t(spec.clean_num(per * cq)) if per and cq else _t(d.get('core'))
+            m, mq = spec.num(d.get('mem')), spec.num(d.get('mem_qty'))
+            mem = _t(spec.clean_num(m * mq)) if m and mq else ''
+            os_name = _t(d.get('os'))
+        guests = []
+        for g in ((res_rows.get(str(it.id)) or {}).get('guests') or []):
+            if isinstance(g, dict) and _t(g.get('E')):
+                guests.append({'hostname': _t(g.get('E'), 150), 'core': _t(g.get('S'), 20), 'mem': _t(g.get('AA'), 20)})
+        per_unit = [[] for _ in names]
+        for g in guests:   # 이름 끝 번호(-01·-02)가 대 번호면 그 대에, 아니면 첫 대에
+            m = re.search(r'-(\d+)$', g['hostname'])
+            i = int(m.group(1)) - 1 if m and 0 < int(m.group(1)) <= len(names) else 0
+            per_unit[i].append(g)
+        model_name = ' '.join(x for x in (_t(it.maker), _t(it.model)) if x)
+        for i, n in enumerate(names):
+            plan.append({'kind': kind, 'spec_item': it, 'review_name': _t(it.name, 100), 'hostname': _t(n, 150),
+                         'model_name': model_name[:150], 'core': core, 'mem': mem, 'os': os_name[:60],
+                         'guests': per_unit[i]})
+    return plan
+
+
+@transaction.atomic
+def create_doc(data, user=None):
+    from reviews.models import ReviewCase, ReviewProject
+    source = data.get('source') or 'review'
+    if source not in ('review', 'none'):
+        raise ValidationError('출처는 심의 기반 또는 심의 없음이어야 합니다.')
+    pjt_code, pjt = _pick_pjt(data.get('pjt_code'))
+    doc = SetupDoc(source=source, pjt_code=pjt_code, pjt=pjt, created_by=user if user and user.is_authenticated else None,
+                   site=_t(data.get('site'), 100), kind=_t(data.get('kind'), 30), note=_t(data.get('note')))
+    plan = []
+    if source == 'review':
+        if not data.get('case'):
+            raise ValidationError('심의건을 골라 주세요.')
+        case = ReviewCase.objects.get(id=int(data['case']))
+        project = None
+        if data.get('review_project'):
+            project = ReviewProject.objects.get(id=int(data['review_project']), case=case)
+        doc.case, doc.review_project = case, project
+        doc.product = _t(data.get('product'), 30) or guess_product(project.product if project else '', case.product, case.title)
+        doc.site = doc.site or _t(case.line, 100)
+        doc.title = _t(data.get('title'), 200) or f"{project.name if project else case.title} — 셋업 문서"
+        plan = _units_from_review(case, project)
+        if not plan:
+            raise ValidationError('심의 구매 사양에 장비 줄로 만들 줄(신규 서버·스토리지·스위치·KVM·SAN)이 없습니다.')
+    else:
+        doc.product = _t(data.get('product'), 30)
+        doc.title = _t(data.get('title'), 200)
+        if not doc.title:
+            raise ValidationError('문서 이름을 넣어 주세요.')
+        copy = data.get('copy_from')
+        if copy:
+            src = SetupDoc.objects.get(id=int(copy))
+            for u in src.units.prefetch_related('guests'):
+                plan.append({'kind': u.kind, 'review_name': '', 'model_name': u.model_name,
+                             **{f: getattr(u, f) for f in UNIT_FIELDS if f != 'hostname'}, 'hostname': u.hostname,
+                             'guests': [{f: getattr(g, f) for f in GUEST_FIELDS} for g in u.guests.all()], 'copied': True})
+        else:
+            counts = data.get('counts') or {}
+            for kind in ('server', 'storage', 'san', 'switch', 'kvm'):
+                n = int(counts.get(kind) or 0)
+                if n < 0 or n > MAX_UNITS:
+                    raise ValidationError('대수가 올바르지 않습니다.')
+                plan += [{'kind': kind, 'hostname': '', 'guests': []} for _ in range(n)]
+    if len(plan) > MAX_UNITS:
+        raise ValidationError(f'장비 줄은 {MAX_UNITS}개까지입니다.')
+    doc.save()
+    for i, p in enumerate(plan):
+        guests = p.pop('guests', [])
+        copied = p.pop('copied', False)
+        review = {} if copied or source == 'none' else {k: p.get(k, '') for k in ('hostname', 'core', 'mem', 'os')}
+        u = SetupUnit(doc=doc, order=i, review_values=review, **{k: v for k, v in p.items()
+                                                                 if k in UNIT_FIELDS or k in ('kind', 'spec_item', 'review_name')})
+        if _hostname_clash(doc, u.hostname):
+            other = _hostname_clash(doc, u.hostname)
+            raise ValidationError(f"hostname '{u.hostname}'이(가) 같은 PJT 코드의 다른 셋업 문서('{other.doc.title}')에 이미 있습니다.")
+        u.save()
+        for j, g in enumerate(guests[:MAX_GUESTS]):
+            SetupGuest.objects.create(unit=u, order=j, review_values={} if copied or source == 'none' else dict(g),
+                                      **{k: _t(v, GUEST_FIELDS[k]) for k, v in g.items() if k in GUEST_FIELDS})
+    return doc
+
+
+def save_doc(doc, data):
+    for f, n in (('title', 200), ('site', 100), ('kind', 30)):
+        if f in data:
+            setattr(doc, f, _t(data[f], n))
+    if 'note' in data:
+        doc.note = _t(data['note'])
+    if 'product' in data:
+        doc.product = _t(data['product'], 30)
+    if not doc.title:
+        raise ValidationError('문서 이름을 넣어 주세요.')
+    if 'pjt_code' in data:
+        code, pjt = _pick_pjt(data['pjt_code'])
+        if code.upper() != (doc.pjt_code or '').upper():
+            # 새 PJT 코드 안에서 hostname이 겹치면 막음 (키 = PJT코드 + HOSTNAME)
+            for u in doc.units.all():
+                clash = SetupUnit.objects.filter(hostname__iexact=u.hostname, doc__pjt_code__iexact=code).exclude(doc=doc).first() \
+                    if code and u.hostname else None
+                if clash:
+                    raise ValidationError(f"PJT 코드 {code} 안에 hostname '{u.hostname}'이(가) 이미 있습니다 ('{clash.doc.title}').")
+        doc.pjt_code, doc.pjt = code, pjt
+    doc.save()
+    return doc
+
+
+@transaction.atomic
+def save_unit(unit, data, user=None):
+    doc = unit.doc
+    if doc.status == 'DONE':
+        raise ValidationError('입고가 끝난 문서는 고칠 수 없습니다.')
+    if 'kind' in data:
+        if data['kind'] not in KINDS:
+            raise ValidationError('장비 종류가 올바르지 않습니다.')
+        unit.kind = data['kind']
+    old = unit.hostname
+    for f, n in UNIT_FIELDS.items():
+        if f in data:
+            setattr(unit, f, _t(data[f], n))
+    if unit.hostname != old:
+        if unit.locked:
+            raise ValidationError('hostname이 잠겨 있습니다 (넘긴 뒤). 바꾸려면 예외 절차가 필요합니다.')
+        clash = _hostname_clash(doc, unit.hostname, exclude_id=unit.id)
+        if clash:
+            where = '이 문서' if clash.doc_id == doc.id else f"'{clash.doc.title}'"
+            raise ValidationError(f"hostname '{unit.hostname}'이(가) 같은 PJT 코드 안({where})에 이미 있습니다.")
+        if old:   # 처음 채우는 것은 이력으로 남기지 않음
+            HostnameChange.objects.create(unit=unit, old=old, new=unit.hostname, reason=_t(data.get('reason'), 300),
+                                          doc_version=doc.version, changed_by=user if user and user.is_authenticated else None)
+    unit.save()
+    if 'guests' in data:
+        save_guests(unit, data['guests'])
+    doc.save(update_fields=['updated_at'])
+    return unit
+
+
+def save_guests(unit, rows):
+    if not isinstance(rows, list) or len(rows) > MAX_GUESTS:
+        raise ValidationError(f'VM은 {MAX_GUESTS}개까지입니다.')
+    keep = []
+    old = {g.id: g for g in unit.guests.all()}
+    for i, r in enumerate(rows):
+        g = old.get(r.get('id')) or SetupGuest(unit=unit)
+        g.order = i
+        for f, n in GUEST_FIELDS.items():
+            if f in r:
+                setattr(g, f, _t(r[f], n))
+        g.save()
+        keep.append(g.id)
+    unit.guests.exclude(id__in=keep).delete()
+
+
+def add_unit(doc, data):
+    if doc.status != 'DRAFT':
+        raise ValidationError('작성 중인 문서에만 장비 줄을 더할 수 있습니다.')
+    if doc.units.count() >= MAX_UNITS:
+        raise ValidationError(f'장비 줄은 {MAX_UNITS}개까지입니다.')
+    kind = data.get('kind') or 'server'
+    if kind not in KINDS:
+        raise ValidationError('장비 종류가 올바르지 않습니다.')
+    hostname = _t(data.get('hostname'), 150)
+    if _hostname_clash(doc, hostname):
+        raise ValidationError(f"hostname '{hostname}'이(가) 같은 PJT 코드 안에 이미 있습니다.")
+    last = doc.units.order_by('-order').first()
+    return SetupUnit.objects.create(doc=doc, kind=kind, hostname=hostname, order=(last.order + 1) if last else 0)
+
+
+def delete_unit(unit):
+    if unit.doc.status != 'DRAFT':
+        raise ValidationError('작성 중인 문서에서만 장비 줄을 지울 수 있습니다.')
+    unit.delete()
+
+
+@transaction.atomic
+def hand_over(doc, user=None):
+    """넘기기: hostname 잠금. 심의 기반 = 발주로, 심의 없음 = 사내 입고로. PJT 코드가 없어도 넘김(경고)"""
+    if doc.status != 'DRAFT':
+        raise ValidationError('이미 넘긴 문서입니다.')
+    errs = [c['text'] for c in checks(doc) if c['level'] == 'error']
+    if errs:
+        raise ValidationError('넘길 수 없습니다: ' + ' · '.join(errs))
+    doc.units.update(locked=True)
+    doc.status, doc.handed_at = 'HANDED', timezone.now()
+    doc.handed_by = user if user and user.is_authenticated else None
+    doc.save()
+    return doc
+
+
+@transaction.atomic
+def fill_sn(unit, sn):
+    """입고: 잠근 hostname 줄에 S/N을 채움 → 이 줄의 키는 S/N. 모두 채우면 입고 완료"""
+    doc = unit.doc
+    if doc.status not in ('HANDED', 'RECEIVING', 'DONE'):
+        raise ValidationError('넘긴(hostname 잠금) 문서에서만 S/N을 채웁니다.')
+    sn = _t(sn, 100)
+    if sn:
+        other = SetupUnit.objects.filter(serial_number__iexact=sn).exclude(id=unit.id).select_related('doc').first()
+        if other:
+            raise ValidationError(f"S/N {sn}은(는) 이미 다른 장비 줄('{other.doc.title}' · {other.hostname})에 있습니다.")
+    unit.serial_number = sn or None
+    unit.sn_filled_at = timezone.now() if sn else None
+    unit.save()
+    units = doc.units.all()
+    filled = units.filter(serial_number__isnull=False).count()
+    doc.status = 'DONE' if filled == units.count() else ('RECEIVING' if filled else 'HANDED')
+    doc.save()
+    return unit

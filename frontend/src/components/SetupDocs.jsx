@@ -1,0 +1,542 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Plus, Loader2, X, Download, Trash2, AlertTriangle, Lock, ArrowLeft, CheckCircle2, CircleAlert, Server, Database,
+  ScanLine, Send,
+} from 'lucide-react';
+import { apiJson, apiFetch, jsonBody } from '../api/client';
+import { PjtPicker } from './Receiving';
+import { btnGhost, input, fmtDate } from './receivingUi';
+import MenuIcon from './MenuIcon';
+
+/*
+ * 설계 › 3 셋업 문서 (2026-12-16 강재규 요청, 시안 https://claude.ai/artifact/2npTYU2hvUHX2vBZYx4SXh)
+ *  - 심의 기반: 완료된 ADB 심의의 구매 사양·리소스 산정(VM)으로 장비 줄을 만든다 (묶음 hostname A/S·01~03은 대별로 펼침)
+ *  - 심의 없음(기타 사이트): 대수만 넣거나 이전 셋업 문서를 복사. 넘기면 발주 없이 사내 입고로 (발주는 구매부서)
+ *  - PJT 코드: 회사 발급 전사 코드만 (기준정보). 없으면 경고를 띄운 채 다음 단계로 넘길 수 있고, 목록 'PJT 코드 없음'으로 계속 확인
+ *  - 장비 줄 키: 입고 전 PJT코드+HOSTNAME → 넘길 때 hostname 잠금 → 입고 때 S/N을 채우면 S/N이 키 (줄 id 그대로)
+ *  - 칸은 테일러 Setup 문서 템플릿 (방화벽 포트 제외). MGMT·Private IP는 제품 대역 밖이면 경고만
+ *  - 색: 회색 바탕 = 심의 값 그대로, 노랑 바탕 = 심의와 다르게 고침, 주황 테두리 = 제품 대역 밖
+ */
+
+const ACCENT = '#1F57D6';
+const btnBlue = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-semibold border transition-colors disabled:opacity-50 disabled:cursor-not-allowed text-white';
+const label = 'block text-xs font-semibold text-slate-600 mb-1';
+const STATUS_CLS = { DRAFT: 'text-blue-700', HANDED: 'text-violet-700', RECEIVING: 'text-cyan-700', DONE: 'text-emerald-700' };
+const KIND_ICON = { server: Server, storage: Database };
+const NEXT_LABEL = { po: '설계 › 4 발주', intake: '유지보수 › 5 사내 입고' };
+const FIELD_LABEL = { hostname: 'Hostname', core: 'Core', mem: 'MEM', os: 'OS' };
+const COUNT_KINDS = [['server', '서버'], ['storage', '스토리지'], ['san', 'SAN 스위치'], ['switch', '스위치'], ['kvm', 'KVM']];
+
+function Modal({ title, onClose, children, wide }) {
+  return (
+    <div className="fixed inset-0 bg-slate-900/40 z-50 flex items-center justify-center p-4" onMouseDown={onClose}>
+      <div className={`bg-white rounded-xl shadow-xl w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} max-h-[90vh] flex flex-col`} onMouseDown={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-5 py-3 border-b shrink-0">
+          <h3 className="font-bold text-slate-800">{title}</h3>
+          <button onClick={onClose} className="p-1 rounded hover:bg-slate-100" aria-label="닫기"><X size={18} /></button>
+        </div>
+        <div className="p-5 overflow-auto">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function SourceBadge({ doc }) {
+  return doc.source === 'review'
+    ? <span className="text-xs font-semibold text-green-700 bg-green-50 rounded px-1.5 py-0.5">심의 기반</span>
+    : <span className="text-xs font-semibold text-orange-700 bg-orange-50 rounded px-1.5 py-0.5">심의 없음</span>;
+}
+
+function PjtCell({ doc }) {
+  return doc.pjt_code
+    ? <span className="font-mono font-semibold">{doc.pjt_code}</span>
+    : <span className="inline-flex items-center gap-1 font-bold text-orange-700"><AlertTriangle size={13} /> PJT 코드 없음</span>;
+}
+
+/* ---------------- 새 셋업 문서 ---------------- */
+function NewDoc({ onClose, onCreated, showToast }) {
+  const [src, setSrc] = useState(null);
+  const [f, setF] = useState({ source: 'review', case: '', review_project: '', product: '', title: '', site: '', kind: '', copy_from: '', counts: { server: 1 } });
+  const [pjt, setPjt] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { apiJson('/api/setup-docs/sources/').then(setSrc).catch((e) => showToast(e.message, 'error')); }, [showToast]);
+  const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
+  const cs = src?.cases.find((c) => String(c.id) === String(f.case));
+  const pickCase = (id) => {
+    const c = src.cases.find((x) => String(x.id) === String(id));
+    setF((x) => ({ ...x, case: id, review_project: '', product: c?.template || x.product }));
+  };
+  const submit = async () => {
+    setBusy(true);
+    try {
+      const payload = { ...f, pjt_code: pjt?.code || '' };
+      const r = await apiJson('/api/setup-docs/', jsonBody('POST', payload));
+      showToast(r.doc.pjt_missing ? '셋업 문서를 만들었습니다. PJT 코드가 없어 경고가 표시됩니다.' : '셋업 문서를 만들었습니다.');
+      onCreated(r.doc);
+    } catch (e) { showToast(e.message, 'error'); } finally { setBusy(false); }
+  };
+  const card = (on) => `text-left rounded-xl p-3 border ${on ? 'border-2 border-blue-600 bg-blue-50/50' : 'border-slate-200 bg-white hover:bg-slate-50'}`;
+  return (
+    <Modal title="새 셋업 문서" onClose={onClose} wide>
+      {!src ? <Loader2 className="animate-spin text-slate-400" /> : (
+        <div className="space-y-5">
+          <section>
+            <p className="text-sm font-bold text-slate-800 mb-2"><span style={{ color: ACCENT }}>1</span> 시작 방법</p>
+            <div className="grid grid-cols-2 gap-3">
+              <button type="button" className={card(f.source === 'review')} onClick={() => set('source', 'review')}>
+                <b className="text-sm">심의에서 가져오기</b>
+                <p className="text-xs text-slate-500 mt-1">완료된 ADB 심의의 구매 사양·리소스 산정(VM)으로 채웁니다. 묶음 hostname(A/S·01~03)은 대별로 펼칩니다. 넘기면 → 4 발주</p>
+              </button>
+              <button type="button" className={card(f.source === 'none')} onClick={() => set('source', 'none')}>
+                <b className="text-sm">심의 없이 만들기 · 기타 사이트</b>
+                <p className="text-xs text-slate-500 mt-1">고객 직접 구매·DEMO·교체 등. 넘기면 발주 없이 → 5 사내 입고 (발주는 구매부서)</p>
+              </button>
+            </div>
+            {f.source === 'review' ? (
+              <div className="grid grid-cols-2 gap-3 mt-3">
+                <div><label className={label}>심의건 (승인·완료)</label>
+                  <select className={`${input} w-full`} value={f.case} onChange={(e) => pickCase(e.target.value)}>
+                    <option value="">고르세요</option>
+                    {src.cases.map((c) => <option key={c.id} value={c.id}>{c.title}{c.line ? ` · ${c.line}` : ''} ({c.status})</option>)}
+                  </select>
+                  {!src.cases.length && <p className="text-xs text-slate-500 mt-1">승인·완료된 심의건이 없습니다.</p>}
+                </div>
+                <div><label className={label}>과제 (심의에 과제가 2개 이상일 때)</label>
+                  <select className={`${input} w-full`} value={f.review_project} onChange={(e) => set('review_project', e.target.value)} disabled={!cs?.projects.length}>
+                    <option value="">{cs?.projects.length ? '심의건 전체' : '과제 1개 — 심의건 전체'}</option>
+                    {cs?.projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-3 space-y-3">
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="col-span-2"><label className={label}>문서 이름</label><input className={`${input} w-full`} value={f.title} onChange={(e) => set('title', e.target.value)} placeholder="예: IRIS 15L 장비 교체" /></div>
+                  <div><label className={label}>구분</label><input className={`${input} w-full`} value={f.kind} onChange={(e) => set('kind', e.target.value)} placeholder="교체 · DEMO · 증설" /></div>
+                  <div><label className={label}>사이트</label><input className={`${input} w-full`} value={f.site} onChange={(e) => set('site', e.target.value)} placeholder="예: SEC 15L" /></div>
+                  <div className="col-span-2"><label className={label}>시작값</label>
+                    <select className={`${input} w-full`} value={f.copy_from} onChange={(e) => set('copy_from', e.target.value)}>
+                      <option value="">빈 문서 (아래 대수만큼 장비 줄)</option>
+                      {src.docs.map((d) => <option key={d.id} value={d.id}>이전 셋업 문서 복사: {d.title}</option>)}
+                    </select>
+                  </div>
+                </div>
+                {!f.copy_from && (
+                  <div className="flex flex-wrap gap-3">
+                    {COUNT_KINDS.map(([k, t]) => (
+                      <label key={k} className="text-xs font-semibold text-slate-600">{t}
+                        <input type="number" min="0" max="300" className={`${input} w-20 block mt-1`} value={f.counts[k] ?? 0}
+                          onChange={(e) => setF((x) => ({ ...x, counts: { ...x.counts, [k]: e.target.value } }))} />
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+          <section>
+            <p className="text-sm font-bold text-slate-800 mb-2"><span style={{ color: ACCENT }}>2</span> 셋업 문서 템플릿 (테일러 Setup 문서 기준 · 제품별 시트)</p>
+            <div className="flex flex-wrap gap-1.5">
+              {src.products.map((p) => (
+                <button type="button" key={p} onClick={() => set('product', p)}
+                  className={`px-2.5 py-1 rounded-lg text-sm border ${f.product === p ? 'bg-blue-600 text-white border-blue-600' : 'bg-white border-slate-300 text-slate-700'}`}>{p}</button>
+              ))}
+            </div>
+            <p className="text-xs text-slate-500 mt-1.5">칸: Physical(PJT·Hostname·S/N·MGMT IP) · Storage(Group·volume) · OS INFO(Hypervisor IP·Guest·Core·MEM·OS·Local/Storage Volume·HA 10GB) · Network(Public·Private IP) · 비고. 제품 대역 밖 IP는 경고만 합니다.</p>
+          </section>
+          <section>
+            <p className="text-sm font-bold text-slate-800 mb-1"><span style={{ color: ACCENT }}>3</span> PJT 코드 (회사 발급 전사 코드만)</p>
+            {cs?.pjt_codes?.length > 0 && !pjt && (
+              <p className="text-xs text-slate-500">심의건에 등록된 코드: {cs.pjt_codes.map((c) => <button key={c} type="button" className="font-mono underline mr-2" onClick={() => setPjt({ code: c })}>{c}</button>)}</p>
+            )}
+            <PjtPicker value={pjt} onPick={setPjt} />
+            {pjt ? <button type="button" className="text-xs text-slate-500 underline mt-1" onClick={() => setPjt(null)}>코드 빼기</button>
+              : <p className="text-xs text-orange-700 mt-1 flex items-center gap-1"><AlertTriangle size={12} /> 아직 발급 전이면 비워 두세요. 'PJT 코드 없음' 경고를 띄운 채 다음 단계로 넘길 수 있고, 목록에서 계속 확인합니다.</p>}
+          </section>
+          <div className="flex items-center justify-between gap-3 bg-slate-900 text-slate-200 rounded-xl px-4 py-3">
+            <p className="text-xs leading-5">장비 줄 키 = <b className="text-white">PJT코드 + HOSTNAME</b> (임시). 입고 때 S/N을 채우면 S/N이 키가 됩니다.<br />넘긴 뒤 다음 단계: <b className="text-white">{NEXT_LABEL[f.source === 'review' ? 'po' : 'intake']}</b></p>
+            <button className="px-4 py-2 rounded-lg bg-white text-slate-900 text-sm font-bold disabled:opacity-50 shrink-0" disabled={busy || (f.source === 'review' ? !f.case : !f.title.trim())} onClick={submit}>
+              {busy ? <Loader2 size={15} className="animate-spin" /> : '셋업 문서 만들기'}
+            </button>
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+/* ---------------- 편집 칸 ---------------- */
+// 칸 하나: 값이 바뀌면 blur 때 저장. review = 심의 값(있으면 같을 때 회색, 다르면 노랑), warn = 대역 밖
+function Cell({ value, onSave, review, warn, readOnly, w = 'w-28', mono, placeholder }) {
+  const [v, setV] = useState(value || '');
+  const [prev, setPrev] = useState(value);
+  if (value !== prev) { setPrev(value); setV(value || ''); }   // 서버 값이 바뀌면 칸도 따라감
+  const hasReview = review !== undefined && review !== null && review !== '';
+  const changed = hasReview && (review || '') !== (v || '');
+  const cls = warn ? 'border-2 border-orange-500 bg-white' : changed ? 'bg-amber-200 border border-amber-300 font-semibold'
+    : hasReview ? 'bg-slate-200/70 border border-transparent' : 'border border-dashed border-amber-600/60 bg-amber-50/60';
+  if (readOnly) return <span className={`block ${w} px-1.5 py-0.5 rounded text-xs ${mono ? 'font-mono' : ''} ${v ? '' : 'text-slate-400'}`}>{v || '–'}</span>;
+  return (
+    <input className={`${w} ${cls} rounded px-1.5 py-0.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-400 ${mono ? 'font-mono' : ''}`}
+      value={v} placeholder={placeholder} title={changed ? `심의 값: ${review}` : (warn || undefined)}
+      onChange={(e) => setV(e.target.value)} onBlur={() => { if ((v || '') !== (value || '')) onSave(v); }}
+      onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { setV(value || ''); } }} />
+  );
+}
+
+/* ---------------- 편집 화면 ---------------- */
+function Editor({ docId, onBack, onListChange, showToast }) {
+  const [doc, setDoc] = useState(null);
+  const [rename, setRename] = useState(null);   // {unit, value, reason}
+  const [pjtEdit, setPjtEdit] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => apiJson(`/api/setup-docs/${docId}/`).then((r) => setDoc(r.doc)).catch((e) => showToast(e.message, 'error')), [docId, showToast]);
+  useEffect(() => { load(); }, [load]);
+  const apply = (r) => { setDoc(r.doc); if (r.docs) onListChange(r.docs); };
+  const call = async (path, method, payload, ok) => {
+    try { const r = await apiJson(path, jsonBody(method, payload || {})); apply(r); if (ok) showToast(ok); return r; } catch (e) { showToast(e.message, 'error'); load(); return null; }
+  };
+  const saveUnit = (u, data) => call(`/api/setup-docs/units/${u.id}/`, 'PUT', data);
+  const saveHost = (u, value) => {
+    if (u.hostname && value !== u.hostname) setRename({ unit: u, value, reason: '' });
+    else saveUnit(u, { hostname: value });
+  };
+  const saveGuest = (u, gi, field, value) => saveUnit(u, { guests: u.guests.map((g, i) => (i === gi ? { ...g, [field]: value } : g)) });
+  const addGuest = (u) => saveUnit(u, { guests: [...u.guests, { hostname: '' }] });
+  const delGuest = (u, gi) => saveUnit(u, { guests: u.guests.filter((_, i) => i !== gi) });
+  const handOver = async () => {
+    setBusy(true);
+    await call(`/api/setup-docs/${docId}/hand-over/`, 'POST', {}, doc.pjt_missing
+      ? `넘겼습니다 → ${NEXT_LABEL[doc.next_step]}. PJT 코드 없음 경고는 코드를 넣을 때까지 계속 표시됩니다.`
+      : `넘겼습니다 → ${NEXT_LABEL[doc.next_step]} (hostname 잠금)`);
+    setBusy(false);
+  };
+  const removeDoc = async () => {
+    try { const r = await apiJson(`/api/setup-docs/${docId}/`, { method: 'DELETE' }); onListChange(r.docs); onBack(); showToast('셋업 문서를 지웠습니다.'); } catch (e) { showToast(e.message, 'error'); }
+  };
+  const download = async () => {
+    try {
+      const res = await apiFetch(`/api/setup-docs/${docId}/excel/`);
+      if (!res.ok) throw new Error('엑셀을 만들지 못했습니다.');
+      const blob = await res.blob();
+      const m = /filename\*=UTF-8''([^;]+)/.exec(res.headers.get('Content-Disposition') || '');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = m ? decodeURIComponent(m[1]) : `setup-${docId}.xlsx`; a.click();
+      URL.revokeObjectURL(a.href);
+    } catch (e) { showToast(e.message, 'error'); }
+  };
+  if (!doc) return <div className="flex-1 flex items-center justify-center"><Loader2 className="animate-spin text-slate-400" /></div>;
+  const draft = doc.status === 'DRAFT';
+  const done = doc.status === 'DONE';
+  const afterHand = !draft;
+  const servers = doc.unit_rows.filter((u) => u.kind === 'server');
+  const others = doc.unit_rows.filter((u) => u.kind !== 'server');
+  const errs = doc.checks.filter((c) => c.level === 'error');
+  const th = 'px-1.5 py-1.5 text-[11px] font-semibold text-slate-600 text-left whitespace-nowrap align-bottom bg-slate-50 border-b border-slate-200';
+  const td = 'px-1.5 py-1 align-top border-b border-slate-100 whitespace-nowrap';
+  const grp = (t, c) => <span className="block text-[10px] font-bold" style={{ color: c }}>{t}</span>;
+  return (
+    <div className="flex-1 min-h-0 p-4 space-y-3 overflow-auto">
+      <div className="flex items-end justify-between gap-3 flex-wrap">
+        <div className="min-w-0">
+          <button className="text-xs text-slate-500 hover:text-slate-800 flex items-center gap-1 mb-1" onClick={onBack}><ArrowLeft size={13} /> 셋업 문서 목록</button>
+          <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2"><MenuIcon view="setupdocs" size={22} /> {doc.title}</h2>
+          <p className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+            <SourceBadge doc={doc} />{doc.case_title && <span>{doc.case_title}</span>}
+            <span>· 템플릿 <b>{doc.product || '미지정'}</b></span><span>· 장비 {doc.units}대</span>
+            <span className={`font-semibold ${STATUS_CLS[doc.status]}`}>· {doc.status_label}</span>
+            {afterHand && <span>· 다음 단계 {NEXT_LABEL[doc.next_step]}</span>}
+          </p>
+        </div>
+        <div className="flex gap-2 flex-wrap">
+          {draft && <button className={btnGhost} onClick={removeDoc}><Trash2 size={14} /> 지우기</button>}
+          <button className={btnGhost} onClick={download}><Download size={14} /> 엑셀 내려받기 (템플릿 양식)</button>
+          {draft && (
+            <button className={btnBlue} style={{ background: ACCENT, borderColor: ACCENT }} disabled={busy || errs.length > 0} onClick={handOver}
+              title={errs.map((c) => c.text).join(' · ') || undefined}>
+              <Send size={14} /> {doc.next_step === 'po' ? '발주로 넘기기' : '사내 입고로 넘기기'} · hostname 잠금
+            </button>
+          )}
+        </div>
+      </div>
+
+      {doc.pjt_missing ? (
+        <div role="alert" className="flex flex-wrap items-center gap-3 bg-orange-50 border border-orange-300 rounded-xl px-4 py-3">
+          <AlertTriangle className="text-orange-700 shrink-0" size={20} />
+          <p className="flex-1 min-w-[280px] text-sm text-orange-900"><b>PJT 코드가 없습니다.</b> 회사에서 전사 코드가 발급되면 넣어 주세요. 다음 단계로는 넘길 수 있지만, 코드를 넣을 때까지 이 경고와 목록의 'PJT 코드 없음'으로 계속 확인합니다.</p>
+          {pjtEdit ? <div className="w-72"><PjtPicker value={null} onPick={(p) => { setPjtEdit(false); call(`/api/setup-docs/${docId}/`, 'PUT', { pjt_code: p.code }, 'PJT 코드를 넣었습니다.'); }} /></div>
+            : <button className="px-3 py-1.5 rounded-lg border border-orange-600 text-orange-800 bg-white text-sm font-bold" onClick={() => setPjtEdit(true)}>PJT 코드 고르기</button>}
+        </div>
+      ) : (
+        <p className="text-sm text-slate-600">PJT 코드 <b className="font-mono">{doc.pjt_code}</b></p>
+      )}
+
+      <div className="grid grid-cols-4 gap-2">
+        {[['설계 › 3 셋업 문서', '키 = PJT코드 + HOSTNAME', draft], [doc.next_step === 'po' ? '설계 › 4 발주 확정' : '넘기기 (발주 생략)', 'HOSTNAME 잠금', doc.status === 'HANDED'],
+          ['유지보수 › 5 사내 입고', 'S/N 채움 → 키 교체', doc.status === 'RECEIVING'], ['재고 ~ 운영', '키 = S/N', done]].map(([a, b, on]) => (
+          <div key={a} className={`rounded-xl px-3 py-2 bg-white ${on ? 'border-2 border-blue-600' : 'border border-slate-200'}`}>
+            <div className={`text-[11px] font-bold ${on ? 'text-blue-700' : 'text-slate-500'}`}>{on ? '지금 · ' : ''}{a}</div>
+            <div className="text-sm font-bold text-slate-800">{b}</div>
+          </div>
+        ))}
+      </div>
+
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-4 py-2.5 flex flex-wrap items-center gap-3 border-b border-slate-200">
+          <h3 className="font-bold text-sm text-slate-800">서버 · VM</h3>
+          <span className="flex flex-wrap gap-3 text-[11px] text-slate-500">
+            <span className="flex items-center gap-1"><i className="w-3 h-2.5 bg-slate-200 rounded-sm" />심의 값</span>
+            <span className="flex items-center gap-1"><i className="w-3 h-2.5 border border-dashed border-amber-600 bg-amber-50 rounded-sm" />직접 입력</span>
+            <span className="flex items-center gap-1"><i className="w-3 h-2.5 bg-amber-200 rounded-sm" />심의와 다르게 고침</span>
+            <span className="flex items-center gap-1"><i className="w-3 h-2.5 border-2 border-orange-500 rounded-sm" />제품 대역 밖 (경고만)</span>
+          </span>
+          {doc.bands && <span className="ml-auto text-[11px] text-slate-600 bg-slate-100 rounded px-2 py-1">{doc.product} 대역 · MGMT {doc.bands.mgmt} · Private {doc.bands.private}</span>}
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[1400px] border-separate border-spacing-0">
+            <thead><tr>
+              <th className={th}><span className="block text-[10px] text-slate-400">키</span>장비 줄</th>
+              <th className={th}>{grp('Physical', '#1F57D6')}Hostname</th><th className={th}>S/N</th><th className={th}>MGMT IP</th>
+              <th className={th}>{grp('Storage', '#0e7490')}Group</th><th className={th}>volume</th>
+              <th className={th}>{grp('OS INFO', '#6d28d9')}Hypervisor IP</th><th className={th}>Guest OS Hostname</th><th className={th}>Core</th><th className={th}>MEM</th><th className={th}>OS</th>
+              <th className={th}>Local Volume</th><th className={th}>Storage Volume</th><th className={th}>HA(GB)</th>
+              <th className={th}>{grp('Network', '#15803d')}Public IP</th><th className={th}>Private IP (VIP)</th><th className={th}>비고</th><th className={th} />
+            </tr></thead>
+            <tbody>
+              {servers.map((u) => {
+                const w = u.ip_warnings;
+                const mw = w.find((x) => x.startsWith(u.mgmt_ip?.match(/\d+\.\d+\.\d+\.\d+/)?.[0] || '#'));
+                const pw = w.find((x) => x.includes('Private') && !x.includes(':'));
+                return [
+                  <tr key={u.id} className={u.review?.hostname && u.review.hostname !== u.hostname ? 'bg-amber-50/50' : ''}>
+                    <td className={td}><div className="text-[11px] text-slate-500">#{u.id}{u.locked && <Lock size={11} className="inline ml-1 text-violet-600" />}</div>
+                      <div className={`text-[10px] font-semibold max-w-[150px] truncate ${u.key_is_sn ? 'text-cyan-700' : 'text-slate-600'}`} title={u.key}>{u.key}</div></td>
+                    <td className={td}><Cell w="w-36" value={u.hostname} review={u.review?.hostname} readOnly={u.locked || done} onSave={(v) => saveHost(u, v)} />
+                      {u.review_name && u.review_name !== u.hostname && <div className="text-[10px] text-slate-400 px-1">심의 {u.review_name}</div>}</td>
+                    <td className={td}>{afterHand ? <SnCell u={u} onSave={(v) => call(`/api/setup-docs/units/${u.id}/sn/`, 'POST', { serial_number: v })} /> : <span className="text-xs text-slate-400">입고 때</span>}</td>
+                    <td className={td}><Cell value={u.mgmt_ip} warn={mw} readOnly={done} onSave={(v) => saveUnit(u, { mgmt_ip: v })} /></td>
+                    <td className={td}><Cell w="w-20" value={u.storage_group} readOnly={done} onSave={(v) => saveUnit(u, { storage_group: v })} /></td>
+                    <td className={td}><Cell w="w-24" value={u.volume} readOnly={done} onSave={(v) => saveUnit(u, { volume: v })} /></td>
+                    <td className={td}><Cell value={u.hypervisor_ip} readOnly={done} placeholder={u.guests.length ? '' : 'N/A'} onSave={(v) => saveUnit(u, { hypervisor_ip: v })} /></td>
+                    <td className={td}><Cell w="w-32" value={u.guest_name} readOnly={done} placeholder={u.guests.length ? 'vCenter 등' : 'N/A'} onSave={(v) => saveUnit(u, { guest_name: v })} /></td>
+                    <td className={td}><Cell w="w-12" value={u.core} review={u.review?.core} readOnly={done} onSave={(v) => saveUnit(u, { core: v })} /></td>
+                    <td className={td}><Cell w="w-12" value={u.mem} review={u.review?.mem} readOnly={done} onSave={(v) => saveUnit(u, { mem: v })} /></td>
+                    <td className={td}><Cell w="w-24" value={u.os} review={u.review?.os} readOnly={done} onSave={(v) => saveUnit(u, { os: v })} /></td>
+                    <td className={td}><Cell w="w-36" value={u.local_volume} readOnly={done} placeholder="/ : 50GB · /home : 나머지" onSave={(v) => saveUnit(u, { local_volume: v })} /></td>
+                    <td className={td}><Cell w="w-40" value={u.storage_volume} readOnly={done} onSave={(v) => saveUnit(u, { storage_volume: v })} /></td>
+                    <td className={td}><Cell w="w-12" value={u.ha_volume} readOnly={done} onSave={(v) => saveUnit(u, { ha_volume: v })} /></td>
+                    <td className={td}><Cell value={u.public_ip} readOnly={done} onSave={(v) => saveUnit(u, { public_ip: v })} /></td>
+                    <td className={td}><Cell w="w-36" value={u.private_ip} warn={pw} readOnly={done} placeholder="IP (VIP)" onSave={(v) => saveUnit(u, { private_ip: v })} /></td>
+                    <td className={td}><Cell w="w-24" value={u.note} readOnly={done} onSave={(v) => saveUnit(u, { note: v })} /></td>
+                    <td className={`${td} whitespace-nowrap`}>
+                      {!done && <button className="text-[11px] text-blue-700 underline mr-2" onClick={() => addGuest(u)}>+ VM</button>}
+                      {draft && <button className="text-slate-400 hover:text-red-600" aria-label="장비 줄 지우기" onClick={() => saveUnitDelete(u)}><Trash2 size={13} /></button>}
+                    </td>
+                  </tr>,
+                  ...u.guests.map((g, gi) => {
+                    const gw = w.find((x) => x.startsWith(`${g.hostname}:`));
+                    return (
+                      <tr key={`${u.id}-g${g.id || gi}`}>
+                        <td className={`${td} text-[11px] text-slate-400`}>└ VM</td>
+                        <td className={td} colSpan={6} />
+                        <td className={td}><Cell w="w-32" value={g.hostname} review={g.review?.hostname} readOnly={done} onSave={(v) => saveGuest(u, gi, 'hostname', v)} /></td>
+                        <td className={td}><Cell w="w-12" value={g.core} review={g.review?.core} readOnly={done} onSave={(v) => saveGuest(u, gi, 'core', v)} /></td>
+                        <td className={td}><Cell w="w-12" value={g.mem} review={g.review?.mem} readOnly={done} onSave={(v) => saveGuest(u, gi, 'mem', v)} /></td>
+                        <td className={td}><Cell w="w-24" value={g.os} readOnly={done} onSave={(v) => saveGuest(u, gi, 'os', v)} /></td>
+                        <td className={td}><Cell w="w-36" value={g.local_volume} readOnly={done} onSave={(v) => saveGuest(u, gi, 'local_volume', v)} /></td>
+                        <td className={td}><Cell w="w-40" value={g.storage_volume} readOnly={done} onSave={(v) => saveGuest(u, gi, 'storage_volume', v)} /></td>
+                        <td className={td} />
+                        <td className={td}><Cell value={g.public_ip} readOnly={done} onSave={(v) => saveGuest(u, gi, 'public_ip', v)} /></td>
+                        <td className={td}><Cell w="w-36" value={g.private_ip} warn={gw} readOnly={done} onSave={(v) => saveGuest(u, gi, 'private_ip', v)} /></td>
+                        <td className={td}><Cell w="w-24" value={g.note} readOnly={done} onSave={(v) => saveGuest(u, gi, 'note', v)} /></td>
+                        <td className={td}>{!done && <button className="text-slate-400 hover:text-red-600" aria-label="VM 지우기" onClick={() => delGuest(u, gi)}><X size={13} /></button>}</td>
+                      </tr>
+                    );
+                  }),
+                ];
+              })}
+            </tbody>
+          </table>
+          {!servers.length && <p className="text-sm text-slate-400 p-4">서버 줄이 없습니다.</p>}
+        </div>
+        {draft && <div className="px-4 py-2 border-t border-slate-100"><button className="text-xs text-blue-700 underline" onClick={() => call(`/api/setup-docs/${docId}/units/`, 'POST', { kind: 'server' })}>+ 서버 줄</button></div>}
+      </section>
+
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-4 py-2.5 flex flex-wrap items-center gap-3 border-b border-slate-200">
+          <h3 className="font-bold text-sm text-slate-800">스토리지 · 네트워크 장비</h3>
+          <span className="text-[11px] text-slate-500">스토리지 · SAN · 스위치 · KVM도 장비 줄 하나씩 (입고 때 S/N). 서버 표의 Storage Group · volume이 이 스토리지를 가리킵니다.</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[1100px] border-separate border-spacing-0">
+            <thead><tr>
+              <th className={th}>장비 줄</th><th className={th}>Hostname</th><th className={th}>종류 · 모델</th><th className={th}>S/N</th><th className={th}>MGMT IP</th>
+              <th className={th}>Usable 용량</th><th className={th}>사용 제품</th><th className={th}>Public</th><th className={th}>Private (VIP)</th><th className={th}>비고</th><th className={th} />
+            </tr></thead>
+            <tbody>
+              {others.map((u) => {
+                const Icon = KIND_ICON[u.kind];
+                return (
+                  <tr key={u.id}>
+                    <td className={td}><div className="text-[11px] text-slate-500">#{u.id}{u.locked && <Lock size={11} className="inline ml-1 text-violet-600" />}</div>
+                      <div className={`text-[10px] font-semibold max-w-[150px] truncate ${u.key_is_sn ? 'text-cyan-700' : 'text-slate-600'}`} title={u.key}>{u.key}</div></td>
+                    <td className={td}><Cell w="w-40" value={u.hostname} review={u.review?.hostname} readOnly={u.locked || done} onSave={(v) => saveHost(u, v)} /></td>
+                    <td className={td}><span className="text-xs text-slate-700 flex items-center gap-1">{Icon && <Icon size={12} />}{u.kind_label}{u.model_name && <span className="text-slate-400"> · {u.model_name}</span>}</span></td>
+                    <td className={td}>{afterHand ? <SnCell u={u} onSave={(v) => call(`/api/setup-docs/units/${u.id}/sn/`, 'POST', { serial_number: v })} /> : <span className="text-xs text-slate-400">입고 때</span>}</td>
+                    <td className={td}><Cell w="w-40" value={u.mgmt_ip} readOnly={done} onSave={(v) => saveUnit(u, { mgmt_ip: v })} /></td>
+                    <td className={td}><Cell w="w-24" value={u.usable} readOnly={done} placeholder="40.4TB" onSave={(v) => saveUnit(u, { usable: v })} /></td>
+                    <td className={td}><Cell w="w-40" value={u.used_by} readOnly={done} placeholder="DM · ADC · SSAT" onSave={(v) => saveUnit(u, { used_by: v })} /></td>
+                    <td className={td}><Cell value={u.public_ip} readOnly={done} onSave={(v) => saveUnit(u, { public_ip: v })} /></td>
+                    <td className={td}><Cell w="w-40" value={u.private_ip} readOnly={done} onSave={(v) => saveUnit(u, { private_ip: v })} /></td>
+                    <td className={td}><Cell w="w-24" value={u.note} readOnly={done} onSave={(v) => saveUnit(u, { note: v })} /></td>
+                    <td className={td}>{draft && <button className="text-slate-400 hover:text-red-600" aria-label="장비 줄 지우기" onClick={() => saveUnitDelete(u)}><Trash2 size={13} /></button>}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {!others.length && <p className="text-sm text-slate-400 p-4">스토리지·네트워크 장비 줄이 없습니다.</p>}
+        </div>
+        {draft && (
+          <div className="px-4 py-2 border-t border-slate-100 flex gap-3">
+            {COUNT_KINDS.slice(1).map(([k, t]) => <button key={k} className="text-xs text-blue-700 underline" onClick={() => call(`/api/setup-docs/${docId}/units/`, 'POST', { kind: k })}>+ {t}</button>)}
+          </div>
+        )}
+      </section>
+
+      <div className="grid md:grid-cols-3 gap-3">
+        <section className="bg-white border border-slate-200 rounded-xl p-4">
+          <h3 className="font-bold text-sm mb-2">심의와 차이 {doc.diffs.length}건</h3>
+          {doc.diffs.length ? doc.diffs.slice(0, 20).map((d) => (
+            <p key={`${d.unit}-${d.guest || ''}-${d.field}`} className="text-xs text-slate-700"><b>{d.name || `#${d.unit}`} {FIELD_LABEL[d.field] || d.field}</b> {d.review || '(빈 값)'} → {d.now || '(빈 값)'}</p>
+          )) : <p className="text-xs text-slate-400">{doc.source === 'review' ? '심의 값 그대로입니다.' : '심의 없는 문서입니다.'}</p>}
+          <p className="text-[11px] text-slate-400 mt-2">심의 원본은 고치지 않습니다.</p>
+        </section>
+        <section className="bg-white border border-slate-200 rounded-xl p-4">
+          <h3 className="font-bold text-sm mb-2">hostname 변경 이력</h3>
+          {doc.changes.length ? doc.changes.slice(0, 20).map((c) => (
+            <div key={c.id} className="text-xs mb-1.5"><span className="text-slate-500 line-through">{c.old}</span> → <b>{c.new}</b>
+              <div className="text-[11px] text-slate-500">{c.reason || '사유 없음'} · v{c.version} · {fmtDate(c.at)} · {c.by}</div></div>
+          )) : <p className="text-xs text-slate-400">아직 없습니다.</p>}
+        </section>
+        <section className="bg-white border border-slate-200 rounded-xl p-4">
+          <h3 className="font-bold text-sm mb-2">{draft ? '넘기기 전 확인' : '확인'}</h3>
+          {doc.checks.map((c) => (
+            <p key={c.text} className={`text-xs flex items-start gap-1 mb-1 ${c.level === 'error' ? 'text-red-700 font-semibold' : c.level === 'warn' ? 'text-orange-700' : 'text-emerald-700'}`}>
+              {c.level === 'ok' ? <CheckCircle2 size={13} className="shrink-0 mt-px" /> : <CircleAlert size={13} className="shrink-0 mt-px" />}{c.text}</p>
+          ))}
+          {afterHand && <p className="text-[11px] text-slate-500 mt-2 flex items-center gap-1"><ScanLine size={12} /> S/N 칸에 스캔(또는 입력) 후 Enter → 그 줄의 키가 S/N으로 바뀝니다. S/N {doc.sn_filled} / {doc.units}</p>}
+        </section>
+      </div>
+
+      {rename && (
+        <Modal title="hostname 바꾸기" onClose={() => { setRename(null); load(); }}>
+          <p className="text-sm text-slate-700"><span className="line-through text-slate-400">{rename.unit.hostname}</span> → <b>{rename.value || '(빈 값)'}</b></p>
+          <p className="text-xs text-slate-500 mt-1">같은 장비 줄에서 바뀌므로 키(PJT코드 + HOSTNAME)도 함께 바뀌고, 이력에 남습니다.</p>
+          <label className={`${label} mt-3`}>사유</label>
+          <input className={`${input} w-full`} autoFocus value={rename.reason} onChange={(e) => setRename((x) => ({ ...x, reason: e.target.value }))} placeholder="예: 고객 요청 — 웹 전용 서버로 역할 변경"
+            onKeyDown={(e) => { if (e.key === 'Enter') { saveUnit(rename.unit, { hostname: rename.value, reason: rename.reason }); setRename(null); } }} />
+          <div className="flex justify-end gap-2 mt-4">
+            <button className={btnGhost} onClick={() => { setRename(null); load(); }}>취소</button>
+            <button className={btnBlue} style={{ background: ACCENT, borderColor: ACCENT }} onClick={() => { saveUnit(rename.unit, { hostname: rename.value, reason: rename.reason }); setRename(null); }}>바꾸기</button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+
+  function saveUnitDelete(u) {
+    apiJson(`/api/setup-docs/units/${u.id}/`, { method: 'DELETE' }).then(apply).catch((e) => showToast(e.message, 'error'));
+  }
+}
+
+function SnCell({ u, onSave }) {
+  const [v, setV] = useState(u.serial_number || '');
+  const [prev, setPrev] = useState(u.serial_number);
+  if (u.serial_number !== prev) { setPrev(u.serial_number); setV(u.serial_number || ''); }
+  const filled = !!u.serial_number;
+  return (
+    <input className={`w-28 rounded px-1.5 py-0.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-cyan-400 ${filled ? 'bg-cyan-50 border border-cyan-300 font-semibold' : 'border border-dashed border-amber-600/60 bg-amber-50/60'}`}
+      value={v} placeholder="스캔 대기" aria-label={`${u.hostname} S/N`}
+      onChange={(e) => setV(e.target.value)} onBlur={() => { if (v !== (u.serial_number || '')) onSave(v); }}
+      onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
+  );
+}
+
+/* ---------------- 목록 ---------------- */
+export default function SetupDocs({ showToast }) {
+  const [docs, setDocs] = useState(null);
+  const [open, setOpen] = useState(null);
+  const [creating, setCreating] = useState(false);
+  const [filter, setFilter] = useState('all');
+  const [q, setQ] = useState('');
+  const load = useCallback(() => apiJson('/api/setup-docs/').then((r) => setDocs(r.docs)).catch((e) => showToast(e.message, 'error')), [showToast]);
+  useEffect(() => { load(); }, [load]);
+  if (open) return <Editor docId={open} onBack={() => { setOpen(null); load(); }} onListChange={setDocs} showToast={showToast} />;
+  const list = docs || [];
+  const count = (fn) => list.filter(fn).length;
+  const shown = list.filter((d) => (filter === 'all' || (filter === 'nopjt' ? d.pjt_missing : d.source === filter))
+    && (!q.trim() || [d.title, d.pjt_code, d.case_title, d.site].join(' ').toLowerCase().includes(q.trim().toLowerCase())));
+  const pill = (k, t, n, warn) => (
+    <button key={k} onClick={() => setFilter(k)} className={`px-3 py-1 rounded-full text-[13px] border ${filter === k ? 'bg-slate-900 text-white border-slate-900' : warn ? 'bg-orange-50 text-orange-800 border-orange-300 font-semibold' : 'bg-white text-slate-700 border-slate-300'}`}>{t} {n}</button>
+  );
+  return (
+    <div className="flex-1 min-h-0 p-4 space-y-3 overflow-auto">
+      <div className="flex items-end justify-between gap-3 flex-wrap">
+        <div>
+          <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2"><MenuIcon view="setupdocs" size={22} /> 셋업 문서</h2>
+          <p className="text-sm text-slate-500">심의를 통과한 사양(또는 심의 없는 기타 사이트)으로 대별 hostname·IP·VM·스토리지 계획을 만들고, 넘길 때 hostname을 잠급니다.</p>
+        </div>
+        <button className={btnBlue} style={{ background: ACCENT, borderColor: ACCENT }} onClick={() => setCreating(true)}><Plus size={15} /> 새 셋업 문서</button>
+      </div>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+        {[['작성 중', count((d) => d.status === 'DRAFT'), ''], ['넘김 · hostname 잠금', count((d) => d.status === 'HANDED'), ''],
+          ['입고 중 (S/N 채우는 중)', count((d) => d.status === 'RECEIVING'), 'text-cyan-700'], ['PJT 코드 없음 (발급 대기)', count((d) => d.pjt_missing), 'text-orange-700']].map(([t, n, c], i) => (
+          <button key={t} onClick={() => i === 3 && setFilter('nopjt')} className={`text-left bg-white rounded-xl px-4 py-3 border ${i === 3 && n ? 'border-orange-300' : 'border-slate-200'}`}>
+            <div className={`text-xs ${i === 3 ? 'text-orange-800' : 'text-slate-500'}`}>{t}</div><div className={`text-2xl font-bold ${c}`}>{n}건</div>
+          </button>
+        ))}
+      </div>
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-4 py-2.5 flex flex-wrap items-center gap-2 border-b border-slate-200">
+          {pill('all', '전체', list.length)}{pill('review', '심의 기반', count((d) => d.source === 'review'))}
+          {pill('none', '심의 없음 · 기타 사이트', count((d) => d.source === 'none'))}
+          {pill('nopjt', 'PJT 코드 없음', count((d) => d.pjt_missing), count((d) => d.pjt_missing) > 0)}
+          <input className={`${input} ml-auto w-64`} value={q} onChange={(e) => setQ(e.target.value)} placeholder="PJT 코드 · 이름 · 심의건" aria-label="셋업 문서 찾기" />
+        </div>
+        {docs === null ? <div className="p-6"><Loader2 className="animate-spin text-slate-400" /></div> : !shown.length ? (
+          <p className="p-8 text-center text-sm text-slate-400">{list.length ? '조건에 맞는 문서가 없습니다.' : '아직 셋업 문서가 없습니다. 「새 셋업 문서」로 시작하세요.'}</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[960px] text-sm">
+              <thead><tr className="text-left text-xs text-slate-500 bg-slate-50">
+                <th className="px-3 py-2">PJT 코드 · 문서</th><th className="px-3 py-2">출처</th><th className="px-3 py-2">템플릿</th><th className="px-3 py-2">대수</th>
+                <th className="px-3 py-2">장비 줄 키</th><th className="px-3 py-2">상태</th><th className="px-3 py-2">수정</th>
+              </tr></thead>
+              <tbody>
+                {shown.map((d) => (
+                  <tr key={d.id} className={`border-t border-slate-100 hover:bg-slate-50 cursor-pointer ${d.pjt_missing ? 'bg-orange-50/50' : ''}`} onClick={() => setOpen(d.id)}>
+                    <td className="px-3 py-2.5"><PjtCell doc={d} /><div><button className="text-[13px] hover:underline" style={{ color: ACCENT }}>{d.title}</button></div></td>
+                    <td className="px-3 py-2.5"><SourceBadge doc={d} /><div className="text-xs text-slate-500 mt-0.5">{d.case_title || d.site || d.kind}</div></td>
+                    <td className="px-3 py-2.5 text-slate-700">{d.product || '–'}</td>
+                    <td className="px-3 py-2.5">{d.units}</td>
+                    <td className="px-3 py-2.5">
+                      {d.sn_filled > 0 ? (
+                        <span className="flex items-center gap-2"><span className="w-16 h-1.5 rounded bg-slate-200 overflow-hidden"><span className="block h-1.5 bg-cyan-600" style={{ width: `${Math.round(d.sn_filled / Math.max(1, d.units) * 100)}%` }} /></span>
+                          <span className="text-xs font-semibold text-cyan-700">S/N {d.sn_filled} / {d.units}</span></span>
+                      ) : <span className={`text-xs rounded px-2 py-0.5 ${d.pjt_missing ? 'bg-orange-100 text-orange-800' : 'bg-slate-100 text-slate-700'}`}>{d.pjt_missing ? 'PJT 코드 대기' : '임시'} + HOSTNAME</span>}
+                    </td>
+                    <td className="px-3 py-2.5"><span className={`text-xs font-semibold ${STATUS_CLS[d.status]}`}>{d.status_label}</span>
+                      {d.status !== 'DRAFT' && d.status !== 'DONE' && <div className="text-[11px] text-slate-500">→ {NEXT_LABEL[d.next_step]}</div>}</td>
+                    <td className="px-3 py-2.5 text-xs text-slate-500">{fmtDate(d.updated_at)}<div>{d.created_by}</div></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+      {creating && <NewDoc onClose={() => setCreating(false)} showToast={showToast} onCreated={(doc) => { setCreating(false); load(); setOpen(doc.id); }} />}
+    </div>
+  );
+}

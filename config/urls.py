@@ -18,4 +18,5 @@ urlpatterns = [
     path('', include('core.urls')),
     path('', include('lifecycle.urls')),
     path('', include('intake.urls')),
+    path('', include('setupdocs.urls')),
 ]

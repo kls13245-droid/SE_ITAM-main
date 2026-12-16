@@ -76,6 +76,7 @@ INSTALLED_APPS = [
     'core',
     'lifecycle',
     'intake',
+    'setupdocs',
 ]
 
 MIDDLEWARE = [
