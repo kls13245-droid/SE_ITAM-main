@@ -30,7 +30,8 @@ BLOCK_LABEL = {'server': '서버', 'storage': '스토리지', 'etc': 'ETC', 'nw'
 SW_PRODUCTS = [
     {'key': 'win_vl', 'group': 'OS', 'name': 'Microsoft Windows Server 2025 VL', 'unit': '2Core당 1 Copy', 'rule': 'win_2core'},
     {'key': 'win_dsp', 'group': 'OS', 'name': 'Microsoft Windows Server 2022 DSP', 'unit': '16Core당 1 Copy', 'rule': 'win_16core'},
-    {'key': 'rhel', 'group': 'OS', 'name': 'Red Hat Enterprise Linux Standard 5Yr', 'unit': '2SKT(2VM) 당 1 Copy', 'rule': 'rhel'},
+    # RHEL 이름의 에디션은 License 줄에서 고른 값(Self-support·Standard·Premium)을 붙인다 (sw_names, 2026-12-16)
+    {'key': 'rhel', 'group': 'OS', 'name': 'Red Hat Enterprise Linux 5Yr', 'unit': '2SKT(2VM) 당 1 Copy', 'rule': 'rhel'},
     {'key': 'vsphere', 'group': 'Vmware', 'name': 'VMw vSphere Std', 'unit': 'Socket 당 1 Copy', 'rule': 'socket'},
     {'key': 'vcenter', 'group': 'Vmware', 'name': 'VMware vCenter Server Standard (per Instance)', 'unit': '인스턴스 당 1 Copy', 'rule': 'manual'},
     {'key': 'roseha_win', 'group': 'HA', 'name': 'RoseHA for Windows Server Edition (SAN)', 'unit': '이중화 구성 당 1 Copy', 'rule': 'manual'},
@@ -519,12 +520,28 @@ def win_choice(items):
     return out
 
 
+def rhel_edition(items):
+    """License 줄에서 고른 RHEL 에디션 (예: Premium). 없으면 ''"""
+    for it in items:
+        if it['block'] != 'license':
+            continue
+        d = it.get('data') or {}
+        b = basis_of(it)
+        if (b or basis_for(it.get('model'), d.get('edition'))) == 'rhel' and text(d.get('edition')):
+            return text(d.get('edition'))
+    return ''
+
+
 def sw_names(items):
-    """SW-수량산정 머리글 제품명. Windows는 License 줄 버전으로 (예: Microsoft Windows Server 2022 VL)"""
+    """SW-수량산정 머리글 제품명. Windows는 License 줄 버전으로 (예: Microsoft Windows Server 2022 VL),
+    RHEL은 License 줄 에디션으로 (예: Red Hat Enterprise Linux Premium 5Yr, 2026-12-16)"""
     names = {p['key']: p['name'] for p in SW_PRODUCTS}
     for k, v in win_choice(items).items():
         if v:
             names[k] = f'Microsoft Windows Server {v} {WIN_SUFFIX[k]}'
+    ed = rhel_edition(items)
+    if ed:
+        names['rhel'] = f'Red Hat Enterprise Linux {ed} 5Yr'
     return names
 
 

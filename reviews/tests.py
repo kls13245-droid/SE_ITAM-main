@@ -1140,16 +1140,16 @@ class PptReadTest(TestCase):
         from .ppt_read import Lists, _license, read_ppt
         lists = Lists({'MEMORY': ['DDR5_32', 'DDR5_64'], 'Spec_스위치_CISCO': ['FC(8/16/32)*48 (24Active)'],
                        'SW_RedHat': ['RedHatLinux 구독'], '제조사_OS': ['RedHat'], 'RedHatLinux_구독_ver': ['9.5'],
-                       'RedHatLinux_구독_Edition': ['Enterprise'], 'HBA': ['QLE2772']},
+                       'RedHatLinux_구독_Edition': ['Premium'], 'HBA': ['QLE2772']},
                       aliases={'Spec_스위치_CISCO': {'32G 48Port (24Active)': 'FC(8/16/32)*48 (24Active)'}},
-                      codes={'Q430-138665': ['RedHatLinux 구독 9.5 Enterprise'], 'Q430-9': ['QLE2772']})
+                      codes={'Q430-138665': ['RedHatLinux 구독 9.5 Premium'], 'Q430-9': ['QLE2772']})
         self.assertEqual(lists.match('DDR5_32GB', 'MEMORY'), ('DDR5_32', True))          # 단위 무시
         self.assertEqual(lists.match('32G 48Port (24Active)', 'Spec_스위치_CISCO'), ('FC(8/16/32)*48 (24Active)', True))  # 별칭
         self.assertEqual(lists.match('QLogic 2P 32Gb FC HBA', 'HBA', cis='Q430-9'), ('QLE2772', True))   # CIS 코드
         self.assertEqual(lists.match('DDR4_16GB', 'MEMORY'), ('DDR4_16GB', False))
         lic = _license('OS', 'RedHat', 'RedHatLinux_구독 (5년)', '9.5 Standard', 5, lists, lambda *a: None, 'Q430-138665')
-        self.assertEqual((lic['model'], lic['data']['version'], lic['data']['edition']), ('RedHatLinux 구독', '9.5', 'Enterprise'))
-        self.assertEqual(lists.remapped[('RedHatLinux_구독 (5년) 9.5 Standard', 'RedHatLinux 구독 9.5 Enterprise')], 'CIS Q430-138665')
+        self.assertEqual((lic['model'], lic['data']['version'], lic['data']['edition']), ('RedHatLinux 구독', '9.5', 'Premium'))
+        self.assertEqual(lists.remapped[('RedHatLinux_구독 (5년) 9.5 Standard', 'RedHatLinux 구독 9.5 Premium')], 'CIS Q430-138665')
         # PPT 전체: 메모리 DDR5_32GB가 기준정보 'DDR5 32GB'가 아닌 'DDR5_32'만 있어도 맞추고, 맞춘 내용을 알려 줌
         base = self.lists()
         base.lists['MEMORY'] = ['DDR5_32']
@@ -2256,6 +2256,14 @@ class WindowsChoiceSwSheetTest(TestCase):
         calc = spec.compute(items)
         self.assertEqual((calc['sw_total']['win_vl'], calc['sw_total']['win_dsp']), (0, 1))
         self.assertEqual(spec.sw_names(items)['win_dsp'], 'Microsoft Windows Server 2025 DSP')
+
+    def test_rhel_name_follows_license_edition(self):
+        """SW-수량산정 RHEL 머리글 = License 줄 에디션 (없으면 에디션 없이, 2026-12-16)"""
+        rhel = lambda ed: {'block': 'license', 'kind': 'OS', 'maker': 'RedHat', 'model': 'RedHatLinux 구독', 'qty': '',  # noqa: E731
+                           'data': {'version': '9.5', 'edition': ed, 'basis': 'rhel'}}
+        self.assertEqual(spec.sw_names([rhel('Premium')])['rhel'], 'Red Hat Enterprise Linux Premium 5Yr')
+        self.assertEqual(spec.sw_names([rhel('')])['rhel'], 'Red Hat Enterprise Linux 5Yr')
+        self.assertEqual(spec.sw_names([])['rhel'], 'Red Hat Enterprise Linux 5Yr')
 
     def test_no_windows_license_keeps_both(self):
         calc = spec.compute([server('W1', vm_win=1, core=16)])
@@ -5704,3 +5712,35 @@ class RunSofficeTest(TestCase):
             time.sleep(0.2)
             st = Path(f'/proc/{pid}/status')
             self.assertTrue(not st.exists() or 'State:\tZ' in st.read_text())   # 없거나 좀비(이미 죽음)
+
+
+class RhelPremiumMigrationTests(TestCase):
+    """catalog 0008·reviews 0028: RHEL 에디션 Enterprise → Premium (2026-12-16)"""
+
+    def test_forward(self):
+        import importlib
+        from django.apps import apps
+        from catalog.models import MasterList, PartCode, ValueAlias
+        PartCode.objects.create(name='RedHatLinux 구독 9.5 Enterprise', key='code_RedHatLinux_구독_9_5_Enterprise', cis_code='Q430-138665')
+        PartCode.objects.create(name='RedHatLinux 구독 9.4 Enterprise', key='code_RedHatLinux_구독_9_4_Enterprise', cis_code='Q430-1')
+        PartCode.objects.create(name='RedHatLinux 구독 9.4 Premium', key='code_RedHatLinux_구독_9_4_Premium', cis_code='')
+        PartCode.objects.create(name='Oracle 19C Enterprise', key='code_Oracle_19C_Enterprise', cis_code='Q430-9')
+        MasterList.objects.create(name='RedHatLinux_구독_Edition', values=['Enterprise', 'Premium'])
+        MasterList.objects.create(name='Oracle_Edition', values=['Enterprise', 'Standard'])
+        case = ReviewCase.objects.create(title='rhel')
+        row = SpecItem.objects.create(case=case, order=0, block='license', kind='OS', maker='RedHat', model='RedHatLinux 구독',
+                                      data={'version': '9.5', 'edition': 'Enterprise', 'basis': 'rhel'})
+        ora = SpecItem.objects.create(case=case, order=1, block='license', kind='DBMS', maker='Oracle', model='Oracle',
+                                      data={'version': '19C', 'edition': 'Enterprise', 'basis': 'oracle_ee'})
+        importlib.import_module('catalog.migrations.0008_rhel_premium').forward(apps, None)
+        importlib.import_module('reviews.migrations.0028_rhel_premium').forward(apps, None)
+        codes = {p.name: (p.key, p.cis_code) for p in PartCode.objects.all()}
+        self.assertEqual(codes['RedHatLinux 구독 9.5 Premium'], ('code_RedHatLinux_구독_9_5_Premium', 'Q430-138665'))
+        self.assertEqual(codes['RedHatLinux 구독 9.4 Premium'][1], 'Q430-1')        # 이미 있던 Premium에 코드만 옮김
+        self.assertFalse(any(n.startswith('RedHatLinux') and n.endswith('Enterprise') for n in codes))
+        self.assertIn('Oracle 19C Enterprise', codes)                               # Oracle은 그대로
+        self.assertEqual(MasterList.objects.get(name='RedHatLinux_구독_Edition').values, ['Premium', 'Standard'])
+        self.assertEqual(MasterList.objects.get(name='Oracle_Edition').values, ['Enterprise', 'Standard'])
+        self.assertEqual(ValueAlias.objects.get(list_name='RedHatLinux_구독_Edition', alias='Enterprise').value, 'Premium')
+        row.refresh_from_db(); ora.refresh_from_db()
+        self.assertEqual((row.data['edition'], ora.data['edition']), ('Premium', 'Enterprise'))
