@@ -90,9 +90,10 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState({ username: '', isAdmin: false });
   const [deleteRequest, setDeleteRequest] = useState(null); // 관리자 확인 삭제 창
   // 삭제는 모두 이 창을 거친다: 경고 문구 + 관리자 아이디/비밀번호
-  const askDelete = ({ title, target, warnings = [], url, onDone }) => setDeleteRequest({
+  // method·body: 여러 개 한꺼번에 지울 때처럼 POST + 내용이 필요하면 (기본 DELETE, 관리자 확인만 보냄)
+  const askDelete = ({ title, target, warnings = [], url, onDone, method = 'DELETE', body = {} }) => setDeleteRequest({
     title, target, warnings,
-    onConfirm: (creds) => apiJson(url, jsonBody('DELETE', creds)).then(onDone),
+    onConfirm: (creds) => apiJson(url, jsonBody(method, { ...body, ...creds })).then(onDone),
   });
   const [serverHistory, setServerHistory] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(false);

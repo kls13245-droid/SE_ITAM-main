@@ -1008,3 +1008,52 @@ class MoveRackTest(BaseTest):
         self.assertEqual(self.move(self.other_b, rack=empty).status_code, 200)
         r = self.post(f'/api/rack/{self.rack.id}/move/', {'building_id': 99999})
         self.assertIn(r.status_code, (400, 404))
+
+
+class FieldAssetBulkDeleteTest(BaseTest):
+    """서버 현황에서 고른 장비 여러 대 한꺼번에 삭제: POST /api/field-assets/bulk-delete/ (2026-12-16 강민수 요청)"""
+    URL = '/api/field-assets/bulk-delete/'
+
+    def setUp(self):
+        super().setUp()
+        from datetime import date
+        self.a = FieldAsset.objects.create(hostname='a01', site_group='S1 MMS', complex='기흥')
+        self.b = FieldAsset.objects.create(hostname='b01', site_group='S1 MMS', complex='기흥')
+        self.keep = FieldAsset.objects.create(hostname='k01', site_group='S1 MMS', complex='기흥')
+        PMRecord.objects.create(asset=self.a, pm_date=date(2026, 11, 1))
+        PMRecord.objects.create(asset=self.b, pm_date=date(2026, 11, 1))
+        PMRecord.objects.create(asset=self.keep, pm_date=date(2026, 11, 1))
+        self.sv = ServerAsset.objects.create(rack=self.rack, hostname='a01', start_u=1, size_u=1, field_asset=self.a)
+
+    def go(self, ids, admin=('boss', 'bosspw'), **kw):
+        data = {'ids': ids, **kw}
+        if admin:
+            data.update(admin_username=admin[0], admin_password=admin[1])
+        return self.post(self.URL, data)
+
+    def test_dry_run_counts_without_deleting(self):
+        d = self.go([self.a.id, self.b.id], admin=None, dry_run=True).json()
+        self.assertEqual(d, {'count': 2, 'pm_records': 2, 'rack_servers': 1, 'incidents': 0})
+        self.assertEqual(FieldAsset.objects.count(), 3)
+
+    def test_deletes_selected_only_with_admin(self):
+        r = self.go([self.a.id, self.b.id])
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['deleted'], 2)
+        self.assertEqual(list(FieldAsset.objects.values_list('hostname', flat=True)), ['k01'])
+        self.assertEqual(PMRecord.objects.count(), 1)                 # 지운 장비의 PM 기록만 같이 삭제
+        self.sv.refresh_from_db()
+        self.assertIsNone(self.sv.field_asset_id)                      # 랙 장비는 남고 연결만 끊김
+
+    def test_needs_admin_and_wrong_password_deletes_nothing(self):
+        self.assertEqual(self.go([self.a.id], admin=None).status_code, 403)
+        self.assertEqual(self.go([self.a.id], admin=('boss', 'nope')).status_code, 403)
+        self.assertEqual(self.go([self.a.id], admin=('admin', 'pw')).status_code, 403)   # 관리자 아님
+        self.assertEqual(FieldAsset.objects.count(), 3)
+
+    def test_bad_requests(self):
+        self.assertEqual(self.go([]).status_code, 400)
+        self.assertEqual(self.go(['x']).status_code, 400)
+        r = self.go([self.a.id, 999999])                               # 일부가 없으면 하나도 안 지움
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(FieldAsset.objects.count(), 3)
