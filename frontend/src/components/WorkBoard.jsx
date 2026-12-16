@@ -4,11 +4,11 @@ import { apiJson, jsonBody } from '../api/client';
 
 /*
  * 작업 보드.
- * ITAM 현황은 카드를 다른 칸으로 끌어 놓으면 원래 메뉴의 상태가 바뀐다 (2026-12-11, /api/workboard/move/).
+ * MiSM 현황은 카드를 다른 칸으로 끌어 놓으면 원래 메뉴의 상태가 바뀐다 (2026-12-11, /api/workboard/move/).
  * 카드마다 옮길 수 있는 칸(moves)은 서버가 정한다 (장애·유지보수 4칸 모두, 셋업 대기↔진행, 심의 진행↔완료).
  * /api/workboard/ 가 돌려주는 칸(columns)·종류(types)·카드(tasks)를 그대로 그린다.
- *  - ITAM 현황 (기본): 장애·유지보수 / 셋업 / 심의건을 대기·진행·보류·완료로. 카드에서 「ITAM에서 열기」로 해당 화면 이동
- *  - 팀 작업 사본 (테스트): 팀 작업 보드(Claude 아티팩트) 12/9 사본
+ *  - MiSM 현황 (기본): 장애·유지보수 / 셋업 / 심의건을 대기·진행·보류·완료로. 카드에서 「MiSM에서 열기」로 해당 화면 이동
+ *  - 팀 작업 보드: Claude 팀 작업 보드 사본. 서버가 몇 시간마다 새 사본을 받아 온다 (2026-12-16). 새로고침 버튼 = 지금 받기
  * 칸·종류는 서버가 정하므로, 나중에 종류(예: 입고)를 더해도 이 화면은 고치지 않아도 된다.
  */
 
@@ -28,7 +28,7 @@ const TYPE_STYLE = {
 };
 const HUES = ['bg-teal-600', 'bg-orange-600', 'bg-indigo-600', 'bg-lime-700', 'bg-fuchsia-700', 'bg-sky-700'];
 const DONE_LIMIT = 8;
-const SOURCES = [{ key: 'itam', label: 'ITAM 현황' }, { key: 'sample', label: '팀 작업 사본' }];
+const SOURCES = [{ key: 'itam', label: 'MiSM 현황' }, { key: 'sample', label: '팀 작업 보드' }];
 
 const ago = (t) => {
   if (!t) return '';
@@ -87,9 +87,10 @@ export default function WorkBoard({ onOpen }) {
     return () => clearTimeout(h);
   }, [toast]);
 
-  const fetchBoard = (src) => apiJson(`/api/workboard/?source=${src}`)
-    .then(d => { setData(d); setError(''); }).catch(err => setError(err.message));
-  const load = () => { setError(''); fetchBoard(source); };
+  const fetchBoard = (src, refresh) => apiJson(`/api/workboard/?source=${src}${refresh ? '&refresh=1' : ''}`)
+    .then(d => { setData(d); setError(''); if (refresh && d.sync?.error) setToast({ text: d.sync.error, error: true }); })
+    .catch(err => setError(err.message));
+  const load = () => { setError(''); fetchBoard(source, source === 'sample'); };
   const switchSource = (src) => {
     if (src === source) return;
     setSource(src); setData(null); setWho('all'); setType('all'); setAllDone(false); setOpenId(null);
@@ -223,7 +224,8 @@ export default function WorkBoard({ onOpen }) {
             {sourceTabs}
             <span className={`px-2.5 py-1 rounded-full font-semibold border ${data.source === 'sample' ? 'bg-amber-400/15 text-amber-300 border-amber-400/30' : 'bg-emerald-400/15 text-emerald-300 border-emerald-400/30'}`}>{data.source_label}</span>
             <span className="px-2.5 py-1 rounded-full bg-white/10 text-slate-300">{data.readonly ? '읽기 전용' : '카드를 끌어 상태 변경'}</span>
-            <button onClick={load} className="p-1.5 rounded-lg hover:bg-white/10 text-slate-300" title="다시 불러오기" aria-label="다시 불러오기"><RefreshCw size={15} /></button>
+            <button onClick={load} className="p-1.5 rounded-lg hover:bg-white/10 text-slate-300" title={data.source === 'sample' ? '최신 사본 지금 받기' : '다시 불러오기'} aria-label="다시 불러오기"><RefreshCw size={15} /></button>
+            {data.sync?.error && <span className="px-2.5 py-1 rounded-full bg-red-500/15 text-red-300 border border-red-400/30" title="인터넷·GitHub 연결을 확인해 주세요. 마지막으로 받은 사본을 보여 줍니다.">{data.sync.error}</span>}
           </div>
         </div>
 
@@ -404,7 +406,7 @@ export default function WorkBoard({ onOpen }) {
             {opened.open && onOpen && (
               <div className="p-4 border-t flex justify-end">
                 <button onClick={() => goOpen(opened)} className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-500 inline-flex items-center gap-1.5">
-                  ITAM에서 열기 <ArrowRight size={14} />
+                  MiSM에서 열기 <ArrowRight size={14} />
                 </button>
               </div>
             )}

@@ -1,8 +1,9 @@
 """작업 보드.
 
 출처 두 가지
-  itam   (기본, 2026-12-09) ITAM 안의 장애·유지보수 / 셋업 / 심의건을 상태별로 모아 카드로 보여 준다.
-  sample (테스트용)        팀 작업 보드(Claude 아티팩트) 12/9 사본 sample_board.json.  ?source=sample
+  itam   (기본, 2026-12-09) MiSM 현황 — MiSM 안의 장애·유지보수 / 셋업 / 심의건을 상태별로 모아 카드로 보여 준다.
+  sample 팀 작업 보드 — Claude 팀 작업 보드 사본. 2026-12-16부터 몇 시간마다 자동으로 새 사본을 받는다
+         (team_sync.py, ?source=sample&refresh=1 은 지금 받기). 못 받으면 마지막 사본 → 저장소 12/9 사본
 
 응답 모양 (두 출처 공통, 화면 WorkBoard.jsx가 그대로 그린다)
   {source, source_label, readonly, columns:[{key,label}], types:[{key,label}], members:[이름],
@@ -10,7 +11,7 @@
    tasks:[{id,type,type_label,sub,title,who,status,due,date,link,note,blocked,why,place,open,createdAt,updatedAt}],
    logs:[{id,taskId,who,text,at}]}   (logs는 최신순)
 
-ITAM 상태 → 칸
+MiSM 상태 → 칸
   장애·유지보수 Incident.status   WAIT→대기, IN_PROGRESS→진행, HOLD→보류, DONE→완료(올해 완료일만)
   셋업          ServerAsset.status WAIT(입고 대기)→대기, SETUP(셋업 진행)→진행, HOLD(셋업 보류)→보류,
                 OPER(납품/운영)→완료 — 단 올해 셋업을 마친 장비(setup_done_on)만. 운영 장비 전체·장애·유휴는 뺀다
@@ -24,7 +25,6 @@ ITAM 상태 → 칸
 """
 import json
 from datetime import datetime, time
-from pathlib import Path
 
 from django.db import transaction
 from django.db.models import Q
@@ -38,7 +38,8 @@ from incidents.models import Incident, IncidentLog
 from incidents.views import clean_incident
 from reviews.models import ReviewCase
 
-SAMPLE_FILE = Path(__file__).resolve().parent / 'sample_board.json'
+from . import team_sync
+
 
 
 def _ms(v):
@@ -55,7 +56,7 @@ def _d(v):
 
 
 # ---------------------------------------------------------------------------
-# ITAM 실데이터
+# MiSM 실데이터
 # ---------------------------------------------------------------------------
 ITAM_COLUMNS = [
     {'key': 'wait', 'label': '대기'},
@@ -165,7 +166,7 @@ def _itam():
     for t in tasks:
         summary[t['type']][t['status']] += 1
     return {
-        'source': 'itam', 'source_label': f'ITAM 실데이터 · 완료는 {today.year}년 건만', 'readonly': False,
+        'source': 'itam', 'source_label': f'MiSM 실데이터 · 완료는 {today.year}년 건만', 'readonly': False,
         'columns': ITAM_COLUMNS, 'types': ITAM_TYPES, 'members': [],
         'summary': summary, 'tasks': tasks, 'logs': logs,
     }
@@ -182,8 +183,19 @@ SAMPLE_COLUMNS = [
 ]
 
 
-def _sample():
-    data = json.loads(SAMPLE_FILE.read_text(encoding='utf-8'))
+def _snap_label(data, info):
+    at = data.get('snapshot_at') or ''
+    try:
+        dt = timezone.localtime(datetime.fromisoformat(at)) if at else None
+    except ValueError:
+        dt = None
+    if dt is None and info.get('fetched_at'):
+        dt = timezone.localtime(datetime.fromtimestamp(info['fetched_at'], tz=timezone.get_current_timezone()))
+    return f"팀 작업 보드 · {dt:%m/%d %H:%M} 기준" if dt else data.get('source_label', '팀 작업 보드')
+
+
+def _sample(refresh=False):
+    data, info = team_sync.load(force=refresh)
     keys = {c['key'] for c in SAMPLE_COLUMNS}
     tasks = []
     for t in data.get('tasks', []):
@@ -198,7 +210,8 @@ def _sample():
     logs = sorted((l for l in data.get('logs', []) if l.get('text')), key=lambda l: l.get('at') or 0, reverse=True)
     summary = {'team': {c['key']: sum(1 for t in tasks if t['status'] == c['key']) for c in SAMPLE_COLUMNS}}
     return {
-        'source': 'sample', 'source_label': data.get('source_label', '테스트 데이터'), 'readonly': True,
+        'source': 'sample', 'source_label': _snap_label(data, info), 'readonly': True,
+        'sync': {'origin': info['origin'], 'error': info['error'], 'snapshot_at': data.get('snapshot_at', '')},
         'columns': SAMPLE_COLUMNS, 'types': [{'key': 'team', 'label': '팀 작업'}],
         'members': data.get('members', []), 'summary': summary, 'tasks': tasks,
         'logs': [{'id': str(l.get('id', '')), 'taskId': l.get('taskId', ''), 'who': l.get('who', ''),
@@ -215,6 +228,8 @@ def board(request):
     src = request.GET.get('source') or DEFAULT_SOURCE
     if src not in SOURCES:
         raise ValidationError('알 수 없는 출처입니다.')
+    if src == 'sample':
+        return JsonResponse(_sample(refresh=request.GET.get('refresh') == '1'))
     return JsonResponse(SOURCES[src]())
 
 
