@@ -30,6 +30,10 @@ export default function PreviewPanel({ c, drafts, sig, auto = true, view, setVie
   const pdfRef = useRef('');
   const bodyRef = useRef(null);
   const reqRef = useRef({ t: 0, p: 0, x: 0 });
+  // 요청 취소: 새 요청이 나가거나 화면을 닫으면 앞 요청을 끊는다 (서버가 쓸모없는 변환을 계속하지 않게, 2026-12-16)
+  const ctrl = useRef({});
+  const signal = (k) => { ctrl.current[k]?.abort(); ctrl.current[k] = new AbortController(); return ctrl.current[k].signal; };
+  useEffect(() => () => Object.values(ctrl.current).forEach(a => a.abort()), []);
   const draftRef = useRef(drafts);
   useEffect(() => { draftRef.current = drafts; }, [drafts]);
   const body = () => jsonBody('POST', { drafts: draftRef.current || {} });
@@ -38,7 +42,7 @@ export default function PreviewPanel({ c, drafts, sig, auto = true, view, setVie
     const id = ++reqRef.current.t;
     setLoading(true); setError('');
     try {
-      const d = await apiJson(`/api/reviews/${c.id}/preview/`, body());
+      const d = await apiJson(`/api/reviews/${c.id}/preview/`, { ...body(), signal: signal('t') });
       if (id !== reqRef.current.t) return null;
       setData(d);
       setActive(a => a ?? d.slides[0]?.no ?? null);
@@ -55,7 +59,7 @@ export default function PreviewPanel({ c, drafts, sig, auto = true, view, setVie
     const id = ++reqRef.current.p;
     setPdfState({ loading: true, error: '' });
     try {
-      const res = await apiFetch(`/api/reviews/${c.id}/preview/pdf/`, body());
+      const res = await apiFetch(`/api/reviews/${c.id}/preview/pdf/`, { ...body(), signal: signal('p') });
       if (!res.ok) {
         let msg = `서버 오류 (${res.status})`;
         try { msg = (await res.json()).error || msg; } catch { /* 본문 없음 */ }
@@ -83,7 +87,7 @@ export default function PreviewPanel({ c, drafts, sig, auto = true, view, setVie
     const id = ++reqRef.current.x;
     setExcel(s => ({ ...s, loading: true, error: '' }));
     try {
-      const d = await apiJson(`/api/reviews/${c.id}/preview/excel/`, body());
+      const d = await apiJson(`/api/reviews/${c.id}/preview/excel/`, { ...body(), signal: signal('x') });
       if (id !== reqRef.current.x) return;
       setExcel({ loading: false, error: '', data: d, stale: false });
       setSheet(i => (i < d.sheets.length ? i : 0));
@@ -202,7 +206,7 @@ export default function PreviewPanel({ c, drafts, sig, auto = true, view, setVie
               <iframe key={`${pdfUrl}#${page}`} title="슬라이드 미리 보기" src={`${pdfUrl}#page=${page}&view=Fit`} className={`flex-1 w-full border-0 bg-slate-100 ${pdfState.loading ? 'opacity-60' : ''}`} />
             </div>
           ) : (loading || pdfState.loading) ? (
-            <Center><Loader2 className="animate-spin text-violet-500" /> {loading ? '미리 보기를 만드는 중입니다…' : '슬라이드를 PDF로 바꾸는 중입니다… (몇 초 걸립니다)'}</Center>
+            <Center><Loader2 className="animate-spin text-violet-500" /> {loading ? '문서를 만드는 중입니다…' : 'PPT를 만들어 PDF로 바꾸는 중입니다… 다른 사람의 변환이 있으면 순서대로 합니다 (보통 10~20초)'}</Center>
           ) : error ? (
             <Center><Warn>{error}</Warn></Center>
           ) : data && !data.pdf ? (
