@@ -8,6 +8,7 @@ POST /api/setup-docs/<id>/units/           장비 줄 더하기 {kind, hostname,
 POST /api/setup-docs/<id>/hand-over/       넘기기 (hostname 잠금 → 유지보수 › 5 사내 입고, 12/16 수정)
 GET  /api/setup-docs/<id>/excel/           템플릿 양식 엑셀 내려받기
 PUT/DELETE /api/setup-docs/units/<id>/     장비 줄 고치기(칸·guests·reason — VM 줄 더하기·빼기는 자유) / 지우기(관리자 확인)
+POST /api/setup-docs/<id>/refill-vms/      심의에서 VM 다시 가져오기 (VM 줄 없는 VM 호스트만)
 POST /api/setup-docs/guests/<id>/move/     VM 줄을 다른 서버로 옮기기 {unit} (관리자 확인 없음)
 POST /api/setup-docs/units/<id>/sn/        입고: S/N 채우기 {serial_number} → 키 교체
 """
@@ -107,3 +108,11 @@ def move_guest(request, guest_id):
     g = SetupGuest.objects.select_related('unit__doc').get(id=guest_id)
     sv.move_guest(g, body(request)['unit'])
     return _detail(g.unit.doc)
+
+
+@api('POST')
+def refill_vms(request, doc_id):
+    doc = SetupDoc.objects.get(id=doc_id)
+    n = sv.refill_vms(doc)
+    doc.refresh_from_db()
+    return _detail(doc, added=n)

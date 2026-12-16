@@ -121,6 +121,7 @@ def unit_dict(u, product=''):
          'review': u.review_values or {}, 'spec_item': u.spec_item_id,
          **{f: getattr(u, f) for f in UNIT_FIELDS}}
     d['guests'] = [guest_dict(g) for g in u.guests.all()]
+    d['vm_host'] = bool(re.search(r'vsphere|esxi|hyper-?v|proxmox', u.os or '', re.I))   # VM 호스트인데 VM 줄이 없으면 화면에서 안내
     warns = ip_warnings(product, 'mgmt_ip', u.mgmt_ip) + ip_warnings(product, 'private_ip', u.private_ip)
     for g in u.guests.all():
         warns += [f'{g.hostname}: {w}' for w in ip_warnings(product, 'private_ip', g.private_ip)]
@@ -286,6 +287,7 @@ def _units_from_review(case, project=None):
         items = items.filter(project=project)
     used_by = _t(project.product if project else '') or _t(case.product)
     plan = []
+    pending = {}   # 리소스 산정 VM 줄이 없는 VM 호스트 구매 사양 줄 id → VM OS 목록
     for it in items:
         if it.origin == 'existing':
             continue
@@ -322,11 +324,11 @@ def _units_from_review(case, project=None):
                 saved = (res_rows.get(str(it.id)) or {}).get('guests')
                 if isinstance(saved, list) and saved:
                     rows = [g if isinstance(g, dict) else {} for g in saved]
-                else:   # 리소스 산정을 안 채움 → SW 수량 산정 VM 수만큼 빈 VM 줄
-                    rows = [{} for _ in os_list]
-                for gi, g in enumerate(rows):
-                    guests.append({'hostname': _t(g.get('E'), 150), 'core': _t(g.get('S'), 20), 'mem': _t(g.get('AA'), 20),
-                                   'os': os_list[gi] if gi < len(os_list) else ''})
+                    for gi, g in enumerate(rows):
+                        guests.append({'hostname': _t(g.get('E'), 150), 'core': _t(g.get('S'), 20), 'mem': _t(g.get('AA'), 20),
+                                       'os': os_list[gi] if gi < len(os_list) else ''})
+                else:   # 리소스 산정 VM 줄 없음 → 아래에서 SW 아키텍처 VM, 그것도 없으면 SW 수량 산정 VM 수
+                    pending[it.id] = os_list
         elif kind == 'storage':
             usable = _storage_usable(c, d)
         per_unit = [[] for _ in names]
@@ -339,8 +341,82 @@ def _units_from_review(case, project=None):
             plan.append({'kind': kind, 'spec_item': it, 'review_name': _t(it.name, 100), 'hostname': _t(n, 150),
                          'model_name': model_name[:150], 'core': core, 'mem': mem, 'os': os_name[:60],
                          'usable': usable[:60], 'used_by': used_by[:200] if kind == 'storage' else '',
-                         'guests': per_unit[i]})
+                         'guests': per_unit[i], '_item': it.id})
+    if pending:
+        _fill_pending_vms(case, all_items, plan, pending)
+    for p in plan:
+        p.pop('_item', None)
     return plan
+
+
+def _place(guests, units):
+    """VM 줄을 대에 나눔: 이름 끝 번호(-01·-02)가 대 번호면 그 대, 아니면 첫 대"""
+    for g in guests:
+        m = re.search(r'-(\d+)$', g['hostname'])
+        i = int(m.group(1)) - 1 if m and 0 < int(m.group(1)) <= len(units) else 0
+        units[i]['guests'].append(g)
+
+
+def _fill_pending_vms(case, all_items, plan, pending):
+    """리소스 산정에 VM 줄이 없는 VM 호스트 (12/16: VM이 미리 안 만들어지던 것)
+      1) SW 아키텍처 탭에서 그 서버 박스에 적은 VM 이름 (박스 = 같은 역할 서버 묶음, 예: SVR-01~03)
+      2) 그것도 없으면 SW 수량 산정 VM 수(Windows·Linux·무상 Linux)만큼 빈 VM 줄 (첫 대)"""
+    from reviews import spec, swarch
+    from reviews.services import diagram_data
+    try:
+        boxes = swarch.layout(all_items, diagram_data(case, 'sw'), diagram_data(case, 'res'))['boxes']
+    except Exception:   # SW 아키텍처를 못 읽어도 셋업 문서는 만든다 (VM 수로 채움)
+        boxes = []
+    host_ids = {}
+    for d in all_items:
+        if d['block'] == 'server':
+            host_ids.setdefault(spec._host_name(d), []).append(d['id'])
+    done = set()
+    for b in boxes:
+        ids = [i for m in b.get('members') or [] for i in host_ids.get(m, []) if i in pending]
+        # SW 아키텍처 화면에서 직접 적은 VM만 (자동 VM 박스는 리소스 산정 이름을 다시 보여 주는 것이라 겹침)
+        names = [_t(v.get('name'), 150) for v in b.get('vms') or [] if _t(v.get('name'))] if 'vms' in (b.get('edited') or []) else []
+        if not ids or not names:
+            continue
+        os_list = [o for i in ids for o in pending[i]]
+        units = [p for p in plan if p['_item'] in ids and p['kind'] == 'server']
+        _place([{'hostname': n, 'core': '', 'mem': '', 'os': os_list[gi] if gi < len(os_list) else _t(b.get('vm_os'), 60)}
+                for gi, n in enumerate(names)], units)
+        done.update(ids)
+    for item_id, os_list in pending.items():
+        if item_id in done or not os_list:
+            continue
+        units = [p for p in plan if p['_item'] == item_id]
+        units[0]['guests'] += [{'hostname': '', 'core': '', 'mem': '', 'os': o} for o in os_list]
+
+
+@transaction.atomic
+def refill_vms(doc):
+    """심의에서 VM 다시 가져오기: VM 줄이 하나도 없는 VM 호스트 서버에만 심의의 VM 줄을 넣음 (있는 VM 줄은 그대로).
+    문서를 만든 뒤 심의(리소스 산정·SW 아키텍처·SW 수량 산정)를 채웠거나, 예전 방식으로 만든 문서용. 넣은 VM 수"""
+    if doc.source != 'review' or not doc.case_id:
+        raise ValidationError('심의 기반 문서에서만 가져올 수 있습니다.')
+    if doc.status == 'DONE':
+        raise ValidationError('입고가 끝난 문서는 고칠 수 없습니다.')
+    plan = _units_from_review(doc.case, doc.review_project)
+    by_key = {}
+    for p in plan:
+        if p['kind'] == 'server':
+            by_key.setdefault((p['spec_item'].id, p['review_name']), []).append(p)
+    seen, n = {}, 0
+    for u in doc.units.filter(kind='server').order_by('order', 'id'):
+        k = (u.spec_item_id, u.review_name)
+        i = seen.get(k, 0)
+        seen[k] = i + 1
+        cand = by_key.get(k) or []
+        if i >= len(cand) or u.guests.exists():
+            continue
+        for j, g in enumerate(cand[i]['guests'][:MAX_GUESTS]):
+            SetupGuest.objects.create(unit=u, order=j, review_values=dict(g),
+                                      **{f: _t(v, GUEST_FIELDS[f]) for f, v in g.items() if f in GUEST_FIELDS})
+            n += 1
+    doc.save(update_fields=['updated_at'])
+    return n
 
 
 @transaction.atomic

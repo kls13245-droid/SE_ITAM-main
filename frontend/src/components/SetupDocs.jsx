@@ -329,6 +329,10 @@ function Editor({ docId, onBack, onListChange, showToast, user }) {
     warnings: ['이 장비의 IP·VM·볼륨 계획이 함께 지워집니다.', '심의 대수와 달라지므로 관리자 확인이 필요합니다.'],
     onConfirm: (cred) => apiJson(`/api/setup-docs/units/${u.id}/`, jsonBody('DELETE', cred)).then((r) => { apply(r); showToast('장비 줄을 지웠습니다.'); }),
   });
+  const refillVms = async () => {
+    const r = await call(`/api/setup-docs/${docId}/refill-vms/`, 'POST', {});
+    if (r) showToast(r.added ? `VM ${r.added}개를 가져왔습니다.` : '가져올 VM이 없습니다. 심의의 리소스 산정 VM 줄, SW 아키텍처 VM, SW 수량 산정 VM 수 중 하나를 채워 주세요.', r.added ? undefined : 'error');
+  };
   const download = async () => {
     try {
       const res = await apiFetch(`/api/setup-docs/${docId}/excel/`);
@@ -370,6 +374,10 @@ function Editor({ docId, onBack, onListChange, showToast, user }) {
         </div>
         <div className="flex gap-2 flex-wrap">
           {draft && <button className={btnGhost} onClick={removeDoc}><Trash2 size={14} /> 문서 지우기</button>}
+          {doc.source === 'review' && !done && (
+            <button className={btnGhost} onClick={refillVms} title="VM 줄이 없는 VM 호스트에만 심의의 VM(리소스 산정 → SW 아키텍처 → SW 수량 산정 VM 수)을 넣습니다. 있는 VM 줄은 그대로">
+              <Server size={14} /> 심의에서 VM 다시 가져오기</button>
+          )}
           <button className={btnGhost} onClick={download} title="셋업 인원에게 줄 인쇄용 엑셀 (A3 가로 · 한 장 너비 · 머리글 반복)"><Download size={14} /> 인쇄용 엑셀 받기</button>
           {draft && (
             <button className={btnBlue} style={{ background: ACCENT, borderColor: ACCENT }} disabled={busy || errs.length > 0} onClick={handOver}
@@ -461,6 +469,15 @@ function Editor({ docId, onBack, onListChange, showToast, user }) {
                       {draft && <button className="text-slate-400 hover:text-red-600" aria-label="장비 줄 지우기 (관리자 확인)" title="장비 줄 지우기 (관리자 확인)" onClick={() => removeUnit(u)}><Lock size={10} className="inline" /><Trash2 size={13} className="inline" /></button>}
                     </td>
                   </tr>,
+                  ...(u.vm_host && !u.guests.length ? [
+                    <tr key={`${u.id}-novm`}>
+                      <td className={td} />
+                      <td className={`${td} text-[11px] text-orange-700`} colSpan={17}>
+                        <span className="inline-flex items-center gap-1"><AlertTriangle size={12} /> VM 호스트({u.os})인데 VM 줄이 없습니다 — 심의에 VM 정보(리소스 산정 VM 줄 · SW 아키텍처 VM · SW 수량 산정 VM 수)가 없었습니다.
+                          {!done && <> 오른쪽 「+ VM」으로 넣거나, 심의를 채운 뒤 위의 「심의에서 VM 다시 가져오기」를 눌러 주세요.</>}</span>
+                      </td>
+                    </tr>,
+                  ] : []),
                   ...u.guests.map((g, gi) => {
                     const gw = w.find((x) => x.startsWith(`${g.hostname}:`));
                     return (
