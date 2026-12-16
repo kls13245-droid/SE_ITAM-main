@@ -7,6 +7,7 @@ import {
 import { apiJson, jsonBody, API_BASE_URL } from '../api/client';
 import FieldAssetForm, { PMRecordForm, PMRecordList } from './FieldAssetForm';
 import FieldAssetBulk from './FieldAssetBulk';
+import PlaceModal from './PlaceModal';
 import { PARTS, STATUS_STYLE } from './fieldAssetConstants';
 import '@fontsource/ibm-plex-sans-kr/400.css';
 import '@fontsource/ibm-plex-sans-kr/500.css';
@@ -58,7 +59,7 @@ const typeOf = (a) => (a.hw_type === 'storage' ? 'storage' : 'server');
 
 /* (2026-12-16 강민수) 서버 현황 → H/W 현황: 서버 H/W · 스토리지 H/W 로 나눠 보기 (hwType). 목록·숫자 카드·필터는 고른 종류만.
  * 메뉴 모양 HW_NAV 가 'switch' 면 제목 옆 [서버 H/W | 스토리지 H/W] 전환, 'tabs' 면 탭 줄의 두 탭으로 바꿈 (onHwType) */
-export default function FieldAssets({ hwType = 'server', onHwType, showToast, focusId, onFocusHandled, askDelete, onPlaced, onOpenRack }) {
+export default function FieldAssets({ hwType = 'server', onHwType, siteData = [], showToast, focusId, onFocusHandled, askDelete, onPlaced, onOpenRack }) {
   const [data, setData] = useState({ items: [], last_imported_at: null });
   const [loading, setLoading] = useState(true);
   const [quick, setQuick] = useState('all');
@@ -67,7 +68,8 @@ export default function FieldAssets({ hwType = 'server', onHwType, showToast, fo
   const [selectedId, setSelectedId] = useState(null);
   const [formAsset, setFormAsset] = useState(null); // {} = 새 장비, 장비 객체 = 수정
   const [importState, setImportState] = useState(null); // { file, preview, busy }
-  const [placeState, setPlaceState] = useState(null); // { preview, busy } 랙 배치 확인 창
+  const [placeState, setPlaceState] = useState(null); // { preview, busy } 자동 배치 확인 창 (예전 방식)
+  const [manualPlace, setManualPlace] = useState(false); // 랙에 직접 배치 창 (2026-12-16)
   const [checked, setChecked] = useState(() => new Set()); // 여러 대 한꺼번에 바꾸기용 선택
   const [bulkOpen, setBulkOpen] = useState(false);
   // 선택한 서버만 목록에 보기 (2026-12-11): '현장 전체 선택'으로 고르면 켜져 스크롤로 찾지 않아도 됨. 선택이 비면 자동으로 꺼짐
@@ -311,7 +313,7 @@ export default function FieldAssets({ hwType = 'server', onHwType, showToast, fo
         </div>
         <div className="flex items-center gap-2">
           {unplacedCount > 0 && (
-            <button onClick={startPlace} title="아직 랙 구성도에 없는 장비를 단지 > 현장 > 제품별 랙에 임시로 넣습니다"
+            <button onClick={() => setManualPlace(true)} title="아직 랙에 없는 장비를 고른 랙·U 에 직접 넣습니다"
               className="px-3 py-2 flex items-center bg-violet-600 text-white hover:bg-violet-700 rounded-lg text-xs font-bold">
               <LayoutGrid size={14} className="mr-1.5" /> 랙에 배치 <span className="ml-1.5 bg-white/25 rounded px-1.5">미배치 {unplacedCount}대</span>
             </button>
@@ -491,6 +493,12 @@ export default function FieldAssets({ hwType = 'server', onHwType, showToast, fo
       {formAsset && createPortal(
         <FieldAssetForm asset={formAsset} options={options} onCancel={() => setFormAsset(null)} onSave={saveAsset} />, document.body)}
       {bulkOpen && createPortal(<FieldAssetBulk assets={checkedAssets} pool={data.items} onCancel={() => setBulkOpen(false)} onSave={saveBulk} />, document.body)}
+      {manualPlace && (
+        <PlaceModal assets={data.items.filter(a => !a.rack)} hwType={hwType} siteData={siteData} showToast={showToast}
+          onClose={() => setManualPlace(false)}
+          onAuto={() => { setManualPlace(false); startPlace(); }}
+          onDone={() => { load(); onPlaced?.(); }} />
+      )}
       {placeState && createPortal(<PlaceConfirm state={placeState} onCancel={() => setPlaceState(null)} onCommit={commitPlace} />, document.body)}
       {importState && createPortal(<ImportConfirm state={importState} onCancel={() => setImportState(null)} onCommit={commitImport} />, document.body)}
     </div>

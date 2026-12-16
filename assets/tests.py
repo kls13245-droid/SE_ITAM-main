@@ -1142,3 +1142,58 @@ class FieldAssetHwTypeRules2Test(BaseTest):
         self.assertEqual(FieldAsset.objects.filter(hw_type='storage').count(), len(self.MISSED) + 1)
         self.assertEqual(got['manual-stg'], 'storage')
         self.assertTrue(all(got[h] == 'server' for h, _, _ in self.SERVERS))
+
+
+class PlaceManualTest(BaseTest):
+    """H/W 현황 장비를 고른 랙·U 에 직접 배치: POST /api/field-assets/place-manual/ (2026-12-16 강민수)"""
+    URL = '/api/field-assets/place-manual/'
+
+    def setUp(self):
+        super().setUp()
+        self.a = FieldAsset.objects.create(hostname='MAN-01', site_group='S1 DM', complex='기흥', model_name='DL360 Gen10', status='가동',
+                                           serial_number='SNMAN01', ipmi_ip='100.100.110.9')
+        self.b = FieldAsset.objects.create(hostname='MAN-02', site_group='S1 DM', complex='기흥', model_name='DL380 Gen10', status='가동')
+        self.add('OLD-01', 10, 2)
+
+    def test_dry_run_then_place(self):
+        items = [{'id': self.a.id, 'rack_id': self.rack.id, 'start_u': 1}, {'id': self.b.id, 'rack_id': self.rack.id, 'start_u': 3}]
+        d = self.post(self.URL, {'items': items, 'dry_run': True}).json()
+        self.assertEqual(d['problems'], [])
+        self.assertEqual([(i['hostname'], i['start_u'], i['size_u']) for i in d['items']], [('MAN-01', 1, 1), ('MAN-02', 3, 2)])
+        self.assertFalse(ServerAsset.objects.filter(field_asset=self.a).exists())
+        r = self.post(self.URL, {'items': items})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['placed'], 2)
+        sv = ServerAsset.objects.get(field_asset=self.a)
+        self.assertEqual((sv.rack_id, sv.start_u, sv.size_u, sv.specs['serial_number'], sv.specs['mgmt_ip']),
+                         (self.rack.id, 1, 1, 'SNMAN01', '100.100.110.9'))
+        self.assertIn('직접 배치', sv.description)
+        # 목록에 랙 연결이 보임
+        it = next(i for i in self.c.get('/api/field-assets/').json()['items'] if i['id'] == self.a.id)
+        self.assertTrue(it['rack'])
+
+    def test_problems_place_nothing(self):
+        # 겹침(기존 장비 10~11U), 이번에 넣는 장비끼리 겹침, 높이 초과
+        items = [{'id': self.a.id, 'rack_id': self.rack.id, 'start_u': 11},
+                 {'id': self.b.id, 'rack_id': self.rack.id, 'start_u': 42}]
+        d = self.post(self.URL, {'items': items, 'dry_run': True}).json()
+        self.assertEqual(len(d['problems']), 2, d)
+        self.assertEqual(self.post(self.URL, {'items': items}).status_code, 400)
+        self.assertEqual(ServerAsset.objects.filter(field_asset__isnull=False).count(), 0)
+        d = self.post(self.URL, {'items': [{'id': self.a.id, 'rack_id': self.rack.id, 'start_u': 1},
+                                           {'id': self.b.id, 'rack_id': self.rack.id, 'start_u': 1}], 'dry_run': True}).json()
+        self.assertTrue(any('겹칩니다' in p for p in d['problems']), d)
+
+    def test_already_placed_and_hostname_suffix(self):
+        self.assertEqual(self.post(self.URL, {'items': [{'id': self.a.id, 'rack_id': self.rack.id, 'start_u': 1}]}).status_code, 200)
+        d = self.post(self.URL, {'items': [{'id': self.a.id, 'rack_id': self.rack.id, 'start_u': 5}], 'dry_run': True}).json()
+        self.assertIn('이미', d['problems'][0])
+        # 같은 건물에 같은 호스트명 → (2)
+        c = FieldAsset.objects.create(hostname='OLD-01', model_name='R650')
+        d = self.post(self.URL, {'items': [{'id': c.id, 'rack_id': self.rack.id, 'start_u': 20}], 'dry_run': True}).json()
+        self.assertEqual(d['items'][0]['hostname'], 'OLD-01 (2)')
+
+    def test_auto_place_still_works(self):
+        r = self.post('/api/field-assets/place/', {})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(ServerAsset.objects.filter(field_asset__isnull=False).count(), 2)

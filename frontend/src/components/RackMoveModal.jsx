@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X, ArrowRight, AlertTriangle, Loader2, MoveRight, Server, Rows3, GripVertical, CheckCircle2 } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 import { buildingGroups } from './siteStandard';
+import { PX_MIN, busyAt, findBuilding, useFit } from './rackShared';
 
 /*
  * 옮기기 창 (2026-12-16 강민수 요청 — 랙 옮기기 + 서버 옮기기를 한 창으로)
@@ -15,26 +16,12 @@ import { buildingGroups } from './siteStandard';
  *    같은 호스트명은 경고만 — 랙이 달라 구분됨, H/W 현황 바뀌는 목록)
  *  아래 확인 칸에서 「옮기기」를 눌러야 저장. 옮긴 뒤 두 구성도가 바로 새 자리로 바뀐다.
  */
-const PX_MIN = 7, PX_MAX = 17;
 
-function findBuilding(siteData, id) {
-  for (const c of siteData) {
-    const b = (c.buildings || []).find(x => x.id === id);
-    if (b) return { b, c };
-  }
-  return null;
-}
-const busyAt = (rack, start, size, exceptId) => {
-  const total = rack.total_u_space || 42;
-  if (start < 1 || start + size - 1 > total) return `랙 높이(${total}U)를 벗어납니다.`;
-  const hit = (rack.servers || []).find(s => s.id !== exceptId && s.start_u != null && start <= s.start_u + (s.size_u || 1) - 1 && start + size - 1 >= s.start_u);
-  return hit ? `[${hit.hostname}] 장비와 겹칩니다.` : null;
-};
 const usedU = (rack) => (rack.servers || []).reduce((t, s) => t + (s.size_u || 1), 0);
 const STATUS_BAR = { OPER: '#10b981', MAINT: '#ef4444', WAIT: '#f59e0b', SETUP: '#0ea5e9', HOLD: '#f97316', IDLE: '#94a3b8' };
 
 // 랙 구성도 (U 그림). 장비 줄: 왼쪽 색 = 상태
-function Elevation({ rack, px, width = 260, picked, ghost, dragKind, onServerDragStart, onDragEnd, onServerClick, onOver, onLeave, onDrop, onEmptyClick, small }) {
+export function Elevation({ rack, px, width = 260, picked, ghost, ghosts, dragKind, onServerDragStart, onDragEnd, onServerClick, onOver, onLeave, onDrop, onEmptyClick, small }) {
   const total = rack.total_u_space || 42;
   const uAt = (e) => total - Math.floor((e.clientY - e.currentTarget.getBoundingClientRect().top) / px);
   return (
@@ -65,33 +52,18 @@ function Elevation({ rack, px, width = 260, picked, ghost, dragKind, onServerDra
             </button>
           );
         })}
-        {ghost && (
-          <div className={`absolute left-[3px] right-[3px] rounded-[3px] border-2 border-dashed pointer-events-none text-[11px] font-bold px-2 overflow-hidden whitespace-nowrap ${ghost.error ? 'border-red-400 text-red-200 bg-red-500/15' : 'border-sky-300 text-sky-100 bg-sky-400/20'}`}
-            style={{ top: Math.max(0, (total - (ghost.start + ghost.size - 1)) * px + 1), height: ghost.size * px - 2, lineHeight: `${ghost.size * px - 4}px` }}>
-            {ghost.label} · {ghost.start}U
+        {(ghosts || (ghost ? [ghost] : [])).map((g, i) => (
+          <div key={i} className={`absolute left-[3px] right-[3px] rounded-[3px] border-2 border-dashed pointer-events-none text-[11px] font-bold px-2 overflow-hidden whitespace-nowrap ${g.error ? 'border-red-400 text-red-200 bg-red-500/15' : g.tone === 'pending' ? 'border-emerald-200 text-white bg-emerald-500/85' : 'border-sky-300 text-sky-100 bg-sky-400/20'}`}
+            style={{ top: Math.max(0, (total - (g.start + g.size - 1)) * px + 1), height: g.size * px - 2, lineHeight: `${g.size * px - 4}px` }}>
+            {g.label} · {g.start}U
           </div>
-        )}
+        ))}
       </div>
     </div>
   );
 }
 
-// 구성도가 창 높이에 맞도록 1U 높이를 정한다
-function useFit(maxTotal) {
-  const ref = useRef(null);
-  const [px, setPx] = useState(12);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return undefined;
-    const fit = () => setPx(Math.max(PX_MIN, Math.min(PX_MAX, Math.floor(((el.clientHeight - 8) / maxTotal) * 2) / 2)));
-    const ro = new ResizeObserver(fit);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [maxTotal]);
-  return [ref, px];
-}
-
-function RackTabs({ racks, value, onChange, label, exclude }) {
+export function RackTabs({ racks, value, onChange, label, exclude }) {
   return (
     <div role="tablist" aria-label={label} className="flex gap-1 overflow-x-auto pb-1">
       {racks.length === 0 && <span className="text-xs text-slate-400 py-1">랙 없음</span>}
