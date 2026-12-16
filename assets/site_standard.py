@@ -39,20 +39,31 @@ def site_from_text(text):
     return None
 
 
+# 건물 이름 끝에 붙는 구분 (긴 것부터): 'P1 D/C'·'P1DC'·'P1D' → D/C, 'P1 라인'·'P1L' → 라인
+SUFFIXES = [("LINE", "line"), ("라인", "line"), ("DC", "dc"), ("L", "line"), ("D", "dc")]
+
+
+def bnorm(s):
+    """건물 이름 맞추기용: 띄어쓰기·/·-·_·. 를 빼고 대문자 ('P1 D/C' → 'P1DC')"""
+    return re.sub(r"[\s/\-_.]+", "", str(s or "")).upper()
+
+
 def match_building(site, name):
     """건물 이름 → (기준 건물 코드, 'line'|'dc'|'wing') 또는 None. 화면의 matchBuilding 과 같은 규칙.
-    16L → (16, line), 16 / P1D → (…, dc), P2F → (P2, wing), H16L → 사이트 코드를 떼고 다시 봄."""
-    codes = [norm(b) for b in site["buildings"]]
+    16L·16 라인 → (16, line), 16·P1D·P1 D/C·P1DC → (…, dc), P2F → (P2, wing), H16L → 사이트 코드를 떼고 다시 봄."""
+    codes = [bnorm(b) for b in site["buildings"]]
 
     def try_name(x):
         if x in codes:
             return site["buildings"][codes.index(x)], "dc"
+        for suf, kind in SUFFIXES:
+            if x.endswith(suf) and x[: -len(suf)] in codes:
+                return site["buildings"][codes.index(x[: -len(suf)])], kind
         if len(x) > 1 and x[:-1] in codes and x[-1].isalpha() and x[-1].isascii():
-            kind = {"L": "line", "D": "dc"}.get(x[-1], "wing")
-            return site["buildings"][codes.index(x[:-1])], kind
+            return site["buildings"][codes.index(x[:-1])], "wing"
         return None
 
-    n = norm(name)
+    n = bnorm(name)
     hit = try_name(n)
     if not hit and n.startswith(site["code"]) and len(n) > len(site["code"]):
         hit = try_name(n[len(site["code"]):])

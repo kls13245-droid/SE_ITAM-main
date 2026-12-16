@@ -27,24 +27,33 @@ export function matchSite(campusName) {
   return SITE_STANDARD.find(s => n === norm(s.name) || n === s.code) || null;
 }
 
+// 건물 이름 끝에 붙는 구분 (긴 것부터): 'P1 D/C'·'P1DC'·'P1D' → D/C, 'P1 라인'·'P1L' → 라인
+const SUFFIXES = [['LINE', 'line'], ['라인', 'line'], ['DC', 'dc'], ['L', 'line'], ['D', 'dc']];
+// 건물 이름 맞추기용: 띄어쓰기·/·-·_·. 를 빼고 대문자 ('P1 D/C' → 'P1DC')
+const bnorm = (s) => String(s || '').replace(/[\s/\-_.]+/g, '').toUpperCase();
+
 // 건물 이름 → { code: 기준표 건물, kind: 'line' | 'dc' | 'wing' }. 없으면 null (assets/site_standard.py 의 match_building 과 같은 규칙)
-//  '16L' → 16 라인, '16'·'P1D' → D/C, 'P2F' → P2 의 다른 동(wing), 'H16L' → 사이트 코드를 떼고 다시 봄
+//  '16L'·'16 라인' → 16 라인, '16'·'P1D'·'P1 D/C' → D/C, 'P2F' → P2 의 다른 동(wing), 'H16L' → 사이트 코드를 떼고 다시 봄
 export function matchBuilding(site, buildingName) {
-  const codes = site.buildings.map(norm);
+  const codes = site.buildings.map(bnorm);
   const tryName = (x) => {
     if (codes.includes(x)) return { code: site.buildings[codes.indexOf(x)], kind: 'dc' };
-    const head = x.slice(0, -1), last = x.slice(-1);
-    if (x.length > 1 && codes.includes(head) && /[A-Z]/.test(last)) {
-      return { code: site.buildings[codes.indexOf(head)], kind: last === 'L' ? 'line' : last === 'D' ? 'dc' : 'wing' };
+    for (const [suf, kind] of SUFFIXES) {
+      const head = x.slice(0, -suf.length);
+      if (x.endsWith(suf) && codes.includes(head)) return { code: site.buildings[codes.indexOf(head)], kind };
     }
+    const head = x.slice(0, -1);
+    if (x.length > 1 && codes.includes(head) && /[A-Z]/.test(x.slice(-1))) return { code: site.buildings[codes.indexOf(head)], kind: 'wing' };
     return null;
   };
-  const n = norm(buildingName);
+  const n = bnorm(buildingName);
   return tryName(n) || (n.startsWith(site.code) && n.length > site.code.length ? tryName(n.slice(site.code.length)) : null);
 }
 
 export const KIND_LABEL = { line: '라인', dc: 'D/C', wing: '' };
 export const KIND_ORDER = { line: 0, dc: 1, wing: 2 };
+// 이름 옆에 붙일 구분 글자 ('P1 D/C'·'P3 라인'처럼 이름에 이미 있으면 빈 글자)
+export const kindTag = (name, kind) => (KIND_LABEL[kind] && !/D\s*\/?\s*C$|라인$/i.test(String(name).trim()) ? KIND_LABEL[kind] : '');
 
 // 캠퍼스·건물을 기준표에 맞춰 묶는다 (사이트 현황 사이드바·옮기기 창 공통)
 //  sites: 기준표 순서 [{ std, campuses, slots: {기준 건물 코드: [{ b, c, kind }]}, others: [{ b, c }] }]
@@ -74,7 +83,7 @@ export function buildingGroups(siteData) {
   const { sites, unsorted } = classify(siteData);
   const groups = sites.filter(s => s.campuses.length).map(s => ({
     key: s.std.code, label: `${s.std.code} ${s.std.name}`,
-    items: [...s.std.buildings.flatMap(code => s.slots[code]), ...s.others].map(({ b, c, kind }) => ({ b, c, label: KIND_LABEL[kind] ? `${b.name} · ${KIND_LABEL[kind]}` : b.name })),
+    items: [...s.std.buildings.flatMap(code => s.slots[code]), ...s.others].map(({ b, c, kind }) => ({ b, c, label: kindTag(b.name, kind) ? `${b.name} · ${kindTag(b.name, kind)}` : b.name })),
   }));
   for (const c of unsorted) groups.push({ key: `c${c.id}`, label: `미분류 · ${c.name}`, items: (c.buildings || []).map(b => ({ b, c, label: b.name })) });
   return groups.filter(g => g.items.length);

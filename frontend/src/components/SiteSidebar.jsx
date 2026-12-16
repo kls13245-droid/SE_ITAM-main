@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Plus, Pencil, Trash2, RefreshCw, CheckCircle, X, ChevronRight, AlertTriangle, Check } from 'lucide-react';
-import { REGIONS, REGION_COLOR, KIND_LABEL, classify } from './siteStandard';
+import { REGIONS, REGION_COLOR, kindTag, classify } from './siteStandard';
 
 /*
  * 사이트 현황 왼쪽 사이드바 (2026-12-16 강민수 요청 — 위쪽 사이트 칩 줄 대신)
@@ -76,7 +76,7 @@ export default function SiteSidebar({
             className="flex-1 min-w-0 flex items-center gap-1.5 pl-1.5 pr-1 py-1.5 text-left">
             <ChevronRight size={13} className={`shrink-0 text-slate-400 transition-transform ${expanded ? 'rotate-90' : ''} ${cur ? 'text-blue-500' : ''}`} />
             <span className={`text-[13px] truncate ${cur ? 'font-bold text-blue-700' : warn ? 'text-amber-800' : 'text-slate-800 font-medium'}`}>{b.name}</span>
-            {KIND_LABEL[kind] && <span className="text-[10px] text-slate-400 shrink-0">{KIND_LABEL[kind]}</span>}
+            {kindTag(b.name, kind) && <span className="text-[10px] text-slate-400 shrink-0">{kindTag(b.name, kind)}</span>}
             <span className={`ml-auto text-[11px] shrink-0 ${nShown ? 'text-blue-600 font-semibold' : cur ? 'text-blue-500' : 'text-slate-400'}`} title={`랙 ${rackCount(b)}개 중 ${nShown}개 보는 중`}>{nShown ? `${nShown}/` : ''}{rackCount(b)}</span>
           </button>
           <span className="hidden group-hover/b:inline-flex pr-0.5">
