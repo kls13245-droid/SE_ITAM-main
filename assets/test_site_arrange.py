@@ -121,12 +121,11 @@ class ArrangeSitesTest(TestCase):
         self.assertTrue(Building.objects.filter(campus__name="Memory", name="P4L").exists())
         self.assertFalse(Campus.objects.filter(name__in=["평택", "테일러"]).exists())
 
-    def test_hostname_clash_skips(self):
+    def test_hostname_clash_still_moves(self):
         ServerAsset.objects.create(rack=self.r_hs, hostname="BC-APP", start_u=10, size_u=1)
         r = arrange(apply=True)
-        self.assertEqual(self.snapshot()[self.r1.id][:2], ("Foundry", "16L, 17L"))
+        self.assertEqual(self.snapshot()[self.r1.id][:2], ("화성", "16L"))      # 랙이 달라 그대로 옮김
         self.assertTrue(any("같은 호스트명" in x for x in r["skipped"]))
-        self.assertTrue(Building.objects.filter(name="16L, 17L").exists())
 
     def test_command(self):
         out = StringIO()

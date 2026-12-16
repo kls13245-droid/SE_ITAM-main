@@ -11,7 +11,7 @@ import { buildingGroups } from './siteStandard';
  *    같은 건물·같은 랙 안에서 자리만 바꾸는 것도 됨. POST /api/server/<id>/move/ (dry_run 으로 먼저 검사:
  *    U 겹침·랙 높이·옮길 건물의 같은 호스트명 → 겹치면 새 호스트명 칸, 다른 건물이면 서버 현황 단지·현장도 바뀜)
  *  · 랙 옮기기: 왼쪽 랙을 통째로 오른쪽 건물로 끌어 놓기 (또는 「여기로 옮기기」 칸 누르기). 장비는 U 그대로 따라감.
- *    POST /api/rack/<id>/move/ (dry_run: 같은 이름 랙·같은 호스트명, 서버 현황 바뀌는 목록)
+ *    POST /api/rack/<id>/move/ (dry_run: 같은 이름 랙은 막음, 같은 호스트명은 경고만 — 랙이 달라 구분됨, 서버 현황 바뀌는 목록)
  *  아래 확인 칸에서 「옮기기」를 눌러야 저장. 옮긴 뒤 두 구성도가 바로 새 자리로 바뀐다.
  */
 const PX_MIN = 7, PX_MAX = 17;
@@ -350,12 +350,17 @@ export default function RackMoveModal({ siteData, building, initialRackId, initi
                 </div>
                 <div className="mt-1 text-sm">
                   {!check ? <span className="text-slate-400 inline-flex items-center gap-1"><Loader2 size={13} className="animate-spin" /> 옮길 수 있는지 확인하는 중…</span>
-                    : ok ? <span className="text-emerald-700 inline-flex items-center gap-1"><CheckCircle2 size={14} /> 옮길 수 있습니다.</span>
+                    : ok ? <span className="text-emerald-700 inline-flex items-center gap-1"><CheckCircle2 size={14} /> 옮길 수 있습니다.{check.warnings?.length ? ' (아래 경고 확인)' : ''}</span>
                       : check.problems.map(p => <div key={p} className="text-rose-700 flex items-start gap-1"><AlertTriangle size={13} className="mt-0.5 shrink-0" />{p}</div>)}
                 </div>
                 {plan.kind === 'server' && ok && check.cross_building && check.field_asset?.new_complex && (
                   <div className="mt-1 text-xs text-blue-800">서버 현황도 바뀜: {check.field_asset.complex} › {check.field_asset.site_group} → <b>{check.field_asset.new_complex} › {check.field_asset.new_site_group}</b>
                     {onOpenFieldAsset && <button className="ml-2 text-blue-600 hover:underline" onClick={() => onOpenFieldAsset(check.field_asset.id)}>기록 열기</button>}</div>
+                )}
+                {plan.kind === 'rack' && check?.warnings?.length > 0 && (
+                  <ul className="mt-1 space-y-0.5">
+                    {check.warnings.map(w => <li key={w} className="text-xs text-amber-700 flex items-start gap-1"><AlertTriangle size={12} className="mt-0.5 shrink-0" />{w}</li>)}
+                  </ul>
                 )}
                 {plan.kind === 'rack' && check?.field_changes?.length > 0 && (
                   <details className="mt-1 text-xs text-slate-600">
