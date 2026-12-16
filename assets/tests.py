@@ -933,8 +933,11 @@ class MoveRackTest(BaseTest):
         self.fa = FieldAsset.objects.create(hostname='SVC01', complex='기흥', site_group='S1 MMS')
         ServerAsset.objects.filter(id=self.a.id).update(field_asset=self.fa)
 
-    def move(self, building, dry_run=False, rack=None):
-        return self.post(f'/api/rack/{(rack or self.rack).id}/move/', {'building_id': building.id, 'dry_run': dry_run})
+    def move(self, building, dry_run=False, rack=None, new_name=None):
+        data = {'building_id': building.id, 'dry_run': dry_run}
+        if new_name is not None:
+            data['new_name'] = new_name
+        return self.post(f'/api/rack/{(rack or self.rack).id}/move/', data)
 
     def test_dry_run_reports_without_saving(self):
         d = self.move(self.other_b, dry_run=True).json()
@@ -969,6 +972,14 @@ class MoveRackTest(BaseTest):
         Rack.objects.create(building=self.other_b, name='r01', total_u_space=42)  # 같은 랙 이름 (대소문자 무시)
         d = self.move(self.other_b, dry_run=True).json()
         self.assertTrue(any('같은 이름의 랙' in p for p in d['problems']), d)
+        self.assertTrue(d['name_clash'])
+        # 새 랙 이름을 주면 옮길 수 있다 (2026-12-16)
+        d = self.move(self.other_b, dry_run=True, new_name='R01-B').json()
+        self.assertEqual((d['problems'], d['name_clash'], d['name']), ([], False, 'R01-B'))
+        d = self.move(self.other_b, dry_run=True, new_name='  ').json()
+        self.assertIn('새 랙 이름을 입력해 주세요.', d['problems'])
+        d = self.move(self.other_b, dry_run=True, new_name='R' * 60).json()
+        self.assertTrue(d['problems'])
         Rack.objects.filter(building=self.other_b).update(name='R99')
         other = Rack.objects.get(building=self.other_b)
         ServerAsset.objects.create(rack=other, hostname='db01', start_u=1, size_u=1)  # 호스트명 겹침
@@ -980,6 +991,15 @@ class MoveRackTest(BaseTest):
         self.assertEqual(r.status_code, 200, r.content)
         self.rack.refresh_from_db()
         self.assertEqual(self.rack.building_id, self.other_b.id)
+
+    def test_move_with_new_name(self):
+        Rack.objects.create(building=self.other_b, name='r01', total_u_space=42)
+        self.assertEqual(self.move(self.other_b).status_code, 400)              # 이름 그대로면 막힘
+        r = self.move(self.other_b, new_name='R01-2F')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertIn('R01 → R01-2F', r.json()['renamed'])
+        self.rack.refresh_from_db()
+        self.assertEqual((self.rack.building_id, self.rack.name), (self.other_b.id, 'R01-2F'))
 
     def test_empty_rack_and_missing_building(self):
         empty = Rack.objects.create(building=self.building, name='R05', total_u_space=42)

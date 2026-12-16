@@ -950,18 +950,28 @@ def building_label(building):
     return f"{building.campus.name} › {building.name}"
 
 
-def rack_move_check(rack, building):
+def rack_move_check(rack, building, new_name=None):
     """랙을 building 으로 옮기기 전 검사. 장비는 랙 안 자리 그대로 따라간다.
-    문제(막음): 이미 그 건물 / 옮길 건물에 같은 이름의 랙
+    new_name: 옮기면서 바꿀 랙 이름 (옮길 건물에 같은 이름 랙이 있을 때 화면에서 받음, 2026-12-16)
+    문제(막음): 이미 그 건물 / 옮길 건물에 같은 이름의 랙 (→ name_clash, 화면이 「새 랙 이름」 칸을 띄움) / 새 이름이 비었거나 너무 김
     경고(옮김): 랙 안 장비와 같은 호스트명이 옮길 건물에 있음 / 서버 현황에 같은 호스트명·바뀔 현장이 이미 있음
           — 랙이 달라 구분되므로 랙을 통째로 옮길 때는 막지 않는다 (2026-12-16 강민수 결정. 장비 하나 옮길 때는 지금처럼 막음)
     field_changes: 연결된 서버 현황 기록의 단지·현장이 어떻게 바뀌는지 (field_location_after)"""
     from .models import FieldAsset, Rack
     problems, warnings = [], []
+    renaming = new_name is not None
+    name = (new_name if renaming else rack.name or "").strip()
+    name_clash = False
+    if renaming:
+        if not name:
+            problems.append("새 랙 이름을 입력해 주세요.")
+        else:
+            problems += text_problems(Rack, {"name": name})
     if building.id == rack.building_id:
         problems.append(f"이미 {building.name}에 있는 랙입니다.")
-    elif Rack.objects.filter(building=building, name__iexact=rack.name.strip()).exists():
-        problems.append(f"{building.name}에 같은 이름의 랙({rack.name})이 이미 있습니다. 랙 이름을 먼저 바꿔 주세요.")
+    elif name and Rack.objects.filter(building=building, name__iexact=name).exclude(id=rack.id).exists():
+        name_clash = True
+        problems.append(f"{building.name}에 같은 이름의 랙({name})이 이미 있습니다. 새 랙 이름을 넣어 주세요.")
     servers = list(rack.servers.select_related("field_asset").order_by("-start_u"))
     changes = []
     if building.id != rack.building_id:
@@ -980,22 +990,25 @@ def rack_move_check(rack, building):
                 warnings.append(f"서버 현황에 같은 호스트명·현장({f.hostname} · {new_site})이 이미 있습니다. (그대로 옮깁니다)")
             changes.append({"asset": f, "hostname": f.hostname, "from": f"{f.complex} › {f.site_group}",
                             "to": f"{new_complex} › {new_site}", "complex": new_complex, "site_group": new_site})
-    return {"problems": problems, "warnings": warnings, "servers": len(servers), "from": building_label(rack.building),
+    return {"problems": problems, "warnings": warnings, "name_clash": name_clash, "name": name,
+            "servers": len(servers), "from": building_label(rack.building),
             "to": building_label(building), "field_changes": changes}
 
 
-def move_rack(rack, building):
+def move_rack(rack, building, new_name=None):
     """랙(과 안의 장비)을 building 으로 옮긴다. 랙을 잠그고 다시 검사한 뒤 저장.
-    장비마다 변경 이력에 '랙 이동: 출발 → 도착', 서버 현황 기록은 단지·현장을 바꾸고 이력을 남긴다."""
+    장비마다 변경 이력에 '랙 이동: 출발 → 도착', 서버 현황 기록은 단지·현장을 바꾸고 이력을 남긴다.
+    new_name 을 주면 랙 이름도 바꾼다 (옮길 건물에 같은 이름 랙이 있을 때)."""
     from django.db import transaction
     from .models import Rack
     with transaction.atomic():
         rack = Rack.objects.select_for_update().select_related("building__campus").get(id=rack.id)
-        check = rack_move_check(rack, building)
+        check = rack_move_check(rack, building, new_name)
         if check["problems"]:
             raise ValidationError(check["problems"][0])
         before = rack_label(rack)
         rack.building = building
+        rack.name = check["name"]
         rack.save()
         after = rack_label(rack)
         for sv in rack.servers.all():
