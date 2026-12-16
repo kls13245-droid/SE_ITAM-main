@@ -384,21 +384,26 @@ def move_server(request, server_id):
 
 @api('POST')
 def move_rack(request, rack_id):
-    """사이트 현황 '랙 옮기기' 창: 랙을 통째로 다른 건물로. {building_id, dry_run}
-    dry_run이면 검사 결과만 (problems, servers, from, to, field_changes: 서버 현황 단지·현장 바뀜)."""
+    """사이트 현황 '옮기기' 창: 랙을 통째로 다른 건물로. {building_id, new_name, dry_run}
+    new_name: 옮길 건물에 같은 이름 랙이 있으면 화면에서 받는 새 랙 이름 (없으면 이름 그대로)
+    dry_run이면 검사 결과만 (problems, warnings, name_clash, name, servers, from, to, field_changes)."""
     from .services import move_rack as do_move, rack_move_check
     rack = Rack.objects.select_related('building__campus').get(id=rack_id)
     data = body(request)
     building = Building.objects.select_related('campus').get(id=to_int(data.get('building_id'), '건물', required=True, minimum=1))
+    new_name = data.get('new_name')
+    new_name = None if new_name is None else str(new_name)
     if data.get('dry_run'):
-        check = rack_move_check(rack, building)
+        check = rack_move_check(rack, building, new_name)
         check['field_changes'] = [{k: c[k] for k in ('hostname', 'from', 'to')} for c in check['field_changes']]
         return JsonResponse(check)
-    rack, before, after, check = do_move(rack, building)
+    old_name = rack.name
+    rack, before, after, check = do_move(rack, building, new_name)
+    renamed = f"{old_name} → {rack.name}" if rack.name != old_name else ''
     return JsonResponse({'rack': {'id': rack.id, 'name': rack.name, 'building_id': building.id},
-                         'from': before, 'to': after, 'servers': check['servers'],
+                         'from': before, 'to': after, 'servers': check['servers'], 'renamed': renamed,
                          'field_changed': len(check['field_changes']),
-                         'message': f"랙 {rack.name}을(를) {building.name}(으)로 옮겼습니다."})
+                         'message': f"랙 {rack.name}을(를) {building.name}(으)로 옮겼습니다." + (f" (이름 {renamed})" if renamed else '')})
 
 
 @api('DELETE')

@@ -11,7 +11,8 @@ import { buildingGroups } from './siteStandard';
  *    같은 건물·같은 랙 안에서 자리만 바꾸는 것도 됨. POST /api/server/<id>/move/ (dry_run 으로 먼저 검사:
  *    U 겹침·랙 높이·옮길 건물의 같은 호스트명 → 겹치면 새 호스트명 칸, 다른 건물이면 서버 현황 단지·현장도 바뀜)
  *  · 랙 옮기기: 왼쪽 랙을 통째로 오른쪽 건물로 끌어 놓기 (또는 「여기로 옮기기」 칸 누르기). 장비는 U 그대로 따라감.
- *    POST /api/rack/<id>/move/ (dry_run: 같은 이름 랙은 막음, 같은 호스트명은 경고만 — 랙이 달라 구분됨, 서버 현황 바뀌는 목록)
+ *    POST /api/rack/<id>/move/ (dry_run: 같은 이름 랙이면 「새 랙 이름」 칸 → new_name 으로 이름 바꿔 옮김,
+ *    같은 호스트명은 경고만 — 랙이 달라 구분됨, 서버 현황 바뀌는 목록)
  *  아래 확인 칸에서 「옮기기」를 눌러야 저장. 옮긴 뒤 두 구성도가 바로 새 자리로 바뀐다.
  */
 const PX_MIN = 7, PX_MAX = 17;
@@ -172,22 +173,32 @@ export default function RackMoveModal({ siteData, building, initialRackId, initi
   }, [plan?.kind, plan?.server?.id, plan?.toRack?.id, plan?.start, rename]);
 
   // ── 랙 옮기기
+  const [rackRename, setRackRename] = useState(null);   // 옮길 건물에 같은 이름 랙이 있으면 받는 새 랙 이름
   const proposeRack = () => {
     if (!src || !dst || dst.b.id === srcBId) return;
+    setRackRename(null);
     setPlan({ kind: 'rack', rack: src, to: dst, check: null });
-    apiJson(`/api/rack/${src.id}/move/`, jsonBody('POST', { building_id: dst.b.id, dry_run: true }))
-      .then(check => setPlan(p => (p?.kind === 'rack' && p.rack.id === src.id ? { ...p, check } : p)))
-      .catch(e => setPlan(p => (p ? { ...p, check: { problems: [e.message], field_changes: [] } } : p)));
   };
+  // 랙 검사 (dry_run) — 새 랙 이름을 바꾸면 다시
+  useEffect(() => {
+    if (plan?.kind !== 'rack') return undefined;
+    let live = true;
+    const t = setTimeout(() => {
+      apiJson(`/api/rack/${plan.rack.id}/move/`, jsonBody('POST', { building_id: plan.to.b.id, dry_run: true, ...(rackRename !== null ? { new_name: rackRename } : {}) }))
+        .then(check => live && setPlan(p => (p?.kind === 'rack' && p.rack.id === plan.rack.id ? { ...p, check } : p)))
+        .catch(e => live && setPlan(p => (p ? { ...p, check: { problems: [e.message], field_changes: [] } } : p)));
+    }, rackRename !== null ? 300 : 0);
+    return () => { live = false; clearTimeout(t); };
+  }, [plan?.kind, plan?.rack?.id, plan?.to?.b?.id, rackRename]);
 
   const run = () => {
     setSaving(true);
     const req = plan.kind === 'server'
       ? apiJson(`/api/server/${plan.server.id}/move/`, jsonBody('POST', { rack_id: plan.toRack.id, start_u: plan.start, ...(rename !== null ? { new_hostname: rename } : {}) }))
         .then(r => showToast(`${r.renamed ? `이름 ${r.renamed} · ` : `${plan.server.hostname}: `}${r.from} → ${r.to}${r.field_asset_changed ? ` (서버 현황: ${r.field_asset_changed})` : ''}`))
-      : apiJson(`/api/rack/${plan.rack.id}/move/`, jsonBody('POST', { building_id: plan.to.b.id }))
+      : apiJson(`/api/rack/${plan.rack.id}/move/`, jsonBody('POST', { building_id: plan.to.b.id, ...(rackRename !== null ? { new_name: rackRename } : {}) }))
         .then(r => { showToast(r.field_changed ? `${r.message} (서버 현황 ${r.field_changed}대 위치도 바뀜)` : r.message); setSrcId(srcRacks.find(x => x.id !== plan.rack.id)?.id); });
-    req.then(() => { setPlan(null); setPicked(null); setRename(null); onMoved(); })
+    req.then(() => { setPlan(null); setPicked(null); setRename(null); setRackRename(null); onMoved(); })
       .catch(e => showToast(e.message, 'error'))
       .finally(() => setSaving(false));
   };
@@ -195,6 +206,7 @@ export default function RackMoveModal({ siteData, building, initialRackId, initi
   const check = plan?.check;
   const ok = check && check.problems.length === 0;
   const askName = plan?.kind === 'server' && (rename !== null || check?.hostname_clash);
+  const askRackName = plan?.kind === 'rack' && (rackRename !== null || check?.name_clash);
   const placeLabel = (c, b, r) => `${c.name} › ${b.name}${r ? ` › ${r.name}` : ''}`;
 
   return createPortal(
@@ -341,7 +353,7 @@ export default function RackMoveModal({ siteData, building, initialRackId, initi
                     </>
                   ) : (
                     <>
-                      <b className="text-slate-900">{plan.rack.name}</b><span className="text-slate-500">(장비 {(plan.rack.servers || []).length}대)</span>
+                      <b className="text-slate-900">{plan.rack.name}</b>{rackRename?.trim() && <span className="text-blue-700">→ {rackRename.trim()}</span>}<span className="text-slate-500">(장비 {(plan.rack.servers || []).length}대)</span>
                       <span className="text-slate-500">{here.c.name} › {here.b.name}</span>
                       <ArrowRight size={15} className="text-blue-600" />
                       <b className="text-blue-700">{plan.to.c.name} › {plan.to.b.name}</b>
@@ -368,6 +380,14 @@ export default function RackMoveModal({ siteData, building, initialRackId, initi
                     <ul className="mt-1 max-h-20 overflow-y-auto pl-4 list-disc">{check.field_changes.map(f => <li key={f.hostname + f.from}><b>{f.hostname}</b> · {f.from} → {f.to}</li>)}</ul>
                   </details>
                 )}
+                {askRackName && (
+                  <label className="mt-2 flex items-center gap-2 text-sm">
+                    <span className="text-slate-600 shrink-0">새 랙 이름</span>
+                    <input autoFocus value={rackRename ?? ''} onChange={(e) => setRackRename(e.target.value)} placeholder={`${plan.rack.name}-2`} aria-label="새 랙 이름"
+                      className={`border rounded-lg px-2 py-1 text-sm w-56 ${check?.name_clash ? 'border-red-400 bg-red-50/40' : 'border-slate-300'}`} />
+                    <span className="text-xs text-slate-500">옮기면서 이 이름으로 바뀝니다</span>
+                  </label>
+                )}
                 {askName && (
                   <label className="mt-2 flex items-center gap-2 text-sm">
                     <span className="text-slate-600 shrink-0">새 호스트명</span>
@@ -378,7 +398,7 @@ export default function RackMoveModal({ siteData, building, initialRackId, initi
                 )}
               </div>
               <div className="flex gap-2 shrink-0 self-center">
-                <button onClick={() => { setPlan(null); setRename(null); }} disabled={saving} className="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold text-slate-700 hover:bg-slate-50">취소</button>
+                <button onClick={() => { setPlan(null); setRename(null); setRackRename(null); }} disabled={saving} className="px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold text-slate-700 hover:bg-slate-50">취소</button>
                 <button onClick={run} disabled={saving || !ok} className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white text-sm font-bold inline-flex items-center gap-1.5">
                   {saving && <Loader2 size={14} className="animate-spin" />} 옮기기
                 </button>
