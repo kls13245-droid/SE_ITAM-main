@@ -6,7 +6,7 @@ import { apiJson, jsonBody } from '../api/client';
 import MenuIcon from './MenuIcon';
 
 /*
- * 랙 현황판 (2026-12-09): 건물의 모든 랙 U 그림을 나란히. 서버를 다른 랙(또는 같은 랙)의 빈 U로 끌어 놓으면
+ * 랙 현황판 (2026-12-09): 랙 U 그림을 나란히. (2026-12-16) 사이드바에서 체크한 랙을 건물과 상관없이 모두, 건물별로 묶어 보여 준다. 서버를 다른 랙(또는 같은 랙)의 빈 U로 끌어 놓으면
  * 확인 창 → POST /api/server/<id>/move/. 다른 건물이면 서버 현황 단지·현장도 바뀜(FieldChange로 미리 보여 줌). 놓을 자리는 파란 점선, 겹치거나 랙 밖이면 빨간 점선(놓아도 안 옮김).
  * 놓은 자리의 U가 새 시작 U(아래 끝)가 되도록, 커서가 장비 가운데에 오게 계산한다.
  */
@@ -108,14 +108,23 @@ export function MoveDialog({ move, onClose, onMoved, showToast, onOpenFieldAsset
   );
 }
 
-export default function RackBoard({ building, siteData = [], onOpenRack, onOpenServer, onRenameRack, onDeleteRack, onAddRack, onMoved, showToast, onOpenFieldAsset }) {
-  const [movingRacks, setMovingRacks] = useState(false); // 랙 옮기기 창 (RackMoveModal)
-  const [drag, setDrag] = useState(null);     // { server, rack }
+export default function RackBoard({ building, siteData = [], shown = [], onShowRacks, onOpenRack, onOpenServer, onRenameRack, onDeleteRack, onAddRack, onMoved, showToast, onOpenFieldAsset }) {
+  const [movingRacks, setMovingRacks] = useState(false); // 옮기기 창 (RackMoveModal)
+  const [drag, setDrag] = useState(null);     // { server, rack, where }
   const [hover, setHover] = useState(null);   // { rackId, start, error }
   const [move, setMove] = useState(null);
-  const racks = building.racks || [];
+  const racks = shown.map((x) => x.rack);
   const count = racks.reduce((n, r) => n + (r.servers || []).length, 0);
   const [boardRef, PX] = useFitPx(Math.max(1, ...racks.map((r) => r.total_u_space || 42)), racks.length > 0);
+  // 건물별로 묶기 (순서 = 사이트 기준표)
+  const groups = [];
+  for (const x of shown) {
+    const g = groups[groups.length - 1];
+    if (g && g.b.id === x.b.id) g.items.push(x); else groups.push({ b: x.b, c: x.c, items: [x] });
+  }
+  const where = (x) => `${x.c.name} › ${x.b.name}`;
+  // 옮기기 창의 출발 건물: 지금 고른 건물, 없으면 첫 번째로 보이는 랙의 건물
+  const moveFrom = building || (shown[0] && { ...shown[0].b, campusName: shown[0].c.name });
 
   const startAt = (e, rack) => {
     const total = rack.total_u_space || 42;
@@ -131,63 +140,87 @@ export default function RackBoard({ building, siteData = [], onOpenRack, onOpenS
     if (hover?.rackId === rack.id && hover.start === start) return;
     setHover({ rackId: rack.id, start, error: busy(rack, start, drag.server.size_u || 1, drag.server.id) });
   };
-  const drop = (e, rack) => {
+  const drop = (e, x) => {
     e.preventDefault();
     if (!drag) return;
+    const rack = x.rack;
     const start = startAt(e, rack);
     const err = busy(rack, start, drag.server.size_u || 1, drag.server.id);
     const same = rack.id === drag.rack.id && start === drag.server.start_u;
     if (err) showToast(err, 'error');
     else if (!same) setMove({ server: drag.server, fromRack: drag.rack, toRack: rack, start,
-      fromLabel: `${building.name} · ${drag.rack.name}`, toLabel: `${building.name} · ${rack.name}` });
+      fromLabel: `${where(drag.where)} · ${drag.rack.name}`, toLabel: `${where(x)} · ${rack.name}` });
     setDrag(null); setHover(null);
   };
 
   return (
     <div className="flex-1 min-w-0 animate-in fade-in duration-300">
       <div className="flex flex-wrap items-center gap-3 mb-4">
-        <h2 className="text-xl font-bold text-slate-800 flex items-center"><MenuIcon view="topology" size={20} className="mr-2" /> {building.name} 랙 현황판</h2>
-        <span className="text-sm text-slate-500">랙 {racks.length}개 · 장비 {count}대 · 서버를 다른 랙의 빈 U로 끌어 놓으면 옮깁니다</span>
+        <h2 className="text-xl font-bold text-slate-800 flex items-center"><MenuIcon view="topology" size={20} className="mr-2" /> 랙 현황판</h2>
+        <span className="text-sm text-slate-500">고른 랙 {racks.length}개{groups.length > 1 ? ` (건물 ${groups.length}곳)` : ''} · 장비 {count}대 · 서버를 다른 랙의 빈 U로 끌어 놓으면 옮깁니다</span>
         <span className="flex-1" />
-        {racks.length > 0 && (
-          <button onClick={() => setMovingRacks(true)} className="inline-flex items-center gap-1 text-sm border border-slate-300 bg-white rounded-lg px-3 py-1.5 hover:bg-slate-50" title="랙을 통째로 다른 건물로">
-            <MoveRight size={14} /> 랙 옮기기
+        {moveFrom && (
+          <button onClick={() => setMovingRacks(true)} className="inline-flex items-center gap-1 text-sm font-semibold border border-blue-200 text-blue-700 bg-blue-50 rounded-lg px-3 py-1.5 hover:bg-blue-100" title="서버를 다른 랙·건물로, 또는 랙을 통째로 다른 건물로">
+            <MoveRight size={14} /> 옮기기 (서버·랙)
           </button>
         )}
-        <button onClick={onAddRack} className="inline-flex items-center gap-1 text-sm border border-slate-300 bg-white rounded-lg px-3 py-1.5 hover:bg-slate-50"><Plus size={14} /> 랙 추가</button>
+        <button onClick={onAddRack} disabled={!building} title={building ? `${building.name}에 랙 추가` : '왼쪽에서 건물을 먼저 고르세요'}
+          className="inline-flex items-center gap-1 text-sm border border-slate-300 bg-white rounded-lg px-3 py-1.5 hover:bg-slate-50 disabled:opacity-50"><Plus size={14} /> 랙 추가{building ? ` (${building.name})` : ''}</button>
       </div>
-      {movingRacks && (
-        <RackMoveModal siteData={siteData} building={building} showToast={showToast}
+      {movingRacks && moveFrom && (
+        <RackMoveModal siteData={siteData} building={moveFrom} initialRackId={shown.find((x) => x.b.id === moveFrom.id)?.rack.id} showToast={showToast} onOpenFieldAsset={onOpenFieldAsset}
           onClose={() => setMovingRacks(false)} onMoved={onMoved} />
       )}
       {racks.length === 0 ? (
-        <div className="text-slate-500 text-sm">랙이 없습니다. 「랙 추가」로 만드세요.</div>
+        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center">
+          <p className="text-sm text-slate-600">볼 랙을 고르세요. 왼쪽에서 건물을 펼쳐 랙을 체크하면 여기에 모두 나옵니다 (다른 건물 랙도 같이).</p>
+          {building && (building.racks || []).length > 0 && (
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              {(building.racks || []).map((r) => (
+                <button key={r.id} onClick={() => onShowRacks?.([r.id], true)} className="px-3 py-1.5 rounded-lg border border-slate-200 text-sm hover:border-blue-400 hover:text-blue-700">
+                  {r.name} <span className="text-slate-400">{(r.servers || []).length}대</span>
+                </button>
+              ))}
+              <button onClick={() => onShowRacks?.((building.racks || []).map((r) => r.id), true)} className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-sm font-semibold">{building.name} 전체 보기</button>
+            </div>
+          )}
+        </div>
       ) : (
-        <div ref={boardRef} className="flex gap-3.5 overflow-x-auto pb-3 items-start">
-          {racks.map((rack) => {
+        <div ref={boardRef} className="flex gap-6 overflow-x-auto pb-3 items-start">
+          {groups.map((g) => (
+            <section key={g.b.id} aria-label={`${g.c.name} ${g.b.name}`} className="shrink-0">
+              <div className="flex items-center gap-1.5 mb-1.5 text-[13px]">
+                <span className="font-semibold text-slate-500">{g.c.name}</span><span className="text-slate-300">›</span>
+                <b className="text-slate-800">{g.b.name}</b>
+                <button onClick={() => onShowRacks?.(g.items.map((x) => x.rack.id), false)} className="ml-1 text-[11px] text-slate-400 hover:text-slate-700" title="이 건물 랙 숨기기">숨기기</button>
+              </div>
+              <div className="flex gap-3.5 items-start">
+          {g.items.map((x) => {
+            const { rack } = x;
             const total = rack.total_u_space || 42;
             const used = (rack.servers || []).reduce((n, s) => n + (s.size_u || 1), 0);
             const target = hover?.rackId === rack.id;
             return (
               <div key={rack.id} className={`shrink-0 w-[240px] bg-white rounded-xl p-3 border ${target ? (hover.error ? 'border-red-400' : 'border-blue-500 ring-4 ring-blue-500/10') : 'border-slate-200'}`}>
                 <div className="flex items-baseline justify-between gap-1">
-                  <button onClick={() => onOpenRack(rack)} className="text-base font-bold text-blue-700 hover:underline truncate" title="랙 하나 크게 보기">{rack.name}</button>
+                  <button onClick={() => onOpenRack(rack, x.b, x.c)} className="text-base font-bold text-blue-700 hover:underline truncate" title="랙 하나 크게 보기">{rack.name}</button>
                   <span className="flex gap-1 shrink-0">
+                    <button onClick={() => onShowRacks?.([rack.id], false)} className="text-slate-300 hover:text-slate-600 text-xs" title="현황판에서 숨기기" aria-label={`${rack.name} 숨기기`}>✕</button>
                     <button onClick={() => onRenameRack(rack)} className="text-slate-400 hover:text-blue-600" title="랙 수정" aria-label={`${rack.name} 수정`}><Edit size={15} /></button>
                     <button onClick={() => onDeleteRack(rack)} className="text-slate-400 hover:text-red-600" title="랙 삭제" aria-label={`${rack.name} 삭제`}><Trash2 size={15} /></button>
                   </span>
                 </div>
                 <div className="text-xs text-slate-500 mb-2 truncate">{rack.location || '위치 미지정'} · {used}/{total}U · {(rack.servers || []).length}대</div>
                 <div data-rack-body className="relative bg-slate-800 rounded-md" style={{ height: total * PX }}
-                  onDragOver={(e) => over(e, rack)} onDragLeave={() => setHover((h) => (h?.rackId === rack.id ? null : h))} onDrop={(e) => drop(e, rack)}>
+                  onDragOver={(e) => over(e, rack)} onDragLeave={() => setHover((h) => (h?.rackId === rack.id ? null : h))} onDrop={(e) => drop(e, x)}>
                   {(rack.servers || []).filter((s) => s.start_u != null).map((s) => {
                     const size = s.size_u || 1;
                     const dragging = drag?.server.id === s.id;
                     return (
                       <button key={s.id} draggable title={`${s.hostname} · U${s.start_u}${size > 1 ? `~U${s.start_u + size - 1}` : ''} · ${s.model_name || ''}`}
-                        onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(s.id)); setDrag({ server: s, rack }); }}
+                        onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(s.id)); setDrag({ server: s, rack, where: x }); }}
                         onDragEnd={() => { setDrag(null); setHover(null); }}
-                        onClick={() => onOpenServer(rack, s)}
+                        onClick={() => onOpenServer(rack, s, x.b, x.c)}
                         className={`absolute left-1 right-1 rounded-[3px] text-left px-2 font-semibold overflow-hidden whitespace-nowrap cursor-grab ${dragging ? 'opacity-35 outline outline-2 outline-dashed outline-slate-400' : ''} ${size >= 3 ? 'bg-indigo-100 text-indigo-900' : 'bg-blue-100 text-blue-900'} hover:ring-2 hover:ring-blue-400`}
                         style={{ top: (total - (s.start_u + size - 1)) * PX + 1, height: size * PX - 2, lineHeight: `${size * PX - 2}px`, fontSize: Math.min(12, size * PX - 3) }}>
                         {s.hostname}
@@ -204,6 +237,9 @@ export default function RackBoard({ building, siteData = [], onOpenRack, onOpenS
               </div>
             );
           })}
+              </div>
+            </section>
+          ))}
         </div>
       )}
       {move && <MoveDialog move={move} showToast={showToast} onOpenFieldAsset={onOpenFieldAsset}
