@@ -15,7 +15,7 @@ from .services import (
     ValidationError, clean_field_asset, clean_health, field_template_csv, import_field_assets, parse_csv,
     place_field_assets, rack_link, rack_servers_by_field_asset, refresh_asset_pm, sync_rack_server,
     template_csv, to_int, validate_import, validate_server_payload, _parse_date, ip_warnings,
-    move_check, rack_label,
+    move_check, rack_label, guess_size_u,
 )
 from .services import move_server as move_server_to
 
@@ -477,6 +477,7 @@ def field_assets(request):
     placed = rack_servers_by_field_asset()
     for i in items:
         i['rack'] = rack_link(placed.get(i['id']))
+        i['size_u_guess'] = guess_size_u(i['model_name'])   # 직접 배치 창에서 차지할 높이 (2026-12-16)
     last = max((i['imported_at'] for i in items if i['imported_at']), default=None)
     unplaced = sum(1 for i in items if not i['rack'])
     return JsonResponse({'items': items, 'last_imported_at': last, 'unplaced': unplaced})
@@ -485,6 +486,7 @@ def field_assets(request):
 def field_asset_dict(asset):
     d = {f: getattr(asset, f) for f in FIELD_ASSET_FIELDS}
     d['rack'] = rack_link(rack_servers_by_field_asset({asset.id}).get(asset.id))
+    d['size_u_guess'] = guess_size_u(asset.model_name)   # 직접 배치 창에서 차지할 높이 (2026-12-16)
     return d
 
 
@@ -609,6 +611,18 @@ def bulk_delete_field_assets(request):
         assets.delete()  # PM 점검 기록은 함께 삭제, 나머지 연결은 비워짐(SET_NULL)
     return JsonResponse({**summary, 'deleted': len(ids), 'approved_by': admin.username,
                          'message': f'서버 {len(ids)}대를 삭제했습니다.'})
+
+
+@api('POST')
+def place_field_assets_manual_view(request):
+    """H/W 현황 장비를 고른 랙·U 에 직접 배치. body: {items: [{id, rack_id, start_u, size_u}], dry_run}
+    dry_run 이면 검사만 (problems, items: 들어갈 이름·자리·메모). 문제가 있으면 하나도 넣지 않음."""
+    from .services import place_field_assets_manual
+    data = body(request)
+    r = place_field_assets_manual(data.get('items') or [], dry_run=bool(data.get('dry_run')))
+    if r['problems'] and not data.get('dry_run'):
+        raise ValidationError(r['problems'][0] + (f" 외 {len(r['problems']) - 1}건" if len(r['problems']) > 1 else ''))
+    return JsonResponse(r)
 
 
 @api('DELETE')

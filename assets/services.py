@@ -790,44 +790,112 @@ def place_field_assets(dry_run=False):
                     cursor = max(used, default=0) + 1
                     summary["racks"].append(f"{complex_name} > {site} > {name}")
 
-                hostname, notes = a.hostname.strip(), []
-                if hostname_taken(hostname, building=building):
-                    n = 2
-                    while hostname_taken(f"{hostname} ({n})", building=building):
-                        n += 1
-                    notes.append(f"monday 원래 이름: {hostname} (같은 현장에 같은 이름이 있어 ({n})을 붙임)")
-                    summary["renamed"].append(f"{site}: {hostname} → {hostname} ({n})")
-                    hostname = f"{hostname} ({n})"
-
-                serial = (a.serial_number or "").strip()
-                if serial and (serial_owner(serial) or serial.upper() in placed_serials):
-                    notes.append(f"S/N {serial}: 다른 랙 장비와 겹쳐 비워 둠")
-                    serial = ""
-                if serial:
-                    placed_serials.add(serial.upper())
-                specs = {"asset_type": guess_asset_type(a), "serial_number": serial,
-                         "field_asset_id": a.id, "monday_item_id": a.monday_item_id or "",
-                         "power_w": "", "public_lan": "", "private_lan": "", "virtual_ip": "", "os_version": ""}
-                for src, dst in (("ipmi_ip", "mgmt_ip"), ("public_ip", "public_ip"), ("private_ip", "private_ip")):
-                    raw = getattr(a, src) or ""
-                    clean = _clean_ip_for_rack(raw) if raw else ""
-                    if clean is None:
-                        notes.append(f"{src} 원래 값: {raw}")
-                        summary["ip_fixed"].append(f"{a.hostname} {src}={raw}")
-                        clean = ""
-                    specs[dst] = clean
-
-                desc = "\n".join([f"[현장 장비에서 자동 배치] {a.site_group}"] + notes + ([a.note] if a.note else []))
-                ServerAsset.objects.create(
-                    rack=rack, hostname=hostname, model_name=a.model_name, start_u=cursor, size_u=size,
-                    status=FIELD_STATUS_MAP.get(a.status, "WAIT"), description=desc, specs=specs,
-                )
+                rack_server_from_field(a, rack, cursor, size, placed_serials, summary, "현장 장비에서 자동 배치")
                 cursor += size
                 summary["placed"] += 1
         if dry_run:
             transaction.set_rollback(True)
     summary["racks"] = sorted(set(summary["racks"]))
     return summary
+
+
+def rack_server_from_field(a, rack, start_u, size, placed_serials=None, summary=None, how="현장 장비에서 배치", save=True):
+    """현장 장비(FieldAsset) 한 대 → 랙 장비(ServerAsset). 자동 배치·직접 배치 공통 (2026-12-16 공통으로 뺌)
+    - 같은 건물에 같은 호스트명이 있으면 ' (2)' 처럼 붙이고 메모에 원래 이름
+    - S/N 이 다른 랙 장비와 겹치면 비움, IP 형식이 랙 칸에 안 맞으면 비우고 메모
+    돌려주는 값: (ServerAsset, notes)  — save=False 면 저장하지 않은 객체"""
+    building = rack.building
+    hostname, notes = a.hostname.strip(), []
+    if hostname_taken(hostname, building=building):
+        n = 2
+        while hostname_taken(f"{hostname} ({n})", building=building):
+            n += 1
+        notes.append(f"monday 원래 이름: {hostname} (같은 현장에 같은 이름이 있어 ({n})을 붙임)")
+        if summary is not None:
+            summary["renamed"].append(f"{building.name}: {hostname} → {hostname} ({n})")
+        hostname = f"{hostname} ({n})"
+
+    placed_serials = placed_serials if placed_serials is not None else set()
+    serial = (a.serial_number or "").strip()
+    if serial and (serial_owner(serial) or serial.upper() in placed_serials):
+        notes.append(f"S/N {serial}: 다른 랙 장비와 겹쳐 비워 둠")
+        serial = ""
+    if serial:
+        placed_serials.add(serial.upper())
+    specs = {"asset_type": guess_asset_type(a), "serial_number": serial,
+             "field_asset_id": a.id, "monday_item_id": a.monday_item_id or "",
+             "power_w": "", "public_lan": "", "private_lan": "", "virtual_ip": "", "os_version": ""}
+    for src, dst in (("ipmi_ip", "mgmt_ip"), ("public_ip", "public_ip"), ("private_ip", "private_ip")):
+        raw = getattr(a, src) or ""
+        clean = _clean_ip_for_rack(raw) if raw else ""
+        if clean is None:
+            notes.append(f"{src} 원래 값: {raw}")
+            if summary is not None:
+                summary["ip_fixed"].append(f"{a.hostname} {src}={raw}")
+            clean = ""
+        specs[dst] = clean
+
+    desc = "\n".join([f"[{how}] {a.site_group}"] + notes + ([a.note] if a.note else []))
+    sv = ServerAsset(rack=rack, hostname=hostname, model_name=a.model_name, start_u=start_u, size_u=size,
+                     status=FIELD_STATUS_MAP.get(a.status, "WAIT"), description=desc, specs=specs)
+    if save:
+        sv.save()
+    return sv, notes
+
+
+def place_field_assets_manual(items, dry_run=False):
+    """H/W 현황 장비를 고른 랙·U 에 직접 배치 (2026-12-16 강민수: 자동 말고 내가 고른 곳으로).
+    items: [{id, rack_id, start_u, size_u(없으면 모델명으로 추정)}]
+    전부 되거나 전부 취소. 문제: 이미 배치됨 / 같은 장비 두 번 / 랙 높이 초과 / 겹침(이번에 넣는 장비끼리도)
+    돌려주는 값: {problems: [...], items: [{id, hostname, rack, start_u, size_u, end_u, notes}], placed}"""
+    from django.db import transaction
+    from .models import FieldAsset, Rack
+    if not items:
+        raise ValidationError("배치할 장비를 하나 이상 골라 주세요.")
+    if len(items) > 200:
+        raise ValidationError("한 번에 200대까지 배치할 수 있습니다.")
+    ids = [int(x.get("id") or 0) for x in items]
+    assets = {a.id: a for a in FieldAsset.objects.filter(id__in=ids)}
+    racks = {r.id: r for r in Rack.objects.select_related("building__campus").filter(id__in={int(x.get("rack_id") or 0) for x in items})}
+    placed = {s.field_asset_id: s for s in ServerAsset.objects.select_related("rack__building").filter(field_asset_id__in=ids, rack__isnull=False)}
+    problems, out, pending, seen = [], [], {}, set()
+    with transaction.atomic():
+        placed_serials = set()
+        for x in items:
+            a = assets.get(int(x.get("id") or 0))
+            rack = racks.get(int(x.get("rack_id") or 0))
+            if not a:
+                problems.append(f"장비 id {x.get('id')} 를 찾을 수 없습니다. 새로고침 후 다시 해 주세요.")
+                continue
+            if not rack:
+                problems.append(f"{a.hostname}: 랙을 찾을 수 없습니다.")
+                continue
+            if a.id in seen:
+                problems.append(f"{a.hostname}: 같은 장비를 두 번 넣었습니다.")
+                continue
+            seen.add(a.id)
+            if a.id in placed:
+                p = placed[a.id]
+                problems.append(f"{a.hostname}: 이미 {p.rack.building.name} › {p.rack.name} 에 배치돼 있습니다.")
+                continue
+            try:
+                start = int(x.get("start_u"))
+                size = int(x.get("size_u") or guess_size_u(a.model_name))
+            except (TypeError, ValueError):
+                problems.append(f"{a.hostname}: U 위치가 올바르지 않습니다.")
+                continue
+            err = placement_error(rack, start, size, extra=pending.get(rack.id, []))
+            if err:
+                problems.append(f"{a.hostname} → {rack.name} U{start}: {err}")
+                continue
+            pending.setdefault(rack.id, []).append((a.hostname, start, size))
+            sv, notes = rack_server_from_field(a, rack, start, size, placed_serials, how="H/W 현황에서 직접 배치")
+            out.append({"id": a.id, "hostname": sv.hostname, "rack_id": rack.id,
+                        "rack": f"{rack.building.campus.name} › {rack.building.name} › {rack.name}",
+                        "start_u": start, "size_u": size, "end_u": start + size - 1, "notes": notes})
+        if dry_run or problems:
+            transaction.set_rollback(True)
+    return {"problems": problems, "items": out, "placed": 0 if (dry_run or problems) else len(out)}
 
 
 # ---------------------------------------------------------------------------

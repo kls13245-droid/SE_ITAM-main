@@ -1170,7 +1170,7 @@ export default function App() {
             <MasterData key={searchFocus?.view === 'master' ? searchFocus.n : 'master'} showToast={showToast} askDelete={askDelete}
               {...(searchFocus?.view === 'master' ? { initialTab: searchFocus.tab, initialSub: searchFocus.sub || 'pjt', initialQ: searchFocus.q } : {})} />
           ) : view === 'field' || view === 'storage' ? (
-            <FieldAssets hwType={view === 'storage' ? 'storage' : 'server'} onHwType={(t) => setView(t === 'storage' ? 'storage' : 'field')}
+            <FieldAssets hwType={view === 'storage' ? 'storage' : 'server'} onHwType={(t) => setView(t === 'storage' ? 'storage' : 'field')} siteData={siteData}
               showToast={showToast} focusId={fieldFocusId} onFocusHandled={() => setFieldFocusId(null)} askDelete={askDelete}
               onPlaced={() => fetchSiteData(true)} onOpenRack={openRackFromField} />
           ) : view === 'dashboard' ? (
