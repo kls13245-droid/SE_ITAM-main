@@ -256,8 +256,9 @@ function Band({ row, servers, devices, label, onDrop, sel, pick }) {
   const used = new Set([...servers, ...devices].flatMap(x => Object.keys(x.nets).filter(k => x.nets[k])));
   const n = servers.length;
   const slot = 98 / Math.max(n, 1);
-  const top = { act: 4, stb: 7.5, mgmt: 11 };
-  const low = n ? { san: 72, mir: 75.5 } : { san: 30, mir: 33.5 };
+  // 위 = 서비스 Active·Standby, 아래 = SAN·관리용·미래로 (2026-12-16: 관리용은 아래쪽, 엔진 _draw_hw와 같음)
+  const top = { act: 4, stb: 7.5 };
+  const low = n ? { san: 70, mgmt: 73.5, mir: 77 } : { san: 30, mgmt: 33.5, mir: 37 };
   const ys = { ...top, ...low };
   const drag = (k) => ({ draggable: true, onDragStart: e => { e.dataTransfer.setData('text/plain', k); e.dataTransfer.effectAllowed = 'move'; } });
   const dropOn = (k) => ({
@@ -282,14 +283,14 @@ function Band({ row, servers, devices, label, onDrop, sel, pick }) {
               className={`absolute flex flex-col items-center cursor-grab ${over === x.key ? 'outline-2 outline-dashed outline-violet-500' : ''}`}
               style={{ left: `${1 + slot * i + slot * 0.04}%`, width: `${slot * 0.92}%`, top: '4%', bottom: '4%' }}>
               <div className="relative w-full" style={{ height: '15%' }}>
-                {['act', 'stb', 'mgmt'].map((nk, j) => x.nets[nk] && (
-                  <span key={nk} className={`absolute border-l ${NET_STYLE[nk]}`} style={{ left: `${44 + j * 6}%`, top: `${(ys[nk] - 4) / 0.92}%`, bottom: 0 }} />
+                {['act', 'stb'].map((nk, j) => x.nets[nk] && (
+                  <span key={nk} className={`absolute border-l ${NET_STYLE[nk]}`} style={{ left: `${46 + j * 8}%`, top: `${(ys[nk] - 4) / 0.92}%`, bottom: 0 }} />
                 ))}
               </div>
               <div className="flex gap-0.5">{Array.from({ length: k }, (_, j) => <div key={j} className="w-4 h-5 border border-slate-500 bg-slate-200 rounded-sm" />)}</div>
               <button onClick={() => pick(x.merged ? x.merged[1] : x.key)} className={`max-w-full border border-slate-400 ${FILL[x.status]} text-center text-[10px] leading-tight px-2 py-0.5 ${mark(x.merged || [x.key])}`}>
                 <div className="font-bold truncate">{x.title}</div>{x.lines.map((l, j) => <div key={j} className="truncate">{l}</div>)}</button>
-              <div className="flex gap-3 h-6">{['san', 'mir'].map(nk => <span key={nk} className={`border-l ${x.nets[nk] ? NET_STYLE[nk] : 'border-transparent'}`} />)}</div>
+              <div className="flex gap-3 h-6">{['san', 'mgmt', 'mir'].map(nk => <span key={nk} className={`border-l ${x.nets[nk] ? NET_STYLE[nk] : 'border-transparent'}`} />)}</div>
               <div className="w-full flex gap-0.5 mt-1">
                 {x.vmhosts.map(h => (
                   <div key={h.host} className="flex-1 min-w-0 bg-orange-100 p-0.5 text-[9px] text-center">
@@ -305,10 +306,14 @@ function Band({ row, servers, devices, label, onDrop, sel, pick }) {
           {devices.map(d => (
             <div key={d.key} {...drag(d.key)} {...dropOn(d.key)} title="끌어서 순서·줄 바꾸기"
               className={`w-[14%] flex flex-col items-center cursor-grab ${over === d.key ? 'outline-2 outline-dashed outline-violet-500' : ''}`}>
-              <DevIcon kind={d.kind} />
+              {d.kind === 'san' && d.qty > 1
+                ? <div className="w-full flex flex-col items-center gap-0.5" title={`SAN 스위치 ${d.qty}대 이중화 — PPT에는 스위치를 수량만큼 그리고 스토리지와 교차 연결합니다`}>
+                    {Array.from({ length: Math.min(d.qty, 3) }, (_, i) => <DevIcon key={i} kind={d.kind} />)}</div>
+                : <DevIcon kind={d.kind} />}
               <button onClick={() => pick(d.key)} className={`max-w-full border border-slate-400 ${FILL[d.status]} text-center text-[10px] leading-tight px-2 py-0.5 ${mark([d.key])}`}>
                 <div className="font-bold truncate">{d.title}</div>{devLines(d).map((l, i) => <div key={i} className={`truncate ${l === '(Usable ooTB)' ? 'text-amber-600' : ''}`}>{l}</div>)}
-                {d.qty > 1 && d.kind !== 'storage' && <div>x {d.qty}</div>}
+                {d.qty > 1 && d.kind !== 'storage' && d.kind !== 'san' && <div>x {d.qty}</div>}
+                {d.qty > 1 && d.kind === 'san' && <div className="text-orange-600">이중화 ({d.qty}대)</div>}
               </button>
             </div>
           ))}

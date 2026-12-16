@@ -24,15 +24,23 @@ from .spec import clean_num, num, server_parts, text
 DEFAULT_U = 42
 VOLT = 220
 # 크기·종류별 일괄 전력 (W). 정해진 산출 기준이 생기면 여기만 고친다
-POWER = {'server1': 330, 'server2': 660, 'gpu': 660, 'switch': 110, 'kvm': 110, 'storage': 880}
-PRIVATE = {'server': 2, 'gpu': 2, 'ctr': 2, 'switch': 1, 'kvm': 0, 'storage': 2}
+POWER = {'server1': 330, 'server2': 660, 'gpu': 660, 'switch': 110, 'kvm': 110, 'storage': 880, 'shelf': 550, 'etc': 110,
+         'controller': 330}   # controller: 디스크 선반이 따로 있는 스토리지 본체(Unity DPE 등)
+PRIVATE = {'server': 2, 'gpu': 2, 'ctr': 2, 'switch': 1, 'kvm': 0, 'storage': 2, 'shelf': 0, 'etc': 0}
 # 엔트리급 1소켓 서버 (CTR·CLT 용도) — 기준정보 칸이 생기면 그쪽으로
 ENTRY_MODEL = re.compile(r'(DL20|DL320e|ML30|R2[56]0|R3[56]0|T3[56]0)\b', re.I)
 # 2U 서버 모델 (모델 이름으로 추정, 편집 화면에서 크기를 고칠 수 있음)
 TWO_U_MODEL = re.compile(r'(DL38\d|DL560|R7\d\d|R75\d|XE\d|SR65\d|DL345)', re.I)
 SERVER_KINDS = ('server', 'gpu', 'ctr')
-KIND_LABEL = {'server': '서버', 'gpu': 'GPU 서버', 'ctr': '엔트리급 서버', 'switch': '스위치', 'kvm': 'KVM', 'storage': '스토리지'}
-EDIT_KEYS = ('u', 'rack', 'size', 'w', 'lan', 'pip', 'ha', 'vm', 'priv')
+KIND_LABEL = {'server': '서버', 'gpu': 'GPU 서버', 'ctr': '엔트리급 서버', 'switch': '스위치', 'kvm': 'KVM', 'storage': '스토리지',
+              'shelf': '디스크 선반(DAE)', 'etc': '기타 장비'}
+EDIT_KEYS = ('u', 'rack', 'size', 'w', 'lan', 'pip', 'ha', 'vm', 'priv', 'shelf')
+KEY_RE = re.compile(r'\d+#\d+(?:s\d+)?|m\d+')   # 구매 사양 장비 '<줄 id>#<대>', 디스크 선반 '<줄 id>#<대>s<번호>', 직접 넣은 장비 'm<번호>'
+MAX_SHELVES, MAX_EXTRA = 20, 30
+# 디스크 선반(DAE) 자동 수 (2026-12-16, DAMS Unity380H): 심의에는 스토리지 1식으로 사서 선반이 따로 안 나오고 디스크 수로 정함
+#   Dell Unity: 3.5인치(4TB 이상·NL-SAS) 디스크는 15개 들어가는 3U 선반에 모두, 2.5인치는 본체(DPE) 25개 + 2U 선반 25개씩
+#   그 밖의 스토리지는 0 (화면에서 수를 넣으면 그만큼)
+SHELF_MODEL = re.compile(r'UNITY|POWERSTORE|POWERVAULT|\bME[45]\d{3}|MSA', re.I)
 VALUE_KEYS = ('w', 'lan', 'pip', 'ha', 'vm', 'priv')
 
 
@@ -138,8 +146,54 @@ def spec_text(r):
     return size, pdu
 
 
-def devices(items):
-    """구매 사양 줄 → 랙 장비 목록 (자동값 포함). License·Rack·PDU는 뺀다. 기존 장비는 existing=True"""
+def _disk_count_size(d):
+    """스토리지 디스크 (개수 합, 가장 큰 디스크 TB, 3.5인치로 볼지)"""
+    n, big, large = 0, 0.0, False
+    for p in (d.get('disks') or []):
+        c = num(p.get('count')) if p.get('count') not in (None, '') else num(p.get('qty'))
+        c = c or 0
+        size = num(p.get('size')) or 0
+        tb = size / 1000 if text(p.get('unit')).upper().startswith('G') else size
+        n += c
+        big = max(big, tb)
+        if c and (tb >= 4 or 'NL' in text(p.get('type')).upper()):
+            large = True
+    return int(n), big, large
+
+
+def auto_shelves(it):
+    """스토리지 줄 → (선반 수, 선반 크기 U, 근거 글)"""
+    d = it.get('data') or {}
+    model = f"{text(it.get('maker'))} {text(it.get('model'))}"
+    n, _, large = _disk_count_size(d)
+    if not SHELF_MODEL.search(model) or not n:
+        return 0, 3, '본체에 디스크가 들어가는 모델 (선반 수는 직접 입력)'
+    if large:
+        k = math.ceil(n / 15)
+        return k, 3, f'3.5인치 디스크 {n}개 ÷ 선반 15개 = {k}'
+    k = max(0, math.ceil((n - 25) / 25))
+    return k, 2, f'2.5인치 디스크 {n}개: 본체 25개' + (f' + 선반 {k}개(25개씩)' if k else '로 충분')
+
+
+def clean_extra(raw):
+    """직접 넣은 장비 [{key: 'm<번호>', host, kind, size, w, lan, pip, priv, model}] (2026-12-16)"""
+    out, seen = [], set()
+    for v in (raw or [])[:MAX_EXTRA]:
+        if not isinstance(v, dict):
+            continue
+        k = text(v.get('key'))[:10]
+        if not re.fullmatch(r'm\d+', k) or k in seen:
+            continue
+        seen.add(k)
+        kind = v.get('kind') if v.get('kind') in KIND_LABEL else 'etc'
+        out.append({'key': k, 'host': text(v.get('host'))[:80] or KIND_LABEL[kind], 'kind': kind,
+                    'model': text(v.get('model'))[:80], 'size': max(1, min(10, _int(v.get('size'), 1)))})
+    return out
+
+
+def devices(items, data=None):
+    """구매 사양 줄 → 랙 장비 목록 (자동값 포함). License·Rack·PDU는 뺀다. 기존 장비는 existing=True
+    data(편집값)가 있으면 스토리지 디스크 선반 수(units[키].shelf)와 직접 넣은 장비(extra)도 붙임 (2026-12-16)"""
     from . import spec
     calc = spec.compute(items) if items else {'rows': []}
     calc_of = {id(it): c for it, c in zip(items, calc['rows'])}
@@ -196,20 +250,46 @@ def devices(items):
                         'priv': {'switch': '관리 포트 1', 'kvm': '해당 없음', 'storage': '스토리지 관리 포트 (모델별로 고침)'}
                         .get(kind, 'iLO + L2 내부망, 서버는 2 고정')},
             })
+            if kind == 'storage':   # 디스크 선반 (DAE): 본체 바로 위에 따로 한 대씩
+                auto_n, shelf_u, why = auto_shelves(it)
+                key = f"{it.get('id')}#{i}"
+                e = ((data or {}).get('units') or {}).get(key) or {}
+                n_sh = max(0, min(MAX_SHELVES, _int(e.get('shelf'), auto_n)))
+                body = out[-1]
+                body['auto_shelf'], body['shelf'], body['why']['shelf'] = auto_n, n_sh, why
+                if n_sh:
+                    body['ctrl'] = True   # 선반이 있으면 본체는 컨트롤러 (전력 330W)
+                    body['host'] = f"{names[i]} Controller" if 'CONTROL' not in names[i].upper() else names[i]
+                for k in range(1, n_sh + 1):
+                    out.append({
+                        'key': f'{key}s{k}', 'item_id': it.get('id'), 'host': f"{text(it.get('model')) or names[i]} Disk Shelf #{k}",
+                        'model': text(it.get('model')), 'maker': text(it.get('maker')), 'kind': 'shelf', 'block': block,
+                        'project': it.get('project'), 'existing': it.get('origin') == 'existing', 'auto_size': shelf_u,
+                        'parent': key, 'auto': {'lan': 0, 'pip': 0, 'ha': 0, 'vm': 0, 'priv': 0},
+                        'why': {'lan': '디스크 선반', 'pip': 'LAN 없음', 'ha': 'HA용 신청 수 (직접 입력)', 'vm': 'VM 없음',
+                                'priv': '선반은 본체(컨트롤러)로 연결'},
+                    })
+    for x in clean_extra((data or {}).get('extra')):   # 직접 넣은 장비 (구매 사양에 없는 기존 장비 등)
+        out.append({'key': x['key'], 'item_id': None, 'host': x['host'], 'model': x['model'], 'maker': '', 'kind': x['kind'],
+                    'block': 'extra', 'project': None, 'existing': True, 'auto_size': x['size'], 'manual': True,
+                    'auto': {'lan': 0, 'pip': 0, 'ha': 0, 'vm': 0, 'priv': PRIVATE.get(x['kind'], 0)},
+                    'why': {'lan': '직접 넣은 장비', 'pip': '직접 입력', 'ha': '직접 입력', 'vm': '직접 입력', 'priv': '직접 입력'}})
     return out, warnings
 
 
-def _power(kind, size):
+def _power(kind, size, ctrl=False):
     if kind in ('server', 'ctr'):
         return POWER['server2'] if size >= 2 else POWER['server1']
-    return POWER[kind]
+    if kind == 'storage' and ctrl:
+        return POWER['controller']
+    return POWER.get(kind, POWER['etc'])
 
 
 def layout(items, data=None, product=''):
     """자동값 + 편집값 → 랙 배치·실장 표·요약표. data는 ReviewDiagram.data (편집값만)"""
     data = data or {}
     edits = {k: v for k, v in (data.get('units') or {}).items() if isinstance(v, dict)}
-    devs, warnings = devices(items)
+    devs, warnings = devices(items, data)
     racks = rack_specs(items)
     keys = {d['key'] for d in devs}
     stale = sorted(k for k in edits if k not in keys)
@@ -217,8 +297,9 @@ def layout(items, data=None, product=''):
     for d in devs:
         e = edits.get(d['key'], {})
         d['size'] = max(1, min(10, _int(e.get('size'), d['auto_size'])))
-        d['auto']['w'] = _power(d['kind'], d['size'])
-        d['why']['w'] = {'gpu': 'GPU 서버 일괄 값'}.get(d['kind'], f"{d['size']}U {KIND_LABEL[d['kind']]} 일괄 값")
+        d['auto']['w'] = _power(d['kind'], d['size'], d.get('ctrl'))
+        d['why']['w'] = {'gpu': 'GPU 서버 일괄 값'}.get(d['kind'], '디스크 선반이 있어 컨트롤러 값' if d.get('ctrl') else
+                                                   f"{d['size']}U {KIND_LABEL[d['kind']]} 일괄 값")
         d['val'] = {k: (_int(e[k], d['auto'][k]) if k in e else d['auto'][k]) for k in VALUE_KEYS}
         d['edited'] = sorted(k for k in EDIT_KEYS if k in e)
 
@@ -256,8 +337,8 @@ def layout(items, data=None, product=''):
     rest = [d for d in devs if d['u'] is None]
     # 기존 장비는 이미 랙에 달려 있으므로 먼저 놓고, 신규는 그 위(빈 자리)에 쌓는다 (2026-12-10)
     for group in ([d for d in rest if d.get('existing')], [d for d in rest if not d.get('existing')]):
-        for kinds, order in ((('switch',), down), (('storage',), up), (('kvm',), mid), (('ctr',), below_kvm),
-                             (('gpu',), up), (('server',), up)):
+        for kinds, order in ((('switch',), down), (('storage', 'shelf'), up), (('kvm',), mid), (('ctr',), below_kvm),
+                             (('gpu',), up), (('server', 'etc'), up)):
             for d in group:
                 if d['kind'] in kinds:
                     place(d, order)
@@ -316,7 +397,11 @@ def summary(devs, product=''):
         if d['kind'] in SERVER_KINDS:
             return ('s', d['size'], w), srv(d), w, 1
         if d['kind'] == 'storage':
-            return ('st', d['model'], w), other(d), w, 1
+            return ('st', d['model'], w), other(d) + (' Controller' if d.get('ctrl') else ''), w, 1
+        if d['kind'] == 'shelf':
+            return ('sh', d['model'], w), f"{d['model']} Disk Shelf".strip(), w, 1
+        if d['kind'] == 'etc':
+            return ('e', d['host'], w), d['host'], w, 1
         return ('n', w), 'KVM' if d['kind'] == 'kvm' else 'Switch', w, 1
 
     def by(k):
@@ -335,6 +420,8 @@ def summary(devs, product=''):
             return ('s', v), srv(d, False), v, 1
         if d['kind'] == 'storage':
             return ('st', d['model'], v), other(d), v, 1
+        if d['kind'] == 'etc':
+            return ('e', d['host'], v), d['host'], v, 1
         return ('n', v), 'Switch', v, 1
 
     ha = sum(d['val']['ha'] for d in devs)
@@ -356,7 +443,7 @@ def clean_data(data, items=None):
         raise ValueError('편집값 형식이 잘못되었습니다.')
     units = {}
     for k, v in (data.get('units') or {}).items():
-        if not isinstance(v, dict) or not re.fullmatch(r'\d+#\d+', str(k)):
+        if not isinstance(v, dict) or not KEY_RE.fullmatch(str(k)):
             continue
         e = {}
         for f in EDIT_KEYS:
@@ -365,16 +452,21 @@ def clean_data(data, items=None):
                 e[f] = n
         if e:
             units[str(k)] = e
+    extra = clean_extra(data.get('extra'))
     if items is not None:   # 자동값과 같은 값은 지운다
-        auto = {d['key']: d for d in devices(items)[0]}
+        auto = {d['key']: d for d in devices(items, {'units': units, 'extra': extra})[0]}
         for k, e in list(units.items()):
             d = auto.get(k)
             if not d:
                 continue
             if e.get('size') == d['auto_size']:
                 e.pop('size')
+            if 'shelf' in e and e['shelf'] == d.get('auto_shelf'):
+                e.pop('shelf')
+            if 'shelf' in e and d['kind'] != 'storage':
+                e.pop('shelf')
             size = e.get('size', d['auto_size'])
-            ref = dict(d['auto'], w=_power(d['kind'], size))
+            ref = dict(d['auto'], w=_power(d['kind'], size, d.get('ctrl')))
             for f in VALUE_KEYS:
                 if f in e and e[f] == ref[f]:
                     e.pop(f)
@@ -391,11 +483,14 @@ def clean_data(data, items=None):
         out['units'] = units
     if spec_:
         out['spec'] = spec_
+    if extra:
+        out['extra'] = extra
     return out
 
 
 def edited_count(data):
-    return sum(len(v) for v in (data.get('units') or {}).values()) + sum(len(v) for v in (data.get('spec') or {}).values())
+    return sum(len(v) for v in (data.get('units') or {}).values()) + sum(len(v) for v in (data.get('spec') or {}).values()) \
+        + len(data.get('extra') or [])
 
 
 # ---------------------------------------------------------------------------

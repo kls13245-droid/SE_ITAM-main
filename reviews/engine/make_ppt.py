@@ -2672,7 +2672,7 @@ def make_dist_excel(src, dst):
 RACK_SHEET = "랙 실장"
 RACK_TITLE = re.compile(r"실장도")
 RACK_COLORS = {"server": "6B7080", "ctr": "7A8296", "gpu": "4B5163", "switch": "23262F", "kvm": "3D4250",
-               "storage": "2B2E36"}
+               "storage": "2B2E36", "shelf": "3A3E48", "etc": "8A8F9C"}
 
 
 def read_rack(wb):
@@ -3855,6 +3855,7 @@ def fill_sw_config(prs, cfg, log, task=""):
         tobe_frames = [dict(f, boxes=[b for b in f["boxes"] if b.get("asis")]
                             + [dict(b, added=mark) for b in f["boxes"] if not b.get("asis")]) for f in all_frames]
     tobe_frames = [f for f in tobe_frames if f["boxes"]]
+    opts = cfg.get("opts") or {}
     nos = [idx + 1]
     if asis_frames and tobe_frames and _split_pages((cfg.get("opts") or {}).get("split"), n_a, n_t, SW_SPLIT_AT):
         # 서버가 많으면 AS-IS·TO-BE를 한 쪽씩 (2026-12-09): 이 쪽 = AS-IS, 바로 뒤 복사한 쪽 = TO-BE
@@ -3864,8 +3865,8 @@ def fill_sw_config(prs, cfg, log, task=""):
         _sw_only_row(dup, "tobe")
         _clear_area(slide, full)
         _clear_area(dup, full)
-        _draw_sw(slide, full, asis_frames, task, SW_GROUP_ASIS)
-        _draw_sw(dup, full, tobe_frames, task, SW_GROUP_TOBE)
+        _draw_sw(slide, full, asis_frames, task, SW_GROUP_ASIS, opts)
+        _draw_sw(dup, full, tobe_frames, task, SW_GROUP_TOBE, opts)
         nos.append(idx + 2)
     else:
         if asis_frames:   # 기존 서버 → AS-IS 칸 (2026-12-09)
@@ -3875,9 +3876,9 @@ def fill_sw_config(prs, cfg, log, task=""):
                 area = (ax_, ay_ + int(ah_ * 0.42), aw_, int(ah_ * 0.58))
             else:
                 _clear_area(slide, asis_area)
-            _draw_sw(slide, asis_area, asis_frames, task, SW_GROUP_ASIS)
+            _draw_sw(slide, asis_area, asis_frames, task, SW_GROUP_ASIS, opts)
         if tobe_frames:
-            _draw_sw(slide, area, tobe_frames, task, SW_GROUP_TOBE)
+            _draw_sw(slide, area, tobe_frames, task, SW_GROUP_TOBE, opts)
         else:   # 그릴 박스가 없으면 N/A (S/W만 구매하고 박스를 넣지 않은 경우 등, 템플릿 견본이 남던 것)
             _draw_sw(slide, area, [], task, SW_GROUP_TOBE)
     log.append(f"[완료] SW 구성도: 편집값 서버 박스 {n_t}개" + (f" (AS-IS {n_a}개)" if n_a else "")
@@ -3920,8 +3921,25 @@ def _sw_only_row(slide, keep):
         sh._element.getparent().remove(sh._element)
 
 
-def _draw_sw(slide, area, frames, task, name=SW_GROUP_TOBE):
-    """SW 구성도 한 칸(AS-IS 또는 TO-BE): 바깥 틀·서버 박스·망 선을 한 그룹으로. 박스가 없으면 'N/A'"""
+def _sw_fit(s, width, size, floor=4.5):
+    """막대 폭에 한 줄로 들어가는 글자 크기 (pt). 넘치면 줄여서 줄바꿈·겹침을 막음 (2026-12-16, DAMS 글자 깨짐)"""
+    em = max(_text_em_fine(s or ""), 1) * 1.08   # 굵은 글씨 여유
+    return max(floor, min(size, (width - 60000) / em / 12700))
+
+
+def _sw_opts(opts):
+    """OPT: font = 글자 크기 % (50~150), layout = 'updown'(망 선을 가운데, 박스를 위·아래로)"""
+    opts = opts or {}
+    try:
+        scale = max(0.5, min(1.5, float(str(opts.get("font") or 100).strip().rstrip("%")) / 100))
+    except ValueError:
+        scale = 1.0
+    return scale, str(opts.get("layout") or "").strip().lower() == "updown"
+
+
+def _draw_sw(slide, area, frames, task, name=SW_GROUP_TOBE, opts=None):
+    """SW 구성도 한 칸(AS-IS 또는 TO-BE): 바깥 틀·서버 박스·망 선을 한 그룹으로. 박스가 없으면 'N/A'
+    opts (2026-12-16): font(글자 크기 %), layout='updown'(Public·Private 선을 가운데 두고 박스를 위·아래 두 줄로, MiDEWS 방식)"""
     from pptx.util import Pt, Emu
     from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
     ax, ay, aw, ah = area
@@ -3934,9 +3952,9 @@ def _draw_sw(slide, area, frames, task, name=SW_GROUP_TOBE):
         sh.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
         sh.text_frame.paragraphs[0].runs[0].font.size = Pt(10)
         return
+    scale, updown = _sw_opts(opts)
     boxes = [b for f in frames for b in f["boxes"]]
-    n = len(boxes)
-    fs = 1.0 if n <= 4 else max(0.6, 4.5 / n)
+    updown = updown and len(boxes) >= 2
 
     def rect(x, y, w, h, line="000000", lw=1.0, fill=None):
         sh = S.add_shape(1, int(x), int(y), max(1, int(w)), max(1, int(h)))
@@ -3984,73 +4002,107 @@ def _draw_sw(slide, area, frames, task, name=SW_GROUP_TOBE):
         sh.text_frame.word_wrap = False
 
     def stack(x, y_bottom, w, progs, bh, gap, size):
-        """프로그램 막대를 아래에서 위로 쌓음 (목록은 위→아래 순서). 맨 위 막대의 위쪽 y를 돌려줌"""
+        """프로그램 막대를 아래에서 위로 쌓음 (목록은 위→아래 순서). 맨 위 막대의 위쪽 y를 돌려줌
+        글자는 막대 폭·높이에 맞춰 줄임 (한 줄)"""
         y = y_bottom
+        hmax = bh / 12700 * 0.68   # 줄 간격까지 막대 높이 안에
         for p in reversed(progs):
             y -= bh
-            write(rect(x, y, w, bh, fill="FFFFFF"), p, size, bold=True)
+            sh = write(rect(x, y, w, bh, fill="FFFFFF"), p, min(_sw_fit(p, w, size), hmax), bold=True)
+            sh.text_frame.word_wrap = False
             y -= gap
         return y
 
+    def draw_row(frames_, fx0, fy, fw_all, fh, n_all, pub_y, priv_y, up=False):
+        """한 줄의 바깥 틀·박스. up=True면 망 선이 박스 위쪽 (위·아래 배치의 아랫줄)"""
+        fs = (1.0 if n_all <= 4 else max(0.6, 4.5 / n_all)) * scale
+        bx_all = [b for f in frames_ for b in f["boxes"]]
+        n = len(bx_all)
+        fwts = [sum(max(1, len(b["vms"])) for b in f["boxes"]) + 0.3 for f in frames_]
+        fgap = fw_all * 0.015
+        fx = fx0
+        spans = []
+        for f, wt in zip(frames_, fwts):
+            fw = (fw_all - fgap * (len(frames_) - 1)) * wt / sum(fwts)
+            rect(fx, fy, fw, fh, lw=1.25)
+            title_on_line(fx + fw / 2, fy, f["title"] or task, (14 if len(frames_) == 1 else 12) * scale, SW_BLUE, fw * 0.9)
+            spans.append((fx, fw, f["boxes"]))
+            fx += fw + fgap
+        # 서버 박스 (폭은 VM 수에 비례). 모든 틀이 같은 단위 폭을 쓰도록 계산
+        top, bottom = fy + fh * 0.15, fy + fh * 0.96
+        gap = min(fw_all * 0.02, fw_all * 0.2 / max(n - 1, 1))
+        unit = min((fw - fw * 0.05 - gap * (len(bx) - 1)) / max(sum(max(1, len(b["vms"])) for b in bx), 1)
+                   for fx_, fw, bx in spans)
+        unit = min(unit, fw_all * 0.18)   # 박스가 적어도 너무 넓어지지 않게
+        rows = max([len(b["programs"]) + (1 if b["os"] else 0)
+                    + ((max(len(v["programs"]) for v in b["vms"]) + 2) if b["vms"] else 0) for b in bx_all] + [1])
+        bh = min(ah * 0.045, (bottom - top) * 0.8 / rows)
+        pg = bh * 0.25
+        psize = max(5.0, 9 * fs)
+        order = []
+        for fx_, fw_, bx in spans:   # 틀 안에서 가운데 정렬
+            tw_ = sum(unit * max(1, len(b["vms"])) for b in bx) + gap * (len(bx) - 1)
+            x0 = fx_ + (fw_ - tw_) / 2
+            for b in bx:
+                order.append((b, x0))
+                x0 += unit * max(1, len(b["vms"])) + gap
+        for b, x in order:
+            wt = max(1, len(b["vms"]))
+            w = unit * wt
+            rect(x, top, w, bottom - top, lw=1.25, fill=None)   # SW는 HW 상태 색을 쓰지 않음 (2026-12-10)
+            tsize = max(6.0, 12 * fs)
+            title_on_line(x + w / 2, top, b["title"], tsize, SW_BLUE, w + gap * 0.8)   # 이름은 박스 사이 틈까지 써도 됨
+            pad = min(w * 0.05, unit * 0.05)
+            progs = b["programs"] + ([b["os"]] if b["os"] else [])
+            y = stack(x + pad, bottom - pad, w - pad * 2, progs, bh, pg, psize)
+            if b["vms"]:
+                k = len(b["vms"])
+                vw = (w - pad * 2 - pad * (k - 1)) / k
+                # VM 틀은 호스트 이름 아래에서 시작 (VM 이름이 호스트 이름을 가리던 것, 2026-12-16)
+                vtop, vbot = top + max((bottom - top) * 0.08, Pt(tsize) * 0.8 + Pt(max(5.0, 8 * fs)) * 0.9), y - pg
+                for j, vm in enumerate(b["vms"]):
+                    vx = x + pad + j * (vw + pad)
+                    rect(vx, vtop, vw, vbot - vtop, lw=1.0)
+                    title_on_line(vx + vw / 2, vtop, vm["name"], max(5.0, 8 * fs), "000000", vw * 0.95)
+                    stack(vx + vw * 0.08, vbot - vw * 0.06, vw * 0.84, vm["programs"], bh * 0.85, pg, psize * 0.9)
+            cx = x + w / 2
+            if up:   # 아랫줄: 박스 이름 위 → 위쪽 망 선 (이름 글자를 지나가지 않게 이름 위에서 멈춤)
+                ty = top - Pt(tsize) * 0.75
+                if b["public"]:
+                    line(cx - w * 0.06, ty, cx - w * 0.06, pub_y, SW_RED, 2.5)
+                if b["private"]:
+                    line(cx + w * 0.06, ty, cx + w * 0.06, priv_y, SW_NAVY, 2.5)
+            else:
+                if b["public"]:
+                    line(cx - w * 0.06, bottom, cx - w * 0.06, pub_y, SW_RED, 2.5)
+                if b["private"]:
+                    line(cx + w * 0.06, bottom, cx + w * 0.06, priv_y, SW_NAVY, 2.5)
+
+    def sub(frames_, keys):
+        return [dict(f, boxes=[b for b in f["boxes"] if id(b) in keys]) for f in frames_ if any(id(b) in keys for b in f["boxes"])]
+
+    fx0, fw_all = ax + aw * 0.025, aw * 0.95
+    if updown:
+        # 망 선을 가운데, 박스를 위·아래 두 줄로 (공간이 모자랄 때, 2026-12-16)
+        half = (len(boxes) + 1) // 2
+        top_keys, bot_keys = {id(b) for b in boxes[:half]}, {id(b) for b in boxes[half:]}
+        pub_y, priv_y = ay + ah * 0.485, ay + ah * 0.515
+        line(ax + aw * 0.01, pub_y, ax + aw * 0.99, pub_y, SW_RED, 2.5)
+        line(ax + aw * 0.01, priv_y, ax + aw * 0.99, priv_y, SW_NAVY, 2.5)
+        write(rect(ax + aw * 0.01, pub_y - ah * 0.045, aw * 0.12, ah * 0.04, line=None), "Public", 11 * scale, SW_RED, align="l")
+        write(rect(ax + aw * 0.01, priv_y + ah * 0.005, aw * 0.12, ah * 0.04, line=None), "Private", 11 * scale, SW_NAVY, align="l")
+        n_row = max(half, len(boxes) - half)
+        draw_row(sub(frames, top_keys), fx0, ay + ah * 0.03, fw_all, ah * 0.41, n_row, pub_y, priv_y)
+        draw_row(sub(frames, bot_keys), fx0, ay + ah * 0.575, fw_all, ah * 0.41, n_row, pub_y, priv_y, up=True)
+        return
     # 망 선(아래), 바깥 틀 (과제·제품마다 하나, 폭은 박스 무게에 비례)
     pub_y, priv_y = ay + ah * 0.885, ay + ah * 0.915
-    fwts = [sum(max(1, len(b["vms"])) for b in f["boxes"]) + 0.3 for f in frames]
-    fgap = aw * 0.015
-    fx0, fy, fw_all, fh = ax + aw * 0.025, ay + ah * 0.05, aw * 0.95, ah * 0.79
-    fx = fx0
-    spans = []
-    for f, wt in zip(frames, fwts):
-        fw = (fw_all - fgap * (len(frames) - 1)) * wt / sum(fwts)
-        rect(fx, fy, fw, fh, lw=1.25)
-        title_on_line(fx + fw / 2, fy, f["title"] or task, 14 if len(frames) == 1 else 12, SW_BLUE, fw * 0.9)
-        spans.append((fx, fw, f["boxes"]))
-        fx += fw + fgap
     line(ax + aw * 0.01, pub_y, ax + aw * 0.99, pub_y, SW_RED, 2.5)
     line(ax + aw * 0.01, priv_y, ax + aw * 0.99, priv_y, SW_NAVY, 2.5)
-    write(rect(ax + aw * 0.01, pub_y - ah * 0.045, aw * 0.12, ah * 0.04, line=None), "Public", 11, SW_RED, align="l")
-    write(rect(ax + aw * 0.75, priv_y + ah * 0.005, aw * 0.24, ah * 0.04, line=None), "Private Network", 11, SW_NAVY, align="r")
-
-    # 서버 박스 (폭은 VM 수에 비례). 모든 틀이 같은 단위 폭을 쓰도록 계산
-    top, bottom = fy + fh * 0.15, fy + fh * 0.96
-    gap = min(fw_all * 0.02, fw_all * 0.2 / max(n - 1, 1))
-    unit = min((fw - fw * 0.05 - gap * (len(bx) - 1)) / max(sum(max(1, len(b["vms"])) for b in bx), 1)
-               for fx_, fw, bx in spans)
-    unit = min(unit, fw_all * 0.18)   # 박스가 적어도 너무 넓어지지 않게
-    rows = max([len(b["programs"]) + (1 if b["os"] else 0)
-                + ((max(len(v["programs"]) for v in b["vms"]) + 2) if b["vms"] else 0) for b in boxes] + [1])
-    bh = min(ah * 0.045, (bottom - top) * 0.8 / rows)
-    pg = bh * 0.25
-    psize = max(6.0, 9 * fs)
-    order = []
-    for fx_, fw_, bx in spans:   # 틀 안에서 가운데 정렬
-        tw_ = sum(unit * max(1, len(b["vms"])) for b in bx) + gap * (len(bx) - 1)
-        x0 = fx_ + (fw_ - tw_) / 2
-        for b in bx:
-            order.append((b, x0))
-            x0 += unit * max(1, len(b["vms"])) + gap
-    for b, x in order:
-        wt = max(1, len(b["vms"]))
-        w = unit * wt
-        rect(x, top, w, bottom - top, lw=1.25, fill=None)   # SW는 HW 상태 색을 쓰지 않음 (2026-12-10)
-        title_on_line(x + w / 2, top, b["title"], max(7.0, 12 * fs), SW_BLUE, w + gap * 0.8)   # 이름은 박스 사이 틈까지 써도 됨
-        pad = min(w * 0.05, unit * 0.05)
-        progs = b["programs"] + ([b["os"]] if b["os"] else [])
-        y = stack(x + pad, bottom - pad, w - pad * 2, progs, bh, pg, psize)
-        if b["vms"]:
-            k = len(b["vms"])
-            vw = (w - pad * 2 - pad * (k - 1)) / k
-            vtop, vbot = top + (bottom - top) * 0.08, y - pg
-            for j, vm in enumerate(b["vms"]):
-                vx = x + pad + j * (vw + pad)
-                rect(vx, vtop, vw, vbot - vtop, lw=1.0)
-                title_on_line(vx + vw / 2, vtop, vm["name"], max(6.0, 8 * fs), "000000", vw * 0.95)
-                stack(vx + vw * 0.08, vbot - vw * 0.06, vw * 0.84, vm["programs"], bh * 0.85, pg, psize * 0.9)
-        cx = x + w / 2
-        if b["public"]:
-            line(cx - w * 0.06, bottom, cx - w * 0.06, pub_y, SW_RED, 2.5)
-        if b["private"]:
-            line(cx + w * 0.06, bottom, cx + w * 0.06, priv_y, SW_NAVY, 2.5)
-        x += w + gap
+    lsize = min(11.0, ah * 0.04 / 12700 * 0.7)   # 칸이 낮으면 글자도 작게 (선에 겹치던 것)
+    write(rect(ax + aw * 0.01, pub_y - ah * 0.045, aw * 0.12, ah * 0.04, line=None), "Public", lsize, SW_RED, align="l")
+    write(rect(ax + aw * 0.75, priv_y + ah * 0.005, aw * 0.24, ah * 0.04, line=None), "Private Network", lsize, SW_NAVY, align="r")
+    draw_row(frames, fx0, ay + ah * 0.05, fw_all, ah * 0.79, len(boxes), pub_y, priv_y)
 
 
 # ---------------------------------------------------------------------------
@@ -4379,13 +4431,15 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
         ic_w0, ic_h0 = int(ext.get("cx")), int(ext.get("cy"))
     else:
         ic_w0 = ic_h0 = int(Pt(28))
-    ys = {"act": ay + ah * 0.04, "stb": ay + ah * 0.075, "mgmt": ay + ah * 0.11}
-    icon_bot = ys["mgmt"] + ah * 0.06 + ic_h0
+    # 위쪽 = 서비스 Active·Standby, 아래쪽 = SAN·관리용·미래로 (2026-12-16: 관리용은 원본 PPT처럼 아래쪽)
+    ys = {"act": ay + ah * 0.04, "stb": ay + ah * 0.075}
+    icon_bot = ys["stb"] + ah * 0.06 + ic_h0
     lab_y = icon_bot - ic_h0 * 0.12
     ys["san"] = lab_y + lab_h + ah * 0.05
-    ys["mir"] = ys["san"] + ah * 0.035
+    ys["mgmt"] = ys["san"] + ah * 0.035
+    ys["mir"] = ys["mgmt"] + ah * 0.035
     if not servers:   # 장비만: 망 선을 칸 가운데쯤에
-        ys["san"], ys["mir"] = ay + ah * 0.3, ay + ah * 0.335
+        ys["san"], ys["mgmt"], ys["mir"] = ay + ah * 0.3, ay + ah * 0.335, ay + ah * 0.37
     x_l, x_r = ax + aw * 0.01, ax + aw * 0.99
     for k in HW_NETS:
         if k in used:
@@ -4412,8 +4466,8 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
                 _hw_box(GS, ix + iw * 0.1, icon_bot - ih, iw * 0.8, ih, fill="D9D9D9", line="595959")
                 for z in range(3):
                     _hw_box(GS, ix + iw * 0.2, icon_bot - ih * (0.8 - z * 0.2), iw * 0.6, 0, line="595959", lw=0.5)
-            # 위쪽 망: 아이콘마다 Active·Standby·관리용 세로선
-            for off, net in ((-0.25, "act"), (0.0, "stb"), (0.25, "mgmt")):
+            # 위쪽 망: 아이콘마다 Active·Standby 세로선
+            for off, net in ((-0.15, "act"), (0.15, "stb")):
                 if sv["nets"].get(net):
                     lx = ix + iw * (0.5 + off)
                     _hw_line(GS, lx, ys[net], lx, icon_bot - ih * 0.95, net)
@@ -4421,7 +4475,7 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
         wl = min(max(need, iw * k + iw * 0.3), lw_)   # 글 길이에 맞춤 (좌우 여백 줄임)
         lab = _hw_box(GS, cx - wl / 2, lab_y, wl, lab_h, fill=HW_STATUS_FILL.get(sv["status"], "CFEEFD"), line="7F7F7F")
         _hw_write(lab, [sv["title"]] + sv["lines"], lab_pt)
-        for off, net in ((-0.12, "san"), (0.12, "mir")):
+        for off, net in ((-0.15, "san"), (0.0, "mgmt"), (0.15, "mir")):
             if sv["nets"].get(net):
                 lx = cx + wl * off
                 _hw_line(GS, lx, lab_y + lab_h, lx, ys[net], net)
@@ -4443,25 +4497,68 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
         GS._recalculate_extents()
     # 아래 줄 장비 (스토리지·SAN 스위치·스위치): 그림 + 라벨 + 망 선을 한 그룹으로
     if devices:
-        dw = min(aw * 0.16, aw * 0.9 / len(devices))
+        # SAN 스위치 이중화 (2026-12-16): 수량 2 이상 SAN 스위치는 스토리지 위에 스위치 그림을 수량만큼 두고
+        # 스위치마다 모든 스토리지로 교차 연결 (원본 PPT·DBMS 쪽과 같은 모양). 스토리지가 없으면 줄에 그대로
+        has_sto = any((d.get("kind") or "") == "storage" for d in devices)
         dh = Pt(8 * fs) * 1.3 * 3 + Emu(70000)
         dy = ay + ah - dh - ah * 0.01
-        d0 = ax + aw / 2 - dw * len(devices) / 2
-        for i, d in enumerate(devices):
+        dw0 = min(aw * 0.16, aw * 0.9 / max(len(devices), 1))
+        # 스토리지 위에 스위치를 올릴 자리가 있는지 (아래 망 선 ~ 스토리지 그림 위). 없으면 장비 줄 안에서 위아래로 겹쳐 그림
+        room = (dy - dw0 * 0.84 * 0.26) - (ys["mir"] + ah * 0.03)
+        lift = room > dh * 0.9 + dw0 * 0.84 * 0.11 * 2
+        pairs = [d for d in devices if lift and has_sto and d.get("kind") == "san" and d["qty"] > 1]
+        row = [d for d in devices if d not in pairs]
+        dw = min(aw * 0.16, aw * 0.9 / max(len(row), 1))
+        d0 = ax + aw / 2 - dw * len(row) / 2
+        sto_tops = []
+        for i, d in enumerate(row):
             G = S.add_group_shape()
             G.name = f"HW {d['title']}"
             GS = G.shapes
-            txt = [d["title"]] + d["lines"] + ([f"x {d['qty']}"] if d["qty"] > 1 and d.get("kind") != "storage" else [])
+            kind = d.get("kind") or "switch"
+            stack_ = kind == "san" and d["qty"] > 1   # 자리가 좁을 때 이중화: 스위치 그림을 위아래로 수량만큼
+            txt = [d["title"]] + d["lines"] + ([f"x {d['qty']}"] if d["qty"] > 1 and kind != "storage" and not stack_ else [])
             need = max(_text_em_fine(t) for t in txt) * 8 * fs * 12700 + 120000
             w = min(dw * 0.84, need)   # 글 길이에 맞춤 (좌우 여백 최소화)
             x = d0 + i * dw + (dw - w) / 2
-            ih = _hw_device_icon(GS, d.get("kind") or "switch", x + w / 2, dy - Emu(15000), dw * 0.84)
+            if stack_:
+                one = 0
+                for j in range(min(d["qty"], 3)):
+                    one = _hw_device_icon(GS, kind, x + w / 2, dy - Emu(15000) - j * (one * 1.35), dw * 0.84)
+                ih = one * (1 + 1.35 * (min(d["qty"], 3) - 1))
+            else:
+                ih = _hw_device_icon(GS, kind, x + w / 2, dy - Emu(15000), dw * 0.84)
+            if kind == "storage":
+                sto_tops.append((x + w / 2, dy - Emu(15000) - ih))
             b = _hw_box(GS, x, dy, w, dh, fill=HW_STATUS_FILL.get(d["status"], "CFEEFD"), line="7F7F7F")
             _hw_write(b, txt, 8 * fs)
             for off, net in ((-0.1, "san"), (0.1, "mir")):
                 if d["nets"].get(net):
                     lx = x + w * (0.5 + off)
                     _hw_line(GS, lx, ys[net], lx, dy - ih - Emu(15000), net)
+            GS._recalculate_extents()
+        for d in pairs:
+            G = S.add_group_shape()
+            G.name = f"HW {d['title']}"
+            GS = G.shapes
+            k = min(d["qty"], 4)
+            iw = min(dw * 0.5, aw * 0.07)
+            mid = sum(c for c, _ in sto_tops) / len(sto_tops)
+            top_s = min(t for _, t in sto_tops)
+            bot = top_s - dh * 0.9
+            xs = [mid + (j - (k - 1) / 2) * iw * 1.3 for j in range(k)]
+            ih = 0
+            for cx_ in xs:
+                ih = _hw_device_icon(GS, "san", cx_, bot, iw / 0.6)
+                if d["nets"].get("san"):
+                    _hw_line(GS, cx_, ys["san"], cx_, bot - ih, "san")
+                for scx, stop in sto_tops:
+                    _hw_line(GS, cx_, bot, scx, stop, "san", lw=0.75)
+            txt = [d["title"]] + d["lines"]
+            w = max(_text_em_fine(t) for t in txt) * 8 * fs * 12700 + 120000
+            lb = _hw_box(GS, xs[-1] + iw * 0.75, bot - dh * 0.75, w, dh * 0.75 if len(txt) < 3 else dh,
+                         fill=HW_STATUS_FILL.get(d["status"], "CFEEFD"), line="7F7F7F")
+            _hw_write(lb, txt, 8 * fs)
             GS._recalculate_extents()
 
 

@@ -37,14 +37,16 @@ BM_ONLY = ('R',)               # 베어메탈만 쓰는 칸 (VM 호스트는 R�
 MAX_GUESTS = 64
 
 
-def servers(items, master=None):
-    """신규 서버 줄과 계산값 [(줄, 계산값)] — 엑셀 '리소스 산정' 시트와 같은 대상"""
+def servers(items, master=None, existing_vm=False):
+    """신규 서버 줄과 계산값 [(줄, 계산값)] — 엑셀 '리소스 산정' 시트와 같은 대상
+    existing_vm=True: 기존 VM 호스트(vSphere)도 넣음 — 화면 탭에서 VM 이름만 받기 위해 (2026-12-16, HW 신규 없이 SW만 바뀌는 심의).
+    엑셀 '리소스 산정' 시트에는 여전히 신규만 적는다"""
     from . import spec
     if not items:
         return []
     calc = spec.compute(items, master)
     return [(it, c) for it, c in zip(items, calc['rows'])
-            if it.get('block') == 'server' and c.get('origin') != 'existing']
+            if it.get('block') == 'server' and (c.get('origin') != 'existing' or (existing_vm and c.get('vm')))]
 
 
 def default_guests(c):
@@ -56,7 +58,7 @@ def rows(items, data=None, master=None, project_name=None):
     from . import spec
     saved = (data or {}).get('rows') or {}
     out = []
-    for it, c in servers(items, master):
+    for it, c in servers(items, master, existing_vm=True):
         d = it.get('data') or {}
         key = str(it.get('id'))
         s = saved.get(key) or {}
@@ -73,6 +75,7 @@ def rows(items, data=None, master=None, project_name=None):
             score_text = ''
         out.append({
             'key': key, 'host': spec._host_name(it), 'qty': clean_num(num(it.get('qty'))) or 1, 'vm': bool(c.get('vm')),
+            'existing': c.get('origin') == 'existing',   # 기존 VM 호스트: VM 이름만 (엑셀 리소스 시트에는 안 들어감)
             'project': (project_name or {}).get(it.get('project'), ''), 'os': text(d.get('os')),
             'auto': {'O': f'{cpu} * {cpu_qty}' if cpu and cpu_qty else cpu, 'P': clean_num(core),
                      'Q': clean_num(core * 2) if core else None, 'Z': c.get('mem_total'),
@@ -115,7 +118,7 @@ def clean_data(data, items=None):
     """저장값 검사: 아는 열만, 글 200자·숫자만. 구매 사양에 없는 줄·기본과 같은 빈 VM 줄은 버림"""
     if not isinstance(data, dict):
         raise ValueError('리소스 산정 값 형식이 잘못되었습니다.')
-    calc = {str(it.get('id')): c for it, c in servers(items)} if items is not None else None
+    calc = {str(it.get('id')): c for it, c in servers(items, existing_vm=True)} if items is not None else None
     out = {}
     for key, v in (data.get('rows') or {}).items():
         if not isinstance(v, dict) or not re.fullmatch(r'\d+', str(key)):
@@ -292,3 +295,51 @@ def put_values(ws, r, vals, kinds):
             ws[f'{col}{r}'].number_format = '0.0%'   # 24.3%처럼 (2026-12-10)
         else:
             ws[f'{col}{r}'] = v
+
+
+def with_base_guests(data, base_names):
+    """저장한 VM 줄이 없는 서버에 원본(PPT·엑셀)에서 읽은 VM 이름을 기본으로 넣은 리소스 값 (2026-12-16)
+    base_names: {구매 사양 줄 id(str): [VM 이름]}"""
+    if not base_names:
+        return data or {}
+    out = dict(data or {})
+    rows = {k: dict(v) for k, v in (out.get('rows') or {}).items()}
+    for key, names in base_names.items():
+        r = rows.get(str(key)) or {}
+        if isinstance(r.get('guests'), list):
+            continue
+        rows[str(key)] = {**r, 'guests': [{'E': n} for n in names], 'base': True}
+    out['rows'] = rows
+    return out
+
+
+def read_excel_vm_names(data):
+    """엑셀(매크로 V2·V3, 배포용)의 리소스 산정 시트에서 호스트별 VM 이름 {호스트: [VM 이름]} (2026-12-16)
+    시트 이름에 '리소스'가 들어간 첫 시트. D열 = 호스트(B.M HOST), 그 아래 D가 빈 줄의 E열 = VM GUEST ('Hypervisor'는 뺌)"""
+    import io
+    import openpyxl
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
+    except Exception:
+        return {}
+    ws = next((wb[n] for n in wb.sheetnames if '리소스' in n), None)
+    if ws is None:
+        return {}
+    out, cur, started = {}, None, False
+    for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row or 0, 600), max_col=6, values_only=True):
+        b, d, e = (text(row[i]) if len(row) > i else '' for i in (1, 3, 4))
+        if b.startswith('■'):
+            if started:
+                break
+            continue
+        if 'HOST' in d.upper() or 'GUEST' in e.upper():   # 머리글
+            started = True
+            continue
+        if not started:
+            continue
+        if d:
+            cur = d
+            out.setdefault(cur, [])
+        elif e and cur and e.lower() not in ('hypervisor', 'baremetal', 'bare metal'):
+            out[cur].append(e)
+    return {h: v for h, v in out.items() if v}
