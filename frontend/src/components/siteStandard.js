@@ -1,0 +1,47 @@
+/*
+ * 사이트·건물 기준표 (2026-12-16, 강민수 — 사이트 현황 하위 메뉴 리뉴얼 표)
+ *  사이트: 이름·한 글자 코드·지역(국내/미국/중국), 건물: 표 순서 그대로
+ *  건물 표기: D/C 는 건물까지(예: 16, P2, 또는 P1D), 라인이면 L 을 붙임(예: 16L, P2L)
+ *  서버 쪽 assets/site_standard.py 와 같은 표 — 바꿀 때 두 곳을 같이 (assets 테스트가 확인)
+ * 사이트 현황 화면은 캠퍼스 이름을 이 표의 사이트(이름 또는 코드)와, 건물 이름을 건물 코드와 맞춰 묶는다.
+ * 맞지 않는 캠퍼스·건물은 '미분류'·'기타'로 따로 보여 준다 (데이터는 바꾸지 않음).
+ */
+export const SITE_STANDARD = [
+  { code: 'H', name: '화성', region: '국내', buildings: ['15', '16', '17', 'V1', 'SRD'] },
+  { code: 'P', name: '평택', region: '국내', buildings: ['P1', 'P2', 'P3', 'P4', 'P5'] },
+  { code: 'K', name: '기흥', region: '국내', buildings: ['5', '6', 'S1'] },
+  { code: 'C', name: '천안', region: '국내', buildings: ['C1', 'C3'] },
+  { code: 'O', name: '온양', region: '국내', buildings: ['OY'] },
+  { code: 'T', name: '테일러', region: '미국', buildings: ['T1', 'T2'] },
+  { code: 'S', name: '오스틴', region: '미국', buildings: ['S2'] },
+  { code: 'X', name: '중국', region: '중국', buildings: ['X1', 'X2', 'XM'] },
+];
+export const REGIONS = ['국내', '미국', '중국'];
+export const REGION_COLOR = { 국내: '#2563EB', 미국: '#4F46E5', 중국: '#DC2626' };
+
+const norm = (s) => String(s || '').replace(/\s+/g, '').toUpperCase();
+
+// 캠퍼스 이름 → 기준표 사이트 (이름 '화성' 또는 코드 'H'). 없으면 null
+export function matchSite(campusName) {
+  const n = norm(campusName);
+  return SITE_STANDARD.find(s => n === norm(s.name) || n === s.code) || null;
+}
+
+// 건물 이름 → { code: 기준표 건물, kind: 'line' | 'dc' | 'wing' }. 없으면 null (assets/site_standard.py 의 match_building 과 같은 규칙)
+//  '16L' → 16 라인, '16'·'P1D' → D/C, 'P2F' → P2 의 다른 동(wing), 'H16L' → 사이트 코드를 떼고 다시 봄
+export function matchBuilding(site, buildingName) {
+  const codes = site.buildings.map(norm);
+  const tryName = (x) => {
+    if (codes.includes(x)) return { code: site.buildings[codes.indexOf(x)], kind: 'dc' };
+    const head = x.slice(0, -1), last = x.slice(-1);
+    if (x.length > 1 && codes.includes(head) && /[A-Z]/.test(last)) {
+      return { code: site.buildings[codes.indexOf(head)], kind: last === 'L' ? 'line' : last === 'D' ? 'dc' : 'wing' };
+    }
+    return null;
+  };
+  const n = norm(buildingName);
+  return tryName(n) || (n.startsWith(site.code) && n.length > site.code.length ? tryName(n.slice(site.code.length)) : null);
+}
+
+export const KIND_LABEL = { line: '라인', dc: 'D/C', wing: '' };
+export const KIND_ORDER = { line: 0, dc: 1, wing: 2 };
