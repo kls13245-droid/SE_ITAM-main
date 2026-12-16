@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Plus, Pencil, Trash2, RefreshCw, CheckCircle, X, ChevronRight, AlertTriangle, Check } from 'lucide-react';
-import { REGIONS, REGION_COLOR, kindTag, classify } from './siteStandard';
+import { REGIONS, REGION_COLOR, kindTag, classify, buildingName } from './siteStandard';
 
 /*
  * 사이트 현황 왼쪽 사이드바 (2026-12-16 강민수 요청 — 위쪽 사이트 칩 줄 대신)
  *  사이트(국내·미국·중국, 기준표 순서) ▸ 누르면 펼침 → 기준 건물별로 등록된 건물(라인·D/C) ▸ 건물을 누르면 그 건물의 랙 목록
  *  랙은 체크한 것만 오른쪽 현황판에 보인다 — 건물과 상관없이 체크한 랙을 모두 (이 브라우저에 기억). 건물마다 전체·해제, 맨 위 모두 해제.
- *  기준표와 맞지 않는 건물은 사이트 안 '기타', 캠퍼스는 맨 아래 '미분류'.
+ *  기준표에 없는 건물(예: 평택 V2 D/C)도 그 사이트 건물로 그대로 보인다 — 기준 건물 다음에 이름순 (2026-12-16, '기타' 구분 없앰).
+ *  사이트와 이름이 맞지 않는 캠퍼스만 맨 아래 '미분류'.
  *  캠퍼스·건물 추가/이름 수정/삭제는 줄에 마우스를 올리면 나오는 버튼 (예전 칩 줄과 같은 처리 함수).
  */
 const iconBtn = 'p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100';
@@ -30,11 +31,37 @@ function CodeBadge({ code, region, dim }) {
   );
 }
 
+// 건물 추가 칸: 이름 + 라인 / 데이터센터(D/C) 고르기 → 표 규칙대로 이름을 만들어 App 의 새 건물 이름에 넣는다
+function BuildingAdd({ setValue, onSave, onCancel }) {
+  const [base, setBase] = useState('');
+  const [kind, setKind] = useState('line');
+  const full = buildingName(base, kind);
+  const update = (b, k) => { setBase(b); setKind(k); setValue(buildingName(b, k)); };
+  return (
+    <div className="my-1 p-2 bg-white border border-blue-300 rounded-lg" role="group" aria-label="건물 추가">
+      <div role="radiogroup" aria-label="건물 구분" className="flex p-0.5 bg-slate-100 rounded-md mb-1.5">
+        {[['line', '라인'], ['dc', '데이터센터 (D/C)']].map(([k, label]) => (
+          <button key={k} type="button" role="radio" aria-checked={kind === k} onClick={() => update(base, k)}
+            className={`flex-1 py-1 rounded text-[12px] ${kind === k ? 'bg-white shadow-sm font-semibold text-slate-900' : 'text-slate-500'}`}>{label}</button>
+        ))}
+      </div>
+      <div className="flex items-center gap-1">
+        <input autoFocus value={base} onChange={(e) => update(e.target.value, kind)} placeholder="건물 (예: P1, 16, V2)" aria-label="건물 이름"
+          onKeyDown={(e) => { if (e.key === 'Enter') onSave(); if (e.key === 'Escape') onCancel(); }}
+          className="flex-1 min-w-0 text-[13px] outline-none bg-transparent py-0.5" />
+        <button onClick={onSave} className="text-emerald-600 p-0.5" aria-label="저장"><CheckCircle size={15} /></button>
+        <button onClick={onCancel} className="text-slate-400 p-0.5" aria-label="취소"><X size={15} /></button>
+      </div>
+      {full && <div className="mt-1 text-[11px] text-slate-500">저장 이름: <b className="text-slate-800">{full}</b></div>}
+    </div>
+  );
+}
+
 const rackCount = (b) => (b.racks || []).length;
 
 export default function SiteSidebar({
   siteData, loading, selectedBuilding, shownIds, onToggleRack, onShowRacks,
-  isAddingCampus, newCampusName, setNewCampusName, isAddingBuilding, newBuildingName, setNewBuildingName, targetCampusId,
+  isAddingCampus, newCampusName, setNewCampusName, isAddingBuilding, setNewBuildingName, targetCampusId,
   onRefresh, onStartAddCampus, onSaveCampus, onCancelCampus,
   onStartAddBuilding, onSaveBuilding, onCancelBuilding, onBuildingClick,
   onRenameCampus, onDeleteCampus, onRenameBuilding, onDeleteBuilding,
@@ -64,7 +91,7 @@ export default function SiteSidebar({
   };
 
   // 건물 한 줄 (+ 펼친 건물이면 아래에 랙 체크 목록)
-  const BuildingRow = ({ b, c, kind, warn }) => {
+  const BuildingRow = ({ b, c, kind }) => {
     const cur = selectedBuilding?.id === b.id;
     const expanded = bOpen(b);
     const racks = b.racks || [];
@@ -75,7 +102,7 @@ export default function SiteSidebar({
           <button onClick={() => clickBuilding(b, c)} aria-current={cur ? 'page' : undefined} aria-expanded={expanded}
             className="flex-1 min-w-0 flex items-center gap-1.5 pl-1.5 pr-1 py-1.5 text-left">
             <ChevronRight size={13} className={`shrink-0 text-slate-400 transition-transform ${expanded ? 'rotate-90' : ''} ${cur ? 'text-blue-500' : ''}`} />
-            <span className={`text-[13px] truncate ${cur ? 'font-bold text-blue-700' : warn ? 'text-amber-800' : 'text-slate-800 font-medium'}`}>{b.name}</span>
+            <span className={`text-[13px] truncate ${cur ? 'font-bold text-blue-700' : 'text-slate-800 font-medium'}`}>{b.name}</span>
             {kindTag(b.name, kind) && <span className="text-[10px] text-slate-400 shrink-0">{kindTag(b.name, kind)}</span>}
             <span className={`ml-auto text-[11px] shrink-0 ${nShown ? 'text-blue-600 font-semibold' : cur ? 'text-blue-500' : 'text-slate-400'}`} title={`랙 ${rackCount(b)}개 중 ${nShown}개 보는 중`}>{nShown ? `${nShown}/` : ''}{rackCount(b)}</span>
           </button>
@@ -120,7 +147,7 @@ export default function SiteSidebar({
 
   const addBuilding = (campus) => (
     isAddingBuilding && targetCampusId === campus.id
-      ? <InlineAdd value={newBuildingName} setValue={setNewBuildingName} placeholder="건물 이름 (예: 16L)" onSave={onSaveBuilding} onCancel={onCancelBuilding} />
+      ? <BuildingAdd setValue={setNewBuildingName} onSave={onSaveBuilding} onCancel={onCancelBuilding} />
       : <button onClick={() => onStartAddBuilding(campus.id)} className="flex items-center gap-1 pl-1.5 py-1 text-[12px] text-slate-400 hover:text-slate-700"><Plus size={12} /> 건물 추가</button>
   );
 
@@ -159,12 +186,7 @@ export default function SiteSidebar({
                   if (!items.length) return <li key={code} className="pl-6 py-0.5 text-[11px] text-slate-300">{code} · 등록 없음</li>;
                   return items.map(({ b, c, kind }) => <BuildingRow key={b.id} b={b} c={c} kind={kind} />);
                 })}
-                {others.length > 0 && (
-                  <>
-                    <li className="pl-1.5 pt-1.5 pb-0.5 text-[11px] font-semibold text-amber-700 flex items-center gap-1" title="기준 건물과 이름이 맞지 않는 건물 — '16L'·'16'처럼 바꾸면 해당 자리로 갑니다"><AlertTriangle size={11} /> 기타</li>
-                    {others.map(({ b, c }) => <BuildingRow key={b.id} b={b} c={c} warn />)}
-                  </>
-                )}
+                {[...others].sort((x, y) => x.b.name.localeCompare(y.b.name, 'ko', { numeric: true })).map(({ b, c }) => <BuildingRow key={b.id} b={b} c={c} />)}
                 <li>{addBuilding(campuses[0])}</li>
               </ul>
             )}

@@ -52,6 +52,15 @@ export function matchBuilding(site, buildingName) {
 
 export const KIND_LABEL = { line: '라인', dc: 'D/C', wing: '' };
 export const KIND_ORDER = { line: 0, dc: 1, wing: 2 };
+// 건물 추가 때 고른 구분으로 이름 만들기 (표: 라인이면 L, D/C 는 건물까지): ('P1','line') → 'P1L', ('P1','dc') → 'P1 D/C'
+//  이미 끝에 L·라인 / D/C·DC 가 붙어 있으면 그대로
+export function buildingName(base, kind) {
+  const b = String(base || '').trim();
+  if (!b) return '';
+  if (kind === 'line') return /(L|라인)$/i.test(b) ? b : `${b}L`;
+  if (kind === 'dc') return /(D\s*\/?\s*C)$/i.test(b) ? b : `${b} D/C`;
+  return b;
+}
 // 이름 옆에 붙일 구분 글자 ('P1 D/C'·'P3 라인'처럼 이름에 이미 있으면 빈 글자)
 export const kindTag = (name, kind) => (KIND_LABEL[kind] && !/D\s*\/?\s*C$|라인$/i.test(String(name).trim()) ? KIND_LABEL[kind] : '');
 
@@ -83,7 +92,7 @@ export function buildingGroups(siteData) {
   const { sites, unsorted } = classify(siteData);
   const groups = sites.filter(s => s.campuses.length).map(s => ({
     key: s.std.code, label: `${s.std.code} ${s.std.name}`,
-    items: [...s.std.buildings.flatMap(code => s.slots[code]), ...s.others].map(({ b, c, kind }) => ({ b, c, label: kindTag(b.name, kind) ? `${b.name} · ${kindTag(b.name, kind)}` : b.name })),
+    items: [...s.std.buildings.flatMap(code => s.slots[code]), ...[...s.others].sort((x, y) => x.b.name.localeCompare(y.b.name, 'ko', { numeric: true }))].map(({ b, c, kind }) => ({ b, c, label: kindTag(b.name, kind) ? `${b.name} · ${kindTag(b.name, kind)}` : b.name })),
   }));
   for (const c of unsorted) groups.push({ key: `c${c.id}`, label: `미분류 · ${c.name}`, items: (c.buildings || []).map(b => ({ b, c, label: b.name })) });
   return groups.filter(g => g.items.length);
