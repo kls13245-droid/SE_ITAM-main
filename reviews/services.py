@@ -641,13 +641,8 @@ def missing_codes():
     return sorted(found.values(), key=lambda r: r['name'].upper())
 
 
-def import_items(case, data=None):
-    """올린 엑셀(없으면 심의건에 올려 둔 엑셀)의 구매 사양을 화면 표로 옮긴다. 기존 입력은 바뀐다"""
-    if data is None:
-        if not case.source_excel:
-            raise ValidationError('불러올 구매 사양 엑셀이 없습니다. 엑셀을 골라 주세요.')
-        with case.source_excel.open('rb') as f:
-            data = f.read()
+def read_excel_items(data):
+    """구매 사양 엑셀 bytes → (줄, 경고)"""
     values = load_workbook(data)
     try:
         formulas = openpyxl.load_workbook(io.BytesIO(data))
@@ -660,6 +655,17 @@ def import_items(case, data=None):
         raise ValidationError(str(e))
     if not items:
         raise ValidationError("'구매 사양' 시트에서 장비 줄을 찾지 못했습니다.")
+    return items, warnings
+
+
+def import_items(case, data=None):
+    """올린 엑셀(없으면 심의건에 올려 둔 엑셀)의 구매 사양을 화면 표로 옮긴다. 기존 입력은 바뀐다"""
+    if data is None:
+        if not case.source_excel:
+            raise ValidationError('불러올 구매 사양 엑셀이 없습니다. 엑셀을 골라 주세요.')
+        with case.source_excel.open('rb') as f:
+            data = f.read()
+    items, warnings = read_excel_items(data)
     for it in items:
         it['id'] = None
         it['from_source'] = True   # 원본에서 가져온 줄 (화면에서 '줄 추가'한 줄과 구분)
@@ -702,6 +708,28 @@ def import_ppt_items(case, data, file_name=''):
         case.input_mode = 'FORM'
         case.save(update_fields=['input_mode', 'updated_at'])
     return saved, out['warnings'], out['info']
+
+
+def import_ppt_excel_items(case, ppt_data, ppt_name, excel_data):
+    """PPT + 엑셀 함께 (2026-12-16): 두 파일을 각각 읽어 장비명으로 맞춰 합친다 (reviews/merge_src.py).
+    (저장된 줄, 경고, PPT에서 읽은 심의건 정보)"""
+    from . import merge_src
+    out = read_ppt(ppt_data, ppt_name)
+    xl_items, xl_warnings = read_excel_items(excel_data)
+    items, merge_warnings = merge_src.merge(out['items'], xl_items)
+    for it in items:
+        it['id'] = None
+        it['from_source'] = True
+    with transaction.atomic():
+        case.spec_items.all().delete()
+        saved = save_items(case, items)
+        case.input_mode = 'FORM'
+        case.save(update_fields=['input_mode', 'updated_at'])
+    head = [f'PPT와 엑셀을 함께 읽어 합쳤습니다 (PPT {len(out["items"])}줄 + 엑셀 {len(xl_items)}줄 → {len(saved)}줄). '
+            'CPU·메모리 표기·License·NW 유형은 PPT, NIC·HBA·코어·VM 수·스토리지 가용률은 엑셀 값입니다.']
+    # PPT만 올렸을 때의 'VM 수·코어 수는 PPT에 없어 비워 뒀어요' 안내는 엑셀 값으로 채웠으므로 뺀다
+    ppt_warnings = [w for w in out['warnings'] if 'PPT에 없어 비워' not in w]
+    return saved, head + merge_warnings + ppt_warnings + [f'(엑셀) {w}' for w in xl_warnings], out['info']
 
 
 def attach_ppt(case, data, file_name):

@@ -54,10 +54,11 @@ def unit_names(name, qty):
     name = text(name)
     if qty <= 1:
         return [name]
-    m = re.match(r'^(.*-)([^-/~]+(?:/[^-/~]+)+)$', name)
+    # 하이픈 또는 띄어쓰기 뒤 (2026-12-16: 'DAMS SAN TOP/BOT' → DAMS SAN TOP · DAMS SAN BOT)
+    m = re.match(r'^(.*[-\s])([^-/~\s]+(?:/[^-/~\s]+)+)$', name)
     if m and len(m.group(2).split('/')) == qty:
         return [m.group(1) + t for t in m.group(2).split('/')]
-    m = re.match(r'^(.*-)(\d+)~(\d+)$', name)
+    m = re.match(r'^(.*[-\s])(\d+)~(\d+)$', name)
     if m and int(m.group(3)) - int(m.group(2)) + 1 == qty:
         w = len(m.group(2))
         return [f'{m.group(1)}{i:0{w}d}' for i in range(int(m.group(2)), int(m.group(3)) + 1)]

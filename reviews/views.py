@@ -14,7 +14,7 @@ from .models import PptTemplate, ReviewCase, ReviewOutput
 from catalog.models import CpuSpec, MasterList, ModelSpecLink, PartCode, ServerSlotSpec
 from . import cis_sync, master_check, master_edit, model_specs, slots, spec
 from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, add_list_values, alias_dict, save_aliases, attach_ppt, attach_source, build_spec_excel, calc_items,
-                       case_items, case_projects, check_upload, clean_rack_data, rack_payload, save_rack, clean_items, generate, preview_excel, preview_tables, use_drafts, import_items, import_master, import_ppt_items, is_ppt,
+                       case_items, case_projects, check_upload, clean_rack_data, rack_payload, save_rack, clean_items, generate, preview_excel, preview_tables, use_drafts, import_items, import_master, import_ppt_items, import_ppt_excel_items, is_ppt,
                        list_dict, missing_codes, read_ppt, safe_stem, save_items, save_projects, set_source_skip, copy_case, next_version)
 
 CASE_FIELDS = ('title', 'line', 'product', 'year', 'status', 'note', 'input_mode')
@@ -605,6 +605,19 @@ def case_items_calc(request, case_id):
 def case_items_import(request, case_id):
     case = ReviewCase.objects.get(id=case_id)
     upload = request.FILES.get('file')
+    excel = request.FILES.get('excel')   # PPT와 함께 올린 엑셀 (2026-12-16): 둘을 합쳐 읽음
+    if is_ppt(upload) and excel:
+        check_upload(upload, exts=PPT_EXT, label='PPT')
+        check_upload(excel, exts=EXCEL_EXT)
+        data = upload.read()
+        items, warnings, _ = import_ppt_excel_items(case, data, upload.name, excel.read())
+        excel.seek(0)
+        attach_ppt(case, data, upload.name)
+        attach_source(case, excel)
+        case.save(update_fields=['source_ppt', 'source_ppt_name', 'source_excel', 'source_name', 'source_uploaded_at', 'updated_at'])
+        case.refresh_from_db()
+        warnings = list(warnings) + _cis_note(cis_sync.auto_fill_from_ppt(case, data, upload.name))
+        return items_response(case, items, warnings=warnings)
     if is_ppt(upload):
         check_upload(upload, exts=PPT_EXT, label='PPT')
         data = upload.read()
