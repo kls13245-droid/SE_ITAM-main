@@ -7,7 +7,7 @@ import MenuIcon from './MenuIcon';
 
 /*
  * 랙 현황판 (2026-12-09): 랙 U 그림을 나란히. (2026-12-16) 사이드바에서 체크한 랙을 건물과 상관없이 모두, 건물별로 묶어 보여 준다. 서버를 다른 랙(또는 같은 랙)의 빈 U로 끌어 놓으면
- * 확인 창 → POST /api/server/<id>/move/. 다른 건물이면 서버 현황 단지·현장도 바뀜(FieldChange로 미리 보여 줌). 놓을 자리는 파란 점선, 겹치거나 랙 밖이면 빨간 점선(놓아도 안 옮김).
+ * 확인 창 → POST /api/server/<id>/move/. 다른 건물이면 H/W 현황 단지·현장도 바뀜(FieldChange로 미리 보여 줌). 놓을 자리는 파란 점선, 겹치거나 랙 밖이면 빨간 점선(놓아도 안 옮김).
  * 놓은 자리의 U가 새 시작 U(아래 끝)가 되도록, 커서가 장비 가운데에 오게 계산한다.
  */
 // 1U 높이: 화면 높이에 맞춰 가장 높은 랙이 스크롤 없이 다 보이게 (1920×1080 모니터에서 약 15~17px).
@@ -45,16 +45,16 @@ const busy = (rack, start, size, exceptId) => {
   return hit ? `[${hit.hostname}] 장비와 겹칩니다.` : null;
 };
 
-// 다른 건물로 옮기면 연결된 서버 현황 기록의 단지·현장도 함께 바뀐다 (현장의 제품 부분은 유지)
+// 다른 건물로 옮기면 연결된 H/W 현황 기록의 단지·현장도 함께 바뀐다 (현장의 제품 부분은 유지)
 export function FieldChange({ fa, onOpen }) {
   return (
     <div className="mt-3 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
-      <b>서버 현황도 함께 바뀝니다.</b>
+      <b>H/W 현황도 함께 바뀝니다.</b>
       <div className="mt-1 grid grid-cols-[auto_1fr] gap-x-2">
         <span className="text-blue-700">단지</span><span>{fa.complex || '—'} → <b>{fa.new_complex}</b></span>
         <span className="text-blue-700">현장</span><span>{fa.site_group || '—'} → <b>{fa.new_site_group}</b></span>
       </div>
-      <button className="block mt-1 text-blue-700 hover:underline" onClick={() => onOpen(fa.id)}>서버 현황 기록 열기 →</button>
+      <button className="block mt-1 text-blue-700 hover:underline" onClick={() => onOpen(fa.id)}>H/W 현황 기록 열기 →</button>
     </div>
   );
 }
@@ -71,7 +71,7 @@ export function MoveDialog({ move, onClose, onMoved, showToast, onOpenFieldAsset
   const go = () => {
     setSaving(true);
     apiJson(`/api/server/${server.id}/move/`, jsonBody('POST', { rack_id: toRack.id, start_u: start }))
-      .then((r) => { showToast(`${server.hostname}: ${r.from} → ${r.to}${r.field_asset_changed ? ` (서버 현황: ${r.field_asset_changed})` : ''}`); onMoved(r); })
+      .then((r) => { showToast(`${server.hostname}: ${r.from} → ${r.to}${r.field_asset_changed ? ` (H/W 현황: ${r.field_asset_changed})` : ''}`); onMoved(r); })
       .catch((e) => showToast(e.message, 'error'))
       .finally(() => setSaving(false));
   };

@@ -456,6 +456,7 @@ FIELD_COLUMNS = {
     "cpu": ["cpu"], "memory": ["memory"], "network": ["network"], "disk": ["disk"],
     "fans": ["fans"], "cache_battery": ["cache_battery", "cache battery"],
     "note": ["note", "비고"],
+    "hw_type": ["hw_type", "종류", "구분", "type"],
 }
 FIELD_HEADER_MAP = {_norm_header(a): k for k, aliases in FIELD_COLUMNS.items() for a in aliases}
 
@@ -535,6 +536,9 @@ def import_field_assets(raw: bytes, dry_run=False):
                 values["pm_date"] = _parse_date(item.get("pm_date"), "PM 날짜")
                 values["warranty_end"] = _parse_date(item.get("warranty_end"), "워런티 종료")
                 values["health"] = clean_health(item, FieldAsset.HEALTH_PARTS)
+                hw = _hw_type(item.get("hw_type"))   # 종류 열이 있으면 그 값, 없으면 새 장비만 모델명으로 추정
+                if hw:
+                    values["hw_type"] = hw
                 check_text(FieldAsset, {**values, "monday_item_id": item.get("monday_item_id") or ""})
                 values["imported_at"] = now
 
@@ -569,6 +573,7 @@ def import_field_assets(raw: bytes, dry_run=False):
                         continue
                     values["locally_modified"] = True  # monday와 무관하게 ITAM에서 등록한 장비
 
+                values.setdefault("hw_type", guess_hw_type(values["model_name"], values["product"], values["hostname"]))
                 index(FieldAsset.objects.create(monday_item_id=mid, **values))
                 created += 1
             except ValidationError as e:
@@ -581,7 +586,7 @@ def import_field_assets(raw: bytes, dry_run=False):
 
 # 직접 작성용 양식 (monday PM 현황과 같은 열 + 맨 끝에 선택 항목 monday ID)
 FIELD_TEMPLATE_COLUMNS = [
-    ("Hostname", "P1D-DB-A"), ("그룹(현장/제품)", "P1D DM"), ("단지", "Memory"), ("제품명", "DM"),
+    ("Hostname", "P1D-DB-A"), ("종류", "서버"), ("그룹(현장/제품)", "P1D DM"), ("단지", "Memory"), ("제품명", "DM"),
     ("상태", "가동"), ("Model", "DL360 Gen10"), ("S/N", "SGH123ABCD"), ("IPMI IP", "100.100.110.1"),
     ("Public IP", "10.120.13.10"), ("Private IP", "100.100.100.1"), ("IPMI 상태", "접속 가능"),
     ("PM 날짜", "2026-11-09"), ("PM 상태", "완료"), ("워런티 종료", "2028-12-31"),
@@ -604,6 +609,34 @@ def field_template_csv():
 FIELD_STATUSES = ("가동", "Setup 전", "운영 전환", "확인 필요", "Parts 교체 필요", "유휴 서버 전환", "사용불가", "폐기")
 IPMI_STATUSES = ("접속 가능", "접속 불가", "확인 필요", "IP 없음")
 HEALTH_VALUES = ("정상", "Fault", "Disable", "")
+# 스토리지로 볼 모델명·제품명 낱말 (2026-12-16). intake/setup_read.py STORAGE_RE 에 흔한 스토리지 제품군을 더함
+STORAGE_MODEL_RE = re.compile(
+    r"UNITY|STORAGE|스토리지|PURE|FLASH\s*ARRAY|FLASHBLADE|NETAPP|\bFAS\s?\d|\bAFF\b|POWER\s*STORE|POWER\s*VAULT|POWER\s*SCALE|"
+    r"ISILON|\bME[45]\d*\b|\bNAS\b|\bSAN\b|\bVNX|\bVMAX|POWERMAX|NIMBLE|ALLETRA|3PAR|PRIMERA|\bMSA\s?\d|\bEVA\b|"
+    r"\bVSP\b|OCEANSTOR|COMPELLENT|EQUALLOGIC|DATA\s*DOMAIN|STOREONCE|STORWIZE|FLASHSYSTEM|SYNOLOGY|QNAP", re.I)
+# 호스트명에서는 낱말로 떨어진 STORAGE·STG·NAS 만 (예: P1D-STG-01)
+STORAGE_HOST_RE = re.compile(r"(^|[^A-Z0-9])(STORAGE|STG|NAS)([^A-Z0-9]|$)", re.I)
+
+
+def guess_hw_type(model_name="", product="", hostname=""):
+    """모델명·제품명·호스트명으로 서버/스토리지를 추정 ('server' | 'storage')"""
+    if STORAGE_MODEL_RE.search(f"{model_name or ''} {product or ''}") or STORAGE_HOST_RE.search(hostname or ""):
+        return "storage"
+    return "server"
+
+
+def _hw_type(value, current=None):
+    """화면·CSV 의 종류 값 → 'server'|'storage'. 한글·영문 모두 받음, 빈 값이면 None"""
+    v = (value or "").strip().lower()
+    if not v:
+        return None
+    if v in ("server", "서버", "svr"):
+        return "server"
+    if v in ("storage", "스토리지", "stg"):
+        return "storage"
+    raise ValidationError(f"종류는 '서버' 또는 '스토리지'만 됩니다: '{value}'")
+
+
 FIELD_TEXT_KEYS = ("hostname", "site_group", "complex", "product", "status", "model_name", "serial_number",
                    "ipmi_ip", "public_ip", "private_ip", "ipmi_status", "pm_status", "note")
 
@@ -648,6 +681,12 @@ def clean_field_asset(data, asset=None):
             out[k] = _parse_date(data.get(k), label)
     if "health" in data or not asset:
         out["health"] = clean_health(data.get("health"), FieldAsset.HEALTH_PARTS)
+    if "hw_type" in data:
+        t = _hw_type(data.get("hw_type"))
+        if t:
+            out["hw_type"] = t
+    if not asset and "hw_type" not in out:   # 새 장비: 고르지 않았으면 모델명으로 추정
+        out["hw_type"] = guess_hw_type(out.get("model_name"), out.get("product"), out.get("hostname"))
     out["locally_modified"] = True
     return out
 
@@ -899,7 +938,7 @@ def move_check(server, rack, start_u, new_hostname=None):
                    if re.sub(r"\s+", " ", (o.site_group or "").strip()).lower() == norm]
             if dup:
                 clash = True
-                problems.append(f"서버 현황에 같은 호스트명·현장({name} · {site})이 이미 있습니다.")
+                problems.append(f"H/W 현황에 같은 호스트명·현장({name} · {site})이 이미 있습니다.")
         fa = {"id": f.id, "complex": f.complex, "site_group": f.site_group,
               "new_complex": new_complex, "new_site_group": new_site}
     return {"problems": problems, "cross_building": cross, "hostname_clash": clash, "hostname": name,
@@ -987,7 +1026,7 @@ def rack_move_check(rack, building, new_name=None):
             norm = re.sub(r"\s+", " ", new_site.strip()).lower()
             if any(re.sub(r"\s+", " ", (o.site_group or "").strip()).lower() == norm
                    for o in FieldAsset.objects.filter(hostname__iexact=f.hostname).exclude(id=f.id)):
-                warnings.append(f"서버 현황에 같은 호스트명·현장({f.hostname} · {new_site})이 이미 있습니다. (그대로 옮깁니다)")
+                warnings.append(f"H/W 현황에 같은 호스트명·현장({f.hostname} · {new_site})이 이미 있습니다. (그대로 옮깁니다)")
             changes.append({"asset": f, "hostname": f.hostname, "from": f"{f.complex} › {f.site_group}",
                             "to": f"{new_complex} › {new_site}", "complex": new_complex, "site_group": new_site})
     return {"problems": problems, "warnings": warnings, "name_clash": name_clash, "name": name,

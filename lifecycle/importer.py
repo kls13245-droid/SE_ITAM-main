@@ -454,7 +454,7 @@ def seed_field_warranty(apply=False, user=None):
         from simple_history.utils import bulk_create_with_history
         bulk_create_with_history([WarrantyPeriod(
             serial_number=f.serial_number.strip(), hostname=f.hostname, model_name=f.model_name, end=f.warranty_end,
-            reason='import', note='서버 현황 워런티 종료 칸에서 옮김', created_by=user if getattr(user, 'pk', None) else None,
+            reason='import', note='H/W 현황 워런티 종료 칸에서 옮김', created_by=user if getattr(user, 'pk', None) else None,
         ) for f in todo], WarrantyPeriod)
         result.update(applied=True, message=f'워런티 기간 {len(todo)}건을 만들었습니다.')
     return result

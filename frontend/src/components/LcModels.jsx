@@ -9,7 +9,7 @@ import { ANNOUNCE_STYLE, btnDanger, btnGhost, btnPrimary, fmtDate, fmtDateTime, 
  *  - 제조사와 모델을 나눠 저장 (분류+제조사+모델이 같으면 같은 모델). 'A30'처럼 이름이 같아도 분류로 구분.
  *  - 발표 상태: 발표됨 / 미발표('N/A') / 미확인(아직 안 적음).
  *  - 대체 모델은 글자가 아니라 다른 모델로 연결. 날짜를 바꿀 때는 사유를 적고 변경 이력에 남는다.
- *  - '사용 장비'는 서버 현황·랙 장비·입고 장비의 모델 이름으로 센다 (장비 표 통합 전).
+ *  - '사용 장비'는 H/W 현황·랙 장비·입고 장비의 모델 이름으로 센다 (장비 표 통합 전).
  */
 export default function LcModels({ opts, showToast, askDelete }) {
   const [cat, setCat] = useState('');
@@ -86,7 +86,7 @@ export default function LcModels({ opts, showToast, askDelete }) {
       )}
       {devices && (
         <Modal title={`${devices.m.maker} ${devices.m.model} 사용 장비 ${devices.count}대`} icon={<Server size={18} className="text-indigo-600" />} onClose={() => setDevices(null)}>
-          <p className="text-xs text-slate-400">서버 현황·랙 장비·입고 장비의 모델 이름에 '{devices.m.model}'이 들어간 장비입니다 (장비 표 통합 전이라 이름으로 찾음).</p>
+          <p className="text-xs text-slate-400">H/W 현황·랙 장비·입고 장비의 모델 이름에 '{devices.m.model}'이 들어간 장비입니다 (장비 표 통합 전이라 이름으로 찾음).</p>
           <table className="min-w-full"><thead><tr><th className={th}>호스트명</th><th className={th}>S/N</th><th className={th}>어디</th></tr></thead>
             <tbody className="divide-y divide-slate-100">{devices.devices.map((x, i) => <tr key={i}><td className={td}>{x.hostname}</td><td className={`${td} font-mono text-xs`}>{x.serial_number || '-'}</td><td className={td}>{x.where}</td></tr>)}</tbody></table>
         </Modal>

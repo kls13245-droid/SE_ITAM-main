@@ -15,7 +15,7 @@ import MenuIcon from './MenuIcon';
  *  - S/W 라이선스: 영구·구독 관리대장 (LcLicenses)
  *  - 워런티: 장비 S/N별 기간 (LcWarranty)
  *  - EOL·EOSL: 모델 수명 주기 (LcModels)
- *  - monday 이관 (관리자): EOL 보드·구독 라이선스 보드 엑셀, 서버 현황 워런티 종료 칸
+ *  - monday 이관 (관리자): EOL 보드·구독 라이선스 보드 엑셀, H/W 현황 워런티 종료 칸
  */
 const TABS = [
   ['expiry', '만료 관리', BellRing], ['licenses', 'S/W 라이선스', FileKey2], ['warranty', '워런티', ShieldCheck], ['models', 'EOL·EOSL', Cpu],
@@ -127,7 +127,7 @@ function Expiry({ showToast, onOpen }) {
 const KINDS = {
   eol: ['H/W EOL·EOSL 보드', "monday 'SE파트 - H/W EOL 및 EOSL'"],
   sub: ['구독 라이선스 보드', "monday '[라이센스]구독 라이센스 관리'"],
-  field: ['서버 현황 워런티', "서버 현황의 '워런티 종료' 칸"],
+  field: ['H/W 현황 워런티', "H/W 현황의 '워런티 종료' 칸"],
 };
 const CAT = { server: '서버', storage: '스토리지', gpu: 'GPU', switch: '스위치', software: 'S/W', etc: '기타' };
 const ACTION = { create: ['새로', 'text-emerald-700'], update: ['바뀜', 'text-blue-700'], same: ['같음', 'text-slate-400'], skip: ['건너뜀', 'text-slate-400'] };
@@ -183,7 +183,7 @@ function ImportModal({ onClose, onApplied, showToast }) {
       </div>
       <p className="text-xs text-slate-500">
         {kind === 'field'
-          ? <>서버 현황에서 <b>S/N과 워런티 종료일이 있는 장비</b>를 워런티 기간 첫 줄로 옮깁니다. 이미 워런티 기록이 있는 S/N은 건너뜁니다.</>
+          ? <>H/W 현황에서 <b>S/N과 워런티 종료일이 있는 장비</b>를 워런티 기간 첫 줄로 옮깁니다. 이미 워런티 기록이 있는 S/N은 건너뜁니다.</>
           : <>{KINDS[kind][1]} 보드에서 <b>⋯ → 보드 내보내기 → 엑셀로 내보내기</b> 한 파일을 그대로 올리세요. 먼저 검사 결과만 보여 주고 <b>반영</b>을 눌러야 저장합니다. 여러 번 넣어도 같은 줄이 두 번 생기지 않습니다.</>}
         {kind === 'sub' && <> 라이선스 키는 암호화해 저장하고 이 화면에는 보이지 않습니다. <b>반영 후 monday 보드의 키 칸을 지워 주세요.</b></>}
       </p>

@@ -6,7 +6,7 @@ import { STATUS_STYLE, WARRANTY_LABEL, btnGhost, btnPrimary, btnSmall, fmtDate, 
 
 /*
  * 장비별 워런티 (2026-12-09): 최초·연장마다 기간을 한 줄씩 쌓고, 지금 종료일 = 가장 늦은 줄.
- * 장비 표 통합 결정 전이라 제조사 S/N 글자로 묶는다. 서버 현황의 '워런티 종료' 칸은 'monday 이관'에서 첫 줄로 옮긴다.
+ * 장비 표 통합 결정 전이라 제조사 S/N 글자로 묶는다. H/W 현황의 '워런티 종료' 칸은 'monday 이관'에서 첫 줄로 옮긴다.
  */
 export default function LcWarranty({ opts, showToast }) {
   const [q, setQ] = useState('');
@@ -41,7 +41,7 @@ export default function LcWarranty({ opts, showToast }) {
           </thead>
           <tbody className="divide-y divide-slate-100">
             {rows === null && <tr><td colSpan={9} className="p-6 text-center text-slate-400"><Loader2 className="inline animate-spin" size={18} /></td></tr>}
-            {rows?.length === 0 && <tr><td colSpan={9} className="p-6 text-center text-sm text-slate-400">워런티 기록이 없습니다. <b>monday 이관 → 서버 현황 워런티</b>로 기존 종료일을 옮기거나 직접 추가해 주세요.</td></tr>}
+            {rows?.length === 0 && <tr><td colSpan={9} className="p-6 text-center text-sm text-slate-400">워런티 기록이 없습니다. <b>monday 이관 → H/W 현황 워런티</b>로 기존 종료일을 옮기거나 직접 추가해 주세요.</td></tr>}
             {rows?.map(w => (
               <Fragment key={w.serial_number}>
                 <tr className="hover:bg-indigo-50/40">

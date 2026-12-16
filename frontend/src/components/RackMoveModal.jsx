@@ -9,10 +9,10 @@ import { buildingGroups } from './siteStandard';
  *  왼쪽 = 출발: 건물(처음엔 지금 건물)과 랙을 골라 구성도(U 그림)로 / 오른쪽 = 도착: 건물(사이트 기준표 순서)과 랙을 골라 구성도로
  *  · 서버 옮기기: 왼쪽 구성도의 장비를 오른쪽 구성도의 빈 U로 끌어 놓기 (또는 장비를 누르고 오른쪽 빈 U를 누르기).
  *    같은 건물·같은 랙 안에서 자리만 바꾸는 것도 됨. POST /api/server/<id>/move/ (dry_run 으로 먼저 검사:
- *    U 겹침·랙 높이·옮길 건물의 같은 호스트명 → 겹치면 새 호스트명 칸, 다른 건물이면 서버 현황 단지·현장도 바뀜)
+ *    U 겹침·랙 높이·옮길 건물의 같은 호스트명 → 겹치면 새 호스트명 칸, 다른 건물이면 H/W 현황 단지·현장도 바뀜)
  *  · 랙 옮기기: 왼쪽 랙을 통째로 오른쪽 건물로 끌어 놓기 (또는 「여기로 옮기기」 칸 누르기). 장비는 U 그대로 따라감.
  *    POST /api/rack/<id>/move/ (dry_run: 같은 이름 랙이면 「새 랙 이름」 칸 → new_name 으로 이름 바꿔 옮김,
- *    같은 호스트명은 경고만 — 랙이 달라 구분됨, 서버 현황 바뀌는 목록)
+ *    같은 호스트명은 경고만 — 랙이 달라 구분됨, H/W 현황 바뀌는 목록)
  *  아래 확인 칸에서 「옮기기」를 눌러야 저장. 옮긴 뒤 두 구성도가 바로 새 자리로 바뀐다.
  */
 const PX_MIN = 7, PX_MAX = 17;
@@ -195,9 +195,9 @@ export default function RackMoveModal({ siteData, building, initialRackId, initi
     setSaving(true);
     const req = plan.kind === 'server'
       ? apiJson(`/api/server/${plan.server.id}/move/`, jsonBody('POST', { rack_id: plan.toRack.id, start_u: plan.start, ...(rename !== null ? { new_hostname: rename } : {}) }))
-        .then(r => showToast(`${r.renamed ? `이름 ${r.renamed} · ` : `${plan.server.hostname}: `}${r.from} → ${r.to}${r.field_asset_changed ? ` (서버 현황: ${r.field_asset_changed})` : ''}`))
+        .then(r => showToast(`${r.renamed ? `이름 ${r.renamed} · ` : `${plan.server.hostname}: `}${r.from} → ${r.to}${r.field_asset_changed ? ` (H/W 현황: ${r.field_asset_changed})` : ''}`))
       : apiJson(`/api/rack/${plan.rack.id}/move/`, jsonBody('POST', { building_id: plan.to.b.id, ...(rackRename !== null ? { new_name: rackRename } : {}) }))
-        .then(r => { showToast(r.field_changed ? `${r.message} (서버 현황 ${r.field_changed}대 위치도 바뀜)` : r.message); setSrcId(srcRacks.find(x => x.id !== plan.rack.id)?.id); });
+        .then(r => { showToast(r.field_changed ? `${r.message} (H/W 현황 ${r.field_changed}대 위치도 바뀜)` : r.message); setSrcId(srcRacks.find(x => x.id !== plan.rack.id)?.id); });
     req.then(() => { setPlan(null); setPicked(null); setRename(null); setRackRename(null); onMoved(); })
       .catch(e => showToast(e.message, 'error'))
       .finally(() => setSaving(false));
@@ -366,7 +366,7 @@ export default function RackMoveModal({ siteData, building, initialRackId, initi
                       : check.problems.map(p => <div key={p} className="text-rose-700 flex items-start gap-1"><AlertTriangle size={13} className="mt-0.5 shrink-0" />{p}</div>)}
                 </div>
                 {plan.kind === 'server' && ok && check.cross_building && check.field_asset?.new_complex && (
-                  <div className="mt-1 text-xs text-blue-800">서버 현황도 바뀜: {check.field_asset.complex} › {check.field_asset.site_group} → <b>{check.field_asset.new_complex} › {check.field_asset.new_site_group}</b>
+                  <div className="mt-1 text-xs text-blue-800">H/W 현황도 바뀜: {check.field_asset.complex} › {check.field_asset.site_group} → <b>{check.field_asset.new_complex} › {check.field_asset.new_site_group}</b>
                     {onOpenFieldAsset && <button className="ml-2 text-blue-600 hover:underline" onClick={() => onOpenFieldAsset(check.field_asset.id)}>기록 열기</button>}</div>
                 )}
                 {plan.kind === 'rack' && check?.warnings?.length > 0 && (
@@ -376,7 +376,7 @@ export default function RackMoveModal({ siteData, building, initialRackId, initi
                 )}
                 {plan.kind === 'rack' && check?.field_changes?.length > 0 && (
                   <details className="mt-1 text-xs text-slate-600">
-                    <summary className="cursor-pointer">서버 현황 {check.field_changes.length}대의 단지·현장이 함께 바뀝니다</summary>
+                    <summary className="cursor-pointer">H/W 현황 {check.field_changes.length}대의 단지·현장이 함께 바뀝니다</summary>
                     <ul className="mt-1 max-h-20 overflow-y-auto pl-4 list-disc">{check.field_changes.map(f => <li key={f.hostname + f.from}><b>{f.hostname}</b> · {f.from} → {f.to}</li>)}</ul>
                   </details>
                 )}
@@ -393,7 +393,7 @@ export default function RackMoveModal({ siteData, building, initialRackId, initi
                     <span className="text-slate-600 shrink-0">새 호스트명</span>
                     <input autoFocus value={rename ?? ''} onChange={(e) => setRename(e.target.value)} placeholder={`${plan.server.hostname}-2`}
                       className={`border rounded-lg px-2 py-1 font-mono text-sm w-56 ${check?.hostname_clash ? 'border-red-400 bg-red-50/40' : 'border-slate-300'}`} />
-                    <span className="text-xs text-slate-500">랙 장비·서버 현황 이름이 함께 바뀝니다</span>
+                    <span className="text-xs text-slate-500">랙 장비·H/W 현황 이름이 함께 바뀝니다</span>
                   </label>
                 )}
               </div>

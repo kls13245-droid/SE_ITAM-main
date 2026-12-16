@@ -320,7 +320,7 @@ export default function App() {
     }).catch(err => showToast(err.message, 'error'));
   };
 
-  // 서버 현황(현장 장비) 기록으로 이동 (옮기기 안내의 바로가기)
+  // H/W 현황(현장 장비) 기록으로 이동 (옮기기 안내의 바로가기)
   const openFieldAsset = (id) => { setMovingElsewhere(false); setSearchTerm(''); setFieldFocusId(id); setView('field'); };
 
   const handleFieldSearchSelect = (asset) => {
@@ -1037,7 +1037,7 @@ export default function App() {
           }}
           search={(<>
             <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none"><Search size={15} className={searchTerm ? 'text-slate-800' : 'text-slate-400'} /></div>
-            <input id="globalSearchInput" type="text" placeholder="전체 검색 (장비·S/N·IP · 장애 · 심의 · 납품 · PJT 코드)" title="랙 장비·서버 현황·장애·유지보수·ADB 심의·발주·납품 비교·기준정보를 함께 찾습니다" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full bg-slate-100/80 hover:bg-slate-100 focus:bg-white border border-transparent focus:border-slate-300 rounded-xl py-2 pl-10 pr-14 text-[13px] text-slate-800 placeholder-slate-400 outline-none focus:ring-4 focus:ring-slate-900/5 transition-all" />
+            <input id="globalSearchInput" type="text" placeholder="전체 검색 (장비·S/N·IP · 장애 · 심의 · 납품 · PJT 코드)" title="랙 장비·H/W 현황·장애·유지보수·ADB 심의·발주·납품 비교·기준정보를 함께 찾습니다" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full bg-slate-100/80 hover:bg-slate-100 focus:bg-white border border-transparent focus:border-slate-300 rounded-xl py-2 pl-10 pr-14 text-[13px] text-slate-800 placeholder-slate-400 outline-none focus:ring-4 focus:ring-slate-900/5 transition-all" />
             {!searchTerm && <kbd className="hidden sm:block absolute right-2.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 text-[10px] font-mono text-slate-400 bg-white border border-slate-200 rounded-md pointer-events-none">Ctrl K</kbd>}
             {searchTerm && (
               <div className="absolute top-full left-0 right-0 mt-2 bg-white rounded-xl shadow-2xl border border-slate-200 overflow-hidden max-h-[400px] overflow-y-auto animate-in fade-in">
@@ -1059,7 +1059,7 @@ export default function App() {
                     ))}
                     {fieldSearchResults.total > 0 && (
                       <div className="px-4 pt-3 pb-1 text-[10px] font-bold text-orange-500 uppercase flex justify-between">
-                        <span>서버 현황</span><span>{fieldSearchResults.total > 10 ? `${fieldSearchResults.total}건 중 10건` : `${fieldSearchResults.total}건`}</span>
+                        <span>H/W 현황</span><span>{fieldSearchResults.total > 10 ? `${fieldSearchResults.total}건 중 10건` : `${fieldSearchResults.total}건`}</span>
                       </div>
                     )}
                     {fieldSearchResults.items.map(a => (
@@ -1169,8 +1169,9 @@ export default function App() {
           ) : view === 'master' ? (
             <MasterData key={searchFocus?.view === 'master' ? searchFocus.n : 'master'} showToast={showToast} askDelete={askDelete}
               {...(searchFocus?.view === 'master' ? { initialTab: searchFocus.tab, initialSub: searchFocus.sub || 'pjt', initialQ: searchFocus.q } : {})} />
-          ) : view === 'field' ? (
-            <FieldAssets showToast={showToast} focusId={fieldFocusId} onFocusHandled={() => setFieldFocusId(null)} askDelete={askDelete}
+          ) : view === 'field' || view === 'storage' ? (
+            <FieldAssets hwType={view === 'storage' ? 'storage' : 'server'} onHwType={(t) => setView(t === 'storage' ? 'storage' : 'field')}
+              showToast={showToast} focusId={fieldFocusId} onFocusHandled={() => setFieldFocusId(null)} askDelete={askDelete}
               onPlaced={() => fetchSiteData(true)} onOpenRack={openRackFromField} />
           ) : view === 'dashboard' ? (
             <Dashboard stats={dashboardStats} onOpenStatus={openStatusDrillDown} onOpenReviews={openReviews}
