@@ -163,8 +163,9 @@ def cases(request):
     # PJT 코드 (ADB 심의, 2026-12-15): 파일을 저장하기 전에 코드부터 확인
     pjt_rows = _pjt_rows(data)
     upload = request.FILES.get('file')
+    excel = request.FILES.get('excel')   # PPT와 함께 고른 엑셀 (2026-12-16): 둘을 합쳐 구매 사양을 채움
     if is_ppt(upload):
-        return _create_from_ppt(request, case, upload, _projects_of(data), pjt_rows)
+        return _create_from_ppt(request, case, upload, _projects_of(data), pjt_rows, excel=excel)
     if upload:
         info = attach_source(case, upload)
         case.input_mode = 'EXCEL'
@@ -208,7 +209,7 @@ def set_pjts(case, codes, rows=None):
     return _set(case, codes, rows)
 
 
-def _create_from_ppt(request, case, upload, projects=None, pjt_rows=None):
+def _create_from_ppt(request, case, upload, projects=None, pjt_rows=None, excel=None):
     """완성된 투자심의 PPT로 심의건 만들기: 업무명·라인명·제품은 비어 있으면 PPT에서, 구매 사양은 PPT 표에서 채운다
 
     projects: 새 심의건 창에서 과제를 2개 이상 넣었으면 그 목록. PPT에서 읽은 줄은 모두 첫 과제에 들어간다
@@ -216,6 +217,18 @@ def _create_from_ppt(request, case, upload, projects=None, pjt_rows=None):
     check_upload(upload, exts=PPT_EXT, label='PPT')
     data = upload.read()
     out = read_ppt(data, upload.name)
+    if excel:
+        # PPT + 엑셀 함께: 엑셀 줄로 PPT의 빈 칸(NIC·HBA·코어·VM 수·스토리지 가용률 등)을 채움 (reviews/merge_src.py)
+        from . import merge_src
+        from .services import read_excel_items
+        check_upload(excel, exts=EXCEL_EXT)
+        xl_items, xl_warnings = read_excel_items(excel.read())
+        excel.seek(0)
+        n_ppt = len(out['items'])
+        out['items'], merge_warnings = merge_src.merge(out['items'], xl_items)
+        out['warnings'] = [f'PPT와 엑셀을 함께 읽어 합쳤습니다 (PPT {n_ppt}줄 + 엑셀 {len(xl_items)}줄 → {len(out["items"])}줄). '
+                           'CPU·메모리 표기·License·NW 유형은 PPT, NIC·HBA·코어·VM 수·스토리지 가용률은 엑셀 값입니다.'] \
+            + merge_warnings + [w for w in out['warnings'] if 'PPT에 없어 비워' not in w] + [f'(엑셀) {w}' for w in xl_warnings]
     for k in ('title', 'line', 'product'):
         if not getattr(case, k):
             setattr(case, k, (out['info'].get(k) or '')[:ReviewCase._meta.get_field(k).max_length])
@@ -226,6 +239,8 @@ def _create_from_ppt(request, case, upload, projects=None, pjt_rows=None):
         it['id'] = None
         it['from_source'] = True   # 원본 PPT에서 가져온 줄
     attach_ppt(case, data, upload.name)   # 내려받을 때 이 원본에 ITAMS 부분만 바꿔 끼움
+    if excel:
+        attach_source(case, excel)   # 함께 올린 엑셀도 원본으로 보관
     with transaction.atomic():
         case.save()
         if projects is not None:

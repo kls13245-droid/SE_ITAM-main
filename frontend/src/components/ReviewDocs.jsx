@@ -37,7 +37,7 @@ const STATUS_STYLE = {
   REJECTED: 'bg-red-50 text-red-600 border-red-200',
   DONE: 'bg-emerald-50 text-emerald-700 border-emerald-200',
 };
-const EMPTY_FORM = { title: '', line: '', product: '', year: String(new Date().getFullYear()), file: null, pjts: [] };
+const EMPTY_FORM = { title: '', line: '', product: '', year: String(new Date().getFullYear()), file: null, excel: null, pjts: [] };
 
 // PJT 코드 칩 (목록·상세)
 function PjtChips({ codes, small = false }) {
@@ -255,6 +255,13 @@ function CreateCase({ onCreated, onCancel, showToast }) {
   const [busy, setBusy] = useState(false);
   const isPpt = /\.pptx$/i.test(form.file?.name || '');
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }));
+  // 파일 고르기: 하나, 또는 PPT 1개 + 엑셀 1개 (2026-12-16)
+  const pickFiles = (fs) => {
+    const ppt = fs.find(f => /\.pptx$/i.test(f.name));
+    const xl = fs.find(f => !/\.pptx$/i.test(f.name));
+    if (fs.length > 2 || (fs.length === 2 && !(ppt && xl))) { showToast('PPT 1개와 엑셀 1개를 함께 고르거나, 파일 하나만 골라 주세요.', 'error'); return; }
+    setForm(s => ({ ...s, file: ppt || xl, excel: ppt && xl ? xl : null }));
+  };
   // 첫 PJT 코드를 고르면 연도를 코드에서, 라인·제품은 비어 있을 때만 채운다 (PPT를 고른 경우 라인·제품은 PPT에서 읽도록 비워 둠)
   const fromPjt = (p) => setForm(f => ({
     ...f, year: p.sales_year || f.year,
@@ -263,7 +270,8 @@ function CreateCase({ onCreated, onCancel, showToast }) {
   const submit = (e) => {
     e.preventDefault();
     setBusy(true);
-    const { file, projects, pjts, ...fields } = form;
+    const { file, excel, projects, pjts, ...fields } = form;
+    if (excel) fields.excel = excel;   // PPT와 함께 고른 엑셀 (둘을 합쳐 읽음)
     // 과제가 2개 이상일 때만 보낸다 (multipart라 JSON 글자로)
     if ((projects || []).length >= 2) fields.projects = JSON.stringify(projects.map(({ name, product }) => ({ name, product })));
     if (pjts.length) fields.pjts = JSON.stringify(pjts);
@@ -279,13 +287,15 @@ function CreateCase({ onCreated, onCancel, showToast }) {
       <div className="p-4 rounded-xl bg-violet-50 border border-violet-100">
         <div className="text-sm font-bold text-violet-800 mb-2">구매 사양 엑셀 (.xlsm / .xlsx) 또는 완성된 심의 PPT (.pptx), 선택</div>
         <div className="flex items-center gap-3">
-          <FileButton accept=".xlsm,.xlsx,.pptx" onPick={(f) => setForm(s => ({ ...s, file: f }))} className={btnGhost}><Upload size={14} /> 파일 고르기</FileButton>
-          <span className="text-sm text-slate-600 truncate">{form.file?.name || '선택한 파일 없음'}</span>
+          <FileButton accept=".xlsm,.xlsx,.pptx" multiple onPick={pickFiles} className={btnGhost}><Upload size={14} /> 파일 고르기</FileButton>
+          <span className="text-sm text-slate-600 truncate">{[form.file?.name, form.excel?.name].filter(Boolean).join(' + ') || '선택한 파일 없음'}</span>
         </div>
         <p className="text-xs text-violet-700/80 mt-2">
-          {isPpt
+          {form.excel
+            ? 'PPT와 엑셀을 합쳐 구매 사양을 채웁니다: CPU·메모리 표기·License·NW 유형은 PPT, NIC·HBA·코어·VM 수·스토리지 가용률 등 PPT에 없는 칸은 엑셀에서. 두 파일 모두 원본으로 보관합니다.'
+            : isPpt
             ? "PPT의 비용 내역·HW/SW 자원 현황 표에서 구매 사양(서버·스토리지·ETC·NW·License)을 채웁니다. 업무명·라인명·제품을 비워 두면 PPT에서 읽어 옵니다. 만든 뒤 구매 사양 화면에서 확인하고 '구매 사양 엑셀'로 내려받을 수 있습니다. 올린 PPT는 보관해 두었다가, PPT를 만들 때 ITAMS가 만드는 표·구성도만 바꿔 끼우고 다른 쪽은 그대로 둡니다."
-            : "파일 없이 만들면 심의건 화면에서 구매 사양을 직접 입력합니다. 엑셀을 고르면 업무명을 비워 둬도 엑셀의 '구매 사양' 시트에서 읽어 옵니다. 완성된 심의 PPT를 고르면 PPT 표에서 구매 사양을 채웁니다."}
+            : "파일 없이 만들면 심의건 화면에서 구매 사양을 직접 입력합니다. 엑셀을 고르면 업무명을 비워 둬도 엑셀의 '구매 사양' 시트에서 읽어 옵니다. 완성된 심의 PPT를 고르면 PPT 표에서 구매 사양을 채웁니다. PPT와 엑셀을 함께 고르면(Ctrl+클릭) 둘을 합쳐 읽습니다."}
         </p>
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
