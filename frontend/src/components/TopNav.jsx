@@ -22,6 +22,8 @@ function SubIcon({ sub, on, size = 22 }) {
  *    마우스가 벗어나면 잠깐 뒤 닫힘. 터치 화면은 누르면 열리고 바깥을 누르면 닫힘. Esc 로도 닫힘.
  *    지금 보는 하위 메뉴는 상단 메뉴 이름 옆 작은 아이콘으로 표시. 패널은 하위 메뉴를 가로로 늘어놓는다
  *  2줄: 하위 메뉴 안의 탭 (이름 있는 탭이 있을 때만)
+ *  (2026-12-16) 1줄은 넓은 화면(lg 이상)에서 꺾이지 않게 고정: 폭이 모자라면 부제·장비 수(1600px 미만)·펼침 화살표·지금 아이콘(1360px 미만)을
+ *  숨긴다. 메뉴는 줄어들지 않고 검색칸이 먼저 줄어든다(최소 150px) (윈도 글꼴은 미리보기보다 넓어서 기준정보가 다음 줄로 꺾였음)
  * 메뉴를 누르면 onOpen(화면 키). 사이트 현황(topology)은 App이 마지막으로 보던 건물로 연다.
  * 검색 상자와 결과 목록은 App이 만들어 search로 넘긴다 (입력칸 id = globalSearchInput).
  */
@@ -72,17 +74,17 @@ export default function TopNav({ activeView, onOpen, onLogout, search, user, ass
 
   return (
     <header className="sticky top-0 z-40 shrink-0 bg-white border-b border-slate-200">
-      <div className="max-w-[1440px] mx-auto px-4 sm:px-8 flex flex-wrap items-center gap-x-5 gap-y-1">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-8 flex flex-wrap lg:flex-nowrap items-center gap-x-3 xl:gap-x-5 gap-y-1">
         <button onClick={() => onOpen('dashboard')} className="flex items-end gap-2.5 py-3 shrink-0" title="홈">
           {/* 로고: logo-mirero.png = 회사 로고(주황) 그대로, logo-mism-dark.png = 그 아래 MiSM(검정). 어두운 바탕용은 logo-mism-light.png */}
           <span className="flex items-end gap-1.5">
             <img src={`${import.meta.env.BASE_URL}logo-mirero.png`} alt="mirero" className="h-[21px] w-auto" />
             <img src={`${import.meta.env.BASE_URL}logo-mism-dark.png`} alt="MiSM" className="h-[10px] w-auto mb-[2px]" />
           </span>
-          <span className="hidden min-[1400px]:inline-block mb-[1px] pl-2.5 border-l border-slate-200 text-[11px] leading-[14px] font-medium text-slate-500 whitespace-nowrap">Mirero Service Management</span>
+          <span className="hidden min-[1600px]:inline-block mb-[1px] pl-2.5 border-l border-slate-200 text-[11px] leading-[14px] font-medium text-slate-500 whitespace-nowrap">Mirero Service Management</span>
         </button>
 
-        <nav ref={navRef} aria-label="주 메뉴" className="flex flex-wrap items-center flex-1 min-w-0">
+        <nav ref={navRef} aria-label="주 메뉴" className="flex flex-wrap lg:flex-nowrap items-center flex-1 min-w-0 lg:flex-none lg:min-w-max">
           {NAV.map(top => {
             const on = top.key === here.top.key;
             const hasSubs = top.subs.length > 1;
@@ -98,8 +100,8 @@ export default function TopNav({ activeView, onOpen, onLogout, search, user, ass
                   style={on ? { color: ACCENT, borderColor: ACCENT } : (open ? { borderColor: '#CBD5E1' } : undefined)}>
                   {top.icon && <top.icon size={17} strokeWidth={2} aria-hidden="true" className={on ? '' : 'text-slate-400'} />}
                   {top.label}
-                  {on && hasSubs && <span className="ml-0.5 hidden xl:inline" title={`지금: ${here.sub.label}`}><SubIcon sub={here.sub} on size={18} /></span>}
-                  {hasSubs && <ChevronDown size={14} aria-hidden="true" className={`hidden xl:block text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`} />}
+                  {on && hasSubs && <span className="ml-0.5 hidden min-[1360px]:inline" title={`지금: ${here.sub.label}`}><SubIcon sub={here.sub} on size={18} /></span>}
+                  {hasSubs && <ChevronDown size={14} aria-hidden="true" className={`hidden min-[1360px]:block text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`} />}
                 </button>
                 {hasSubs && open && (
                   <div ref={panelRef} role="menu" aria-label={`${top.label} 하위 메뉴`}
@@ -126,10 +128,10 @@ export default function TopNav({ activeView, onOpen, onLogout, search, user, ass
           })}
         </nav>
 
-        <div className="relative z-50 w-full order-last lg:order-none lg:w-60 xl:w-72 pb-2 lg:pb-0">{search}</div>
+        <div className="relative z-50 w-full order-last lg:order-none lg:w-auto lg:flex-1 lg:min-w-[150px] lg:max-w-[18rem] lg:ml-auto pb-2 lg:pb-0">{search}</div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {assetCount != null && <span className="hidden xl:inline text-xs text-slate-500 mr-2">랙 실장 장비 {assetCount.toLocaleString()}대</span>}
+          {assetCount != null && <span className="hidden min-[1600px]:inline whitespace-nowrap text-xs text-slate-500 mr-2">랙 실장 장비 {assetCount.toLocaleString()}대</span>}
           <span className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-[11px] font-bold text-slate-700"
             title={user?.username ? `${user.username}${user.isAdmin ? ' (관리자)' : ''}` : ''}>{initials}</span>
           <button onClick={onLogout} className="p-2 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-slate-100" title="로그아웃" aria-label="로그아웃">

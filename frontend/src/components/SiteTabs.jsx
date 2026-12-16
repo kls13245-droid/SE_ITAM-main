@@ -6,7 +6,7 @@ import { Plus, Pencil, Trash2, RefreshCw, CheckCircle, X, ChevronRight, ChevronD
  * 캠퍼스·건물 추가/이름 수정/삭제: 고른 칩·탭 옆의 흐린 버튼(마우스를 올리면 진해짐) (예전 사이드바와 같은 처리 함수)
  * (2026-12-16) 건물 줄은 늘 보이지 않고, 캠퍼스 칩을 눌러야 그 아래로 건물 목록 패널이 펼쳐진다 (상단 메뉴와 같은 모양).
  *   건물을 고르거나 바깥을 누르거나 Esc 면 닫힘. 지금 보는 건물은 캠퍼스 칩 안에 '캠퍼스 › 건물'로 보인다.
- *   건물 이름 수정·삭제는 패널의 건물 줄에 마우스를 올리면 나온다.
+ *   건물 이름 수정·삭제는 패널의 건물 줄에 마우스를 올리면 나온다. 건물이 많으면 7개까지 보이고 나머지는 스크롤.
  */
 const chip = 'rounded-full px-3 py-1 text-[13px] border whitespace-nowrap';
 const iconBtn = 'p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100';
@@ -47,6 +47,12 @@ export default function SiteTabs({
   }, [shownId, isAddingBuilding, onCancelBuilding]);
 
   const pick = (b, c) => { setOpenId(null); onBuildingClick(b, c); };
+  // 목록을 열면 지금 보는 건물이 보이게 스크롤
+  const listRef = useRef(null);
+  useEffect(() => {
+    const cur = listRef.current?.querySelector('[data-current]');
+    if (cur) cur.scrollIntoView({ block: 'nearest' });
+  }, [shownId]);
 
   return (
     <div className="bg-white border-b border-slate-200 px-4 lg:px-6 py-2 shrink-0 z-30">
@@ -79,10 +85,12 @@ export default function SiteTabs({
                     {buildings.length === 0 && !(isAddingBuilding && targetCampusId === c.id) && (
                       <div className="px-2.5 py-2 text-sm text-slate-500">건물이 없습니다.</div>
                     )}
+                    {/* 건물은 7개까지 보이고 나머지는 스크롤 (2026-12-16). 건물 줄 높이 52px 고정 × 7 */}
+                    <div ref={open ? listRef : undefined} className="max-h-[364px] overflow-y-auto overscroll-contain">
                     {buildings.map((b) => {
                       const cur = selectedBuilding?.id === b.id;
                       return (
-                        <div key={b.id} className={`group/b flex items-center rounded-xl ${cur ? 'bg-blue-50' : 'hover:bg-slate-50'}`}>
+                        <div key={b.id} data-current={cur || undefined} className={`group/b h-[52px] shrink-0 flex items-center rounded-xl ${cur ? 'bg-blue-50' : 'hover:bg-slate-50'}`}>
                           <button role="menuitem" onClick={() => pick(b, c)} aria-current={cur ? 'page' : undefined}
                             className="flex-1 min-w-0 flex items-center gap-2.5 px-2.5 py-2 text-left">
                             <span className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${cur ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-500'}`}><Building size={16} /></span>
@@ -98,6 +106,8 @@ export default function SiteTabs({
                         </div>
                       );
                     })}
+                    </div>
+                    {buildings.length > 7 && <div className="px-2.5 pt-1 text-[11px] text-slate-400">건물 {buildings.length}개 · 아래로 스크롤하면 더 있습니다</div>}
                     <div className="border-t border-slate-100 mt-1 pt-1 px-1">
                       {isAddingBuilding && targetCampusId === c.id ? (
                         <div className="py-1"><InlineAdd value={newBuildingName} setValue={setNewBuildingName} placeholder="건물 이름" onSave={onSaveBuilding} onCancel={onCancelBuilding} /></div>
