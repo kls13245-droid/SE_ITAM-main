@@ -11,7 +11,8 @@ import Login from './components/Login';
 import TopNav from './components/TopNav';
 import ComingSoon from './components/ComingSoon';
 import { ALL_VIEWS, COMING_SOON } from './components/navConfig';
-import SiteTabs from './components/SiteTabs';
+import SiteSidebar from './components/SiteSidebar';
+import { buildingGroups } from './components/siteStandard';
 import RackBoard from './components/RackBoard';
 import MoveElsewhere from './components/MoveElsewhere';
 import Dashboard from './components/Dashboard';
@@ -50,9 +51,14 @@ export default function App() {
   const [apiError, setApiError] = useState(null);
   const [toast, setToast] = useState(null);
 
-  const [expandedCampus, setExpandedCampus] = useState(null);
+  const [, setExpandedCampus] = useState(null);
   const [selectedBuilding, setSelectedBuilding] = useState(null);
   const [selectedRack, setSelectedRack] = useState(null);
+  // 사이트 현황에서 체크한 랙 (2026-12-16): 건물과 상관없이 체크한 랙을 모두 현황판에 — 이 브라우저에 기억
+  const [shownRackIds, setShownRackIds] = useState(() => { try { const v = JSON.parse(localStorage.getItem('mism.shownRacks.v2') || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } });
+  const saveShown = (ids) => { try { localStorage.setItem('mism.shownRacks.v2', JSON.stringify(ids)); } catch { /* 저장 못 해도 화면은 그대로 */ } return ids; };
+  const showRacks = (ids, on) => setShownRackIds((cur) => saveShown(on ? [...cur, ...ids.filter((id) => !cur.includes(id))] : cur.filter((id) => !ids.includes(id))));
+  const toggleShownRack = (id) => setShownRackIds((cur) => saveShown(cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
   const [movingElsewhere, setMovingElsewhere] = useState(false); // 서버 상세의 「다른 곳으로 옮기기」 창
   const [selectedServer, setSelectedServer] = useState(null);
 
@@ -419,6 +425,10 @@ export default function App() {
   const [reviewPick, setReviewPick] = useState(null);
   const openReviews = (pick) => { setReviewPick(pick); setView('reviews'); setSearchTerm(''); };
   const handleBuildingClick = (building, campus) => { lastBuildingId.current = building.id; setView('topology'); setSelectedBuilding({ ...building, campusName: campus.name }); setSelectedRack(null); setSelectedServer(null); setIsEditing(false); setActivePort(null); };
+  // 체크한 랙 (사이트 기준표 순서) [{ rack, b, c }] — 지워진 랙은 빠짐
+  const shownRacks = useMemo(() => buildingGroups(siteData).flatMap((g) => g.items).flatMap(({ b, c }) => (b.racks || [])
+    .filter((r) => shownRackIds.includes(r.id)).map((rack) => ({ rack, b, c }))), [siteData, shownRackIds]);
+  const openRackIn = (rack, b, c) => { if (b) { lastBuildingId.current = b.id; setSelectedBuilding({ ...b, campusName: c.name }); } handleRackClick(rack); };
   const handleRackClick = (rack) => { setSelectedRack(rack); setSelectedServer(null); setIsEditing(false); setActivePort(null); };
   const handleRackNameClick = () => { setSelectedServer(null); setIsEditing(false); setActivePort(null); };
   const handleServerClick = (server) => { setSelectedServer(server); setIsEditing(false); setActivePort(null); };
@@ -586,6 +596,7 @@ export default function App() {
         const updated = { ...selectedBuilding, racks: selectedBuilding.racks.map(r => r.id === rack.id ? { ...r, name } : r) };
         setSelectedBuilding(updated);
         if (selectedRack?.id === rack.id) setSelectedRack({ ...selectedRack, name });
+        fetchSiteData(true);
         showToast('랙 이름이 수정되었습니다.');
       })
       .catch(err => showToast(err.message, 'error'));
@@ -612,7 +623,7 @@ export default function App() {
             return { ...b, racks: newRacks };
           } return b;
       })}));
-      setSiteData(updatedSiteData); setIsAddingRack(false); showToast("새 랙이 추가되었습니다!", "success");
+      setSiteData(updatedSiteData); setIsAddingRack(false); showRacks([savedRack.id], true); showToast("새 랙이 추가되었습니다!", "success");
     }).catch(err => showToast(err.message, 'error'));
   };
 
@@ -1094,13 +1105,15 @@ export default function App() {
           </>)}
         />
         {apiError && <div className="bg-red-50 text-red-600 text-xs px-6 py-1 flex items-center border-b border-red-100 shrink-0"><AlertTriangle size={12} className="mr-1"/> {apiError}</div>}
+        <div className="flex-1 min-h-0 flex">
         {view === 'topology' && (
-          <SiteTabs
+          <SiteSidebar
             siteData={siteData}
             loading={loading}
-            campusId={expandedCampus}
             selectedBuilding={selectedBuilding}
-            selectedRack={selectedRack}
+            shownIds={shownRacks.map((x) => x.rack.id)}
+            onToggleRack={toggleShownRack}
+            onShowRacks={showRacks}
             isAddingCampus={isAddingCampus}
             newCampusName={newCampusName}
             setNewCampusName={setNewCampusName}
@@ -1120,11 +1133,10 @@ export default function App() {
             onDeleteCampus={handleDeleteCampus}
             onRenameBuilding={handleRenameBuilding}
             onDeleteBuilding={handleDeleteBuilding}
-            onRackCrumb={handleRackNameClick}
           />
         )}
 
-        <main className="flex-1 overflow-y-auto bg-slate-50 p-6 flex relative z-0">
+        <main className="flex-1 min-w-0 overflow-y-auto bg-slate-50 p-6 flex relative z-0">
           
           {view === 'incidents' ? (
             <IncidentReports key={searchFocus?.view === 'incidents' ? searchFocus.n : 'inc'} showToast={showToast} askDelete={askDelete}
@@ -1165,16 +1177,14 @@ export default function App() {
               onOpenReceiving={() => { setView('receiving'); setSearchTerm(''); }}
               onOpenReview={(id) => { setReviewPick(null); setSearchFocus((f) => ({ view: 'reviews', id, n: (f?.n || 0) + 1 })); setView('reviews'); setSearchTerm(''); }}
               onOpenServer={(s) => handleGlobalSearchSelect({ server: s, campus: s.campus, building: s.building, rack: s.rack })} />
-          ) : !selectedBuilding ? (
-            <div className="flex-1 flex items-center justify-center text-slate-500 text-sm">
-              {loading ? '불러오는 중...' : siteData.some(c => c.buildings?.length) ? '위에서 캠퍼스와 건물을 고르세요.' : '건물이 없습니다. 위의 「+ 캠퍼스」·「+ 건물」로 만드세요.'}
-            </div>
           ) : !selectedRack ? (
             <RackBoard
               building={selectedBuilding}
               siteData={siteData}
-              onOpenRack={handleRackClick}
-              onOpenServer={(rack, srv) => { handleRackClick(rack); setSelectedServer(srv); }}
+              shown={shownRacks}
+              onShowRacks={showRacks}
+              onOpenRack={(rack, b, c) => openRackIn(rack, b, c)}
+              onOpenServer={(rack, srv, b, c) => { openRackIn(rack, b, c); setSelectedServer(srv); }}
               onRenameRack={handleRenameRack}
               onDeleteRack={handleDeleteRack}
               onAddRack={handleAddRackClick}
@@ -1674,6 +1684,7 @@ export default function App() {
           )}
 
         </main>
+        </div>
       </div>
     </div>
   );
