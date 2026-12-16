@@ -20,7 +20,7 @@ function SubIcon({ sub, on, size = 22 }) {
  *  1줄: 로고(mirero + MiSM) · 설명 · 상단 메뉴(홈·작업 보드·설계·유지보수·기준정보) · 전체 검색(⌘K / Ctrl+K) · 사용자 · 로그아웃
  *  하위 메뉴(2026-12-16): 줄로 늘 보이지 않고, 상단 메뉴에 마우스를 올리면(또는 누르거나 키보드로 가면) 펼쳐지는 패널.
  *    마우스가 벗어나면 잠깐 뒤 닫힘. 터치 화면은 누르면 열리고 바깥을 누르면 닫힘. Esc 로도 닫힘.
- *    지금 보는 하위 메뉴는 상단 메뉴 이름 옆 작은 아이콘으로 표시. 패널은 하위 메뉴를 가로로 늘어놓는다
+ *    지금 보는 하위 메뉴는 상단 메뉴 이름 옆 작은 아이콘으로 표시. 패널은 하위 메뉴를 세로 목록으로 (아이콘 + 이름)
  *  2줄: 하위 메뉴 안의 탭 (이름 있는 탭이 있을 때만)
  *  (2026-12-16) 1줄은 넓은 화면(lg 이상)에서 꺾이지 않게 고정: 폭이 모자라면 부제·장비 수(1600px 미만)·펼침 화살표·지금 아이콘(1360px 미만)을
  *  숨긴다. 메뉴는 줄어들지 않고 검색칸이 먼저 줄어든다(최소 150px) (윈도 글꼴은 미리보기보다 넓어서 기준정보가 다음 줄로 꺾였음)
@@ -106,17 +106,16 @@ export default function TopNav({ activeView, onOpen, onLogout, search, user, ass
                 {hasSubs && open && (
                   <div ref={panelRef} role="menu" aria-label={`${top.label} 하위 메뉴`}
                     className="absolute left-0 top-full z-50 pt-1.5 animate-[menuIn_.14s_ease-out]">
-                    {/* 하위 메뉴를 가로로 (2026-12-16): 카드마다 큰 아이콘 · 이름 · 한 줄 설명 */}
-                    <div className="bg-white rounded-2xl border border-slate-200 shadow-[0_18px_40px_-12px_rgba(15,23,42,0.25)] p-2 flex gap-1.5">
+                    {/* 하위 메뉴를 세로로 (2026-12-16 강민수): 아이콘(글자 크기, 16px) 바로 옆에 이름, 설명 없음 */}
+                    <div className="bg-white rounded-xl border border-slate-200 shadow-[0_18px_40px_-12px_rgba(15,23,42,0.25)] p-1.5 flex flex-col min-w-[180px]">
                       {top.subs.map(sub => {
                         const cur = sub.key === here.sub.key;
                         return (
                           <button key={sub.key} role="menuitem" onClick={() => go(sub.tabs[0].view)} aria-current={cur ? 'page' : undefined}
-                            className={`relative w-[156px] shrink-0 flex flex-col items-start gap-2 p-3 rounded-xl text-left border transition-colors ${cur ? 'bg-slate-50 border-slate-200' : 'border-transparent hover:bg-slate-50 hover:border-slate-200'}`}>
-                            <SubIcon sub={sub} on={cur} size={40} />
-                            <span className="block text-sm font-semibold" style={{ color: cur ? ACCENT : '#0f172a' }}>{sub.label}</span>
-                            {sub.desc && <span className="block text-xs leading-snug text-slate-500">{sub.desc}</span>}
-                            {cur && <span className="absolute top-2.5 right-2.5 text-[10px] font-bold text-slate-400">지금</span>}
+                            className={`flex items-center gap-2 px-3 py-2 rounded-lg text-left whitespace-nowrap transition-colors ${cur ? 'bg-slate-100' : 'hover:bg-slate-50'}`}>
+                            {sub.icon && <sub.icon size={16} strokeWidth={2.1} aria-hidden="true" className="shrink-0" style={{ color: (TONES[sub.tone] || TONES.blue)[1] }} />}
+                            <span className={`flex-1 pr-3 text-sm ${cur ? 'font-semibold' : 'font-medium text-slate-800'}`} style={cur ? { color: ACCENT } : undefined}>{sub.label}</span>
+                            {cur && <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: ACCENT }} />}
                           </button>
                         );
                       })}
