@@ -345,8 +345,12 @@ function replaceValues(items, lists, changes) {
 }
 // 서버 한 줄 안의 부품 목록 (줄마다 삭제, 아래 '＋'로 추가)
 // grow: 기존 서버면 부품마다 '기존/증설' (증설 부품은 PPT·엑셀에 빨간 글씨, 비용 내역엔 증설 부품만, 2026-12-09)
-function PartList({ parts, onChange, blank, label, children, grow }) {
-  const list = Array.isArray(parts) ? parts : [];
+// keep: 목록이 비어도 빈 입력 줄 하나를 보여 준다 (Disk·NIC). 빈 부품은 저장할 때 빠지므로
+//       다시 열면 입력칸이 사라지던 문제 (2026-12-16)
+function PartList({ parts, onChange, blank, label, children, grow, keep }) {
+  const saved = Array.isArray(parts) ? parts : [];
+  const placeholder = keep && saved.length === 0;
+  const list = placeholder ? [blank()] : saved;
   const set = (i) => (f, v) => onChange(list.map((p, j) => (j === i ? { ...p, [f]: v } : p)));
   return (
     <div className="flex flex-col gap-1">
@@ -354,8 +358,9 @@ function PartList({ parts, onChange, blank, label, children, grow }) {
         <div key={i} className={`flex items-center gap-1 ${grow && p.add ? 'text-red-600' : ''}`}>
           {grow && <AddSel v={p.add} on={v => set(i)('add', v)} />}
           {children(p, set(i))}
-          <button title={`${label} 빼기`} onClick={() => onChange(list.filter((_, j) => j !== i))}
-            className="p-0.5 text-slate-300 hover:text-red-600"><X size={12} /></button>
+          {placeholder ? <span className="w-[16px]" /> : (
+            <button title={`${label} 빼기`} onClick={() => onChange(list.filter((_, j) => j !== i))}
+              className="p-0.5 text-slate-300 hover:text-red-600"><X size={12} /></button>)}
         </div>
       ))}
       <button onClick={() => onChange([...list, blank()])}
@@ -876,7 +881,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                       <Inp v={d.mem_add} on={v => setData(k, 'mem_add', v)} w="w-12" /></div>}</td>
                   <td className={td}><Auto>{cc.mem_total != null ? `${cc.mem_total}GB` : '-'}</Auto></td>
                   <td className={tdTop}>
-                    <PartList parts={d.disks} onChange={v => setData(k, 'disks', v)} blank={blankPart.disks} label="Disk" grow={isOld(it)}>
+                    <PartList parts={d.disks} onChange={v => setData(k, 'disks', v)} blank={blankPart.disks} label="Disk" grow={isOld(it)} keep>
                       {(p, set) => <>
                         {sel(p.type, v => set('type', v), ['DiskType'], 'w-24')}
                         <Inp v={p.size} on={v => set('size', v)} w="w-14" ph="크기" />
@@ -891,7 +896,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                       {(p, set) => <>{sel(p.model, v => set('model', v), ['HBA'], 'w-28')}<Inp v={p.qty} on={v => set('qty', v)} w="w-12" ph="수" /></>}
                     </PartList></td>
                   <td className={tdTop}>
-                    <PartList parts={d.nics} onChange={v => setData(k, 'nics', v)} blank={blankPart.nics} label="NIC" grow={isOld(it)}>
+                    <PartList parts={d.nics} onChange={v => setData(k, 'nics', v)} blank={blankPart.nics} label="NIC" grow={isOld(it)} keep>
                       {(p, set) => <>{sel(p.model, v => set('model', v), ['NIC'], 'w-28')}<Inp v={p.qty} on={v => set('qty', v)} w="w-12" ph="수" /></>}
                     </PartList></td>
                   <td className={tdTop}>
