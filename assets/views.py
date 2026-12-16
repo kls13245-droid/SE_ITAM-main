@@ -574,6 +574,43 @@ def place_field_assets_view(request):
     return JsonResponse(place_field_assets(dry_run=preview))
 
 
+@api('POST')
+def bulk_delete_field_assets(request):
+    """서버 현황에서 고른 장비 여러 대를 한꺼번에 삭제 (2026-12-16 강민수 요청).
+
+    body: {ids: [..], dry_run, admin_username, admin_password}
+      - dry_run: 지우지 않고 함께 영향받는 것만 센다 (관리자 확인 없이) — 삭제 창 경고 문구용
+      - 실제 삭제는 장비 하나 지울 때와 같은 관리자 확인. 전부 지워지거나 전부 취소된다.
+    함께: PM 점검 기록은 같이 삭제, 랙 장비(사이트 현황)·장애 보고·입고 장비는 남고 연결만 끊긴다.
+    """
+    from incidents.models import Incident
+    data = body(request)
+    try:
+        ids = sorted({int(i) for i in data.get('ids') or []})
+    except (TypeError, ValueError):
+        raise ValidationError('장비 목록이 올바르지 않습니다.')
+    if not ids:
+        raise ValidationError('지울 장비를 하나 이상 골라 주세요.')
+    if len(ids) > BULK_LIMIT:
+        raise ValidationError(f'한 번에 {BULK_LIMIT}대까지 지울 수 있습니다.')
+    assets = FieldAsset.objects.filter(id__in=ids)
+    if assets.count() != len(ids):
+        raise ValidationError('고른 장비 중 일부가 없어졌습니다. 새로고침 후 다시 골라 주세요.')
+    summary = {
+        'count': len(ids),
+        'pm_records': PMRecord.objects.filter(asset_id__in=ids).count(),
+        'rack_servers': ServerAsset.objects.filter(field_asset_id__in=ids).count(),
+        'incidents': Incident.objects.filter(field_asset_id__in=ids).count(),
+    }
+    if data.get('dry_run'):
+        return JsonResponse(summary)
+    admin = require_admin_confirm(request)
+    with transaction.atomic():
+        assets.delete()  # PM 점검 기록은 함께 삭제, 나머지 연결은 비워짐(SET_NULL)
+    return JsonResponse({**summary, 'deleted': len(ids), 'approved_by': admin.username,
+                         'message': f'서버 {len(ids)}대를 삭제했습니다.'})
+
+
 @api('DELETE')
 def delete_field_asset(request, asset_id):
     asset = FieldAsset.objects.get(id=asset_id)

@@ -127,6 +127,33 @@ export default function FieldAssets({ showToast, focusId, onFocusHandled, askDel
       showToast(`서버 ${r.updated}대를 한꺼번에 바꿨습니다.`);
     })
     .catch(err => showToast(err.message, 'error'));
+  // 고른 서버 한꺼번에 삭제 (2026-12-16): 함께 영향받는 것을 먼저 세어(dry_run) 경고에 보여 준 뒤 관리자 확인
+  const deleteChecked = () => {
+    const ids = [...checked];
+    apiJson('/api/field-assets/bulk-delete/', jsonBody('POST', { ids, dry_run: true }))
+      .then(sum => {
+        const names = checkedAssets.map(a => a.hostname || '(호스트명 없음)');
+        askDelete({
+          title: `서버 ${sum.count}대 삭제`,
+          target: `${names.slice(0, 5).join(', ')}${names.length > 5 ? ` 외 ${names.length - 5}대` : ''}`,
+          url: '/api/field-assets/bulk-delete/', method: 'POST', body: { ids },
+          warnings: [
+            `현장: ${checkedBySite.map(([k, n]) => `${k} ${n}대`).join(', ')}`,
+            sum.pm_records ? `PM 점검 기록 ${sum.pm_records}건이 함께 삭제됩니다.` : 'PM 점검 기록은 없습니다.',
+            ...(sum.rack_servers ? [`사이트 현황 랙에 놓인 장비 ${sum.rack_servers}대는 그대로 남고, 서버 현황 연결만 끊깁니다.`] : []),
+            ...(sum.incidents ? [`장애·유지보수 보고 ${sum.incidents}건은 남고, 장비 연결만 끊깁니다.`] : []),
+          ],
+          onDone: (r) => {
+            const gone = new Set(ids);
+            setData(prev => ({ ...prev, items: prev.items.filter(a => !gone.has(a.id)) }));
+            if (gone.has(selectedId)) setSelectedId(null);
+            setChecked(new Set()); setOnlyChecked(false);
+            showToast(r.message || `서버 ${ids.length}대를 삭제했습니다.`);
+          },
+        });
+      })
+      .catch(err => showToast(err.message, 'error'));
+  };
   const toggleCheck = (id) => setChecked(prev => {
     const next = new Set(prev);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -335,6 +362,10 @@ export default function FieldAssets({ showToast, focusId, onFocusHandled, askDel
             className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center border ${showOnlyChecked ? 'bg-blue-800 border-blue-300 text-white' : 'border-blue-300 text-white hover:bg-blue-500'}`}
             title={showOnlyChecked ? '필터에 맞는 전체 목록으로 돌아갑니다 (선택은 그대로)' : '선택한 서버만 목록에 보입니다'}>
             {showOnlyChecked ? <><X size={13} className="mr-1" /> 선택만 보기 끄기</> : <><ListChecks size={14} className="mr-1.5" /> 선택한 {checked.size}대만 보기</>}
+          </button>
+          <button onClick={deleteChecked} className="px-3 py-1.5 rounded-lg text-xs font-bold flex items-center border border-red-300 bg-red-500/90 text-white hover:bg-red-600"
+            title="선택한 서버를 한꺼번에 삭제합니다 (관리자 확인)">
+            <Trash2 size={13} className="mr-1.5" /> 선택 {checked.size}대 삭제
           </button>
           <button onClick={() => { setChecked(new Set()); setOnlyChecked(false); }} className="ml-auto text-xs font-bold text-blue-100 hover:text-white">선택 해제</button>
         </div>
