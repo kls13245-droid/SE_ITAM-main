@@ -9,7 +9,7 @@ const currentUser = () => { try { return localStorage.getItem('itam_user') || ''
 
 const EMPTY = {
   hostname: '', complex: '', site_group: '', product: '', status: '가동', model_name: '', serial_number: '',
-  ipmi_ip: '', ipmi_status: '', public_ip: '', private_ip: '', warranty_end: '', note: '',
+  ipmi_ip: '', ipmi_status: '', public_ip: '', private_ip: '', warranty_end: '', note: '', hw_type: 'server',
 };
 
 // 현장 장비 추가 / 수정 창. asset이 {}이면 새 장비.
@@ -60,13 +60,22 @@ export default function FieldAssetForm({ asset, options, onCancel, onSave }) {
     <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-[70] p-4">
       <form onSubmit={submit} className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col">
         <div className="p-5 border-b border-slate-100 flex items-center justify-between">
-          <h3 className="text-lg font-bold text-slate-800">{isNew ? '서버 추가' : `서버 정보 수정 · ${asset.hostname}`}</h3>
+          <h3 className="text-lg font-bold text-slate-800">{isNew ? `${form.hw_type === 'storage' ? '스토리지' : '서버'} 추가` : `장비 정보 수정 · ${asset.hostname}`}</h3>
           <button type="button" onClick={onCancel} className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg"><X size={18} /></button>
         </div>
 
         <div className="p-5 overflow-y-auto space-y-4">
           <div className="grid grid-cols-2 gap-3">
             {text('hostname', 'Hostname *', { required: true, autoFocus: isNew, className: `${inputCls} font-mono` })}
+            <div>
+              <label className={labelCls}>종류</label>
+              <div role="radiogroup" aria-label="종류" className="flex p-0.5 bg-slate-100 rounded-lg">
+                {[['server', '서버'], ['storage', '스토리지']].map(([v, l]) => (
+                  <button key={v} type="button" role="radio" aria-checked={form.hw_type === v} onClick={() => setForm(prev => ({ ...prev, hw_type: v }))}
+                    className={`flex-1 py-1.5 rounded-md text-sm ${form.hw_type === v ? 'bg-white shadow-sm font-semibold text-slate-900' : 'text-slate-500'}`}>{l}</button>
+                ))}
+              </div>
+            </div>
             {select('status', '상태', FIELD_STATUSES)}
             {text('complex', '단지', { list: 'fa-complex', placeholder: '예: Memory' })}
             {text('site_group', '현장 / 그룹', { list: 'fa-site', placeholder: '예: P1D DM' })}

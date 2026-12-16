@@ -20,6 +20,7 @@ const tone = { '정상': 'bg-emerald-600 text-white', Fault: 'bg-red-600 text-wh
 
 // 한꺼번에 바꿀 수 있는 항목 (백엔드 BULK_FIELDS와 맞춤)
 const FIELDS = [
+  ['hw_type', '종류 (서버/스토리지)', 'select', ['서버', '스토리지']],
   ['status', '상태', 'select', FIELD_STATUSES],
   ['ipmi_status', 'IPMI 상태', 'select', IPMI_STATUSES],
   ['warranty_end', '워런티 종료', 'date'],
@@ -37,7 +38,7 @@ export default function FieldAssetBulk({ assets, onCancel, onSave }) {
     health: Object.fromEntries(PARTS.map(([k]) => [k, ''])), // '' = 그대로
   });
   const [on, setOn] = useState({}); // 바꿀 항목 체크
-  const [fields, setFields] = useState({ status: '가동', ipmi_status: '접속 가능' });
+  const [fields, setFields] = useState({ status: '가동', ipmi_status: '접속 가능', hw_type: '스토리지' });
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {

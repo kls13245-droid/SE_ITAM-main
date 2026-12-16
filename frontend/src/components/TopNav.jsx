@@ -148,7 +148,7 @@ export default function TopNav({ activeView, onOpen, onLogout, search, user, ass
             </span>
             {tabs.map(t => {
               const tabTone = (TONES[here.sub.tone] || TONES.blue)[1]; // 탭 아이콘 색 = 하위 메뉴 색
-              const on = t.view === activeView;
+              const on = t.view === activeView || (t.also || []).includes(activeView); // also: 같은 탭으로 볼 화면 (H/W 현황 › 스토리지 H/W)
               return (
                 <button key={t.view} role="tab" aria-selected={on} onClick={() => onOpen(t.view)}
                   className={`px-3.5 py-2.5 -mb-px text-[13px] whitespace-nowrap border-b-2 flex items-center gap-1.5 ${on ? 'font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800'}`}

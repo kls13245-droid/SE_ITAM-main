@@ -835,7 +835,7 @@ class MoveServerTest(BaseTest):
         FieldAsset.objects.create(hostname='SVC01', complex='평택', site_group='P2 F동')   # 이미 같은 이름·현장
         r = self.move(self.r3, 18)
         self.assertEqual(r.status_code, 400)
-        self.assertIn('서버 현황', r.json()['error'])
+        self.assertIn('H/W 현황', r.json()['error'])
         fa.refresh_from_db()
         self.assertEqual((fa.complex, fa.site_group), ('기흥', 'S1'))
         self.svc.refresh_from_db()
@@ -1057,3 +1057,58 @@ class FieldAssetBulkDeleteTest(BaseTest):
         r = self.go([self.a.id, 999999])                               # 일부가 없으면 하나도 안 지움
         self.assertEqual(r.status_code, 400)
         self.assertEqual(FieldAsset.objects.count(), 3)
+
+
+class FieldAssetHwTypeTest(BaseTest):
+    """서버 현황 종류(서버/스토리지) — 'H/W 현황'을 서버 H/W · 스토리지 H/W 로 나눔 (2026-12-16 강민수)"""
+
+    def upload(self, text):
+        f = SimpleUploadedFile('pm.csv', text.encode('utf-8-sig'), content_type='text/csv')
+        return self.c.post('/api/field-assets/import/', {'file': f, 'mode': 'commit'}, HTTP_X_CSRFTOKEN=self.token).json()
+
+    def test_guess(self):
+        from .services import guess_hw_type as g
+        for m in ('Dell Unity XT 380', 'Pure FlashArray X20', 'NetApp AFF A250', 'PowerVault ME5024', 'HPE MSA 2060', 'PowerStore 500T'):
+            self.assertEqual(g(m), 'storage', m)
+        for m in ('PowerEdge R760', 'ProLiant DL380 Gen10', 'DL20 Gen10', ''):
+            self.assertEqual(g(m), 'server', m)
+        self.assertEqual(g('', '', 'P1D-STG-01'), 'storage')
+        self.assertEqual(g('', '', 'SANDBOX01'), 'server')
+
+    def test_add_guesses_and_can_be_set(self):
+        a = self.post('/api/field-assets/add/', {'hostname': 'S1', 'model_name': 'Unity XT 480'}).json()
+        self.assertEqual(a['hw_type'], 'storage')
+        b = self.post('/api/field-assets/add/', {'hostname': 'S2', 'model_name': 'R760', 'hw_type': '스토리지'}).json()
+        self.assertEqual(b['hw_type'], 'storage')
+        c = self.post('/api/field-assets/add/', {'hostname': 'S3', 'model_name': 'R760'}).json()
+        self.assertEqual(c['hw_type'], 'server')
+        r = self.put(f"/api/field-assets/update/{c['id']}/", {'hw_type': 'storage'})
+        self.assertEqual(r.json()['hw_type'], 'storage')
+        self.assertEqual(self.put(f"/api/field-assets/update/{c['id']}/", {'hw_type': '스위치'}).status_code, 400)
+
+    def test_bulk_change(self):
+        ids = [FieldAsset.objects.create(hostname=f'h{i}').id for i in range(3)]
+        r = self.post('/api/field-assets/bulk/', {'ids': ids[:2], 'fields': {'hw_type': 'storage'}})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(sorted(FieldAsset.objects.values_list('hw_type', flat=True)), ['server', 'storage', 'storage'])
+
+    def test_import_column_or_guess(self):
+        head = 'monday ID,Hostname,그룹(현장/제품),Model,종류\n'
+        r = self.upload(head + '1,A,P1 DM,R760,\n2,B,P1 DM,Unity XT 380,\n3,C,P1 DM,R760,스토리지\n')
+        self.assertEqual(r['created'], 3)
+        got = dict(FieldAsset.objects.values_list('hostname', 'hw_type'))
+        self.assertEqual(got, {'A': 'server', 'B': 'storage', 'C': 'storage'})
+        # 종류 열 없이 다시 가져오면 기존 값은 그대로
+        FieldAsset.objects.filter(hostname='A').update(hw_type='storage')
+        self.upload('monday ID,Hostname,그룹(현장/제품),Model\n1,A,P1 DM,R760\n')
+        self.assertEqual(FieldAsset.objects.get(hostname='A').hw_type, 'storage')
+
+    def test_migration_fill(self):
+        import importlib
+        from django.apps import apps
+        mig = importlib.import_module('assets.migrations.0010_fieldasset_hw_type')
+        FieldAsset.objects.create(hostname='x', model_name='NetApp FAS2750')
+        FieldAsset.objects.create(hostname='y', model_name='R650')
+        FieldAsset.objects.update(hw_type='server')
+        mig.fill_hw_type(apps, None)
+        self.assertEqual(dict(FieldAsset.objects.values_list('hostname', 'hw_type')), {'x': 'storage', 'y': 'server'})

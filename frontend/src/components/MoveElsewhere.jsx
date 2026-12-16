@@ -6,8 +6,8 @@ import { FieldChange } from './RackBoard';
 /*
  * 서버 상세의 「다른 곳으로 옮기기」 (2026-12-09): 캠퍼스 → 건물 → 랙 → 시작 U.
  * 검사는 서버가 한다(POST …/move/ dry_run): U 겹침·랙 높이·옮길 건물의 같은 호스트명.
- * 호스트명이 겹치면 막지 않고 「새 호스트명」 칸을 띄워 새 이름으로 옮긴다(랙 장비·서버 현황 이름 함께 변경).
- * 다른 건물로 옮기면 서버 현황(현장 장비)의 단지·현장도 바뀐다: 단지 = 캠퍼스, 현장 = 건물 + 원래 제품 (사용자 결정).
+ * 호스트명이 겹치면 막지 않고 「새 호스트명」 칸을 띄워 새 이름으로 옮긴다(랙 장비·H/W 현황 이름 함께 변경).
+ * 다른 건물로 옮기면 H/W 현황(현장 장비)의 단지·현장도 바뀐다: 단지 = 캠퍼스, 현장 = 건물 + 원래 제품 (사용자 결정).
  */
 const PX = 8;
 const sel = 'border border-slate-300 rounded-lg px-2 py-1.5 text-sm bg-white w-full';
@@ -77,7 +77,7 @@ export default function MoveElsewhere({ server, rack, siteData, onClose, onMoved
     setSaving(true);
     apiJson(`/api/server/${server.id}/move/`, jsonBody('POST', { rack_id: target.id, start_u: startU, ...(rename !== null ? { new_hostname: rename } : {}) }))
       .then((r) => {
-        showToast(`${r.renamed ? `이름 ${r.renamed} · ` : `${server.hostname}: `}${r.from} → ${r.to}${r.field_asset_changed ? ` (서버 현황: ${r.field_asset_changed})` : ''}`);
+        showToast(`${r.renamed ? `이름 ${r.renamed} · ` : `${server.hostname}: `}${r.from} → ${r.to}${r.field_asset_changed ? ` (H/W 현황: ${r.field_asset_changed})` : ''}`);
         onMoved({ campus_id: campus.id, building_id: building.id, rack_id: target.id, server_id: server.id });
       })
       .catch((e) => showToast(e.message, 'error'))
@@ -117,7 +117,7 @@ export default function MoveElsewhere({ server, rack, siteData, onClose, onMoved
               <input type="number" min="1" className={sel} value={start} onChange={(e) => setStart(e.target.value)} disabled={!target} /></label>
             {askName && (
               <label className="col-span-2 flex flex-col gap-1 text-slate-600">
-                <span>새 호스트명 <span className="text-xs text-slate-500">— 같은 이름이 있어 바꿔서 옮깁니다 (랙 장비·서버 현황 이름 함께)</span></span>
+                <span>새 호스트명 <span className="text-xs text-slate-500">— 같은 이름이 있어 바꿔서 옮깁니다 (랙 장비·H/W 현황 이름 함께)</span></span>
                 <input className={`${sel} font-mono ${current?.hostname_clash ? 'border-red-400 bg-red-50/40' : ''}`} value={rename ?? ''}
                   placeholder={`예: ${server.hostname}-${(building?.name || '').replace(/\s+/g, '')}`} autoFocus
                   onChange={(e) => setRename(e.target.value)} aria-label="새 호스트명" />

@@ -465,7 +465,7 @@ def import_servers(request):
 # ---------------------------------------------------------------------------
 # 현장 장비 (PM) - 랙 실장도와 별도
 # ---------------------------------------------------------------------------
-FIELD_ASSET_FIELDS = ('id', 'monday_item_id', 'hostname', 'site_group', 'complex', 'product', 'status',
+FIELD_ASSET_FIELDS = ('id', 'monday_item_id', 'hostname', 'hw_type', 'site_group', 'complex', 'product', 'status',
                       'model_name', 'serial_number', 'ipmi_ip', 'public_ip', 'private_ip', 'ipmi_status',
                       'pm_date', 'pm_status', 'warranty_end', 'health', 'note', 'imported_at',
                       'locally_modified')
@@ -506,7 +506,7 @@ def update_field_asset(request, asset_id):
 
 
 # 여러 대를 한 번에 바꿀 수 있는 항목 (호스트명·S/N·IP처럼 장비마다 다른 값은 제외)
-BULK_FIELDS = ('status', 'ipmi_status', 'warranty_end', 'site_group', 'complex', 'product', 'model_name', 'note')
+BULK_FIELDS = ('status', 'ipmi_status', 'warranty_end', 'site_group', 'complex', 'product', 'model_name', 'note', 'hw_type')
 BULK_LIMIT = 500
 
 

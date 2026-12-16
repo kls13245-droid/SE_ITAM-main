@@ -152,7 +152,7 @@ def device_models():
     from receiving.models import ReceivingUnit
     rows = []
     for host, sn, m in FieldAsset.objects.values_list('hostname', 'serial_number', 'model_name'):
-        rows.append((norm_model(m), host, sn or '', '서버 현황', _tokens(m)))
+        rows.append((norm_model(m), host, sn or '', 'H/W 현황', _tokens(m)))
     for host, sn, m in ServerAsset.objects.values_list('hostname', 'serial_number', 'model_name'):
         rows.append((norm_model(m), host, sn or '', '랙 장비', _tokens(m)))
     for host, sn, m in ReceivingUnit.objects.filter(field_asset__isnull=True, server_asset__isnull=True) \

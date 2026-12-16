@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   MapPin, Search, Upload, Download, X, ExternalLink, AlertTriangle, CheckCircle,
-  Wrench, Wifi, ClipboardList, Server, ChevronUp, ChevronDown, Plus, Pencil, Trash2, LayoutGrid, ClipboardCheck, ListChecks,
+  Wrench, Wifi, ClipboardList, Server, HardDrive, ChevronUp, ChevronDown, Plus, Pencil, Trash2, LayoutGrid, ClipboardCheck, ListChecks,
 } from 'lucide-react';
 import { apiJson, jsonBody, API_BASE_URL } from '../api/client';
 import FieldAssetForm, { PMRecordForm, PMRecordList } from './FieldAssetForm';
@@ -12,6 +12,7 @@ import '@fontsource/ibm-plex-sans-kr/400.css';
 import '@fontsource/ibm-plex-sans-kr/500.css';
 import '@fontsource/ibm-plex-sans-kr/600.css';
 import MenuIcon from './MenuIcon';
+import { HW_NAV } from './navConfig';
 
 // monday 'SE파트 - PM 현황' 보드 (항목 링크용)
 const MONDAY_ITEM_URL = 'https://mirero-company.monday.com/boards/9255835900/pulses/';
@@ -52,7 +53,12 @@ const COLUMNS = [
 const uniq = (items, key) => [...new Set(items.map(i => i[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko'));
 const fmtDateTime = (v) => (v ? new Date(v).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' }) : '-');
 
-export default function FieldAssets({ showToast, focusId, onFocusHandled, askDelete, onPlaced, onOpenRack }) {
+const HW_LABEL = { server: '서버', storage: '스토리지' };
+const typeOf = (a) => (a.hw_type === 'storage' ? 'storage' : 'server');
+
+/* (2026-12-16 강민수) 서버 현황 → H/W 현황: 서버 H/W · 스토리지 H/W 로 나눠 보기 (hwType). 목록·숫자 카드·필터는 고른 종류만.
+ * 메뉴 모양 HW_NAV 가 'switch' 면 제목 옆 [서버 H/W | 스토리지 H/W] 전환, 'tabs' 면 탭 줄의 두 탭으로 바꿈 (onHwType) */
+export default function FieldAssets({ hwType = 'server', onHwType, showToast, focusId, onFocusHandled, askDelete, onPlaced, onOpenRack }) {
   const [data, setData] = useState({ items: [], last_imported_at: null });
   const [loading, setLoading] = useState(true);
   const [quick, setQuick] = useState('all');
@@ -75,7 +81,11 @@ export default function FieldAssets({ showToast, focusId, onFocusHandled, askDel
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { load(); }, []);
 
-  const items = data.items;
+  const typeCount = { server: data.items.filter(a => typeOf(a) === 'server').length, storage: data.items.filter(a => typeOf(a) === 'storage').length };
+  const items = useMemo(() => data.items.filter(a => typeOf(a) === hwType), [data.items, hwType]);
+  // 종류를 바꾸면 선택·체크는 비움 (다른 종류 장비가 섞여 바뀌지 않게) — 그리는 중에 바뀐 것을 알아채 한 번만
+  const [shownType, setShownType] = useState(hwType);
+  if (shownType !== hwType) { setShownType(hwType); setChecked(new Set()); setOnlyChecked(false); setSelectedId(null); }
   const selected = items.find(a => a.id === selectedId) || null;
   const unplacedCount = items.filter(a => !a.rack).length;
 
@@ -99,7 +109,13 @@ export default function FieldAssets({ showToast, focusId, onFocusHandled, askDel
   // 상단 전체 검색에서 고른 장비를 바로 열기 (목록을 다시 받아온 뒤)
   useEffect(() => {
     if (!focusId) return;
-    load().then(() => { setSelectedId(focusId); onFocusHandled?.(); });
+    apiJson('/api/field-assets/').then((d) => {
+      setData(d); setLoading(false);
+      const a = d.items.find(x => x.id === focusId);
+      if (a && typeOf(a) !== hwType) onHwType?.(typeOf(a));   // 스토리지 장비면 스토리지 H/W 로
+      setTimeout(() => setSelectedId(focusId), 0);
+      onFocusHandled?.();
+    }).catch(err => showToast(err.message, 'error'));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusId]);
 
@@ -140,7 +156,7 @@ export default function FieldAssets({ showToast, focusId, onFocusHandled, askDel
           warnings: [
             `현장: ${checkedBySite.map(([k, n]) => `${k} ${n}대`).join(', ')}`,
             sum.pm_records ? `PM 점검 기록 ${sum.pm_records}건이 함께 삭제됩니다.` : 'PM 점검 기록은 없습니다.',
-            ...(sum.rack_servers ? [`사이트 현황 랙에 놓인 장비 ${sum.rack_servers}대는 그대로 남고, 서버 현황 연결만 끊깁니다.`] : []),
+            ...(sum.rack_servers ? [`사이트 현황 랙에 놓인 장비 ${sum.rack_servers}대는 그대로 남고, H/W 현황 연결만 끊깁니다.`] : []),
             ...(sum.incidents ? [`장애·유지보수 보고 ${sum.incidents}건은 남고, 장비 연결만 끊깁니다.`] : []),
           ],
           onDone: (r) => {
@@ -202,13 +218,14 @@ export default function FieldAssets({ showToast, focusId, onFocusHandled, askDel
 
   // 화면에 보이는 목록 그대로 CSV로 내보내기
   const exportCsv = () => {
-    const header = COLUMNS.map(([, label]) => label);
+    const cols = [COLUMNS[0], ['hw_type', '종류'], ...COLUMNS.slice(1)]; // 내보내기에는 종류 칸도
+    const header = cols.map(([, label]) => label);
     const esc = (v) => `"${String(v ?? '').replaceAll('"', '""')}"`;
-    const lines = rows.map(a => COLUMNS.map(([k]) => esc(k === 'health' ? faultParts(a).join(' ') : a[k])).join(','));
+    const lines = rows.map(a => cols.map(([k]) => esc(k === 'health' ? faultParts(a).join(' ') : k === 'hw_type' ? HW_LABEL[typeOf(a)] : a[k])).join(','));
     const blob = new Blob(['﻿' + [header.map(esc).join(','), ...lines].join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
-    link.download = `서버현황_${new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' })}.csv`;
+    link.download = `HW현황_${HW_LABEL[hwType]}_${new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' })}.csv`;
     link.click();
     URL.revokeObjectURL(link.href);
   };
@@ -272,9 +289,24 @@ export default function FieldAssets({ showToast, focusId, onFocusHandled, askDel
       {/* 제목 */}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold text-slate-800 tracking-tight flex items-center"><MenuIcon view="field" size={22} className="mr-2" /> 서버 현황</h2>
+          <h2 className="text-2xl font-bold text-slate-800 tracking-tight flex items-center gap-3">
+            <span className="flex items-center">{hwType === 'storage' && HW_NAV === 'tabs'
+              ? <HardDrive size={22} strokeWidth={2.1} className="mr-2 text-amber-600" aria-hidden="true" />
+              : <MenuIcon view="field" size={22} className="mr-2" />} {HW_NAV === 'switch' ? 'H/W 현황' : `${HW_LABEL[hwType]} H/W`}</span>
+            {HW_NAV === 'switch' && (
+              <span role="tablist" aria-label="H/W 종류" className="inline-flex p-1 bg-slate-100 rounded-xl text-sm font-semibold">
+                {[['server', '서버 H/W', Server], ['storage', '스토리지 H/W', HardDrive]].map(([t, l, Icon]) => (
+                  <button key={t} role="tab" aria-selected={hwType === t} onClick={() => onHwType?.(t)}
+                    className={`px-3.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 ${hwType === t ? 'bg-white shadow-sm text-slate-900' : 'text-slate-500 hover:text-slate-800'}`}>
+                    <Icon size={15} aria-hidden="true" className={hwType === t ? 'text-amber-600' : 'text-slate-400'} /> {l}
+                    <span className={`text-xs ${hwType === t ? 'text-slate-500' : 'text-slate-400'}`}>{typeCount[t]}</span>
+                  </button>
+                ))}
+              </span>
+            )}
+          </h2>
           <p className="text-slate-500 text-sm mt-1">
-            고객사 현장에 설치된 서버와 PM 현황입니다. 여러 대를 체크하면 한꺼번에 PM 기록·정보를 바꿀 수 있습니다. · 마지막 CSV 등록 <b>{fmtDateTime(data.last_imported_at)}</b>
+            고객사 현장에 설치된 {HW_LABEL[hwType]}와 PM 현황입니다. 여러 대를 체크하면 한꺼번에 PM 기록·정보를 바꿀 수 있습니다. · 마지막 CSV 등록 <b>{fmtDateTime(data.last_imported_at)}</b>
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -284,8 +316,8 @@ export default function FieldAssets({ showToast, focusId, onFocusHandled, askDel
               <LayoutGrid size={14} className="mr-1.5" /> 랙에 배치 <span className="ml-1.5 bg-white/25 rounded px-1.5">미배치 {unplacedCount}대</span>
             </button>
           )}
-          <button onClick={() => setFormAsset({})} className="px-3 py-2 flex items-center bg-blue-600 text-white hover:bg-blue-700 rounded-lg text-xs font-bold">
-            <Plus size={14} className="mr-1.5" /> 서버 추가
+          <button onClick={() => setFormAsset({ hw_type: hwType })} className="px-3 py-2 flex items-center bg-blue-600 text-white hover:bg-blue-700 rounded-lg text-xs font-bold">
+            <Plus size={14} className="mr-1.5" /> {HW_LABEL[hwType]} 추가
           </button>
           <label className="px-3 py-2 flex items-center bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200 rounded-lg text-xs font-bold cursor-pointer">
             <Upload size={14} className="mr-1.5" /> CSV로 등록
@@ -643,7 +675,7 @@ function PlaceConfirm({ state, onCancel, onCommit }) {
               </div>
               <ul className="text-xs text-slate-600 list-disc pl-4 space-y-0.5">
                 <li>각 랙의 비어 있는 U에 아래부터 차례로 넣습니다. 실제 위치는 랙 화면에서 끌어다 옮기면 됩니다.</li>
-                <li>배치한 뒤 서버 현황에서 고친 호스트명·모델·상태·S/N·IP는 랙 장비에도 반영됩니다.</li>
+                <li>배치한 뒤 H/W 현황에서 고친 호스트명·모델·상태·S/N·IP는 랙 장비에도 반영됩니다.</li>
               </ul>
               {p.renamed.length > 0 && (
                 <div className="text-xs bg-amber-50 text-amber-800 rounded-lg p-2">

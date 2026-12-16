@@ -168,12 +168,12 @@ function IncidentForm({ initial, fieldAssets, onClose, onSaved, showToast }) {
         <label className="text-sm text-slate-600 col-span-2 md:col-span-4">제목 <span className="text-slate-400">(주간보고에 '[장애] 제목 | 상태'로 나갑니다)</span>
           <input className={input} value={form.title} onChange={set('title')} placeholder="예: 7F 서버 PSU 불량" autoFocus />
         </label>
-        <label className="text-sm text-slate-600 col-span-2 md:col-span-4">관련 장비 <span className="text-slate-400">(서버 현황의 호스트명을 고르면 연결됩니다)</span>
+        <label className="text-sm text-slate-600 col-span-2 md:col-span-4">관련 장비 <span className="text-slate-400">(H/W 현황의 호스트명을 고르면 연결됩니다)</span>
           <input className={input} list="incident-field-assets" value={form.asset_name || ''} onChange={pickAsset} placeholder="호스트명 또는 자유 입력" />
           <datalist id="incident-field-assets">
             {fieldAssets.map((a) => <option key={a.id} value={a.hostname}>{a.site_group}</option>)}
           </datalist>
-          {form.field_asset_id ? <span className="text-xs text-emerald-600">서버 현황과 연결됨</span> : null}
+          {form.field_asset_id ? <span className="text-xs text-emerald-600">H/W 현황과 연결됨</span> : null}
         </label>
         {isNew && (
           <label className="text-sm text-slate-600 col-span-2 md:col-span-4">첫 진행 기록 <span className="text-slate-400">(선택, 발생일 날짜로 들어갑니다)</span>

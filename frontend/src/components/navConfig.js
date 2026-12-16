@@ -1,6 +1,6 @@
 import {
   ServerCog, Gavel, FileCheck2, ShoppingCart, PackagePlus, Warehouse, Truck, Wrench, Tags, Hourglass, KeyRound,
-  Receipt, GitCompareArrows, Server, Building2, TriangleAlert,
+  Receipt, GitCompareArrows, Server, HardDrive, Building2, TriangleAlert,
   House, SquareKanban, PencilRuler, HardHat, Database,
 } from 'lucide-react';
 
@@ -16,6 +16,15 @@ import {
  * 각 탭의 view 는 App 의 화면 키(view)와 같다. ready=false 인 화면은 '준비 중'.
  * 메뉴 편집(계정별 배치 저장)은 나중에 다시 구현할 예정.
  */
+// H/W 현황 메뉴 모양 (2026-12-16 강민수, 시안 두 가지 중 고름)
+//  'switch': 탭 'H/W 현황' 하나 + 화면 위 [서버 H/W | 스토리지 H/W] 전환
+//  'tabs'  : 탭 줄에 '서버 H/W' · '스토리지 H/W' 두 탭
+// 화면 키: 서버 H/W = 'field', 스토리지 H/W = 'storage' (두 모양 모두 같음)
+export const HW_NAV = 'switch';
+const HW_TABS = HW_NAV === 'tabs'
+  ? [{ view: 'field', label: '서버 H/W', icon: Server }, { view: 'storage', label: '스토리지 H/W', icon: HardDrive }]
+  : [{ view: 'field', label: 'H/W 현황', icon: Server, also: ['storage'] }, { view: 'storage' }];
+
 export const NAV = [
   { key: 'home', icon: House, label: '홈', subs: [{ key: 'home', tabs: [{ view: 'dashboard' }] }] },
   { key: 'workboard', icon: SquareKanban, label: '작업 보드', subs: [{ key: 'workboard', tabs: [{ view: 'workboard' }] }] },
@@ -33,8 +42,8 @@ export const NAV = [
       { key: 'stock', no: 6, icon: Warehouse, tone: 'orange', label: '사내 재고', desc: '준비 중', tabs: [{ view: 'stock' }] },
       { key: 'deliv', no: 7, icon: Truck, tone: 'sky', label: '납품', desc: '발주·납품 비교', tabs: [{ view: 'receiving', label: '발주·납품 비교', icon: GitCompareArrows }] },
       {
-        key: 'maint', no: 8, icon: Wrench, tone: 'amber', label: '유지보수', desc: '서버·사이트 현황, 장애·유지보수 보고', tabs: [
-          { view: 'field', label: '서버 현황', icon: Server }, { view: 'topology', label: '사이트 현황', icon: Building2 },
+        key: 'maint', no: 8, icon: Wrench, tone: 'amber', label: '유지보수', desc: 'H/W·사이트 현황, 장애·유지보수 보고', tabs: [
+          ...HW_TABS, { view: 'topology', label: '사이트 현황', icon: Building2 },
           { view: 'incidents', label: '장애·유지보수 보고', icon: TriangleAlert },
         ],
       },

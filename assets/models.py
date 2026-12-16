@@ -139,9 +139,12 @@ class FieldAsset(models.Model):
     상태·PM 상태 등은 monday의 표기를 그대로 저장한다.
     """
     HEALTH_PARTS = ('cpu', 'memory', 'network', 'disk', 'fans', 'cache_battery')
+    # 종류 (2026-12-16 강민수: 'H/W 현황'을 서버 H/W · 스토리지 H/W 로 나눔). 새 장비는 모델명으로 추정(guess_hw_type), 화면에서 고칠 수 있음
+    HW_TYPES = (('server', '서버'), ('storage', '스토리지'))
 
     monday_item_id = models.CharField(max_length=30, unique=True, null=True, blank=True, verbose_name="monday 항목 ID")
     hostname = models.CharField(max_length=150, verbose_name="호스트명")
+    hw_type = models.CharField(max_length=10, choices=HW_TYPES, default='server', db_index=True, verbose_name="종류")
     site_group = models.CharField(max_length=100, blank=True, verbose_name="현장/제품 그룹")
     complex = models.CharField(max_length=50, blank=True, verbose_name="단지")
     product = models.CharField(max_length=50, blank=True, verbose_name="제품명")
