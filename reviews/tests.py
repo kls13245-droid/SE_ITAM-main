@@ -5597,3 +5597,28 @@ class DbmsBaseValuesTest(DbmsPageTest):
         self.assertTrue(cells)
         p = dbms.pages(self.items, {}, {}, spec.Master(), None, 'AEGIS', base={'cells': cells})[0]
         self.assertEqual((p['val']['daily'], p['src']['daily']), ('4.66GB / 12개월', 'excel'))
+
+
+class SofficeLockTest(TestCase):
+    """LibreOffice 변환은 한 번에 하나 (2026-12-16, 미리 보기 중 탭을 빠르게 누르면 502)"""
+
+    def test_second_waits_then_gives_up(self):
+        import threading
+        from assets.services import ValidationError
+        from . import services
+        hold, done = threading.Event(), threading.Event()
+
+        def holder():
+            with services.soffice_lock():
+                hold.set()
+                done.wait(5)
+        t = threading.Thread(target=holder)
+        t.start()
+        hold.wait(5)
+        with self.assertRaises(ValidationError):
+            with services.soffice_lock(wait=0.5):
+                pass
+        done.set()
+        t.join()
+        with services.soffice_lock(wait=0.5):   # 앞 변환이 끝나면 들어감
+            pass

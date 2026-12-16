@@ -901,6 +901,34 @@ def soffice_path():
     return shutil.which('soffice') or shutil.which('libreoffice')
 
 
+SOFFICE_WAIT = 60      # 다른 변환이 끝나길 기다리는 최대 초 (gunicorn 120초 안에 끝나게, 2026-12-16)
+SOFFICE_RUN = 55       # 변환 한 번의 최대 초
+
+
+@contextlib.contextmanager
+def soffice_lock(wait=SOFFICE_WAIT):
+    """LibreOffice 변환은 서버 전체에서 한 번에 하나만 (2026-12-16)
+    원인: 미리 보기를 열고 탭을 빠르게 누르면 PDF·엑셀 계산이 한꺼번에 몰려 gunicorn 일꾼 3개가 모두 LibreOffice를 돌리다
+    120초를 넘겨 강제 종료 → nginx 502. 일꾼끼리(다른 프로세스) 파일 잠금으로 줄을 세운다. 기다리다 넘치면 안내 오류"""
+    import fcntl
+    import time
+    path = Path(tempfile.gettempdir()) / 'mism_soffice.lock'
+    with open(path, 'a+') as f:
+        end = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > end:
+                    raise ValidationError('서버가 다른 문서를 PDF·엑셀로 바꾸는 중이라 기다리다 멈췄습니다. 잠시 뒤 다시 눌러 주세요.')
+                time.sleep(0.3)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
 def _preview_ppt(case, tmp):
     use_form, tpl_path = _check_ready(case)
     try:
@@ -1070,7 +1098,8 @@ def recalc_values(wb):
         cmd = [exe, f'-env:UserInstallation=file://{tmp / "lo_profile"}', '--headless', '--norestore',
                '--convert-to', 'xlsx', '--outdir', str(out), str(src)]
         try:
-            subprocess.run(cmd, cwd=tmp, capture_output=True, timeout=120, check=False, env={**os.environ, 'HOME': str(tmp)})
+            with soffice_lock():
+                subprocess.run(cmd, cwd=tmp, capture_output=True, timeout=SOFFICE_RUN, check=False, env={**os.environ, 'HOME': str(tmp)})
             vb = openpyxl.load_workbook(out / 'in.xlsx', data_only=True)
         except Exception:
             return None
@@ -1210,7 +1239,8 @@ def preview_pdf(case, meta=None):
         cmd = [exe, f'-env:UserInstallation=file://{tmp / "lo_profile"}', '--headless', '--norestore',
                '--convert-to', 'pdf', '--outdir', str(tmp), str(ppt_path)]
         try:
-            subprocess.run(cmd, cwd=tmp, capture_output=True, timeout=180, check=False, env={**os.environ, 'HOME': str(tmp)})
+            with soffice_lock():
+                subprocess.run(cmd, cwd=tmp, capture_output=True, timeout=SOFFICE_RUN, check=False, env={**os.environ, 'HOME': str(tmp)})
         except subprocess.TimeoutExpired:
             raise ValidationError('슬라이드 미리 보기 변환이 너무 오래 걸려 멈췄습니다. 잠시 뒤 다시 해 주세요.')
         pdf = ppt_path.with_suffix('.pdf')

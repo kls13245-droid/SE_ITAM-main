@@ -239,8 +239,10 @@ def pages(items, data=None, res_data=None, master=None, projects=None, case_titl
         if 'caption' not in edited:
             val['caption'] = caption(val['arch'], n, bool(val['storage_label']), val['mode'])
         auto['caption'] = caption(auto['arch'], n, bool(auto['storage_label']), auto['mode'])
+        # 계산값 (기준 PPT 값과 다를 때 화면에서 비교·선택, 2026-12-16)
+        calc = dict(zip(('daily', 'total'), _data_values(res_data, base.get('cells'))))
         out.append({'key': key, 'title': names.get(pk) or case_title, 'n': n, 'groups': groups, 'auto': auto, 'val': val,
-                    'edited': sorted(edited), 'src': src, 'candidates': candidates})
+                    'edited': sorted(edited), 'src': src, 'calc': calc, 'candidates': candidates})
     return out
 
 

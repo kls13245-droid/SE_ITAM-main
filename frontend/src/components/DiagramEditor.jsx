@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, Save, Wand2, Eraser, Undo2, ChevronUp, ChevronDown, Server, Cpu, Boxes, Network, Type, Database, PanelLeft, PanelRight, Columns2 } from 'lucide-react';
+import { X, Loader2, Save, Wand2, Eraser, Undo2, ChevronUp, ChevronDown, Server, Cpu, Boxes, Network, Type, Database, FileSearch, ArrowLeft } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 import { Btn, Center, Warn, Versions } from './diagramUi';
-import { clone } from './diagramUtil';
+import { clone, EDIT_CELL } from './diagramUtil';
 import ResourcePane from './ResourcePane';
 import SwPane from './SwPane';
 import HwPane from './HwPane';
@@ -12,12 +12,13 @@ import DbmsPane from './DbmsPane';
 import PreviewPanel from './ReviewPreview';
 
 /**
- * 구성도 편집 + 미리 보기 (전체 화면 한 창, 2026-12-15 두 창을 합침)
- *  - 왼쪽: 편집 탭 (랙 실장도 / 리소스 산정 / HW 아키텍처 / SW 아키텍처 / PPT 문구·도형)
- *  - 오른쪽: 슬라이드·엑셀 미리 보기. 왼쪽에서 고치면 저장 전 값으로 잠시 뒤 다시 만들고, 탭에 맞는 쪽·시트로 이동
- *  - 엑셀 미리 보기의 '리소스 산정' 노란 칸은 바로 입력 → 리소스 산정 탭 값 (계산값 확인)
- *  - 구매 사양으로 서버가 자동 배치·자동값을 계산하고(reviews/rack.py 등), 사용자가 고친 값만 저장한다 (ReviewDiagram)
- *  - 엑셀을 올린 심의건(editable=false)은 미리 보기만
+ * 구성도 편집 (전체 화면 창, 2026-12-16 개편 — 시안 'MiSM 구성도 편집 화면 개편 시안')
+ *  - 탭 = 그 쪽 한 장 편집. 탭 순서·번호 = 슬라이드 순서. 탭을 눌러도 서버 변환(PDF·엑셀 계산)을 하지 않는다
+ *    (예전: 미리 보기를 열고 탭을 빠르게 누르면 LibreOffice 변환이 몰려 502)
+ *  - '전체 문서 검토' 버튼을 눌렀을 때만 PPT를 만들어 PDF·엑셀로 본다 (저장 전 값 포함, 만든 자료에는 남지 않음)
+ *  - 모든 탭이 같은 틀: 위 탭 줄 → 쪽 이름·범례 줄 → 본문(슬라이드 모양 편집 + 오른쪽 속성 칸)
+ *  - 구매 사양으로 자동값을 계산하고(reviews/rack.py 등), 사용자가 고친 값만 저장한다 (ReviewDiagram)
+ *  - 엑셀을 올린 심의건(editable=false)은 검토 화면만
  */
 const ROW = 20;   // U 한 칸 높이 (px)
 const COLS = '180px 36px 84px 200px 60px 44px 44px 44px 56px';
@@ -32,18 +33,22 @@ const KIND_STYLE = {
 const VALUE_COLS = [['w', '전기'], ['lan', 'LAN'], ['pip', 'P.IP']];
 const FIELDS = [['w', '전기(W)'], ['lan', 'LAN'], ['pip', 'P.IP'], ['ha', 'V.IP HA'], ['vm', 'V.IP VM'], ['priv', 'Private']];
 
-// 탭 순서 = 슬라이드 순서 (앞쪽 쪽이 왼쪽, 2026-12-15): 과제 개요 DBMS → SW·HW 구성도 → 수량 산정 근거(리소스 산정) → 별첨 실장도
-const TABS = [['dbms', 'DBMS 구성', Database], ['sw', 'SW 아키텍처', Boxes], ['hw', 'HW 아키텍처', Network], ['res', '리소스 산정', Cpu], ['rack', '랙 실장도', Server], ['ppt', 'PPT 문구·도형', Type]];
-// 탭 → 미리 보기에서 보여 줄 쪽(제목 정규식)·시트
-const FOCUS = {
-  rack: { view: 'slides', match: '실장도' },
-  res: { view: 'excel', sheet: '리소스 산정' },
-  hw: { view: 'slides', match: 'HW Configuration|HW 구성|H/W' },
-  sw: { view: 'slides', match: 'SW Configuration|SW 구성|S/W' },
-  dbms: { view: 'slides', match: 'DBMS 구성 종류|DBMS Architecture' },
-  ppt: { view: 'slides' },
-};
-const LAYOUTS = [['edit', '편집만 넓게', PanelLeft], ['split', '반반', Columns2], ['preview', '미리 보기 넓게', PanelRight]];
+// 탭 순서 = 슬라이드 순서. [키, 이름, 아이콘, 쪽 이름, 검토 화면에서 찾을 쪽(제목 정규식)·시트]
+const TABS = [
+  ['dbms', 'DBMS 구성', Database, 'Ⅰ. 과제 개요 – 3. DBMS 구성', { view: 'slides', match: 'DBMS 구성 종류|DBMS Architecture' }],
+  ['sw', 'SW 아키텍처', Boxes, 'Technical Architecture 변화 (SW Configuration)', { view: 'slides', match: 'SW Configuration|SW 구성|S/W' }],
+  ['hw', 'HW 아키텍처', Network, 'Technical Architecture 변화 (HW Configuration)', { view: 'slides', match: 'HW Configuration|HW 구성|H/W' }],
+  ['res', '리소스 산정', Cpu, "엑셀 '리소스 산정' 시트 · 수량 산정 근거", { view: 'excel', sheet: '리소스 산정' }],
+  ['rack', '랙 실장도', Server, '[별첨] Rack 실장도 · LAN/IP 필요 사항', { view: 'slides', match: '실장도' }],
+  ['ppt', 'PPT 문구·도형', Type, '모든 쪽의 글·도형 위치', { view: 'slides' }],
+];
+// 범례 (모든 탭 같은 뜻)
+const LEGEND = [
+  ['border-2 border-dashed border-amber-400', '직접 입력 칸'],
+  ['bg-amber-100', '고친 값'],
+  ['bg-sky-100', '원본 PPT 값'],
+  ['bg-slate-100', '자동'],
+];
 
 export default function DiagramEditor({ c, beforeLoad, onClose, showToast, editable = true }) {
   const [tab, setTab] = useState(TABS[0][0]);
@@ -51,16 +56,12 @@ export default function DiagramEditor({ c, beforeLoad, onClose, showToast, edita
   const [drafts, setDrafts] = useState({});
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
-  const [layout, setLayout] = useState(editable ? 'split' : 'previewOnly');   // 처음엔 늘 반반 (2026-12-15)
-  const [ratio, setRatio] = useState(52);         // 왼쪽 편집 칸 너비 (%)
+  const [review, setReview] = useState(!editable);   // 전체 문서 검토 화면
   const [view, setView] = useState('slides');
+  const [focus, setFocus] = useState(null);
   const [pptSeen, setPptSeen] = useState(false);   // PPT 탭은 처음 열 때 PPT를 만들어 읽으므로(몇 초) 눌렀을 때부터
-  const [focus, setFocus] = useState(editable ? { ...FOCUS[TABS[0][0]], seq: 1 } : null);   // 첫 탭이 그리는 쪽으로
-  const [auto, setAutoState] = useState(() => { try { return localStorage.getItem('itam.preview.auto') !== '0'; } catch { return true; } });
-  const setAuto = (v) => { setAutoState(v); try { localStorage.setItem('itam.preview.auto', v ? '1' : '0'); } catch { /* 저장 안 됨 */ } };
   const [saving, setSaving] = useState(false);
   const rackRef = useRef(null), resRef = useRef(null), hwRef = useRef(null), swRef = useRef(null), pptRef = useRef(null), dbmsRef = useRef(null);
-  const boxRef = useRef(null);
   useEffect(() => {   // 화면의 구매 사양을 먼저 저장 (한 번)
     (async () => {
       try { if (beforeLoad) await beforeLoad(); setReady(true); } catch (err) { setError(err.message); }
@@ -86,20 +87,23 @@ export default function DiagramEditor({ c, beforeLoad, onClose, showToast, edita
   }), []);
   const onDraft = useMemo(() => ({ rack: setDraft('rack'), res: setDraft('res'), hw: setDraft('hw'), sw: setDraft('sw'), ppt: setDraft('ppt'), dbms: setDraft('dbms') }), [setDraft]);
   const sig = useMemo(() => JSON.stringify(drafts), [drafts]);
-  // 리소스 산정(VM 이름)을 저장하면 HW·SW 아키텍처의 VM이 바뀌므로 두 탭을 다시 읽음
+  // 리소스 산정(VM 이름)을 저장하면 HW·SW 아키텍처의 VM이 바뀌므로 다시 읽음
   const [swKey, setSwKey] = useState(0);
+  const cur = TABS.find(t => t[0] === tab) || TABS[0];
 
   const pickTab = (k) => {
     setTab(k);
+    setReview(false);
     if (k === 'ppt') setPptSeen(true);
-    const f = FOCUS[k];
-    if (f.view) setView(f.view);
-    setFocus(p => ({ ...f, seq: (p?.seq || 0) + 1 }));
   };
-  const onPptFocus = useCallback((no) => { setView('slides'); setFocus(p => ({ page: no, seq: (p?.seq || 0) + 1 })); }, []);
-  const onExcelEdit = useCallback((key, value) => {
-    resRef.current?.applyExcel?.(key, value);
-  }, []);
+  const openReview = () => {   // 지금 탭이 그리는 쪽·시트부터 보여 줌
+    const f = cur[4];
+    setView(f.view);
+    setFocus(p => ({ ...f, seq: (p?.seq || 0) + 1 }));
+    setReview(true);
+  };
+  const onPptFocus = useCallback(() => {}, []);
+  const onExcelEdit = useCallback((key, value) => { resRef.current?.applyExcel?.(key, value); }, []);
   const saveAll = async () => {
     setSaving(true);
     try {
@@ -109,48 +113,31 @@ export default function DiagramEditor({ c, beforeLoad, onClose, showToast, edita
       }
     } finally { setSaving(false); }
   };
-
-  // 가운데 막대를 끌어 편집·미리 보기 너비 조절
-  const startResize = (e) => {
-    const box = boxRef.current?.getBoundingClientRect();
-    if (!box) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const move = (ev) => setRatio(Math.min(80, Math.max(25, ((ev.clientX - box.left) / box.width) * 100)));
-    const el = e.currentTarget;
-    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); };
-    el.addEventListener('pointermove', move);
-    el.addEventListener('pointerup', up);
-  };
-  const leftW = layout === 'edit' ? 100 : layout === 'preview' ? 0 : layout === 'previewOnly' ? 0 : ratio;
-  const showPreview = layout !== 'edit';
   const nDirty = Object.values(dirty).filter(Boolean).length;
+  const paneCls = (k) => (!review && tab === k ? 'flex-1 flex flex-col min-h-0' : 'hidden');
 
   return createPortal(
-    <div className="fixed inset-0 z-[100] bg-slate-900/40 flex" role="dialog" aria-modal="true" aria-label="구성도 편집 · 미리 보기">
+    <div className="fixed inset-0 z-[100] bg-slate-900/40 flex" role="dialog" aria-modal="true" aria-label="구성도 편집">
       <div className="m-3 flex-1 bg-white rounded-2xl shadow-2xl flex flex-col min-w-0 overflow-hidden">
         <div className="flex flex-wrap items-center gap-2 px-4 pt-2.5 border-b border-slate-200">
-          <div className="text-base font-bold text-slate-800 truncate mr-3 pb-2 max-w-[280px]" title={c.title}>{editable ? '구성도 편집 · 미리 보기' : '미리 보기'} · {c.title}</div>
+          <div className="text-base font-bold text-slate-800 truncate mr-3 pb-2 max-w-[260px]" title={c.title}>{editable ? '구성도 편집' : '전체 문서 검토'} · {c.title}</div>
           {editable && (
             <div className="flex gap-0.5 mr-auto" role="tablist">
-              {TABS.map(([k, label, Icon]) => (
-                <button key={k} role="tab" aria-selected={tab === k} onClick={() => pickTab(k)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-sm font-bold rounded-t-lg border-b-2 ${tab === k ? 'border-violet-600 text-violet-700 bg-violet-50' : 'border-transparent text-slate-500 hover:bg-slate-50'}`}>
-                  <Icon size={14} /> {label}{dirty[k] && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" title="저장 안 함" />}
+              {TABS.map(([k, label, Icon], i) => (
+                <button key={k} role="tab" aria-selected={!review && tab === k} onClick={() => pickTab(k)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-sm font-bold rounded-t-lg border-b-2 ${!review && tab === k ? 'border-violet-600 text-violet-700 bg-violet-50' : 'border-transparent text-slate-500 hover:bg-slate-50'}`}>
+                  <span className="text-[11px] text-slate-400">{i + 1}</span><Icon size={14} /> {label}{dirty[k] && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" title="저장 안 함" />}
                 </button>
               ))}
             </div>
           )}
           {!editable && <div className="mr-auto" />}
           {editable && (
-            <div className="flex items-center gap-1 pb-1.5">
-              <div className="flex bg-slate-100 rounded-lg p-0.5" title="화면 나누기">
-                {LAYOUTS.map(([k, label, Icon]) => (
-                  <button key={k} onClick={() => setLayout(k)} title={label} aria-label={label}
-                    className={`p-1.5 rounded-md ${layout === k ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}><Icon size={15} /></button>
-                ))}
-              </div>
-              <label className="inline-flex items-center gap-1 text-xs text-slate-600 px-2" title="켜면 고친 뒤 잠시 뒤 다시 만듭니다. 끄면 쭉 고친 뒤 '일괄 갱신'으로 슬라이드·엑셀을 한 번에 다시 만듭니다">
-                <input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} /> 자동 갱신</label>
+            <div className="flex items-center gap-1.5 pb-1.5">
+              {review
+                ? <button onClick={() => setReview(false)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-bold border border-slate-200 text-slate-600 hover:bg-slate-50"><ArrowLeft size={14} /> 편집으로</button>
+                : <button onClick={openReview} title="저장 전 값까지 넣어 PPT를 만들고 PDF·엑셀로 봅니다 (몇 초~수십 초, 만든 자료에는 남지 않음)"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-bold border border-violet-300 text-violet-700 hover:bg-violet-50"><FileSearch size={14} /> 전체 문서 검토</button>}
               <button onClick={saveAll} disabled={!nDirty || saving}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-bold text-white ${nDirty ? 'bg-violet-600 hover:bg-violet-700' : 'bg-violet-300'}`}>
                 {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} {nDirty ? `모두 저장 (${nDirty})` : '모두 저장됨'}</button>
@@ -158,30 +145,35 @@ export default function DiagramEditor({ c, beforeLoad, onClose, showToast, edita
           )}
           <button onClick={close} title="닫기 (Esc)" className="p-2 mb-1 rounded-lg text-slate-500 hover:bg-slate-100"><X size={18} /></button>
         </div>
+        {editable && !review && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-2 border-b border-slate-200 bg-slate-50 text-xs">
+            <span className="text-sm font-bold text-slate-800">{cur[3]}</span>
+            <span className="text-slate-500">탭을 눌러도 서버에서 다시 만들지 않습니다 · 실제 PPT 모양은 '전체 문서 검토'</span>
+            <span className="flex-1" />
+            {LEGEND.map(([cls, label]) => (
+              <span key={label} className="inline-flex items-center gap-1.5 text-slate-600"><span className={`w-4 h-3 rounded-sm ${cls}`} />{label}</span>
+            ))}
+          </div>
+        )}
         {error ? <Center><Warn>{error}</Warn></Center>
           : !ready ? <Center><Loader2 className="animate-spin text-violet-500" /> 구매 사양을 저장하는 중입니다…</Center>
             : (
-              <div ref={boxRef} className="flex-1 flex min-h-0">
+              <div className="flex-1 flex flex-col min-h-0">
                 {editable && (
-                  <div className={`flex flex-col min-w-0 min-h-0 ${leftW === 0 ? 'hidden' : ''}`} style={{ width: `${leftW}%` }}>
-                    <div className={tab === 'rack' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><RackPane c={c} showToast={showToast} onDirty={onDirty.rack} onDraft={onDraft.rack} bindRef={rackRef} /></div>
-                    <div className={tab === 'res' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><ResourcePane c={c} showToast={showToast} onDirty={onDirty.res} onDraft={onDraft.res} bindRef={resRef} onSaved={() => setSwKey(k => k + 1)} /></div>
-                    <div className={tab === 'hw' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><HwPane key={swKey} c={c} showToast={showToast} onDirty={onDirty.hw} onDraft={onDraft.hw} bindRef={hwRef} /></div>
-                    <div className={tab === 'sw' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><SwPane key={swKey} c={c} showToast={showToast} onDirty={onDirty.sw} onDraft={onDraft.sw} bindRef={swRef} /></div>
-                    <div className={tab === 'dbms' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><DbmsPane key={swKey} c={c} showToast={showToast} onDirty={onDirty.dbms} onDraft={onDraft.dbms} bindRef={dbmsRef} drafts={drafts} /></div>
+                  <>
+                    <div className={paneCls('dbms')}><DbmsPane key={swKey} c={c} showToast={showToast} onDirty={onDirty.dbms} onDraft={onDraft.dbms} bindRef={dbmsRef} drafts={drafts} /></div>
+                    <div className={paneCls('sw')}><SwPane key={swKey} c={c} showToast={showToast} onDirty={onDirty.sw} onDraft={onDraft.sw} bindRef={swRef} /></div>
+                    <div className={paneCls('hw')}><HwPane key={swKey} c={c} showToast={showToast} onDirty={onDirty.hw} onDraft={onDraft.hw} bindRef={hwRef} /></div>
+                    <div className={paneCls('res')}><ResourcePane c={c} showToast={showToast} onDirty={onDirty.res} onDraft={onDraft.res} bindRef={resRef} onSaved={() => setSwKey(k => k + 1)} /></div>
+                    <div className={paneCls('rack')}><RackPane c={c} showToast={showToast} onDirty={onDirty.rack} onDraft={onDraft.rack} bindRef={rackRef} /></div>
                     {pptSeen && (
-                      <div className={tab === 'ppt' ? 'flex-1 flex flex-col min-h-0' : 'hidden'}><PptPane c={c} showToast={showToast} onDirty={onDirty.ppt} onDraft={onDraft.ppt} bindRef={pptRef} drafts={drafts} onFocus={onPptFocus} /></div>
+                      <div className={paneCls('ppt')}><PptPane c={c} showToast={showToast} onDirty={onDirty.ppt} onDraft={onDraft.ppt} bindRef={pptRef} drafts={drafts} onFocus={onPptFocus} /></div>
                     )}
-                  </div>
+                  </>
                 )}
-                {editable && layout === 'split' && (
-                  <div onPointerDown={startResize} title="끌어서 너비 조절" className="w-1.5 shrink-0 cursor-col-resize bg-slate-200 hover:bg-violet-300 active:bg-violet-400" />
-                )}
-                {showPreview && (
-                  <div className={`flex flex-col min-w-0 min-h-0 ${editable && layout === 'split' ? '' : 'flex-1'}`} style={editable && layout === 'split' ? { width: `${100 - ratio}%` } : undefined}>
-                    <PreviewPanel c={c} drafts={drafts} sig={sig} auto={auto} view={view} setView={setView} focus={focus}
-                      onExcelEdit={editable ? onExcelEdit : null} />
-                  </div>
+                {review && (
+                  <PreviewPanel c={c} drafts={drafts} sig={sig} auto view={view} setView={setView} focus={focus}
+                    onExcelEdit={editable ? onExcelEdit : null} />
                 )}
               </div>
             )}
@@ -284,7 +276,7 @@ function RackPane({ c, showToast, onDirty, onDraft, bindRef }) {
     <>
         <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-slate-200">
           <div className="min-w-0 mr-auto">
-            <div className="text-xs text-slate-500">구매 사양으로 자동 배치합니다. 장비를 끌어 옮기고 숫자를 고친 뒤 저장하면 PPT·엑셀 만들기에 들어갑니다. 노란 칸 = 고친 값 (비우면 자동값)</div>
+            <div className="text-xs text-slate-500">✥ 장비 = 끌어서 U 위치 이동 · 노란 점선 칸 = 눌러서 바로 입력(비우면 자동값) · 합계·요약표 = 자동 집계(고칠 수 없음)</div>
           </div>
           <Btn onClick={back} disabled={!undo.length}><Undo2 size={14} /> 한 단계 되돌리기</Btn>
           <Btn onClick={autoPlace} disabled={!lay}><Wand2 size={14} /> 자동 배치 다시</Btn>
@@ -326,7 +318,7 @@ function RackPane({ c, showToast, onDirty, onDraft, bindRef }) {
                           <label key={f} className="flex items-center gap-2 text-sm">
                             <span className="w-20 shrink-0 text-slate-500">{label}</span>
                             <input defaultValue={val} key={`${rackNo}-${f}-${val}`} onBlur={e => e.target.value !== val && editSpec(String(rackNo), f, e.target.value)}
-                              className={`flex-1 border rounded-md px-2 py-1.5 ${data.spec?.[rackNo]?.[f] ? 'bg-amber-50 border-amber-300' : 'border-slate-200'}`} />
+                              className={`flex-1 border rounded-md px-2 py-1.5 ${EDIT_CELL} ${data.spec?.[rackNo]?.[f] ? 'bg-amber-50 border-amber-300' : 'border-slate-200'}`} />
                           </label>
                         ))}
                         <p className="text-xs text-slate-500">ETC Rack 줄 Spec(예: 42U/600mm x 1075mm/32A PDU * 4ea)에서 읽습니다. 비우면 다시 자동.
@@ -396,13 +388,13 @@ function RackSheet({ rack, devs, sel, setSel, moveTo, edit }) {
         return [
           <div key={`h${d.key}`} style={{ ...span, gridColumn: 4 }} className={`${cell} ${active} px-1`} title={d.model}>{d.host}{d.existing && <span className="ml-1 text-[10px] text-slate-500" title="기존 장비 (랙 실장도·LAN/IP 별첨에 신규와 함께 들어갑니다)">(기존)</span>}</div>,
           ...VALUE_COLS.map(([f], i) => (
-            <div key={`${f}${d.key}`} style={{ ...span, gridColumn: 5 + i }} className={`${cell} ${ed(f) ? 'bg-amber-100' : active}`}>
+            <div key={`${f}${d.key}`} style={{ ...span, gridColumn: 5 + i }} className={`${cell} ${EDIT_CELL} ${ed(f) ? 'bg-amber-100' : active}`}>
               <NumInput value={d.val[f]} onCommit={(v) => edit(d.key, f, v)} label={`${d.host} ${f}`} />
             </div>
           )),
           <button key={`v${d.key}`} style={{ ...span, gridColumn: 8 }} onClick={() => setSel(d.key)} title="V.IP는 오른쪽에서 HA·VM으로 나눠 고칩니다"
-            className={`${cell} ${ed('ha') || ed('vm') ? 'bg-amber-100' : active}`}>{(d.val.ha + d.val.vm) || ''}</button>,
-          <div key={`pv${d.key}`} style={{ ...span, gridColumn: 9 }} className={`${cell} ${ed('priv') ? 'bg-amber-100' : active}`}>
+            className={`${cell} ${EDIT_CELL} ${ed('ha') || ed('vm') ? 'bg-amber-100' : active}`}>{(d.val.ha + d.val.vm) || ''}</button>,
+          <div key={`pv${d.key}`} style={{ ...span, gridColumn: 9 }} className={`${cell} ${EDIT_CELL} ${ed('priv') ? 'bg-amber-100' : active}`}>
             <NumInput value={d.val.priv} onCommit={(v) => edit(d.key, 'priv', v)} label={`${d.host} Private`} />
           </div>,
         ];
@@ -417,13 +409,13 @@ function RackSheet({ rack, devs, sel, setSel, moveTo, edit }) {
             className={`${KIND_STYLE[d.kind] || KIND_STYLE.server} rounded-sm flex items-center justify-center cursor-grab select-none shadow-inner
               ${sel === d.key ? 'outline outline-[3px] outline-yellow-400 z-10' : ''} ${isDrag ? 'opacity-80 z-20 cursor-grabbing' : ''}`}
             title={`${d.host} · ${d.model} · U${d.u}${d.size > 1 ? `–${d.top}` : ''} (끌어서 옮기기)`}>
-            <span className="text-[11px] font-bold text-white bg-black/35 px-1.5 rounded truncate max-w-[150px]">{d.host.replace(/^P4M-/, '')}</span>
+            <span className="text-[11px] font-bold text-white bg-black/35 px-1.5 rounded truncate max-w-[150px]">✥ {d.host.replace(/^P4M-/, '')}</span>
           </div>
         );
       })}
-      <div style={{ gridRow: n + 2, gridColumn: '4 / span 1' }} className={`${cell} font-bold`}>합계</div>
+      <div style={{ gridRow: n + 2, gridColumn: '4 / span 1' }} className={`${cell} font-bold bg-slate-100`} title="자동 집계 (고칠 수 없음)">합계</div>
       {['w', 'lan', 'pip', 'vip', 'priv'].map((k, i) => (
-        <div key={k} style={{ gridRow: n + 2, gridColumn: 5 + i }} className={`${cell} font-bold`}>
+        <div key={k} style={{ gridRow: n + 2, gridColumn: 5 + i }} className={`${cell} font-bold bg-slate-100`}>
           {devs.reduce((s, d) => s + (k === 'vip' ? d.val.ha + d.val.vm : d.val[k]), 0)}{k === 'w' ? 'W' : ''}</div>
       ))}
     </div>
@@ -468,7 +460,7 @@ function Detail({ dev, racks, edit, moveTo }) {
           <input key={`${dev.key}-${f}-${fieldVal(f)}`} defaultValue={fieldVal(f)} inputMode="numeric"
             onBlur={e => String(e.target.value) !== String(fieldVal(f)) && edit(dev.key, f, e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-            className={`border rounded-md px-2 py-1 text-right ${dev.edited.includes(f) ? 'bg-amber-50 border-amber-300' : 'border-slate-200'}`} />
+            className={`border rounded-md px-2 py-1 text-right ${EDIT_CELL} ${dev.edited.includes(f) ? 'bg-amber-50 border-amber-300' : 'border-slate-200'}`} />
           <span className="text-xs text-slate-500 leading-tight">{hint}</span>
         </div>
       ))}
@@ -478,7 +470,7 @@ function Detail({ dev, racks, edit, moveTo }) {
 
 function Summary({ lay }) {
   return (
-    <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+    <div className="bg-slate-50 rounded-xl border border-slate-200 p-4 space-y-3">
       <div className="text-sm font-bold text-slate-700">요약표 <span className="font-normal text-xs text-slate-500">실장 표를 집계 (직접 고치지 않음)</span></div>
       {lay.summary.map(t => (
         <table key={t.key} className="w-full text-xs border-collapse">

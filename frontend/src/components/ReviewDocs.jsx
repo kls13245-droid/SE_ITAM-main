@@ -622,10 +622,10 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
           </button>
           {/* 구성도 편집 + 미리 보기 한 버튼 (2026-12-15, 한 창으로 합친 뒤 버튼도 하나로) */}
           <button onClick={() => (formMode ? setDiagram(true) : setPreview(true))} disabled={!!busy || (formMode ? !c.item_count : (!c.has_source || !hasTemplate))}
-            title={formMode ? 'DBMS 구성·SW/HW 아키텍처·리소스 산정·랙 실장도·PPT 문구를 고치고 오른쪽에서 슬라이드·엑셀을 바로 미리 봅니다 (만든 자료에는 남지 않음)'
-              : '만든 자료에 남기지 않고 올린 엑셀로 PPT 슬라이드·엑셀을 미리 봅니다'}
+            title={formMode ? 'DBMS 구성·SW/HW 아키텍처·리소스 산정·랙 실장도·PPT 문구를 쪽마다 고칩니다. 실제 PPT는 안에서 \'전체 문서 검토\''
+              : '만든 자료에 남기지 않고 올린 엑셀로 PPT 슬라이드·엑셀을 봅니다'}
             className={`${btn} px-4 py-2.5 bg-white border-violet-300 text-violet-700 hover:bg-violet-50 text-base font-bold`}>
-            <Eye size={18} /> {formMode ? '구성도 편집·미리 보기' : '미리 보기'}
+            <Eye size={18} /> {formMode ? '구성도 편집' : '전체 문서 검토'}
           </button>
           <button onClick={() => generate()} disabled={!!busy || !hasTemplate || (formMode ? false : !c.has_source)}
             className={`${btn} px-5 py-2.5 bg-violet-600 border-violet-600 text-white hover:bg-violet-700 text-base font-bold shrink-0`}>

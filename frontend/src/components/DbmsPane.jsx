@@ -1,24 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2, Save, Undo2, RotateCcw, Database } from 'lucide-react';
+import { Loader2, Save, Undo2, RotateCcw, Database, Eraser } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 import { Btn, Center, Warn, Versions } from './diagramUi';
-import { clone } from './diagramUtil';
+import { clone, EDIT_CELL } from './diagramUtil';
 
 /**
- * 구성도 편집 · DBMS 구성 탭 (2026-12-15)
- *  - 심의 PPT 'Ⅰ. 과제 개요 – 3. DBMS 구성' 쪽 (reviews/dbms.py, 엔진 fill_dbms)
- *  - DB 서버 = SW-수량산정에서 DBMS 라이선스가 잡힌 서버 (없으면 장비명에 DB). 여기서 직접 고를 수 있음
- *  - 회색 글 = 자동값·기본값, 노란 칸 = 고친 값. 비우면 다시 자동 (사용자 수는 직접 입력)
- *  - 1일 발생량·총 필요 용량은 리소스 산정 'Storage 용량 산정 근거'에서 용도에 DB가 들어간 줄 (엑셀 미리 보기 노란 칸)
+ * 구성도 편집 · DBMS 구성 탭 (2026-12-15, 2026-12-16 슬라이드 모양으로 개편)
+ *  - 'Ⅰ. 과제 개요 – 3. DBMS 구성' 쪽을 슬라이드 모양 그대로 그리고, 칸을 누르면 오른쪽 속성 칸에서 고친다 (reviews/dbms.py)
+ *  - 칸 색: 노란 점선 = 직접 입력 칸, 노란 바탕 = 고친 값, 하늘색 = 기준 PPT(수정본) 값, 회색 = 자동
+ *  - DB 서버 = SW-수량산정에서 DBMS 라이선스가 잡힌 서버 (없으면 장비명에 DB). 오른쪽에서 직접 고를 수 있음
+ *  - 1일 발생량·총 필요 용량: 기준 PPT 값 > 리소스 산정 Storage 표 계산값. 둘이 다르면 오른쪽에 계산값을 같이 보여 줌
  *  - 한 번 저장한 심의건만 PPT에 이 쪽을 만든다 (바탕 PPT의 DBA가 고친 쪽을 덮어쓰므로)
  */
-const ROWS = [
-  ['DB User', ['users', 'rto', 'hours']],
+// 표 줄: [분류, [칸 키]] — backup 칸은 'DB 백업/DR 구성 여부' 한 칸으로 보임
+const TABLE = [
+  ['DB User 항목', ['users', 'rto', 'hours']],
   ['Data', ['daily', 'total', 'trans', 'source']],
-  ['DBMS 서버', ['mode', 'dbtype', 'backup', 'dr']],
-  ['아래 글', ['os', 'server', 'storage']],
-  ['그림', ['caption', 'server_label', 'storage_label']],
+  ['DBMS 서버', ['mode', 'dbtype', 'backup']],
 ];
+const ROW_LABEL = { users: '1일 사용자수 / 동시 접속 사용자수', rto: '시스템 등급 / 장애허용 시간(RTO)', hours: '주 사용 시간대',
+  daily: '1일 발생량 / 보관주기', total: '총 필요 Storage 용량', trans: '트랜잭션 특성', source: 'Source 데이터',
+  mode: '서비스 가동 형태', dbtype: 'DB 종류 및 버전', backup: 'DB 백업 / DR 구성 여부' };
+const SRC_LABEL = { ppt: '기준 PPT(수정본)에 적힌 값', excel: "기준 엑셀 '리소스 산정' Storage 표에서 계산" };
 
 export default function DbmsPane({ c, showToast, onDirty, onDraft, bindRef, drafts }) {
   const [d, setD] = useState(null);           // 서버 응답
@@ -78,98 +81,188 @@ export default function DbmsPane({ c, showToast, onDirty, onDraft, bindRef, draf
     return next;
   });
 
+  const [selRaw, setSel] = useState(null);   // {p: 쪽 키, k: 칸}
   if (busy === 'load' && !d) return <Center><Loader2 className="animate-spin text-violet-500" /> DB 서버를 찾는 중입니다…</Center>;
   if (error && !d) return <Center><Warn>{error}</Warn></Center>;
   const label = Object.fromEntries((d.fields || []).map(([k, l]) => [k, l]));
   const picked = new Set(servers ?? d.servers.filter(s => s.auto).map(s => s.id));
+  const sel = selRaw && d.pages.some(p => p.key === selRaw.p) ? selRaw : (d.pages[0] ? { p: d.pages[0].key, k: 'users' } : null);
+  const selPage = sel && d.pages.find(p => p.key === sel.p);
+  const valOf = (p, k) => (k in (edits[p.key] || {}) ? edits[p.key][k] : p.val[k]);
+  const isEd = (p, k) => k in (edits[p.key] || {});
+  const tone = (p, k) => (isEd(p, k) ? 'bg-amber-100' : p.src?.[k] === 'ppt' ? 'bg-sky-100' : p.src?.[k] === 'excel' ? 'bg-sky-50' : 'bg-slate-50');
+  const cell = (p, k, extra = '') => {
+    const on = sel && sel.p === p.key && sel.k === k;
+    return `${EDIT_CELL} ${tone(p, k)} ${on ? '!outline-violet-600 !outline-solid' : ''} ${extra} text-left cursor-pointer hover:brightness-95`;
+  };
+  const pick = (p, k) => setSel({ p: p.key, k });
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-slate-200">
-        <div className="text-xs text-slate-500 mr-auto max-w-[680px]">
-          'Ⅰ. 과제 개요 – 3. DBMS 구성' 쪽입니다. <b>회색</b> = 자동값·기본값(<span className="text-sky-700">원본 PPT</span> 표시는 기준 PPT 수정본에 적힌 값), <b>노란 칸</b> = 고친 값(비우면 다시 자동). 1일 발생량·총 필요 용량은 리소스 산정 'Storage 용량 산정 근거'에서 용도에 DB가 들어간 줄로 계산합니다.
-          {!d.saved && <b className="text-amber-700"> 한 번 저장해야 PPT에 이 쪽이 들어갑니다.</b>}
-        </div>
+      <div className="flex flex-wrap items-center gap-2 px-5 py-2.5 border-b border-slate-200">
+        <div className="text-xs text-slate-500 mr-auto">칸을 누르면 오른쪽에서 고칩니다.
+          {!d.saved && <b className="text-amber-700"> 한 번 저장해야 PPT·엑셀 만들기에 이 쪽이 들어갑니다.</b>}</div>
         <Btn onClick={() => { const [sv, pg] = JSON.parse(saved); recalc(sv); setEdits(pg); }} disabled={!dirty}><Undo2 size={14} /> 변경 취소</Btn>
+        <Btn onClick={() => setEdits({})} disabled={!Object.keys(edits).length}><Eraser size={14} /> 모두 자동값으로</Btn>
         <button onClick={save} disabled={!pending || busy === 'save'}
           className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-sm font-bold text-white ${pending ? 'bg-violet-600 hover:bg-violet-700 ring-2 ring-amber-300' : 'bg-violet-300'}`}>
           {busy === 'save' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} {pending ? (d.saved ? '저장' : '처음 저장') : '저장됨'}</button>
       </div>
-      <div className="flex-1 overflow-auto bg-slate-50 p-5 space-y-4">
-        <div className="bg-white rounded-xl border border-slate-200 p-4">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-700 mb-2"><Database size={15} /> DB 서버
-            <span className="font-normal text-xs text-slate-500">자동: SW-수량산정에 DBMS 라이선스가 잡힌 서버 (없으면 장비명에 DB)</span>
-            {servers && <Btn onClick={() => recalc(null)}><RotateCcw size={13} /> 자동으로</Btn>}
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {d.servers.map(s => (
-              <label key={s.id} className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs cursor-pointer ${picked.has(s.id) ? 'bg-violet-50 border-violet-300 text-violet-800 font-bold' : 'border-slate-200 text-slate-600'}`}>
-                <input type="checkbox" checked={picked.has(s.id)}
-                  onChange={e => { const n = new Set(picked); if (e.target.checked) n.add(s.id); else n.delete(s.id); recalc([...n]); }} />
-                {s.host}{s.auto && <span className="text-[10px] text-slate-400">자동</span>}
-              </label>
-            ))}
-          </div>
+      <div className="flex-1 flex min-h-0">
+        <div className="flex-1 min-w-0 overflow-auto bg-slate-100 p-4 space-y-4">
+          {d.pages.length === 0 && <Warn>DB 서버가 없어 DBMS 구성 쪽을 만들지 않습니다. 오른쪽에서 DB 서버를 골라 주세요.</Warn>}
+          {d.pages.map(p => <Slide key={p.key} p={p} c={c} valOf={(k) => valOf(p, k)} cell={(k, x) => cell(p, k, x)} pick={(k) => pick(p, k)}
+            setKind={(k) => { setField(p.key, 'kind', k, p.auto.kind); pick(p, 'kind'); }} />)}
+          <p className="text-xs text-slate-500">이 그림은 화면에서 바로 그린 모양입니다. 실제 PPT 모양은 위쪽 '전체 문서 검토'에서 확인하세요.</p>
         </div>
-        {d.pages.length === 0 && <Warn>DB 서버가 없어 DBMS 구성 쪽을 만들지 않습니다. 위에서 DB 서버를 골라 주세요.</Warn>}
-        {d.pages.map(p => {
-          const e = edits[p.key] || {};
-          const v = (k) => (k in e ? e[k] : p.val[k]);
-          const ed = (k) => k in e;
-          const inp = (k) => {
-            const val = v(k) ?? '';
-            const multi = String(val).includes('\n') || String(p.auto[k] ?? '').includes('\n');
-            const cls = `w-full border rounded-md px-2 py-1 text-sm ${ed(k) ? 'bg-amber-50 border-amber-300' : 'border-slate-200 text-slate-700'} ${k === 'users' && !val ? 'bg-yellow-50 border-yellow-300' : ''}`;
-            const common = { key: `${p.key}-${k}-${val}`, defaultValue: val, placeholder: k === 'users' ? '예: 100명 / 50명 (PM·DBA 입력)' : String(p.auto[k] ?? ''),
-              onBlur: (ev) => ev.target.value !== String(val) && setField(p.key, k, ev.target.value, p.auto[k]) };
-            return multi ? <textarea rows={Math.min(4, String(val).split('\n').length)} className={cls} {...common} /> : <input className={cls} {...common} />;
-          };
-          return (
-            <div key={p.key} className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="text-base font-bold text-slate-800">{p.title || c.title}</div>
-                <span className="text-xs text-slate-500">DB 서버 {p.n}대 · {p.groups.map(g => g.name).join(', ')}</span>
-                {Object.keys(e).length > 0 && <Btn onClick={() => setEdits(x => { const n = clone(x); delete n[p.key]; return n; })}><RotateCcw size={13} /> 모두 자동값으로</Btn>}
-              </div>
-              <div className="flex flex-wrap items-center gap-4 text-sm">
-                <span className="text-slate-500 w-24">구성 종류</span>
-                {d.kinds.map(k => (
-                  <label key={k} className="inline-flex items-center gap-1">
-                    <input type="radio" name={`kind-${p.key}`} checked={v('kind') === k} onChange={() => setField(p.key, 'kind', k, p.auto.kind)} />
-                    <span className={v('kind') === k ? 'font-bold text-red-600' : ''}>{k}</span>
-                  </label>
-                ))}
-                {ed('kind') && <span className="text-xs text-amber-700">자동: {p.auto.kind}</span>}
-              </div>
-              <div className="flex flex-wrap items-center gap-4 text-sm">
-                <span className="text-slate-500 w-24">그림 형태</span>
-                <select value={v('arch')} onChange={ev => setField(p.key, 'arch', ev.target.value, p.auto.arch)}
-                  className={`border rounded-md px-2 py-1 ${ed('arch') ? 'bg-amber-50 border-amber-300' : 'border-slate-200'}`}>
-                  {d.archs.map(([k, l]) => <option key={k} value={k}>{l}{k === p.auto.arch ? ' (자동)' : ''}</option>)}
-                </select>
-                <label className="inline-flex items-center gap-1">
-                  <input type="checkbox" checked={!!v('async')} onChange={ev => setField(p.key, 'async', ev.target.checked, p.auto.async)} /> A-Sync DR 스토리지</label>
-                {v('async') && <input defaultValue={v('dr_name')} key={`dr-${v('dr_name')}`} onBlur={ev => setField(p.key, 'dr_name', ev.target.value, p.auto.dr_name)}
-                  placeholder="DR 스토리지 이름" className="border border-slate-200 rounded-md px-2 py-1 w-48" />}
-              </div>
-              <table className="w-full text-sm border-collapse">
-                <tbody>
-                  {ROWS.map(([group, keys]) => keys.map((k, i) => (
-                    <tr key={k} className="border-t border-slate-100">
-                      {i === 0 && <td rowSpan={keys.length} className="w-24 align-middle text-xs font-bold text-slate-600 bg-slate-50 px-2">{group}</td>}
-                      <td className="w-56 px-2 py-1 text-xs text-slate-600">{label[k] || k}
-                        {!ed(k) && p.src?.[k] && <span className="ml-1 px-1 rounded bg-sky-100 text-sky-700 text-[10px]" title={p.src[k] === 'ppt' ? '기준 PPT(수정본)의 DBMS 쪽에 적힌 값' : '기준 엑셀(수정본) 리소스 산정 Storage 표에서 계산'}>{p.src[k] === 'ppt' ? '원본 PPT' : '기준 엑셀'}</span>}</td>
-                      <td className="px-1 py-1">{inp(k)}</td>
-                      <td className="w-8">{ed(k) && <button title="자동값으로" onClick={() => setField(p.key, k, p.auto[k], p.auto[k])} className="p-1 text-slate-400 hover:text-violet-600"><RotateCcw size={13} /></button>}</td>
-                    </tr>
-                  )))}
-                </tbody>
-              </table>
+        <aside className="w-[360px] shrink-0 border-l border-slate-200 overflow-y-auto p-4 space-y-3 bg-white">
+          {selPage && sel && <Inspector p={selPage} k={sel.k} label={label} val={valOf(selPage, sel.k)} edited={isEd(selPage, sel.k)}
+            set={(v) => setField(selPage.key, sel.k, v, selPage.auto[sel.k])} />}
+          {selPage && sel?.k === 'backup' && <Inspector p={selPage} k="dr" label={label} val={valOf(selPage, 'dr')} edited={isEd(selPage, 'dr')}
+            set={(v) => setField(selPage.key, 'dr', v, selPage.auto.dr)} />}
+          {selPage && (
+            <div className="rounded-xl border border-slate-200 p-3 space-y-2 text-sm">
+              <div className="font-bold text-slate-700">이 쪽 그림{d.pages.length > 1 ? ` · ${selPage.title}` : ''}</div>
+              <label className="flex items-center justify-between gap-2">그림 형태
+                <select value={valOf(selPage, 'arch')} onChange={ev => setField(selPage.key, 'arch', ev.target.value, selPage.auto.arch)}
+                  className={`border rounded-md px-2 py-1 ${isEd(selPage, 'arch') ? 'bg-amber-50 border-amber-300' : 'border-slate-200'}`}>
+                  {d.archs.map(([k, l]) => <option key={k} value={k}>{l}{k === selPage.auto.arch ? ' (자동)' : ''}</option>)}
+                </select></label>
+              <label className="flex items-center justify-between gap-2">A-Sync DR 스토리지
+                <input type="checkbox" checked={!!valOf(selPage, 'async')} onChange={ev => setField(selPage.key, 'async', ev.target.checked, selPage.auto.async)} /></label>
+              {valOf(selPage, 'async') && (
+                <input defaultValue={valOf(selPage, 'dr_name')} key={`dr-${valOf(selPage, 'dr_name')}`} placeholder="DR 스토리지 이름"
+                  onBlur={ev => setField(selPage.key, 'dr_name', ev.target.value, selPage.auto.dr_name)} className="w-full border border-slate-200 rounded-md px-2 py-1" />
+              )}
             </div>
-          );
-        })}
-        <div className="max-w-[520px]"><Versions versions={d.versions || []} cur={JSON.stringify(payload())} onPick={(ver) => { setEdits(clone(ver.data?.pages)); recalc(Array.isArray(ver.data?.servers) ? ver.data.servers : null); }} /></div>
+          )}
+          <div className="rounded-xl border border-slate-200 p-3 space-y-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-700"><Database size={14} /> DB 서버
+              {servers && <button onClick={() => recalc(null)} className="ml-auto text-xs font-normal text-violet-700 hover:underline">자동으로</button>}</div>
+            <p className="text-xs text-slate-500">자동: SW-수량산정에 DBMS 라이선스가 잡힌 서버 (없으면 장비명에 DB)</p>
+            <div className="flex flex-wrap gap-1.5">
+              {d.servers.map(s => (
+                <label key={s.id} className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs cursor-pointer ${picked.has(s.id) ? 'bg-violet-50 border-violet-300 text-violet-800 font-bold' : 'border-slate-200 text-slate-600'}`}>
+                  <input type="checkbox" checked={picked.has(s.id)}
+                    onChange={e => { const n = new Set(picked); if (e.target.checked) n.add(s.id); else n.delete(s.id); recalc([...n]); }} />
+                  {s.host}{s.auto && <span className="text-[10px] text-slate-400">자동</span>}
+                </label>
+              ))}
+            </div>
+          </div>
+          <Versions versions={d.versions || []} cur={JSON.stringify(payload())} onPick={(ver) => { setEdits(clone(ver.data?.pages)); recalc(Array.isArray(ver.data?.servers) ? ver.data.servers : null); }} />
+        </aside>
       </div>
     </>
   );
 }
+
+// 슬라이드 모양 (16:9): 왼쪽 구성 종류·활용 목적 상세 표, 오른쪽 Architecture 그림·아래 글
+function Slide({ p, c, valOf, cell, pick, setKind }) {
+  const arch = valOf('arch');
+  const sto = valOf('storage_label');
+  const srv = () => (
+    <div className="flex flex-col items-center gap-1">
+      <div className="w-9 h-12 bg-slate-200 border border-slate-500 rounded-sm" />
+      <button onClick={() => pick('server_label')} className={`px-2 py-0.5 text-[11px] font-bold text-white bg-[#ffc000] ${cell('server_label', '!bg-[#ffc000]')}`}>{valOf('server_label') || 'DBMS'}</button>
+    </div>
+  );
+  return (
+    <div className="max-w-[1100px] aspect-[16/9] bg-white border border-slate-300 shadow-sm flex flex-col">
+      <div className="bg-[#1a2b9c] text-white px-5 py-2 text-xl font-bold">Ⅰ. 과제 개요 <span className="text-sm">– 3. DBMS 구성</span></div>
+      <div className="flex-1 flex gap-4 p-3 min-h-0 text-[12px]">
+        <div className="flex-1 flex flex-col gap-1.5 min-w-0">
+          <div className="font-bold text-[13px]">■ DBMS 구성 종류 ({p.title || c.title})</div>
+          <div className={`flex gap-4 px-2 py-1.5 font-bold text-[13px] ${cell('kind')}`}>
+            {['신규', '변경(증설)', '변경(교체)'].map(k => (
+              <button key={k} onClick={() => setKind(k)} className={valOf('kind') === k ? 'text-red-600' : 'text-slate-700'}>{valOf('kind') === k ? '☑' : '☐'} {k}</button>
+            ))}
+          </div>
+          <div className="font-bold text-[13px] mt-1">■ DBMS 활용 목적 상세</div>
+          <table className="w-full border-collapse">
+            <thead><tr className="bg-slate-100"><th className="border border-slate-300 px-2 py-1 w-[16%]">분류</th><th className="border border-slate-300 px-2 w-[38%]">상세 작성 항목</th><th className="border border-slate-300 px-2">구성 근거</th></tr></thead>
+            <tbody>
+              {TABLE.map(([group, keys]) => keys.map((k, i) => {
+                const v = k === 'backup' ? `${valOf('backup') || '-'} / ${['', '없음'].includes(String(valOf('dr') || '').trim()) ? 'DR 구성 없음' : `DR : ${valOf('dr')}`}` : valOf(k);
+                return (
+                  <tr key={k}>
+                    {i === 0 && <th rowSpan={keys.length} className="border border-slate-300 px-1 font-bold whitespace-pre-line">{group}</th>}
+                    <td className="border border-slate-300 px-2 py-1 text-slate-700">{ROW_LABEL[k]}</td>
+                    <td className="border border-slate-300 p-0"><button onClick={() => pick(k)} className={`w-full min-h-[26px] px-2 py-1 whitespace-pre-line ${cell(k)}`}>
+                      {v || <span className="text-amber-700">입력 필요</span>}</button></td>
+                  </tr>
+                );
+              }))}
+            </tbody>
+          </table>
+        </div>
+        <div className="flex-1 flex flex-col gap-1.5 min-w-0">
+          <div className="font-bold text-[13px]">■ DBMS Architecture</div>
+          <div className="flex-1 border border-slate-300 p-2 flex flex-col items-center gap-3 min-h-0">
+            <button onClick={() => pick('caption')} className={`px-2 ${cell('caption')}`}>{valOf('caption')}</button>
+            <div className="flex items-center gap-6">
+              {srv()}
+              {arch !== 'single' && <>
+                <span className={`px-3 py-0.5 border text-[11px] font-bold ${arch === 'san' ? 'border-transparent text-[#1f3864]' : 'border-slate-800'}`}>{arch === 'san' ? '◀────▶' : '◀ HA ▶'}</span>
+                {srv()}
+              </>}
+            </div>
+            {arch === 'san' && <div className="flex gap-6">{['SAN Switch', 'SAN Switch'].map((t, i) => <div key={i} className="px-3 py-1.5 bg-slate-600 text-white text-[11px] font-bold rounded">{t}</div>)}</div>}
+            {sto && (
+              <div className="flex items-center gap-3">
+                <button onClick={() => pick('storage_label')} className={`px-6 py-2 rounded-[50%/14px] bg-slate-400 text-white font-bold ${cell('storage_label', '!bg-slate-400')}`}>{sto}</button>
+                {valOf('async') && <><span className="text-[11px]">— A Sync —</span><div className="px-4 py-2 rounded-[50%/14px] bg-slate-300 text-white font-bold">{valOf('dr_name') || 'DR Storage'}</div></>}
+              </div>
+            )}
+            <div className="flex-1" />
+            <div className="self-stretch flex flex-col gap-0.5">
+              {[['OS', 'os'], ['DBMS', 'dbtype'], ['서버', 'server'], ['스토리지', 'storage'], ['백업', 'backup']].map(([l, k]) => (
+                <button key={l} onClick={() => pick(k)} className={`px-2 py-0.5 ${cell(k)}`}>– {l} : {valOf(k) || '-'}</button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// 오른쪽 속성 칸: 고른 칸의 값·출처·자동값·계산값
+function Inspector({ p, k, label, val, edited, set }) {
+  const multi = String(val ?? '').includes('\n') || String(p.auto[k] ?? '').includes('\n') || ['server', 'storage', 'daily', 'total', 'dbtype', 'users'].includes(k);
+  const calc = p.calc?.[k];
+  const auto = p.auto[k];
+  const src = p.src?.[k];
+  const name = ROW_LABEL[k] || label[k] || k;
+  if (k === 'kind') {
+    return (
+      <div className="rounded-xl border border-violet-200 p-3 space-y-1 text-sm">
+        <div className="text-xs text-slate-500">고른 칸</div><div className="font-bold">구성 종류: <span className="text-red-600">{val}</span></div>
+        <p className="text-xs text-slate-500">슬라이드에서 체크를 바로 누르세요. 자동: {auto}{edited && <button onClick={() => set(auto)} className="ml-2 text-violet-700 hover:underline">자동값으로</button>}</p>
+      </div>
+    );
+  }
+  return (
+    <div className="rounded-xl border border-violet-200 p-3 space-y-2 text-sm">
+      <div className="text-xs text-slate-500">고른 칸</div>
+      <div className="text-base font-bold text-slate-800">{name}</div>
+      {k === 'backup' && <p className="text-xs text-slate-500">표에는 'DB 백업 / DR 구성'으로 함께 나옵니다. DR은 아래 'DR 구성' 칸.</p>}
+      {multi
+        ? <textarea key={`${p.key}-${k}-${val}`} defaultValue={val ?? ''} rows={3} placeholder={k === 'users' ? '예: 100명 / 50명 (PM·DBA 입력)' : String(auto ?? '')}
+          onBlur={e => e.target.value !== String(val ?? '') && set(e.target.value)} className={`w-full border rounded-lg px-2.5 py-2 ${edited ? 'bg-amber-50 border-amber-300' : 'border-slate-300'}`} />
+        : <input key={`${p.key}-${k}-${val}`} defaultValue={val ?? ''} placeholder={String(auto ?? '')}
+          onBlur={e => e.target.value !== String(val ?? '') && set(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+          className={`w-full border rounded-lg px-2.5 py-2 ${edited ? 'bg-amber-50 border-amber-300' : 'border-slate-300'}`} />}
+      <div className="text-xs leading-relaxed bg-slate-50 rounded-lg px-2.5 py-2 text-slate-600">
+        출처: <b className={edited ? 'text-amber-700' : src ? 'text-sky-700' : 'text-slate-700'}>{edited ? '화면에서 고친 값' : (SRC_LABEL[src] || '자동·기본값')}</b>
+        {edited && <div>원래 값: {String(auto ?? '') || '(없음)'}</div>}
+        {calc && calc !== val && <div>엑셀 계산값: <b>{calc}</b></div>}
+      </div>
+      <div className="flex gap-2">
+        {calc && calc !== val && <Btn onClick={() => set(calc)}>엑셀 계산값 쓰기</Btn>}
+        {edited && <Btn onClick={() => set(auto)}><RotateCcw size={13} /> 원래 값으로</Btn>}
+      </div>
+    </div>
+  );
+}
+
