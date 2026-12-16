@@ -35,6 +35,17 @@ UNIT_FIELDS = {   # 칸: 최대 길이
 GUEST_FIELDS = {'hostname': 150, 'core': 20, 'mem': 20, 'os': 60, 'local_volume': 200, 'storage_volume': 300,
                 'public_ip': 200, 'private_ip': 300, 'note': 300}
 KINDS = dict(SetupUnit.KIND_CHOICES)
+# 같은 스토리지 볼륨 색 (화면·엑셀 같은 순서). 스토리지 장비 줄 순서대로 0, 1, 2 … (6개 넘으면 다시 처음 색)
+STORAGE_COLORS = ['DBEAFE', 'DCFCE7', 'FEF3C7', 'FCE7F3', 'EDE9FE', 'CFFAFE']
+
+
+def storage_colors(units):
+    """스토리지 장비 hostname(대문자) → 색 번호. 서버의 Storage Group이 이 hostname이면 같은 색"""
+    out = {}
+    for u in units:
+        if u.kind == 'storage' and u.hostname and u.hostname.upper() not in out:
+            out[u.hostname.upper()] = len(out) % len(STORAGE_COLORS)
+    return out
 MAX_UNITS = 300
 MAX_GUESTS = 64
 
@@ -193,6 +204,8 @@ def doc_detail(doc):
                      'version': c.doc_version, 'by': c.changed_by.username if c.changed_by_id else '',
                      'at': c.changed_at.isoformat()} for c in changes],
         'checks': checks(doc, units),
+        'storage_colors': storage_colors(units),
+        'products': PRODUCTS,
         'bands': {'mgmt': BANDS[doc.product][0] + 'x', 'private': ' / '.join(p + 'x' for p in BANDS[doc.product][1])}
         if doc.product in BANDS else None,
     }
@@ -215,20 +228,63 @@ def sources():
 # ---------------------------------------------------------------------------
 # 만들기
 # ---------------------------------------------------------------------------
+def _guest_os_list(calc, win_ver=''):
+    """SW 수량 산정의 VM 수(Windows·Linux·무상 Linux) → VM 순서대로 OS 이름 목록 (2026-12-16 강민수 수정 요청)
+    예: Windows 2 · Linux 2 → ['Windows Server 2022', 'Windows Server 2022', 'RHEL', 'RHEL']"""
+    from reviews.spec import num
+    used = (calc or {}).get('sw_used') or {}
+    win = 'Windows Server' + (f' {win_ver}' if win_ver else '')
+    out = []
+    for key, name in (('vm_win', win), ('vm_linux', 'RHEL'), ('vm_free', 'Linux (무상)')):
+        out += [name] * int(num(used.get(key)) or 0)
+    return out
+
+
+def _storage_usable(calc, item_data):
+    """스토리지 구매 사양의 usable 합 (예: '40.4TB'). 디스크 단위가 섞이면 TB로 맞춤. 없으면 ''"""
+    from reviews.spec import clean_num, num
+    raw = (item_data or {}).get('disks') or []
+    total, unit_seen = 0.0, set()
+    for i, dk in enumerate((calc or {}).get('disks') or []):
+        u = num(dk.get('usable'))
+        if u is None or i >= len(raw):
+            continue
+        unit = _t(raw[i].get('unit')).upper() or 'TB'
+        unit_seen.add(unit)
+        total += u / 1000 if unit == 'GB' else u
+    if not unit_seen or not total:
+        return ''
+    if unit_seen == {'GB'}:
+        return f'{clean_num(round(total * 1000, 1))}GB'
+    return f'{clean_num(round(total, 2))}TB'
+
+
 def _units_from_review(case, project=None):
-    """심의 구매 사양 → 장비 줄 계획 [{kind, spec_item, review_name, hostname, model_name, core, mem, os, guests[]}]
-    서버(기존 장비 제외)·스토리지·NW(스위치)·ETC(KVM·SAN, Rack은 넣지 않음). 수량 n줄은 대별로 펼침(A/S·01~03)."""
-    from catalog.models import CpuSpec
+    """심의 구매 사양 → 장비 줄 계획 [{kind, spec_item, review_name, hostname, model_name, core, mem, os, usable, guests[]}]
+    서버(기존 장비 제외)·스토리지·NW(스위치)·ETC(KVM·SAN, Rack은 넣지 않음). 수량 n줄은 대별로 펼침(A/S·01~03).
+    (2026-12-16 수정) 값은 심의 화면과 같은 계산(reviews.spec.compute)에서 가져온다:
+      서버 Core = 물리 코어(CPU 코어 × CPU 수), MEM = 메모리 합(GB) — 'DDR5 32GB'처럼 글로 된 메모리도 읽음
+      VM 호스트의 VM 줄 = 리소스 산정 VM 줄(이름·vCore·메모리). 리소스 산정을 안 채웠으면 SW 수량 산정 VM 수만큼 빈 줄.
+        VM OS는 SW 수량 산정 Windows·Linux 수 순서로 채움 (Windows 버전은 License 줄에서 고른 것)
+      스토리지 Usable 용량 = 구매 사양 디스크 usable 합, 사용 제품 = 심의 제품"""
     from reviews import spec
     from reviews.models import ReviewDiagram
     from reviews.rack import unit_names
-    cpus = {c.name.upper(): c.cores for c in CpuSpec.objects.all()}
-    master = spec.Master({c.name: (c.clock, c.cores) for c in CpuSpec.objects.all()})
+    from reviews.services import item_dict
+    master = spec.Master.from_db()
     res = ReviewDiagram.objects.filter(case=case, kind='res').first()
     res_rows = ((res.data if res else {}) or {}).get('rows') or {}
+    all_items = [item_dict(o) for o in case.spec_items.all().order_by('order', 'id')]
+    for d in all_items:   # 2024 양식처럼 숫자로 온 칸(메모리 32 등)은 글로 — 계산의 CIS 코드 조회가 글만 받음
+        if d['block'] == 'server':
+            d['data'] = {k: (_t(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and k in ('mem', 'cpu') else v)
+                         for k, v in d['data'].items()}
+    calc = {d['id']: c for d, c in zip(all_items, spec.compute(all_items, master)['rows'])}
+    win_ver = next(iter(v for v in spec.win_choice(all_items).values() if v), '')
     items = case.spec_items.all().order_by('order', 'id')
     if project:
         items = items.filter(project=project)
+    used_by = _t(project.product if project else '') or _t(case.product)
     plan = []
     for it in items:
         if it.origin == 'existing':
@@ -251,20 +307,28 @@ def _units_from_review(case, project=None):
             continue
         qty = max(1, int(round(it.qty or 1)))
         names = unit_names(it.name, qty)
-        d = it.data or {}
-        core = mem = os_name = ''
+        d = spec.normalize_server(it.data) if kind == 'server' else (it.data or {})
+        c = calc.get(it.id) or {}
+        core = mem = os_name = usable = ''
+        guests = []
         if kind == 'server':
-            cpu = master.cpu(d.get('cpu'))
-            per = spec.num(cpu[1]) if cpu else spec.num(cpus.get(_t(d.get('cpu')).upper()))
+            per = spec.num(c.get('cores'))
             cq = spec.num(d.get('cpu_qty'))
             core = _t(spec.clean_num(per * cq)) if per and cq else _t(d.get('core'))
-            m, mq = spec.num(d.get('mem')), spec.num(d.get('mem_qty'))
-            mem = _t(spec.clean_num(m * mq)) if m and mq else ''
+            mem = _t(c.get('mem_total'))
             os_name = _t(d.get('os'))
-        guests = []
-        for g in ((res_rows.get(str(it.id)) or {}).get('guests') or []):
-            if isinstance(g, dict) and _t(g.get('E')):
-                guests.append({'hostname': _t(g.get('E'), 150), 'core': _t(g.get('S'), 20), 'mem': _t(g.get('AA'), 20)})
+            if c.get('vm'):
+                os_list = _guest_os_list(c, win_ver)
+                saved = (res_rows.get(str(it.id)) or {}).get('guests')
+                if isinstance(saved, list) and saved:
+                    rows = [g if isinstance(g, dict) else {} for g in saved]
+                else:   # 리소스 산정을 안 채움 → SW 수량 산정 VM 수만큼 빈 VM 줄
+                    rows = [{} for _ in os_list]
+                for gi, g in enumerate(rows):
+                    guests.append({'hostname': _t(g.get('E'), 150), 'core': _t(g.get('S'), 20), 'mem': _t(g.get('AA'), 20),
+                                   'os': os_list[gi] if gi < len(os_list) else ''})
+        elif kind == 'storage':
+            usable = _storage_usable(c, d)
         per_unit = [[] for _ in names]
         for g in guests:   # 이름 끝 번호(-01·-02)가 대 번호면 그 대에, 아니면 첫 대에
             m = re.search(r'-(\d+)$', g['hostname'])
@@ -274,6 +338,7 @@ def _units_from_review(case, project=None):
         for i, n in enumerate(names):
             plan.append({'kind': kind, 'spec_item': it, 'review_name': _t(it.name, 100), 'hostname': _t(n, 150),
                          'model_name': model_name[:150], 'core': core, 'mem': mem, 'os': os_name[:60],
+                         'usable': usable[:60], 'used_by': used_by[:200] if kind == 'storage' else '',
                          'guests': per_unit[i]})
     return plan
 
@@ -327,7 +392,8 @@ def create_doc(data, user=None):
     for i, p in enumerate(plan):
         guests = p.pop('guests', [])
         copied = p.pop('copied', False)
-        review = {} if copied or source == 'none' else {k: p.get(k, '') for k in ('hostname', 'core', 'mem', 'os')}
+        review = {} if copied or source == 'none' else {k: p.get(k, '') for k in ('hostname', 'core', 'mem', 'os', 'usable', 'used_by')
+                                                         if k in ('hostname', 'core', 'mem', 'os') or p.get(k)}
         u = SetupUnit(doc=doc, order=i, review_values=review, **{k: v for k, v in p.items()
                                                                  if k in UNIT_FIELDS or k in ('kind', 'spec_item', 'review_name')})
         if _hostname_clash(doc, u.hostname):
@@ -410,7 +476,30 @@ def save_guests(unit, rows):
     unit.guests.exclude(id__in=keep).delete()
 
 
+@transaction.atomic
+def move_guest(guest, to_unit_id):
+    """VM 줄을 같은 문서의 다른 서버로 옮김 (12/16: 심의엔 VM이 묶음 서버 줄(A/S·01~03)에 같이 적혀 있어
+    어느 대에 둘지 정해지지 않음 → 기본은 이름 끝 번호, 없으면 첫 대. 화면 '호스트' 칸에서 옮김). 서버를 늘리는 것이 아니라 관리자 확인 없음"""
+    unit = guest.unit
+    doc = unit.doc
+    if doc.status == 'DONE':
+        raise ValidationError('입고가 끝난 문서는 고칠 수 없습니다.')
+    to = SetupUnit.objects.get(id=int(to_unit_id), doc=doc)
+    if to.kind != 'server':
+        raise ValidationError('VM은 서버 줄로만 옮길 수 있습니다.')
+    if to.id == unit.id:
+        return guest
+    if to.guests.count() >= MAX_GUESTS:
+        raise ValidationError(f'VM은 서버 한 대에 {MAX_GUESTS}개까지입니다.')
+    last = to.guests.order_by('-order').first()
+    guest.unit, guest.order = to, (last.order + 1) if last else 0
+    guest.save()
+    doc.save(update_fields=['updated_at'])
+    return guest
+
+
 def add_unit(doc, data):
+    """장비 줄 더하기 = 추가 구매와 같아 관리자 확인 뒤에만 (views에서 require_admin_confirm). VM 줄은 save_guests로 자유롭게"""
     if doc.status != 'DRAFT':
         raise ValidationError('작성 중인 문서에만 장비 줄을 더할 수 있습니다.')
     if doc.units.count() >= MAX_UNITS:
@@ -426,6 +515,7 @@ def add_unit(doc, data):
 
 
 def delete_unit(unit):
+    """장비 줄 지우기도 관리자 확인 뒤에만 (views)"""
     if unit.doc.status != 'DRAFT':
         raise ValidationError('작성 중인 문서에서만 장비 줄을 지울 수 있습니다.')
     unit.delete()
@@ -433,7 +523,7 @@ def delete_unit(unit):
 
 @transaction.atomic
 def hand_over(doc, user=None):
-    """넘기기: hostname 잠금. 심의 기반 = 발주로, 심의 없음 = 사내 입고로. PJT 코드가 없어도 넘김(경고)"""
+    """넘기기: hostname 잠금 → 유지보수 › 5 사내 입고 (심의 기반도 입고로, 12/16 수정). PJT 코드가 없어도 넘김(경고)"""
     if doc.status != 'DRAFT':
         raise ValidationError('이미 넘긴 문서입니다.')
     errs = [c['text'] for c in checks(doc) if c['level'] == 'error']

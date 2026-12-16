@@ -17,6 +17,7 @@ PJT = 'H26-SECS5L-DMS25-01'
 class SetupDocTest(TestCase):
     def setUp(self):
         self.user = User.objects.create_user('jaegyu', password='pw')
+        User.objects.create_user('boss', password='pw', is_staff=True)
         self.c = Client()
         self.c.login(username='jaegyu', password='pw')
         PjtCode.objects.create(monday_item_id='1', code=PJT, customer='SEC', line='S5L', product='DMS', version='25', suffix='01')
@@ -82,7 +83,7 @@ class SetupDocTest(TestCase):
         d = self.make()
         d = self.j('post', f"/api/setup-docs/{d['id']}/hand-over/")['doc']
         self.assertEqual(d['status'], 'HANDED')
-        self.assertEqual(d['next_step'], 'po')
+        self.assertEqual(d['next_step'], 'intake')   # 심의 기반도 사내 입고로 (12/16 수정, 발주 거치지 않음)
         self.assertTrue(all(u['locked'] for u in d['unit_rows']))
         r = self.j('put', f"/api/setup-docs/units/{d['unit_rows'][0]['id']}/", {'hostname': 'X'}, 400)
         self.assertIn('잠겨', r['error'])
@@ -156,7 +157,11 @@ class SetupDocTest(TestCase):
         self.assertIn('DM', lst['products'])
         src = self.j('get', '/api/setup-docs/sources/')
         self.assertEqual(src['cases'][0]['template'], 'DM')
-        self.j('delete', f"/api/setup-docs/{d['id']}/")
+        r = self.j('delete', f"/api/setup-docs/{d['id']}/", code=403)   # 확인 없이 바로 지워지지 않음
+        self.assertTrue(r['admin_required'])
+        self.assertTrue(SetupDoc.objects.exists())
+        self.j('delete', f"/api/setup-docs/{d['id']}/", {'admin_username': 'jaegyu', 'admin_password': 'pw'}, 403)   # 관리자 아님
+        self.j('delete', f"/api/setup-docs/{d['id']}/", {'admin_username': 'boss', 'admin_password': 'pw'})
         self.assertFalse(SetupDoc.objects.exists())
         self.assertFalse(SetupUnit.objects.exists())
 
@@ -171,3 +176,97 @@ class SetupDocTest(TestCase):
         self.assertEqual(sv.guess_product('MiDEWS IPS'), 'MiDEWS')
         self.assertEqual(sv.guess_product('ADMS27'), '')
         self.assertEqual(sv.guess_product('', 'IRIS 15L 교체'), 'IRIS')
+
+    ADMIN = {'admin_username': 'boss', 'admin_password': 'pw'}
+
+    def test_units_add_delete_need_admin_but_vm_free(self):
+        """장비 줄 더하기·지우기 = 추가 구매 → 관리자 확인. VM(Guest) 줄은 자유 (12/16 수정 요청)"""
+        d = self.make()
+        n = len(d['unit_rows'])
+        self.j('post', f"/api/setup-docs/{d['id']}/units/", {'kind': 'server'}, 403)
+        self.j('delete', f"/api/setup-docs/units/{d['unit_rows'][0]['id']}/", None, 403)
+        self.assertEqual(SetupUnit.objects.count(), n)
+        d = self.j('post', f"/api/setup-docs/{d['id']}/units/", {'kind': 'server', **self.ADMIN})['doc']
+        self.assertEqual(len(d['unit_rows']), n + 1)
+        d = self.j('delete', f"/api/setup-docs/units/{d['unit_rows'][0]['id']}/", self.ADMIN)['doc']
+        self.assertEqual(len(d['unit_rows']), n)
+        svr = next(u for u in d['unit_rows'] if u['hostname'] == 'T1-DM25-SVR-02')
+        d = self.j('put', f"/api/setup-docs/units/{svr['id']}/", {'guests': svr['guests'] + [{'hostname': 'NEW-VM'}]})['doc']
+        self.assertIn('NEW-VM', [g['hostname'] for u in d['unit_rows'] for g in u['guests']])
+
+
+class SetupDocReviewValuesTest(TestCase):
+    """심의 값이 셋업 문서로 넘어오는지 (12/16 수정 요청: VM OS·메모리·스토리지 용량이 비어 있던 것)"""
+
+    def setUp(self):
+        User.objects.create_user('u', password='pw')
+        self.c = Client()
+        self.c.login(username='u', password='pw')
+        CpuSpec.objects.create(name='Xeon Gold 6430', clock='2.1', cores='16')
+        self.case = ReviewCase.objects.create(title='test', product='DM', line='ALL', status='DONE')
+        # 실제 화면 값처럼 글로 된 메모리('64GB'), VM 수는 SW 수량 산정 칸(Windows 2 · Linux 2), 리소스 산정은 안 채움
+        self.vm = SpecItem.objects.create(case=self.case, block='server', order=1, name='abc-A/S', qty=2, maker='Dell', model='R760',
+                                          data=dict(cpu='Xeon Gold 6430', cpu_qty='2', mem='DDR5 64', mem_qty='8', os='vSphere 8.0',
+                                                    vm_win='2', vm_linux='2'))
+        SpecItem.objects.create(case=self.case, block='server', order=2, name='gpu', qty=1, maker='Dell', model='R760',
+                                data=dict(cpu='Xeon Gold 6430', cpu_qty='1', mem='DDR5 32', mem_qty='4', os='Ubuntu 22.04'))
+        SpecItem.objects.create(case=self.case, block='storage', order=3, name='aaaaa', qty=1, maker='PURESTORAGE', model='X20',
+                                data={'disks': [{'type': 'SSD', 'size': '3.84', 'unit': 'TB', 'count': '12', 'usable_in': '30.2'},
+                                                {'type': 'SSD', 'size': '1.92', 'unit': 'TB', 'count': '8', 'usable_in': '10.2'}]})
+
+    def make(self):
+        r = self.c.post('/api/setup-docs/', {'source': 'review', 'case': self.case.id}, content_type='application/json')
+        self.assertEqual(r.status_code, 200, r.content.decode())
+        return r.json()['doc']
+
+    def test_vm_os_mem_and_storage_usable(self):
+        d = self.make()
+        a, s, gpu, sto = d['unit_rows']
+        self.assertEqual((a['core'], a['mem'], a['os']), ('32', '512', 'vSphere 8.0'))   # 메모리 DDR5 64 × 8
+        self.assertEqual(gpu['mem'], '128')                                              # 'DDR5 32' × 4 (예전엔 앞 숫자만 읽어 빈 칸)
+        self.assertEqual([g['os'] for g in a['guests']], ['Windows Server', 'Windows Server', 'RHEL', 'RHEL'])
+        self.assertEqual(s['guests'], [])                                                 # 번호 없는 VM은 첫 대(A)에
+        self.assertEqual(a['guests'][0]['review']['os'], 'Windows Server')
+        self.assertEqual((sto['usable'], sto['used_by']), ('40.4TB', 'DM'))
+        self.assertEqual(sto['review']['usable'], '40.4TB')
+        self.assertEqual(d['next_step'], 'intake')
+        self.assertEqual(d['storage_colors'], {'AAAAA': 0})
+
+    def test_resource_vm_rows_keep_names_and_get_os(self):
+        ReviewDiagram.objects.create(case=self.case, kind='res', data={'rows': {str(self.vm.id): {'guests': [
+            {'E': 'abc-WEB', 'S': 8, 'AA': 16}, {'E': 'abc-APP', 'S': 8, 'AA': 32}, {'E': 'abc-DB1', 'S': 16, 'AA': 64},
+            {'E': 'abc-DB2', 'S': 16, 'AA': 64}]}}})
+        a = self.make()['unit_rows'][0]
+        self.assertEqual([(g['hostname'], g['core'], g['mem'], g['os']) for g in a['guests']],
+                         [('abc-WEB', '8', '16', 'Windows Server'), ('abc-APP', '8', '32', 'Windows Server'),
+                          ('abc-DB1', '16', '64', 'RHEL'), ('abc-DB2', '16', '64', 'RHEL')])
+
+    def test_excel_print_layout_and_storage_color(self):
+        d = self.make()
+        a = d['unit_rows'][0]
+        self.c.put(f"/api/setup-docs/units/{a['id']}/", {'storage_group': 'aaaaa', 'local_volume': '/ : 50GB\n/home : 나머지\n/data : 1TB',
+                                                        'storage_volume': '/appdata : 18TB'}, content_type='application/json')
+        r = self.c.get(f"/api/setup-docs/{d['id']}/excel/")
+        ws = load_workbook(io.BytesIO(r.content)).active
+        self.assertEqual(ws.page_setup.orientation, 'landscape')
+        self.assertEqual(ws.print_title_rows, '$2:$4')
+        self.assertEqual((ws['M5'].value, ws['N5'].value), ('/ : 50GB', '/home : 나머지\n/data : 1TB'))
+        self.assertEqual(ws['O5'].fill.fgColor.rgb[-6:], sv.STORAGE_COLORS[0])
+        sto_row = next(r_ for r_ in range(5, 30) if ws.cell(r_, 3).value == 'aaaaa')
+        self.assertEqual(ws.cell(sto_row, 3).fill.fgColor.rgb[-6:], sv.STORAGE_COLORS[0])
+
+
+class SetupGuestMoveTest(SetupDocReviewValuesTest):
+    def test_move_vm_to_other_host(self):
+        """VM 4개가 첫 대(abc-A)에 붙음 → 호스트 칸에서 abc-S로 옮김 (관리자 확인 없음)"""
+        d = self.make()
+        a, s = d['unit_rows'][0], d['unit_rows'][1]
+        g = a['guests'][2]
+        r = self.c.post(f"/api/setup-docs/guests/{g['id']}/move/", {'unit': s['id']}, content_type='application/json')
+        self.assertEqual(r.status_code, 200, r.content.decode())
+        rows = r.json()['doc']['unit_rows']
+        self.assertEqual(len(rows[0]['guests']), 3)
+        self.assertEqual([(x['id'], x['os']) for x in rows[1]['guests']], [(g['id'], 'RHEL')])
+        sto = rows[3]
+        r = self.c.post(f"/api/setup-docs/guests/{g['id']}/move/", {'unit': sto['id']}, content_type='application/json')
+        self.assertEqual(r.status_code, 400)   # 스토리지로는 못 옮김
