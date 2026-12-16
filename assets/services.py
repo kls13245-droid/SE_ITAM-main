@@ -609,18 +609,22 @@ def field_template_csv():
 FIELD_STATUSES = ("가동", "Setup 전", "운영 전환", "확인 필요", "Parts 교체 필요", "유휴 서버 전환", "사용불가", "폐기")
 IPMI_STATUSES = ("접속 가능", "접속 불가", "확인 필요", "IP 없음")
 HEALTH_VALUES = ("정상", "Fault", "Disable", "")
-# 스토리지로 볼 모델명·제품명 낱말 (2026-12-16). intake/setup_read.py STORAGE_RE 에 흔한 스토리지 제품군을 더함
+# 스토리지로 볼 모델명·제품명·호스트명 낱말 (2026-12-16). intake/setup_read.py STORAGE_RE 에 흔한 스토리지 제품군을 더함
+#  (2026-12-16 2차) 실제 데이터: 호스트명에 장비 이름이 붙어 있음(PURESTORAGE, MSASTORAGE, UNITY, SRD-PURE-AGS) → 호스트명에도 같은 낱말을 봄,
+#  Pure 모델명 'FA X20 R4'·'X20R3' 추가
 STORAGE_MODEL_RE = re.compile(
     r"UNITY|STORAGE|스토리지|PURE|FLASH\s*ARRAY|FLASHBLADE|NETAPP|\bFAS\s?\d|\bAFF\b|POWER\s*STORE|POWER\s*VAULT|POWER\s*SCALE|"
     r"ISILON|\bME[45]\d*\b|\bNAS\b|\bSAN\b|\bVNX|\bVMAX|POWERMAX|NIMBLE|ALLETRA|3PAR|PRIMERA|\bMSA\s?\d|\bEVA\b|"
-    r"\bVSP\b|OCEANSTOR|COMPELLENT|EQUALLOGIC|DATA\s*DOMAIN|STOREONCE|STORWIZE|FLASHSYSTEM|SYNOLOGY|QNAP", re.I)
-# 호스트명에서는 낱말로 떨어진 STORAGE·STG·NAS 만 (예: P1D-STG-01)
-STORAGE_HOST_RE = re.compile(r"(^|[^A-Z0-9])(STORAGE|STG|NAS)([^A-Z0-9]|$)", re.I)
+    r"\bVSP\b|OCEANSTOR|COMPELLENT|EQUALLOGIC|DATA\s*DOMAIN|STOREONCE|STORWIZE|FLASHSYSTEM|SYNOLOGY|QNAP|"
+    r"\bFA\s?-?X\d|\bX\d{2,3}\s?R\d\b", re.I)
+# 호스트명에서 따로 떨어진 STG·NAS (예: P1D-STG-01) — STORAGE·UNITY·PURE 등은 STORAGE_MODEL_RE 로 붙여 써도 찾음
+STORAGE_HOST_RE = re.compile(r"(^|[^A-Z0-9])(STG|NAS)([^A-Z0-9]|$)", re.I)
 
 
 def guess_hw_type(model_name="", product="", hostname=""):
     """모델명·제품명·호스트명으로 서버/스토리지를 추정 ('server' | 'storage')"""
-    if STORAGE_MODEL_RE.search(f"{model_name or ''} {product or ''}") or STORAGE_HOST_RE.search(hostname or ""):
+    text = f"{model_name or ''} {product or ''} {hostname or ''}"
+    if STORAGE_MODEL_RE.search(text) or STORAGE_HOST_RE.search(hostname or ""):
         return "storage"
     return "server"
 

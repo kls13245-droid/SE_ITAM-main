@@ -1112,3 +1112,33 @@ class FieldAssetHwTypeTest(BaseTest):
         FieldAsset.objects.update(hw_type='server')
         mig.fill_hw_type(apps, None)
         self.assertEqual(dict(FieldAsset.objects.values_list('hostname', 'hw_type')), {'x': 'storage', 'y': 'server'})
+
+
+class FieldAssetHwTypeRules2Test(BaseTest):
+    """2차 분류 규칙 (2026-12-16): 실제 서버에서 서버로 남았던 스토리지 9대 — 호스트명에 장비 이름, Pure 모델명"""
+    MISSED = [('UNITY', '', ''), ('Purestorage', '', 'MiOS'), ('MSASTORAGE', '', 'DM'), ('PURESTORAGE', '', 'DM'),
+              ('PURESTORAGE', 'DL360 Gen11', 'DM'), ('PURESTORAGE', 'FA X20 R4', 'MiDEWS'), ('PureStorage', '', 'DAQ'),
+              ('PURESTORAGE', 'X20R3', 'MMS'), ('SRD-PURE-AGS', '', 'Aegis')]
+    SERVERS = [('P1D-DB-A', 'DL360 Gen10', 'DM'), ('T1-IRIS-APP', 'PowerEdge R660 Server', 'IRIS'),
+               ('CWP-DAQ-01', 'ProLiant DL360 Gen10 8SFF CTO Svr', 'DAQ'), ('OY-DM-01', 'ProLiant DL360 Gen11 8SFF NC CTO Server', 'DM'),
+               ('S2-SAS-01', 'PowerEdge R650', 'DM'), ('X1L-DAQ', 'R660', 'DAQ'), ('T1-ETC', 'PowerEdge R470 Server', 'ETC')]
+
+    def test_guess(self):
+        from .services import guess_hw_type as g
+        for h, m, p in self.MISSED:
+            self.assertEqual(g(m, p, h), 'storage', h)
+        for h, m, p in self.SERVERS:
+            self.assertEqual(g(m, p, h), 'server', h)
+
+    def test_migration_only_server_to_storage(self):
+        import importlib
+        from django.apps import apps
+        mig = importlib.import_module('assets.migrations.0011_fieldasset_hw_type_rules2')
+        for h, m, p in self.MISSED + self.SERVERS:
+            FieldAsset.objects.create(hostname=h, model_name=m, product=p, hw_type='server')
+        FieldAsset.objects.create(hostname='manual-stg', model_name='R650', hw_type='storage')   # 화면에서 고친 값은 그대로
+        mig.reclassify(apps, None)
+        got = dict(FieldAsset.objects.values_list('hostname', 'hw_type'))
+        self.assertEqual(FieldAsset.objects.filter(hw_type='storage').count(), len(self.MISSED) + 1)
+        self.assertEqual(got['manual-stg'], 'storage')
+        self.assertTrue(all(got[h] == 'server' for h, _, _ in self.SERVERS))
