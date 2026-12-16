@@ -642,6 +642,12 @@ def _compute_one(items, master):
         basis_empty = basis in SW_BY_KEY and not (sw_total.get(basis) or 0)
         if basis_empty:
             basis = ''
+        # '기존' 줄 + 수량 기준인데 이 심의에 기존 서버 몫(sw_existing)이 없으면 입력 수량을 보유로 쓴다 (2026-12-16 강재규)
+        #   그대로 두면 보유 0 · 전부 구매가 되고, 같은 제품의 '자동' 줄과 구매가 두 번 잡혔음
+        held_input = pick == 'existing' and basis in SW_BY_KEY \
+            and not (sw_existing.get(basis) or 0) and num(it.get('qty')) is not None
+        if held_input:
+            basis = ''
         # 자사 SW(제조사 미래로시스템)는 수량을 비워 둘 수 있음: 줄은 PPT·엑셀 표에 그대로 넣고 수량 칸만 빈칸
         #   (심의 문서를 만든 뒤 영업에서 수량을 적음, 2026-12-09)
         own_blank = basis not in SW_BY_KEY and num(it.get('qty')) is None and is_own_sw(it)
@@ -661,6 +667,7 @@ def _compute_one(items, master):
                 buy_keys.add(key)   # 같은 제품의 다른 '기존' 줄에는 또 더하지 않음
         c['add_from'] = key if add else ''   # 신규 서버분을 더한 SW 수량 산정 제품 키
         c['basis_empty'] = basis_empty       # 수량 기준을 골랐지만 SW 수량 산정 값이 없어 입력 수량을 씀
+        c['basis_held_input'] = held_input   # '기존' 줄: 기존 서버 몫이 없어 입력 수량을 보유로 씀
         c['basis_ignored'] = bool(text(d.get('basis'))) and not basis_of(it)   # 제품에 맞지 않는 기준이라 무시함
         c['basis_used'] = basis              # 실제로 쓴 수량 기준 ('' = 입력 수량)
         c['qty'] = clean_num(total - held) if (basis in SW_BY_KEY or num(it.get('qty')) is not None or add) else None
@@ -2009,6 +2016,39 @@ SERVER_COLS = {
 _SW_REF = re.compile(r"SW-수량산정'?!\$?([A-Z]+)\$?(\d+)")
 
 
+_KIND_BY_LOWER = {k.lower(): k for k in LICENSE_KINDS}
+
+
+def _legacy_license(it, usage):
+    """예전 매크로 엑셀(2024): License 유형이 모두 'SW'이고 용도 칸에 OS·Hypervisor·HA·DBMS, 제품명은 밑줄
+    (Windows_Server_volume) → 유형·제품명을 기준정보 이름으로 (PPT로 읽은 것과 같게, 2026-12-16)"""
+    if text(it.get('kind')) == SW_KIND and not is_mirero(it.get('maker')):
+        k = _KIND_BY_LOWER.get(text(usage).lower().replace(' ', ''))
+        if k and k != SW_KIND:
+            it['kind'] = k
+    model = text(it.get('model'))
+    if '_' in model:
+        fixed = re.sub(r'\s+', ' ', model.replace('_', ' ')).strip()
+        canon = {n.lower(): n for n in LICENSE_BASIS}
+        it['model'] = canon.get(fixed.lower(), fixed)
+    return it
+
+
+_LEGACY_NW = re.compile(r'^\s*(1|10|25)\s*G\s*스위치\s*$', re.I)
+NW_KIND_BY_SPEED = {'1': '1G L2 Switch', '10': '10G L2 Switch', '25': '25G L3 Switch'}
+
+
+def _legacy_switch(it):
+    """예전 엑셀 ETC 유형: '1G스위치' 등은 NW 블록(PPT와 같은 유형), 'SAN스위치'는 SAN (2026-12-16)"""
+    k = text(it.get('kind'))
+    m = _LEGACY_NW.match(k)
+    if it['block'] == 'etc' and m:
+        it['block'], it['kind'] = 'nw', NW_KIND_BY_SPEED[m.group(1)]
+    elif it['block'] == 'etc' and re.fullmatch(r'\s*SAN\s*스위치\s*', k, re.I):
+        it['kind'] = 'SAN'
+    return it
+
+
 def _block_of(a):
     u = a.upper().replace(' ', '')
     if u in ('스토리지', 'STORAGE'):
@@ -2145,6 +2185,7 @@ def read_items(values_wb, formulas_wb=None):
         it['origin'] = 'existing' if origin_c and text(ws.cell(r, origin_c).value) == '기존' else 'new'
         if block == 'license' or b.upper().replace(' ', '') in LICENSE_KIND_KEYS:
             normalize_license(it)
+            _legacy_license(it, text(v(r, 'D')))
             # License: '기존'·'변경(증설)'은 기존 줄 (수량 = 보유 수량. 증설분은 SW 수량 산정의 신규 서버분으로 다시 계산)
             #          그 밖(신규)은 자동 (수량 = 구매 수량)
             label = text(ws.cell(r, origin_c).value) if origin_c else ''
@@ -2164,6 +2205,7 @@ def read_items(values_wb, formulas_wb=None):
             it['data'] = {'disks': [_storage_disk(v, r, ws.cell(r, column_index_from_string('J') + off), ws.cell(r, column_index_from_string('N') + off))]}
             last_storage = it
         elif block in ('etc', 'nw'):
+            _legacy_switch(it)   # it['block']만 바꿈 (다음 줄의 구역(block)은 그대로)
             auto_name, auto_use = default_name(it)
             if c == auto_name:
                 it['name'] = ''

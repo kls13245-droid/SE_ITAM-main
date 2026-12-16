@@ -720,17 +720,26 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
 
-  const importExcel = (file) => {
-    const src = file && /\.pptx$/i.test(file.name) ? 'PPT' : '엑셀';
+  // PPT와 엑셀을 함께 고르면 둘을 합쳐 읽는다 (2026-12-16): PPT = CPU·메모리 표기·License·NW 유형, 엑셀 = NIC·HBA·코어·VM 수·스토리지 가용률
+  const importExcel = (picked) => {
+    const files = Array.isArray(picked) ? picked : picked ? [picked] : [];
+    const ppt = files.find(f => /\.pptx$/i.test(f.name));
+    const xl = files.find(f => !/\.pptx$/i.test(f.name));
+    if (files.length > 2 || (files.length === 2 && !(ppt && xl))) { showToast('PPT 1개와 엑셀 1개를 함께 고르거나, 파일 하나만 골라 주세요.', 'error'); return; }
+    const file = ppt || xl || null;
+    const both = !!(ppt && xl);
+    const src = both ? 'PPT + 엑셀' : file && ppt ? 'PPT' : '엑셀';
     // 만든 자료를 고친 파일이면 '수정본 올리기'를 안내 (이 방법은 줄을 모두 새로 만들어 구성도 편집값이 끊김, 2026-12-11)
     const tip = '\n\n※ 이 심의건에서 만든 자료를 고친 파일이면 취소하고, 아래 \'만든 자료\'의 \'수정본 올리기\'를 써 주세요. '
       + '여기서 불러오면 구매 사양 줄을 모두 새로 만들어 랙 실장도·리소스 산정 등 구성도 편집값이 끊깁니다.';
-    const msg = (src === 'PPT' ? '지금 입력한 구매 사양을 PPT 내용으로 바꾸고, 이 PPT를 내려받기 바탕(원본)으로 보관합니다. 계속할까요?'
+    const msg = (both ? '지금 입력한 구매 사양을 PPT와 엑셀을 합친 내용으로 바꾸고, 두 파일을 원본으로 보관합니다. 계속할까요?'
+      : src === 'PPT' ? '지금 입력한 구매 사양을 PPT 내용으로 바꾸고, 이 PPT를 내려받기 바탕(원본)으로 보관합니다. 계속할까요?'
       : `지금 입력한 구매 사양을 ${src} 내용으로 바꿉니다. 계속할까요?`) + (items.length ? tip : '');
-    if ((items.length || src === 'PPT') && !window.confirm(msg)) return;
+    if ((items.length || ppt) && !window.confirm(msg)) return;
     setBusy('import');
     const fd = new FormData();
     if (file) fd.append('file', file);
+    if (both) fd.append('excel', xl);
     apiJson(`/api/reviews/${c.id}/items/import/`, { method: 'POST', body: fd })
       .then(d => {
         clearTimeout(autoTimer.current); versionRef.current += 1; savedVersionRef.current = versionRef.current;
@@ -817,10 +826,10 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
             : saveState.at ? <span className="text-slate-400">저장됨 {saveState.at.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Seoul' })}</span> : null}
         </span>
         <div className="ml-auto flex flex-wrap gap-2">
-          <input ref={fileRef} type="file" accept=".xlsm,.xlsx,.pptx" className="hidden"
-            onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) importExcel(f); }} />
+          <input ref={fileRef} type="file" accept=".xlsm,.xlsx,.pptx" multiple className="hidden"
+            onChange={e => { const fs = [...(e.target.files || [])]; e.target.value = ''; if (fs.length) importExcel(fs); }} />
           <button onClick={() => fileRef.current?.click()} disabled={!!busy} className={btnGhost}
-            title="구매 사양 엑셀(.xlsm/.xlsx) 또는 완성된 투자심의 PPT(.pptx)의 비용 내역·자원 현황 표에서 읽어 옵니다.">
+            title={'구매 사양 엑셀(.xlsm/.xlsx) 또는 완성된 투자심의 PPT(.pptx)에서 읽어 옵니다.\nPPT와 엑셀을 함께 고르면(Ctrl+클릭) 둘을 합쳐 읽습니다: PPT = CPU·메모리 표기·License·NW 유형, 엑셀 = NIC·HBA·코어·VM 수·스토리지 가용률'}>
             {busy === 'import' ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} 엑셀·PPT에서 불러오기
           </button>
           {c.has_source && <button onClick={() => importExcel(null)} disabled={!!busy} className={btnGhost} title={c.source_name}>
