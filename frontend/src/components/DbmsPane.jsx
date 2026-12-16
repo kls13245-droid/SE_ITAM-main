@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Save, Undo2, RotateCcw, Database, Eraser } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
-import { Btn, Center, Warn, Versions } from './diagramUi';
+import { Btn, Center, Warn, Versions, FitWidth } from './diagramUi';
 import { clone, EDIT_CELL } from './diagramUtil';
 
 /**
@@ -111,9 +111,9 @@ export default function DbmsPane({ c, showToast, onDirty, onDraft, bindRef, draf
       <div className="flex-1 flex min-h-0">
         <div className="flex-1 min-w-0 overflow-auto bg-slate-100 p-4 space-y-4">
           {d.pages.length === 0 && <Warn>DB 서버가 없어 DBMS 구성 쪽을 만들지 않습니다. 오른쪽에서 DB 서버를 골라 주세요.</Warn>}
-          {d.pages.map(p => <Slide key={p.key} p={p} c={c} valOf={(k) => valOf(p, k)} cell={(k, x) => cell(p, k, x)} pick={(k) => pick(p, k)}
-            setKind={(k) => { setField(p.key, 'kind', k, p.auto.kind); pick(p, 'kind'); }} />)}
-          <p className="text-xs text-slate-500">이 그림은 화면에서 바로 그린 모양입니다. 실제 PPT 모양은 위쪽 '전체 문서 검토'에서 확인하세요.</p>
+          {d.pages.map(p => <FitWidth key={p.key}><Slide p={p} c={c} valOf={(k) => valOf(p, k)} cell={(k, x) => cell(p, k, x)} pick={(k) => pick(p, k)}
+            setKind={(k) => { setField(p.key, 'kind', k, p.auto.kind); pick(p, 'kind'); }} /></FitWidth>)}
+          <p className="text-xs text-slate-500">이 그림은 화면에서 바로 그린 모양입니다(서버를 거치지 않음). 실제 PPT 모양은 위쪽 '이 쪽 미리 보기'에서 확인하세요.</p>
         </div>
         <aside className="w-[360px] shrink-0 border-l border-slate-200 overflow-y-auto p-4 space-y-3 bg-white">
           {selPage && sel && <Inspector p={selPage} k={sel.k} label={label} val={valOf(selPage, sel.k)} edited={isEd(selPage, sel.k)}
@@ -161,14 +161,8 @@ export default function DbmsPane({ c, showToast, onDirty, onDraft, bindRef, draf
 function Slide({ p, c, valOf, cell, pick, setKind }) {
   const arch = valOf('arch');
   const sto = valOf('storage_label');
-  const srv = () => (
-    <div className="flex flex-col items-center gap-1">
-      <div className="w-9 h-12 bg-slate-200 border border-slate-500 rounded-sm" />
-      <button onClick={() => pick('server_label')} className={`px-2 py-0.5 text-[11px] font-bold text-white bg-[#ffc000] ${cell('server_label', '!bg-[#ffc000]')}`}>{valOf('server_label') || 'DBMS'}</button>
-    </div>
-  );
   return (
-    <div className="max-w-[1100px] aspect-[16/9] bg-white border border-slate-300 shadow-sm flex flex-col">
+    <div className="w-[1100px] aspect-[16/9] bg-white border border-slate-300 shadow-sm flex flex-col">
       <div className="bg-[#1a2b9c] text-white px-5 py-2 text-xl font-bold">Ⅰ. 과제 개요 <span className="text-sm">– 3. DBMS 구성</span></div>
       <div className="flex-1 flex gap-4 p-3 min-h-0 text-[12px]">
         <div className="flex-1 flex flex-col gap-1.5 min-w-0">
@@ -200,21 +194,8 @@ function Slide({ p, c, valOf, cell, pick, setKind }) {
           <div className="font-bold text-[13px]">■ DBMS Architecture</div>
           <div className="flex-1 border border-slate-300 p-2 flex flex-col items-center gap-3 min-h-0">
             <button onClick={() => pick('caption')} className={`px-2 ${cell('caption')}`}>{valOf('caption')}</button>
-            <div className="flex items-center gap-6">
-              {srv()}
-              {arch !== 'single' && <>
-                <span className={`px-3 py-0.5 border text-[11px] font-bold ${arch === 'san' ? 'border-transparent text-[#1f3864]' : 'border-slate-800'}`}>{arch === 'san' ? '◀────▶' : '◀ HA ▶'}</span>
-                {srv()}
-              </>}
-            </div>
-            {arch === 'san' && <div className="flex gap-6">{['SAN Switch', 'SAN Switch'].map((t, i) => <div key={i} className="px-3 py-1.5 bg-slate-600 text-white text-[11px] font-bold rounded">{t}</div>)}</div>}
-            {sto && (
-              <div className="flex items-center gap-3">
-                <button onClick={() => pick('storage_label')} className={`px-6 py-2 rounded-[50%/14px] bg-slate-400 text-white font-bold ${cell('storage_label', '!bg-slate-400')}`}>{sto}</button>
-                {valOf('async') && <><span className="text-[11px]">— A Sync —</span><div className="px-4 py-2 rounded-[50%/14px] bg-slate-300 text-white font-bold">{valOf('dr_name') || 'DR Storage'}</div></>}
-              </div>
-            )}
-            <div className="flex-1" />
+            <ArchDrawing arch={arch} sto={sto} dr={valOf('async') ? (valOf('dr_name') || 'DR Storage') : ''}
+              server={valOf('server_label') || 'DBMS'} cell={cell} pick={pick} />
             <div className="self-stretch flex flex-col gap-0.5">
               {[['OS', 'os'], ['DBMS', 'dbtype'], ['서버', 'server'], ['스토리지', 'storage'], ['백업', 'backup']].map(([l, k]) => (
                 <button key={l} onClick={() => pick(k)} className={`px-2 py-0.5 ${cell(k)}`}>– {l} : {valOf(k) || '-'}</button>
@@ -223,6 +204,47 @@ function Slide({ p, c, valOf, cell, pick, setKind }) {
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+// DBMS Architecture 그림 — PPT 엔진(fill_dbms)과 같은 배치: 서버 2대(27%·73%)와 HA, 서버→스토리지 선, SAN이면 스위치 2대 교차, A-Sync DR
+// 좌표는 그림 칸 기준 %. 단일 서버면 엔진처럼 스토리지를 그리지 않음
+function ArchDrawing({ arch, sto, dr, server, cell, pick }) {
+  arch = arch || 'das';
+  const xs = arch === 'single' ? [50] : [27, 73];
+  const scx = dr ? 38 : 50;
+  const SB = 84, ST = 72;                          // 서버 라벨 아래 끝(px), 스토리지 위 끝(%)
+  const sws = arch === 'san' ? [33, 62] : [];
+  const lines = [];
+  if (arch === 'san') {
+    xs.forEach(x => sws.forEach(w => lines.push([`${x}%`, SB, `${w}%`, '44%', '#5B9BD5'])));
+    if (sto) sws.forEach(w => lines.push([`${w}%`, 'calc(44% + 38px)', `${scx}%`, `${ST}%`, '#5B9BD5']));
+  } else if (arch !== 'single' && sto) xs.forEach(x => lines.push([`${x}%`, SB, `${scx}%`, `${ST}%`, '#000']));
+  const showSto = sto && arch !== 'single';
+  return (
+    <div className="relative self-stretch flex-1 min-h-[240px]">
+      <svg className="absolute inset-0 w-full h-full pointer-events-none" aria-hidden>
+        <defs><marker id="dbms-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="#1F3864" /></marker></defs>
+        {lines.map(([x1, y1, x2, y2, c], i) => <line key={i} x1={x1} y1={y1} x2={x2} y2={y2} stroke={c} strokeWidth="1.2" />)}
+        {arch === 'san' && <line x1="34%" y1="34" x2="66%" y2="34" stroke="#1F3864" strokeWidth="2" markerStart="url(#dbms-ar)" markerEnd="url(#dbms-ar)" />}
+      </svg>
+      {xs.map(x => (
+        <div key={x} className="absolute top-2 flex flex-col items-center gap-1 -translate-x-1/2" style={{ left: `${x}%` }}>
+          <div className="w-9 h-12 bg-slate-200 border border-slate-500 rounded-sm" />
+          <button onClick={() => pick('server_label')} className={`px-2 py-0.5 text-[11px] font-bold text-white bg-[#ffc000] whitespace-nowrap ${cell('server_label', '!bg-[#ffc000]')}`}>{server}</button>
+        </div>
+      ))}
+      {arch === 'das' && <div className="absolute left-1/2 -translate-x-1/2 top-6 px-3 py-0.5 border-2 border-slate-800 bg-white text-[11px] font-bold">◀ HA ▶</div>}
+      {sws.map(x => <div key={x} className="absolute -translate-x-1/2 top-[44%] h-[38px] px-3 flex items-center bg-slate-600 text-white text-[11px] font-bold rounded text-center leading-tight" style={{ left: `${x}%` }}>SAN<br />Switch</div>)}
+      {showSto && <button onClick={() => pick('storage_label')} style={{ left: `${scx}%`, top: `${ST}%` }}
+        className={`absolute -translate-x-1/2 h-9 px-6 rounded-[50%/14px] bg-slate-400 text-white font-bold whitespace-nowrap ${cell('storage_label', '!bg-slate-400')}`}>{sto}</button>}
+      {showSto && dr && <>
+        <div className="absolute border-t border-[#5B9BD5]" style={{ left: `${scx + 11}%`, right: '30%', top: `calc(${ST}% + 18px)` }} />
+        <div className="absolute -translate-x-1/2 text-[11px]" style={{ left: `${(scx + 11 + 70) / 2}%`, top: `calc(${ST}% - 2px)` }}>A Sync</div>
+        <div className="absolute h-9 px-4 flex items-center rounded-[50%/14px] bg-slate-300 text-white font-bold whitespace-nowrap" style={{ left: '70%', top: `${ST}%` }}>{dr}</div>
+      </>}
     </div>
   );
 }

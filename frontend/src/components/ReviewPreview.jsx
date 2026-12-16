@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, RefreshCw, ExternalLink, FileSpreadsheet, Presentation, AlertTriangle, EyeOff, Undo2, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
-import { apiFetch, apiJson, jsonBody } from '../api/client';
+import { apiJson, jsonBody } from '../api/client';
+import { fetchPdf } from './previewApi';
 
 /**
  * 심의 미리 보기 칸 (구성도 편집 창 오른쪽, 2026-12-15 한 창으로 합침)
@@ -57,14 +58,12 @@ export default function PreviewPanel({ c, drafts, sig, auto = true, view, setVie
 
   const loadPdf = useCallback(async () => {
     const id = ++reqRef.current.p;
-    setPdfState({ loading: true, error: '' });
+    setPdfState({ loading: true, error: '', elapsed: 0 });
     try {
-      const res = await apiFetch(`/api/reviews/${c.id}/preview/pdf/`, { ...body(), signal: signal('p') });
-      if (!res.ok) {
-        let msg = `서버 오류 (${res.status})`;
-        try { msg = (await res.json()).error || msg; } catch { /* 본문 없음 */ }
-        throw new Error(msg);
-      }
+      const sig = signal('p');
+      const res = await fetchPdf(c.id, { drafts: draftRef.current || {} }, sig,
+        (sec) => { if (id === reqRef.current.p) setPdfState(st => ({ ...st, elapsed: sec })); });
+      if (!res || id !== reqRef.current.p) return true;
       const blob = await res.blob();
       if (id !== reqRef.current.p) return true;
       try {   // 쪽 제목·바탕 PPT 쪽 목록 (표 API를 다시 부르지 않음, 2026-12-15)
@@ -206,7 +205,7 @@ export default function PreviewPanel({ c, drafts, sig, auto = true, view, setVie
               <iframe key={`${pdfUrl}#${page}`} title="슬라이드 미리 보기" src={`${pdfUrl}#page=${page}&view=Fit`} className={`flex-1 w-full border-0 bg-slate-100 ${pdfState.loading ? 'opacity-60' : ''}`} />
             </div>
           ) : (loading || pdfState.loading) ? (
-            <Center><Loader2 className="animate-spin text-violet-500" /> {loading ? '문서를 만드는 중입니다…' : 'PPT를 만들어 PDF로 바꾸는 중입니다… 다른 사람의 변환이 있으면 순서대로 합니다 (보통 10~20초)'}</Center>
+            <Center><Loader2 className="animate-spin text-violet-500" /> {loading ? '문서를 만드는 중입니다…' : `PPT를 만들어 PDF로 바꾸는 중입니다… ${pdfState.elapsed ? `${pdfState.elapsed}초 · ` : ''}다른 사람의 변환이 있으면 순서대로 합니다 (오래 걸려도 멈추지 않으니 기다려 주세요)`}</Center>
           ) : error ? (
             <Center><Warn>{error}</Warn></Center>
           ) : data && !data.pdf ? (

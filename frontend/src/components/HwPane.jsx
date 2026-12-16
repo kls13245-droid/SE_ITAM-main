@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Loader2, Save, Undo2, Eraser, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
-import { Btn, Center, Warn, Versions } from './diagramUi';
-import { clone } from './diagramUtil';
+import { Aside, Btn, Center, FitWidth, SlideFrame, Warn, Versions } from './diagramUi';
+import { clone, EDIT_CELL } from './diagramUtil';
 
 /**
  * 구성도 편집 · HW 아키텍처 탭 (2026-12-08)
@@ -52,6 +52,7 @@ export default function HwPane({ c, showToast, onDirty, onDraft, bindRef }) {
   const [saved, setSaved] = useState('');
   const [versions, setVersions] = useState([]);
   const [undo, setUndo] = useState([]);
+  const [selKey, setSel] = useState(null);   // 그림에서 고른 장비 → 오른쪽 속성 칸
   const [busy, setBusy] = useState('load');
   const [error, setError] = useState('');
   const url = `/api/reviews/${c.id}/diagrams/hw/`;
@@ -132,13 +133,15 @@ export default function HwPane({ c, showToast, onDirty, onDraft, bindRef }) {
   if (!rows.length && !devs.length) return <Center>구매 사양에 서버·스토리지·스위치가 없습니다. (S/W만 구매하면 PPT HW 구성도는 'N/A'로 나갑니다)</Center>;
   const nets = lay.nets;
 
+  const all = [...rows.map(x => [false, x]), ...devs.map(x => [true, x])];
+  const selected = all.find(([, x]) => x.key === selKey) || all[0];
+  const pick = (k) => setSel(k);
+
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-slate-200">
-        <div className="text-xs text-slate-500 mr-auto max-w-[760px]">
-          서버 묶음·모델·사양은 구매 사양에서 자동입니다. 기존 장비는 AS-IS 줄에 놓이고 TO-BE 줄에도 그대로 내려오며, 신규 장비는 TO-BE 줄에 더해집니다.
-          그림에서 장비를 끌어 순서·줄을 바꾸고, 표에서 상태(박스 색)와 망 연결(세로선)을 고치세요. 저장하면 PPT HW 구성도를 이 값으로 다시 그립니다.
-        </div>
+      <div className="flex flex-wrap items-center gap-2 px-5 py-2.5 border-b border-slate-200">
+        <div className="text-xs text-slate-500 mr-auto" title="서버 묶음·모델·사양은 구매 사양에서 자동입니다. 기존 장비는 AS-IS 줄에 놓이고 TO-BE 줄에도 그대로 내려오며, 신규 장비는 TO-BE 줄에 더해집니다.">
+          장비를 누르면 오른쪽에서 상태(박스 색)·망 연결(선)을 고칩니다 · 끌어서 순서·줄 이동</div>
         <label className="inline-flex items-center gap-1 text-xs text-slate-600" title="서버가 많아 한 쪽에 넣기 어려우면 AS-IS·TO-BE를 한 쪽씩 그립니다">AS-IS·TO-BE
           <select value={split} onChange={e => { push(); setSplit(e.target.value); }} className="border border-slate-200 rounded-md px-1.5 py-1 text-xs">
             <option value="auto">자동 (많으면 쪽 나눔)</option><option value="one">한 쪽에</option><option value="two">한 쪽씩 (두 쪽)</option>
@@ -149,73 +152,78 @@ export default function HwPane({ c, showToast, onDirty, onDraft, bindRef }) {
           className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-sm font-bold text-white ${dirty ? 'bg-violet-600 hover:bg-violet-700 ring-2 ring-amber-300' : 'bg-violet-300'}`}>
           {busy === 'save' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} {dirty ? '저장' : '저장됨'}</button>
       </div>
-      <div className="flex-1 overflow-auto bg-slate-50 p-5 space-y-5">
-        {lay.stale?.length > 0 && <Warn>구매 사양에서 사라진 장비의 편집값 {lay.stale.length}개는 쓰지 않습니다. 저장하면 지워집니다.</Warn>}
-        <Preview rows={rows} devs={devs} nets={nets} onDrop={dropTo} />
-        <div className="flex flex-wrap gap-5 items-start">
-          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto flex-1 min-w-[760px]">
-            <table className="w-full text-sm border-collapse">
-              <thead>
-                <tr className="bg-slate-700 text-white text-xs">
-                  <th className="px-2 py-2 text-left">장비</th><th className="px-2">순서</th><th className="px-2">구역</th><th className="px-2">상태 (박스 색)</th>
-                  {nets.map(([k, label]) => <th key={k} className="px-2 whitespace-nowrap">{label}</th>)}
-                  <th className="px-2">VM</th><th />
-                </tr>
-              </thead>
-              <tbody>
-                {[...rows.map(x => [false, x]), ...devs.map(x => [true, x])].map(([isDev, x], i) => {
-                  const edSt = x.status !== x.auto.status;
-                  const edRow = x.row !== x.auto.row || (!isDev && 'pair' in x.auto && !!x.pair !== !!x.auto.pair);
-                  const edUs = isDev && x.kind === 'storage' && (x.usable || '') !== (x.auto.usable || '');
-                  return (
-                    <tr key={x.key} className={`border-t border-slate-100 ${isDev && i === rows.length ? 'border-t-2 border-slate-300' : ''}`}>
-                      <td className="px-2 py-1.5"><div className="font-bold text-slate-800 whitespace-nowrap">{x.title}</div><div className="text-xs text-slate-500 whitespace-nowrap">{x.lines.join(' ')}{x.qty > 1 ? ` · ${x.qty}대` : ''}</div>
-                        {isDev && x.kind === 'storage' && (
-                          <label className="mt-1 flex items-center gap-1 text-xs text-slate-600 whitespace-nowrap" title="구매 사양 디스크 줄에서 계산. 모르면 PPT에 '(Usable ooTB)'로 나갑니다">Usable
-                            <input value={x.usable || ''} onChange={e => edit(true, x.key, b => ({ ...b, usable: e.target.value }))} placeholder="예: 48TB"
-                              className={`w-28 border rounded-md px-1.5 py-0.5 ${!x.usable ? 'bg-yellow-50 border-yellow-300' : edUs ? 'ring-2 ring-amber-300' : 'border-slate-200'}`} />
-                            {!x.usable && <span className="text-amber-600">미입력 → ooTB</span>}
-                          </label>)}</td>
-                      <td className="px-2 text-center whitespace-nowrap">{!isDev && <>
-                        <button onClick={() => move(x.key, -1)} disabled={i === 0} className="p-1 rounded hover:bg-slate-100 disabled:opacity-30" title="왼쪽으로"><ChevronLeft size={14} /></button>
-                        <button onClick={() => move(x.key, 1)} disabled={i === rows.length - 1} className="p-1 rounded hover:bg-slate-100 disabled:opacity-30" title="오른쪽으로"><ChevronRight size={14} /></button></>}</td>
-                      <td className="px-2 text-center">
-                        <select value={x.row} onChange={e => edit(isDev, x.key, b => ({ ...b, row: e.target.value }))}
-                          className={`border rounded-md px-2 py-1 text-sm ${edRow ? 'ring-2 ring-amber-300' : 'border-slate-200'}`}>
-                          <option value="asis">기존 (AS-IS·TO-BE)</option><option value="tobe">신규 (TO-BE만)</option>
-                        </select>
-                        {!isDev && x.pair_with && x.row !== 'asis' && (
-                          <label className={`mt-1 flex items-center justify-center gap-1 text-[11px] whitespace-nowrap ${x.pair !== x.auto.pair ? 'text-amber-700' : 'text-slate-600'}`}
-                            title={`TO-BE에서 기존 ${x.pair_with}와 한 박스(A/S)로 그립니다. 끄면 바로 옆에 따로 그립니다`}>
-                            <input type="checkbox" checked={!!x.pair} onChange={e => edit(false, x.key, b => ({ ...b, pair: e.target.checked }))} className="accent-violet-600" />
-                            {x.pair_with}와 한 박스{x.auto.pair ? '' : ' (사양 다름)'}
-                          </label>)}
-                      </td>
-                      <td className="px-2 text-center">
-                        <select value={x.status} onChange={e => edit(isDev, x.key, b => ({ ...b, status: e.target.value }))}
-                          className={`border rounded-md px-2 py-1 text-sm ${FILL[x.status]} ${edSt ? 'ring-2 ring-amber-300' : 'border-slate-200'}`}>
-                          {lay.status.map(s => <option key={s} value={s}>{s}</option>)}
-                        </select>
-                      </td>
-                      {nets.map(([k]) => (
-                        <td key={k} className={`px-2 text-center ${x.nets[k] !== x.auto.nets[k] ? 'bg-amber-50' : ''}`}>
-                          <input type="checkbox" checked={!!x.nets[k]} onChange={e => edit(isDev, x.key, b => ({ ...b, nets: { ...b.nets, [k]: e.target.checked } }))} className="w-4 h-4 accent-violet-600" />
-                        </td>
-                      ))}
-                      <td className="px-2 text-xs text-slate-500 text-center">{isDev ? '' : (x.vmhosts.reduce((a, h) => a + h.vms.length, 0) || '-')}</td>
-                      <td className="px-1">{(edSt || edRow || edUs || JSON.stringify(x.nets) !== JSON.stringify(x.auto.nets)) &&
-                        <button onClick={() => edit(isDev, x.key, b => ({ ...b, ...clone(b.auto) }))} title="자동값으로" className="p-1 rounded text-slate-400 hover:bg-slate-100"><RotateCcw size={13} /></button>}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-            <p className="text-xs text-slate-500 px-3 py-2">구역 자동: 기존 장비 = AS-IS와 TO-BE 모두, 신규 = TO-BE에만. 상태 색은 TO-BE 줄에 칠합니다(AS-IS 줄은 지금 모습이라 흰색). 망 자동: Active = 랙 실장도 LAN이 있는 서버, Standby = LAN 2회선, 관리용·미래로 = 모두, SAN = HBA가 있는 서버. 노란 칸 = 고친 값.</p>
-          </div>
-          <div className="w-[400px] shrink-0"><Versions versions={versions} cur={JSON.stringify(payload())} onPick={pickVersion} /></div>
+      <div className="flex-1 flex min-h-0">
+        <div className="flex-1 min-w-0 overflow-auto bg-slate-100 p-4 space-y-4">
+          {lay.stale?.length > 0 && <Warn>구매 사양에서 사라진 장비의 편집값 {lay.stale.length}개는 쓰지 않습니다. 저장하면 지워집니다.</Warn>}
+          <FitWidth><SlideFrame title="Ⅲ. Architecture" sub="Technical Architecture 변화 (HW Configuration)">
+            <Preview rows={rows} devs={devs} nets={nets} onDrop={dropTo} sel={selected?.[1].key} pick={pick} />
+            <div className="flex flex-wrap gap-3 mt-2 text-[11px] text-slate-600">
+              {Object.entries(FILL).map(([k, cls]) => <span key={k} className="inline-flex items-center gap-1"><span className={`w-4 h-3 border border-slate-400 ${cls}`} />{k}</span>)}
+              {nets.map(([k, label]) => <span key={k} className={`inline-flex items-center gap-1 ${NET_TEXT[k]}`}><span className={`w-5 border-t-2 ${NET_STYLE[k]}`} />{label}</span>)}
+            </div>
+          </SlideFrame></FitWidth>
+          <p className="text-xs text-slate-500">이 그림은 화면에서 바로 그린 모양입니다(서버를 거치지 않음). 실제 PPT 모양은 위쪽 '이 쪽 미리 보기'에서 확인하세요.
+            구역 자동: 기존 = AS-IS와 TO-BE 모두, 신규 = TO-BE에만. 망 자동: Active = 랙 LAN 있음, Standby = LAN 2회선, 관리용·미래로 = 모두, SAN = HBA 있음.</p>
         </div>
+        <Aside>
+          {selected && <DevEditor isDev={selected[0]} x={selected[1]} nets={nets} status={lay.status} edit={edit} move={move}
+            idx={rows.indexOf(selected[1])} count={rows.length} />}
+          <Versions versions={versions} cur={JSON.stringify(payload())} onPick={pickVersion} />
+        </Aside>
       </div>
     </>
+  );
+}
+
+// 오른쪽 속성 칸: 고른 장비의 구역·상태·망 연결·Usable·순서
+function DevEditor({ isDev, x, nets, status, edit, move, idx, count }) {
+  const edSt = x.status !== x.auto.status;
+  const edRow = x.row !== x.auto.row || (!isDev && 'pair' in x.auto && !!x.pair !== !!x.auto.pair);
+  const edUs = isDev && x.kind === 'storage' && (x.usable || '') !== (x.auto.usable || '');
+  const edNet = JSON.stringify(x.nets) !== JSON.stringify(x.auto.nets);
+  const sel = (on) => `w-full border rounded-md px-2 py-1 text-sm ${on ? 'bg-amber-50 border-amber-300' : 'border-slate-200'}`;
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+      <div className="flex items-center gap-1">
+        <div className="mr-auto min-w-0">
+          <div className="text-[11px] text-slate-500">고른 장비</div>
+          <div className="text-base font-bold text-slate-800 truncate">{x.title}</div>
+          <div className="text-xs text-slate-500">{x.lines.join(' ')}{x.qty > 1 ? ` · ${x.qty}대` : ''}{!isDev && x.vmhosts?.length ? ` · VM ${x.vmhosts.reduce((a, h) => a + h.vms.length, 0)}개` : ''}</div>
+        </div>
+        {!isDev && <>
+          <Btn onClick={() => move(x.key, -1)} disabled={idx <= 0} title="왼쪽으로"><ChevronLeft size={14} /></Btn>
+          <Btn onClick={() => move(x.key, 1)} disabled={idx >= count - 1} title="오른쪽으로"><ChevronRight size={14} /></Btn></>}
+        {(edSt || edRow || edUs || edNet) && <Btn onClick={() => edit(isDev, x.key, b => ({ ...b, ...clone(b.auto) }))} title="이 장비를 자동값으로"><RotateCcw size={13} /></Btn>}
+      </div>
+      <label className="grid grid-cols-[88px_1fr] items-center gap-2 text-sm"><span className="text-slate-500">구역</span>
+        <select value={x.row} onChange={e => edit(isDev, x.key, b => ({ ...b, row: e.target.value }))} className={sel(edRow)}>
+          <option value="asis">기존 (AS-IS·TO-BE)</option><option value="tobe">신규 (TO-BE만)</option>
+        </select></label>
+      {!isDev && x.pair_with && x.row !== 'asis' && (
+        <label className={`flex items-center gap-1.5 text-sm ${x.pair !== x.auto.pair ? 'text-amber-700' : 'text-slate-700'}`}
+          title={`TO-BE에서 기존 ${x.pair_with}와 한 박스(A/S)로 그립니다. 끄면 바로 옆에 따로 그립니다`}>
+          <input type="checkbox" checked={!!x.pair} onChange={e => edit(false, x.key, b => ({ ...b, pair: e.target.checked }))} className="accent-violet-600" />
+          TO-BE에서 기존 <b>{x.pair_with}</b>와 한 박스{x.auto.pair ? '' : ' (사양 다름)'}
+        </label>)}
+      <label className="grid grid-cols-[88px_1fr] items-center gap-2 text-sm"><span className="text-slate-500">상태 (박스 색)</span>
+        <select value={x.status} onChange={e => edit(isDev, x.key, b => ({ ...b, status: e.target.value }))} className={`${sel(edSt)} ${FILL[x.status]}`}>
+          {status.map(st => <option key={st} value={st}>{st}</option>)}
+        </select></label>
+      <div className={`rounded-lg border p-2 space-y-1 ${edNet ? 'border-amber-300 bg-amber-50/40' : 'border-slate-200'}`}>
+        <div className="text-xs font-bold text-slate-600">망 연결 (세로선)</div>
+        {nets.map(([k, label]) => (
+          <label key={k} className={`flex items-center gap-2 text-sm ${x.nets[k] !== x.auto.nets[k] ? 'font-bold' : ''}`}>
+            <input type="checkbox" checked={!!x.nets[k]} onChange={e => edit(isDev, x.key, b => ({ ...b, nets: { ...b.nets, [k]: e.target.checked } }))} className="w-4 h-4 accent-violet-600" />
+            <span className={`w-5 border-t-2 ${NET_STYLE[k]}`} /><span className={NET_TEXT[k]}>{label}</span>
+          </label>
+        ))}
+      </div>
+      {isDev && x.kind === 'storage' && (
+        <label className="grid grid-cols-[88px_1fr] items-center gap-2 text-sm" title="구매 사양 디스크 줄에서 계산. 모르면 PPT에 '(Usable ooTB)'로 나갑니다"><span className="text-slate-500">Usable</span>
+          <input value={x.usable || ''} onChange={e => edit(true, x.key, b => ({ ...b, usable: e.target.value }))} placeholder="예: 48TB"
+            className={`border rounded-md px-2 py-1 ${!x.usable ? 'bg-yellow-50 border-yellow-300' : edUs ? 'bg-amber-50 border-amber-300' : 'border-slate-200'}`} />
+        </label>)}
+    </div>
   );
 }
 
@@ -223,18 +231,18 @@ export default function HwPane({ c, showToast, onDirty, onDraft, bindRef }) {
 // PPT '구분/구성' 표와 같은 배치의 미리 보기 (2026-12-09)
 //  - 슬라이드 칸 비율(가로:세로 ≈ 4.3:1)과 같은 판에, 엔진(_draw_hw)과 같은 비율로 서버 칸·망 선·장비를 놓는다
 //  - 장비를 끌어 다른 장비 위에 놓으면 그 앞으로, 다른 줄의 빈 곳에 놓으면 그 줄 끝으로 옮김
-function Preview({ rows, devs, nets, onDrop }) {
+function Preview({ rows, devs, nets, onDrop, sel, pick }) {
   const label = Object.fromEntries(nets);
   return (
-    <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-      <div className="min-w-[900px]">
+    <div className="bg-white overflow-x-auto">
+      <div className="min-w-[800px]">
         <div className="grid grid-cols-[72px_1fr] bg-[#c7d7ee] text-xs font-bold text-slate-700 text-center">
           <div className="py-1 border-r border-white">구분</div><div className="py-1">구성</div>
         </div>
         {/* AS-IS = 기존 장비(지금 모습, 흰색) / TO-BE = 기존 장비를 그대로 내리고 + 신규 장비 (2026-12-10) */}
-        <Band row="asis" servers={rows.filter(x => x.row === 'asis').map(asNow)} devices={devs.filter(x => x.row === 'asis').map(asNow)} label={label} onDrop={onDrop} />
+        <Band row="asis" servers={rows.filter(x => x.row === 'asis').map(asNow)} devices={devs.filter(x => x.row === 'asis').map(asNow)} label={label} onDrop={onDrop} sel={sel} pick={pick} />
         <Band row="tobe" servers={tobeServers(rows)}
-          devices={[...devs.filter(x => x.row === 'asis'), ...devs.filter(x => x.row !== 'asis')]} label={label} onDrop={onDrop} />
+          devices={[...devs.filter(x => x.row === 'asis'), ...devs.filter(x => x.row !== 'asis')]} label={label} onDrop={onDrop} sel={sel} pick={pick} />
       </div>
     </div>
   );
@@ -242,7 +250,8 @@ function Preview({ rows, devs, nets, onDrop }) {
 
 const asNow = (x) => ({ ...x, status: '투자없음' });
 
-function Band({ row, servers, devices, label, onDrop }) {
+function Band({ row, servers, devices, label, onDrop, sel, pick }) {
+  const mark = (keys) => (keys.includes(sel) ? 'outline outline-2 outline-violet-600' : EDIT_CELL);
   const [over, setOver] = useState(null);
   const used = new Set([...servers, ...devices].flatMap(x => Object.keys(x.nets).filter(k => x.nets[k])));
   const n = servers.length;
@@ -278,8 +287,8 @@ function Band({ row, servers, devices, label, onDrop }) {
                 ))}
               </div>
               <div className="flex gap-0.5">{Array.from({ length: k }, (_, j) => <div key={j} className="w-4 h-5 border border-slate-500 bg-slate-200 rounded-sm" />)}</div>
-              <div className={`max-w-full border border-slate-400 ${FILL[x.status]} text-center text-[10px] leading-tight px-2 py-0.5`}>
-                <div className="font-bold truncate">{x.title}</div>{x.lines.map((l, j) => <div key={j} className="truncate">{l}</div>)}</div>
+              <button onClick={() => pick(x.merged ? x.merged[1] : x.key)} className={`max-w-full border border-slate-400 ${FILL[x.status]} text-center text-[10px] leading-tight px-2 py-0.5 ${mark(x.merged || [x.key])}`}>
+                <div className="font-bold truncate">{x.title}</div>{x.lines.map((l, j) => <div key={j} className="truncate">{l}</div>)}</button>
               <div className="flex gap-3 h-6">{['san', 'mir'].map(nk => <span key={nk} className={`border-l ${x.nets[nk] ? NET_STYLE[nk] : 'border-transparent'}`} />)}</div>
               <div className="w-full flex gap-0.5 mt-1">
                 {x.vmhosts.map(h => (
@@ -297,10 +306,10 @@ function Band({ row, servers, devices, label, onDrop }) {
             <div key={d.key} {...drag(d.key)} {...dropOn(d.key)} title="끌어서 순서·줄 바꾸기"
               className={`w-[14%] flex flex-col items-center cursor-grab ${over === d.key ? 'outline-2 outline-dashed outline-violet-500' : ''}`}>
               <DevIcon kind={d.kind} />
-              <div className={`max-w-full border border-slate-400 ${FILL[d.status]} text-center text-[10px] leading-tight px-2 py-0.5`}>
+              <button onClick={() => pick(d.key)} className={`max-w-full border border-slate-400 ${FILL[d.status]} text-center text-[10px] leading-tight px-2 py-0.5 ${mark([d.key])}`}>
                 <div className="font-bold truncate">{d.title}</div>{devLines(d).map((l, i) => <div key={i} className={`truncate ${l === '(Usable ooTB)' ? 'text-amber-600' : ''}`}>{l}</div>)}
                 {d.qty > 1 && d.kind !== 'storage' && <div>x {d.qty}</div>}
-              </div>
+              </button>
             </div>
           ))}
         </div>

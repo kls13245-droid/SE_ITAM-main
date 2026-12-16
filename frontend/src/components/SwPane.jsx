@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Save, Plus, Trash2, Undo2, Eraser, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, RotateCcw, PackagePlus } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
-import { Btn, Center, Warn, Versions } from './diagramUi';
-import { clone } from './diagramUtil';
+import { Aside, Btn, Center, FitWidth, SlideFrame, Warn, Versions } from './diagramUi';
+import { clone, EDIT_CELL } from './diagramUtil';
 
 /**
  * 구성도 편집 · SW 아키텍처 탭 (2026-12-08)
@@ -139,11 +139,9 @@ export default function SwPane({ c, showToast, onDirty, onDraft, bindRef }) {
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2 px-5 py-3 border-b border-slate-200">
-        <div className="text-xs text-slate-500 mr-auto max-w-[720px]">
-          서버 박스는 구매 사양 서버를 역할별로 묶어 만듭니다 (기존 서버 = AS-IS에 두고 TO-BE에도 그대로, 신규 = TO-BE에 추가). 서버 없이 S/W만 사면 'SW 박스 추가'로 넣으세요. 그림에서 박스를 고르고 오른쪽에서 프로그램·VM·망 선을 고치세요. 순서는 박스를 끌어 놓거나 오른쪽 ‹ › 버튼으로 바꿉니다.
-          프로그램은 위→아래 순서로 쌓이고 OS는 맨 아래입니다. VM 이름은 '리소스 산정' 탭에서 가져옵니다.
-        </div>
+      <div className="flex flex-wrap items-center gap-2 px-5 py-2.5 border-b border-slate-200">
+        <div className="text-xs text-slate-500 mr-auto" title="서버 박스는 구매 사양 서버를 역할별로 묶어 만듭니다 (기존 = AS-IS에 두고 TO-BE에도 그대로, 신규 = TO-BE에 추가). 프로그램은 위→아래로 쌓이고 OS는 맨 아래. VM 이름은 '리소스 산정' 탭에서 가져옵니다.">
+          박스를 누르면 오른쪽에서 고칩니다 · 끌어서 순서 이동 · 틀 제목은 그림에서 바로 입력</div>
         <label className="inline-flex items-center gap-1 text-xs text-slate-600" title="서버가 많아 한 쪽에 넣기 어려우면 AS-IS·TO-BE를 한 쪽씩 그립니다">AS-IS·TO-BE
           <select value={split} onChange={e => { push(); setSplit(e.target.value); }} className="border border-slate-200 rounded-md px-1.5 py-1 text-xs">
             <option value="auto">자동 (많으면 쪽 나눔)</option><option value="one">한 쪽에</option><option value="two">한 쪽씩 (두 쪽)</option>
@@ -155,24 +153,18 @@ export default function SwPane({ c, showToast, onDirty, onDraft, bindRef }) {
           className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-sm font-bold text-white ${dirty ? 'bg-violet-600 hover:bg-violet-700 ring-2 ring-amber-300' : 'bg-violet-300'}`}>
           {busy === 'save' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} {dirty ? '저장' : '저장됨'}</button>
       </div>
-      <div className="flex-1 overflow-auto bg-slate-50">
-        {lay.stale?.length > 0 && <div className="mx-5 mt-4"><Warn>구매 사양에서 사라진 서버 박스의 편집값 {lay.stale.length}개는 쓰지 않습니다. 저장하면 지워집니다.</Warn></div>}
-        <div className="flex flex-wrap gap-5 p-5 items-start">
-          <div className="flex-1 min-w-[620px] space-y-2">
-            {lay.frames.map(f => (
-              <label key={f.key} className="flex items-center gap-2 text-sm">
-                <span className="text-slate-500 shrink-0">바깥 틀 제목{lay.frames.length > 1 ? ' (과제별)' : ''}</span>
-                <input value={titles[f.key] ?? ''} onChange={e => setTitles(t => ({ ...t, [f.key]: e.target.value }))} placeholder={f.auto_title}
-                  className={`flex-1 border rounded-md px-2 py-1.5 ${(titles[f.key] ?? '') !== f.auto_title ? 'bg-amber-50 border-amber-300' : 'border-slate-200'}`} />
-              </label>
-            ))}
-            <Preview frames={lay.frames} titles={titles} boxes={boxes} sel={box.key} setSel={setSel} dropOn={dropOn} />
-          </div>
-          <div className="w-[400px] shrink-0 space-y-4">
-            <BoxEditor box={box} idx={boxes.filter(b => b.group === box.group).indexOf(box)} count={boxes.filter(b => b.group === box.group).length} change={change} move={move} suggest={suggest} onRemove={removeBox} />
-            <Versions versions={versions} cur={JSON.stringify(payload())} onPick={(v) => loadData(clone(v.data))} />
-          </div>
+      <div className="flex-1 flex min-h-0">
+        <div className="flex-1 min-w-0 overflow-auto bg-slate-100 p-4 space-y-4">
+          {lay.stale?.length > 0 && <Warn>구매 사양에서 사라진 서버 박스의 편집값 {lay.stale.length}개는 쓰지 않습니다. 저장하면 지워집니다.</Warn>}
+          <FitWidth><SlideFrame title="Ⅲ. Architecture" sub="Technical Architecture 변화 (SW Configuration)">
+            <Preview frames={lay.frames} titles={titles} setTitle={(k, v) => setTitles(t => ({ ...t, [k]: v }))} boxes={boxes} sel={box.key} setSel={setSel} dropOn={dropOn} />
+          </SlideFrame></FitWidth>
+          <p className="text-xs text-slate-500">이 그림은 화면에서 바로 그린 모양입니다(서버를 거치지 않음). 실제 PPT 모양은 위쪽 '이 쪽 미리 보기'에서 확인하세요.</p>
         </div>
+        <Aside>
+          <BoxEditor box={box} idx={boxes.filter(b => b.group === box.group).indexOf(box)} count={boxes.filter(b => b.group === box.group).length} change={change} move={move} suggest={suggest} onRemove={removeBox} />
+          <Versions versions={versions} cur={JSON.stringify(payload())} onPick={(v) => loadData(clone(v.data))} />
+        </Aside>
         <datalist id="sw-suggest">{suggest.map(s => <option key={s} value={s} />)}</datalist>
       </div>
     </>
@@ -180,16 +172,16 @@ export default function SwPane({ c, showToast, onDirty, onDraft, bindRef }) {
 }
 
 // PPT 쪽과 같은 모양의 미리 보기: 위 AS-IS(기존 서버), 아래 TO-BE (박스 폭은 VM 수에 비례, 프로그램은 아래에서 위로)
-function Preview({ frames, titles, boxes, sel, setSel, dropOn }) {
+function Preview({ frames, titles, setTitle, boxes, sel, setSel, dropOn }) {
   return (
-    <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto divide-y divide-sky-200">
+    <div className="bg-white overflow-x-auto divide-y divide-sky-200">
       {['asis', 'tobe'].map(row => {
         // TO-BE = AS-IS 박스를 그대로 내리고 + 추가(신규) 박스, 같은 용도 신규는 합치거나 바로 옆 (2026-12-10)
         const bs = row === 'asis' ? boxes.filter(b => b.row === 'asis') : tobeBoxes(boxes);
         return (
           <div key={row} className="grid grid-cols-[76px_1fr]">
             <div className="flex items-center justify-center text-sm font-bold text-slate-700">[ {row === 'asis' ? 'AS-IS' : 'TO-BE'} ]</div>
-            {bs.length ? <PreviewRow frames={frames.filter(f => bs.some(b => b.group === f.key))} titles={titles} boxes={bs} sel={sel} setSel={setSel} dropOn={dropOn} />
+            {bs.length ? <PreviewRow frames={frames.filter(f => bs.some(b => b.group === f.key))} titles={titles} setTitle={setTitle} boxes={bs} sel={sel} setSel={setSel} dropOn={dropOn} />
               : <div className="p-6 text-center text-sm text-slate-400">N/A</div>}
           </div>
         );
@@ -198,7 +190,7 @@ function Preview({ frames, titles, boxes, sel, setSel, dropOn }) {
   );
 }
 
-function PreviewRow({ frames, titles, boxes, sel, setSel, dropOn }) {
+function PreviewRow({ frames, titles, setTitle, boxes, sel, setSel, dropOn }) {
   const [over, setOver] = useState(null);
   return (
     <div className="p-4 overflow-x-auto">
@@ -206,7 +198,9 @@ function PreviewRow({ frames, titles, boxes, sel, setSel, dropOn }) {
       <div className="flex gap-3 items-stretch">
       {frames.map(f => (
       <div key={f.key} className="relative border border-slate-800 pt-6 pb-1 px-3 flex-1">
-        <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-white px-3 text-blue-700 text-base whitespace-nowrap">{titles[f.key]}</div>
+        <input value={titles[f.key] ?? ''} onChange={e => setTitle(f.key, e.target.value)} placeholder={f.auto_title} title="바깥 틀 제목 (과제·제품) — 눌러서 바로 입력"
+          size={Math.max(8, (titles[f.key] || f.auto_title || '').length + 2)}
+          className={`absolute -top-3 left-1/2 -translate-x-1/2 px-2 text-blue-700 text-base text-center outline-none ${EDIT_CELL} ${(titles[f.key] ?? '') !== f.auto_title ? 'bg-amber-100' : 'bg-white'}`} />
         <div className="flex gap-3 items-stretch">
           {boxes.filter(b => b.group === f.key).map(b => (
             <div key={b.key} style={{ flex: Math.max(1, b.vms.length), minWidth: 96 * Math.max(1, b.vms.length) }} title={b.merged ? `${b.title} (기존·신규 합친 박스)` : b.title}
@@ -215,7 +209,7 @@ function PreviewRow({ frames, titles, boxes, sel, setSel, dropOn }) {
               onDrop={e => { e.preventDefault(); setOver(null); dropOn(e.dataTransfer.getData('text/plain'), b.merged ? b.merged[0] : b.key); }}
               className={`flex flex-col items-center cursor-grab ${over === b.key ? 'outline-2 outline-dashed outline-violet-400' : ''}`}>
               <button onClick={() => setSel(b.merged ? b.merged[1] : b.key)}
-                className={`relative w-full border border-slate-800 mt-3 pt-5 px-1.5 pb-1.5 min-h-[300px] flex flex-col justify-end gap-1 text-left ${sel === b.key || b.merged?.includes(sel) ? 'outline outline-3 outline-amber-400' : 'hover:bg-violet-50/40'}`}>
+                className={`relative w-full border border-slate-800 mt-3 pt-5 px-1.5 pb-1.5 min-h-[260px] flex flex-col justify-end gap-1 text-left ${sel === b.key || b.merged?.includes(sel) ? 'outline outline-3 outline-violet-600' : `${EDIT_CELL} hover:bg-violet-50/40`}`}>
                 <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 bg-white px-1 text-[11px] text-blue-700 whitespace-nowrap max-w-full truncate">{b.title}</span>
                 {b.vms.length > 0 && (
                   <div className="flex gap-1 flex-1 mb-1">
