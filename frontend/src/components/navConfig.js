@@ -1,5 +1,5 @@
 import {
-  ServerCog, Gavel, ShoppingCart, PackagePlus, Warehouse, Truck, Wrench, Tags, Hourglass, KeyRound,
+  ServerCog, Gavel, FileCheck2, ShoppingCart, PackagePlus, Warehouse, Truck, Wrench, Tags, Hourglass, KeyRound,
   Receipt, GitCompareArrows, Server, Building2, TriangleAlert,
   House, SquareKanban, PencilRuler, HardHat, Database,
 } from 'lucide-react';
@@ -7,7 +7,8 @@ import {
 /*
  * 상단 메뉴 구조 (2026-12-11, MiSM 메뉴 개편 · 박정식)
  *  1단: 홈 · 작업 보드 · 설계 · 유지보수 · 기준정보
- *  2단(하위 메뉴): H/W 사이클 순서 번호(1~7) — 설계 1~3, 유지보수 4~7
+ *  2단(하위 메뉴): H/W 사이클 순서 번호(1~8) — 설계 1~4, 유지보수 5~8
+ *    (2026-12-16 강재규) 설계 › 3 셋업 문서 추가 — 발주 3→4, 유지보수 4~7 → 5~8 (하나씩 밀림)
  *    (2026-12-16) 화면에는 번호 대신 메뉴별 아이콘(icon·색 tone)을 보인다. no 는 순서 정보로만 남김
  *    1단 메뉴와 3단 탭도 icon 을 가진다 (탭 색은 속한 하위 메뉴의 tone)
  *    하위 메뉴는 상단 메뉴에 마우스를 올리면 펼쳐지는 패널로 보인다 (desc = 패널의 한 줄 설명)
@@ -22,16 +23,17 @@ export const NAV = [
     key: 'design', icon: PencilRuler, label: '설계', subs: [
       { key: 'spec', no: 1, icon: ServerCog, tone: 'blue', label: 'H/W Spec 산정', desc: '견적서 올리기·공급사 비교', tabs: [{ view: 'quotes', label: '견적서', icon: Receipt }] },
       { key: 'review', no: 2, icon: Gavel, tone: 'green', label: '심의', desc: 'ADB 심의건·구매 사양·PPT', tabs: [{ view: 'reviews' }] },
-      { key: 'po', no: 3, icon: ShoppingCart, tone: 'violet', label: '발주', desc: '준비 중', tabs: [{ view: 'po' }] },
+      { key: 'setup', no: 3, icon: FileCheck2, tone: 'cyan', label: '셋업 문서', desc: 'hostname·IP·VM·스토리지 계획', tabs: [{ view: 'setupdocs' }] },
+      { key: 'po', no: 4, icon: ShoppingCart, tone: 'violet', label: '발주', desc: '준비 중', tabs: [{ view: 'po' }] },
     ],
   },
   {
     key: 'ops', icon: HardHat, label: '유지보수', subs: [
-      { key: 'intake', no: 4, icon: PackagePlus, tone: 'teal', label: '사내 입고', desc: '셋업 랙에 올려 셋업·MAC 기록', tabs: [{ view: 'intake' }] },
-      { key: 'stock', no: 5, icon: Warehouse, tone: 'orange', label: '사내 재고', desc: '준비 중', tabs: [{ view: 'stock' }] },
-      { key: 'deliv', no: 6, icon: Truck, tone: 'sky', label: '납품', desc: '발주·납품 비교', tabs: [{ view: 'receiving', label: '발주·납품 비교', icon: GitCompareArrows }] },
+      { key: 'intake', no: 5, icon: PackagePlus, tone: 'teal', label: '사내 입고', desc: '셋업 랙에 올려 셋업·MAC 기록', tabs: [{ view: 'intake' }] },
+      { key: 'stock', no: 6, icon: Warehouse, tone: 'orange', label: '사내 재고', desc: '준비 중', tabs: [{ view: 'stock' }] },
+      { key: 'deliv', no: 7, icon: Truck, tone: 'sky', label: '납품', desc: '발주·납품 비교', tabs: [{ view: 'receiving', label: '발주·납품 비교', icon: GitCompareArrows }] },
       {
-        key: 'maint', no: 7, icon: Wrench, tone: 'amber', label: '유지보수', desc: '서버·사이트 현황, 장애·유지보수 보고', tabs: [
+        key: 'maint', no: 8, icon: Wrench, tone: 'amber', label: '유지보수', desc: '서버·사이트 현황, 장애·유지보수 보고', tabs: [
           { view: 'field', label: '서버 현황', icon: Server }, { view: 'topology', label: '사이트 현황', icon: Building2 },
           { view: 'incidents', label: '장애·유지보수 보고', icon: TriangleAlert },
         ],
@@ -51,7 +53,7 @@ export const NAV = [
 export const TONES = {
   blue: ['#EAF1FF', '#2563EB'], green: ['#E8F7EE', '#16A34A'], violet: ['#F1EBFF', '#7C3AED'],
   teal: ['#E3F6F3', '#0D9488'], orange: ['#FFF0E4', '#EA580C'], sky: ['#E6F3FC', '#0284C7'],
-  amber: ['#FFF4DD', '#D97706'], pink: ['#FDECF3', '#DB2777'], emerald: ['#E6F6EE', '#059669'], indigo: ['#ECEEFE', '#4F46E5'],
+  amber: ['#FFF4DD', '#D97706'], cyan: ['#E5F7FA', '#0891B2'], pink: ['#FDECF3', '#DB2777'], emerald: ['#E6F6EE', '#059669'], indigo: ['#ECEEFE', '#4F46E5'],
 };
 
 // 아직 화면이 없는 메뉴 ('준비 중')

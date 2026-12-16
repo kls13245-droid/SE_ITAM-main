@@ -1,0 +1,93 @@
+"""셋업 문서 API (설계 › 3 셋업 문서, 2026-12-16)
+
+GET  /api/setup-docs/                      목록 (+ 템플릿 제품 목록)
+POST /api/setup-docs/                      만들기 {source: review|none, case, review_project, pjt_code, product, title, site, kind, counts{}, copy_from}
+GET  /api/setup-docs/sources/              새 문서에서 고를 심의건
+GET/PUT/DELETE /api/setup-docs/<id>/       자세히 / 고치기(title·pjt_code·product·site·kind·note) / 지우기(작성 중만)
+POST /api/setup-docs/<id>/units/           장비 줄 더하기 {kind, hostname}
+POST /api/setup-docs/<id>/hand-over/       넘기기 (hostname 잠금 → 심의 기반 = 발주, 심의 없음 = 사내 입고)
+GET  /api/setup-docs/<id>/excel/           템플릿 양식 엑셀 내려받기
+PUT/DELETE /api/setup-docs/units/<id>/     장비 줄 고치기(칸·guests·reason) / 지우기
+POST /api/setup-docs/units/<id>/sn/        입고: S/N 채우기 {serial_number} → 키 교체
+"""
+from django.http import HttpResponse, JsonResponse
+
+from assets.services import ValidationError
+from assets.views import api, body
+
+from . import excel as xl
+from . import services as sv
+from .models import SetupDoc, SetupUnit
+
+
+def _detail(doc, **extra):
+    return JsonResponse({'doc': sv.doc_detail(doc), **extra})
+
+
+@api('GET', 'POST')
+def docs(request):
+    if request.method == 'POST':
+        doc = sv.create_doc(body(request), user=request.user)
+        return _detail(doc, docs=sv.doc_list())
+    return JsonResponse({'docs': sv.doc_list(), 'products': sv.PRODUCTS})
+
+
+@api('GET')
+def sources(request):
+    docs = [{'id': d.id, 'title': d.title, 'site': d.site} for d in SetupDoc.objects.all()[:200]]
+    return JsonResponse({'cases': sv.sources(), 'docs': docs, 'products': sv.PRODUCTS})
+
+
+@api('GET', 'PUT', 'DELETE')
+def doc_detail(request, doc_id):
+    doc = SetupDoc.objects.get(id=doc_id)
+    if request.method == 'GET':
+        return _detail(doc)
+    if request.method == 'PUT':
+        return _detail(sv.save_doc(doc, body(request)), docs=sv.doc_list())
+    if doc.status != 'DRAFT':
+        raise ValidationError('넘긴 문서는 지울 수 없습니다.')
+    doc.delete()
+    return JsonResponse({'docs': sv.doc_list()})
+
+
+@api('POST')
+def add_unit(request, doc_id):
+    doc = SetupDoc.objects.get(id=doc_id)
+    u = sv.add_unit(doc, body(request))
+    return _detail(doc, selected=u.id)
+
+
+@api('POST')
+def hand_over(request, doc_id):
+    doc = sv.hand_over(SetupDoc.objects.get(id=doc_id), user=request.user)
+    return _detail(doc, docs=sv.doc_list())
+
+
+@api('GET')
+def excel(request, doc_id):
+    doc = SetupDoc.objects.get(id=doc_id)
+    from urllib.parse import quote
+    resp = HttpResponse(xl.build(doc), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    resp['Content-Disposition'] = f"attachment; filename*=UTF-8''{quote(xl.filename(doc))}"
+    return resp
+
+
+@api('PUT', 'DELETE')
+def unit_detail(request, unit_id):
+    unit = SetupUnit.objects.select_related('doc').get(id=unit_id)
+    doc = unit.doc
+    if request.method == 'PUT':
+        sv.save_unit(unit, body(request), user=request.user)
+    else:
+        sv.delete_unit(unit)
+    doc.refresh_from_db()
+    return _detail(doc)
+
+
+@api('POST')
+def unit_sn(request, unit_id):
+    unit = SetupUnit.objects.select_related('doc').get(id=unit_id)
+    sv.fill_sn(unit, body(request).get('serial_number'))
+    unit.doc.refresh_from_db()
+    return _detail(unit.doc, docs=sv.doc_list())

@@ -25,6 +25,7 @@ import MasterData from './components/MasterData';
 import IncidentReports from './components/IncidentReports';
 import Receiving from './components/Receiving';
 import Intake from './components/Intake';
+import SetupDocs from './components/SetupDocs';
 import RearPanel from './components/RearPanel';
 import WorkBoard from './components/WorkBoard';
 import Lifecycle from './components/Lifecycle';
@@ -1135,6 +1136,8 @@ export default function App() {
             <Lifecycle showToast={showToast} askDelete={askDelete} onOpenLicenses={() => setView('swlicense')} />
           ) : view === 'swlicense' ? (
             <Lifecycle key="sw" only="licenses" showToast={showToast} askDelete={askDelete} />
+          ) : view === 'setupdocs' ? (
+            <SetupDocs showToast={showToast} />
           ) : view === 'intake' ? (
             <Intake showToast={showToast} onOpenReview={(id) => { setReviewPick(null); setSearchFocus((f) => ({ view: 'reviews', id, n: (f?.n || 0) + 1 })); setView('reviews'); setSearchTerm(''); }} />
           ) : COMING_SOON[view] ? (
