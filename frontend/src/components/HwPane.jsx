@@ -260,6 +260,11 @@ function Band({ row, servers, devices, label, onDrop, sel, pick }) {
   const top = { act: 4, stb: 7.5 };
   const low = n ? { san: 70, mgmt: 73.5, mir: 77 } : { san: 30, mgmt: 33.5, mir: 37 };
   const ys = { ...top, ...low };
+  // 장비 나누기 (2026-12-16): 선 위 스위치 / SAN 이중화(스토리지와 한 덩어리) / 나머지 장비 줄
+  const onLine = devices.filter(d => d.kind === 'switch' && !d.nets.act && !d.nets.stb && (d.nets.mir || d.nets.mgmt));
+  const stos = devices.filter(d => d.kind === 'storage');
+  const sanPair = stos.length ? devices.find(d => d.kind === 'san' && d.qty > 1) : null;
+  const rest = devices.filter(d => !onLine.includes(d) && d !== sanPair && !(sanPair && d.kind === 'storage'));
   const drag = (k) => ({ draggable: true, onDragStart: e => { e.dataTransfer.setData('text/plain', k); e.dataTransfer.effectAllowed = 'move'; } });
   const dropOn = (k) => ({
     onDragOver: e => { e.preventDefault(); e.stopPropagation(); setOver(k); },
@@ -289,38 +294,76 @@ function Band({ row, servers, devices, label, onDrop, sel, pick }) {
               </div>
               <div className="flex gap-0.5">{Array.from({ length: k }, (_, j) => <div key={j} className="w-4 h-5 border border-slate-500 bg-slate-200 rounded-sm" />)}</div>
               <button onClick={() => pick(x.merged ? x.merged[1] : x.key)} className={`max-w-full border border-slate-400 ${FILL[x.status]} text-center text-[10px] leading-tight px-2 py-0.5 ${mark(x.merged || [x.key])}`}>
-                <div className="font-bold truncate">{x.title}</div>{x.lines.map((l, j) => <div key={j} className="truncate">{l}</div>)}</button>
+                <div className="font-bold truncate">{x.title}</div>{x.lines.map((l, j) => <div key={j} className="truncate font-normal text-[8.5px]">{l}</div>)}</button>
               <div className="flex gap-3 h-6">{['san', 'mgmt', 'mir'].map(nk => <span key={nk} className={`border-l ${x.nets[nk] ? NET_STYLE[nk] : 'border-transparent'}`} />)}</div>
               <div className="w-full flex gap-0.5 mt-1">
                 {x.vmhosts.map(h => (
                   <div key={h.host} className="flex-1 min-w-0 bg-orange-100 p-0.5 text-[9px] text-center">
-                    <div className="truncate">{h.host.replace('P4M-', '')}</div>
-                    {h.vms.map(v => <div key={v} className="bg-orange-300/70 my-0.5 font-bold truncate">{v}</div>)}
+                    <div className="truncate font-bold">{h.host.replace('P4M-', '')}</div>
+                    {h.vms.map(v => <div key={v} className="bg-orange-300/70 my-0.5 truncate text-[8px]">{v}</div>)}
                   </div>
                 ))}
               </div>
             </div>
           );
         })}
-        <div className="absolute left-0 right-0 bottom-[2%] flex justify-center gap-[2%]">
-          {devices.map(d => (
-            <div key={d.key} {...drag(d.key)} {...dropOn(d.key)} title="끌어서 순서·줄 바꾸기"
-              className={`w-[14%] flex flex-col items-center cursor-grab ${over === d.key ? 'outline-2 outline-dashed outline-violet-500' : ''}`}>
-              {d.kind === 'san' && d.qty > 1
-                ? <div className="w-full flex flex-col items-center gap-0.5" title={`SAN 스위치 ${d.qty}대 이중화 — PPT에는 스위치를 수량만큼 그리고 스토리지와 교차 연결합니다`}>
-                    {Array.from({ length: Math.min(d.qty, 3) }, (_, i) => <DevIcon key={i} kind={d.kind} />)}</div>
-                : <DevIcon kind={d.kind} />}
-              <button onClick={() => pick(d.key)} className={`max-w-full border border-slate-400 ${FILL[d.status]} text-center text-[10px] leading-tight px-2 py-0.5 ${mark([d.key])}`}>
-                <div className="font-bold truncate">{d.title}</div>{devLines(d).map((l, i) => <div key={i} className={`truncate ${l === '(Usable ooTB)' ? 'text-amber-600' : ''}`}>{l}</div>)}
-                {d.qty > 1 && d.kind !== 'storage' && d.kind !== 'san' && <div>x {d.qty}</div>}
-                {d.qty > 1 && d.kind === 'san' && <div className="text-orange-600">이중화 ({d.qty}대)</div>}
+        {/* 망 선 위 스위치 (2026-12-16 강재규 메모): 서비스 망 없는 스위치(1G private 등)는 미래로(없으면 관리용) 선 위 오른쪽 */}
+        {onLine.map((d, j) => {
+          const net = d.nets.mir ? 'mir' : 'mgmt';
+          return (
+            <div key={d.key} {...drag(d.key)} {...dropOn(d.key)} title="미래로(관리용) 선 위 스위치 · 끌어서 순서·줄 바꾸기"
+              className="absolute flex flex-col items-center -translate-x-1/2 cursor-grab" style={{ left: `${92 - j * 13}%`, top: `calc(${ys[net]}% - 5px)` }}>
+              <DevIcon kind="switch" />
+              <button onClick={() => pick(d.key)} className={`border border-slate-400 ${FILL[d.status]} text-center text-[9px] leading-tight px-1.5 py-0.5 whitespace-nowrap ${mark([d.key])}`}>
+                <div className="font-bold">{d.title}</div>{devLines(d).map((l, i) => <div key={i} className="font-normal text-[8px]">{l}</div>)}
               </button>
             </div>
-          ))}
+          );
+        })}
+        <div className="absolute left-0 right-0 bottom-[2%] flex justify-center items-end gap-[2%]">
+          {/* SAN 이중화: 스위치를 수량만큼 나란히, 스토리지와 교차 연결 (메모 그림과 같게) */}
+          {sanPair && (
+            <div className="flex flex-col items-center" style={{ width: `${Math.max(stos.length, 1) * 16}%` }}>
+              <div {...drag(sanPair.key)} {...dropOn(sanPair.key)} className="flex items-center gap-2 cursor-grab">
+                <div className="flex gap-3">{Array.from({ length: Math.min(sanPair.qty, 4) }, (_, i) => <div key={i} className="w-12"><DevIcon kind="san" /></div>)}</div>
+                <button onClick={() => pick(sanPair.key)} className={`border border-slate-400 ${FILL[sanPair.status]} text-left text-[9px] leading-tight px-1.5 py-0.5 whitespace-nowrap ${mark([sanPair.key])}`}>
+                  <div className="font-bold">{sanPair.title}</div>{devLines(sanPair).map((l, i) => <div key={i} className="font-normal text-[8px]">{l}</div>)}
+                  <div className="text-orange-600 font-normal text-[8px]">이중화 ({sanPair.qty}대)</div>
+                </button>
+              </div>
+              <svg className="w-full h-7" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden>
+                {Array.from({ length: Math.min(sanPair.qty, 4) }, (_, i) => stos.map((_, j) => {
+                  const k = Math.min(sanPair.qty, 4);
+                  const x1 = 50 + (i - (k - 1) / 2) * 18;
+                  const x2 = (j + 0.5) * 100 / stos.length;
+                  return <line key={`${i}-${j}`} x1={x1} y1="0" x2={x2} y2="28" stroke="#ED7D31" strokeWidth="0.8" vectorEffect="non-scaling-stroke" />;
+                }))}
+              </svg>
+              <div className="w-full flex justify-around">{stos.map(d => devCard(d, 'w-[46%]'))}</div>
+            </div>
+          )}
+          {rest.map(d => devCard(d, 'w-[14%]'))}
         </div>
       </div>
     </div>
   );
+
+  function devCard(d, w) {
+    return (
+      <div key={d.key} {...drag(d.key)} {...dropOn(d.key)} title="끌어서 순서·줄 바꾸기"
+        className={`${w} flex flex-col items-center cursor-grab ${over === d.key ? 'outline-2 outline-dashed outline-violet-500' : ''}`}>
+        {d.kind === 'san' && d.qty > 1
+          ? <div className="w-full flex justify-center gap-1" title={`SAN 스위치 ${d.qty}대 이중화`}>
+              {Array.from({ length: Math.min(d.qty, 3) }, (_, i) => <div key={i} className="w-10"><DevIcon kind={d.kind} /></div>)}</div>
+          : <DevIcon kind={d.kind} />}
+        <button onClick={() => pick(d.key)} className={`max-w-full border border-slate-400 ${FILL[d.status]} text-center text-[10px] leading-tight px-2 py-0.5 ${mark([d.key])}`}>
+          <div className="font-bold truncate">{d.title}</div>{devLines(d).map((l, i) => <div key={i} className={`truncate font-normal text-[8.5px] ${l === '(Usable ooTB)' ? 'text-amber-600' : ''}`}>{l}</div>)}
+          {d.qty > 1 && d.kind !== 'storage' && d.kind !== 'san' && <div className="font-normal text-[8.5px]">x {d.qty}</div>}
+          {d.qty > 1 && d.kind === 'san' && <div className="text-orange-600 font-normal text-[8.5px]">이중화 ({d.qty}대)</div>}
+        </button>
+      </div>
+    );
+  }
 }
 
 // PPT와 같은 장비 그림: 스토리지 = 원통, 스위치 = 포트가 있는 납작한 상자

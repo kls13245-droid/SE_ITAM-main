@@ -195,7 +195,8 @@ function Slide({ p, c, valOf, cell, pick, setKind }) {
           <div className="flex-1 border border-slate-300 p-2 flex flex-col items-center gap-3 min-h-0">
             <button onClick={() => pick('caption')} className={`px-2 ${cell('caption')}`}>{valOf('caption')}</button>
             <ArchDrawing arch={arch} sto={sto} dr={valOf('async') ? (valOf('dr_name') || 'DR Storage') : ''}
-              server={valOf('server_label') || 'DBMS'} cell={cell} pick={pick} />
+              server={valOf('server_label') || 'DBMS'} nodes={String(valOf('labels') || '').split('/').map(x => x.trim()).filter(Boolean).slice(0, Math.max(p.n || 1, 1))}
+              cell={cell} pick={pick} />
             <div className="self-stretch flex flex-col gap-0.5">
               {[['OS', 'os'], ['DBMS', 'dbtype'], ['서버', 'server'], ['스토리지', 'storage'], ['백업', 'backup']].map(([l, k]) => (
                 <button key={l} onClick={() => pick(k)} className={`px-2 py-0.5 ${cell(k)}`}>– {l} : {valOf(k) || '-'}</button>
@@ -208,11 +209,14 @@ function Slide({ p, c, valOf, cell, pick, setKind }) {
   );
 }
 
-// DBMS Architecture 그림 — PPT 엔진(fill_dbms)과 같은 배치: 서버 2대(27%·73%)와 HA, 서버→스토리지 선, SAN이면 스위치 2대 교차, A-Sync DR
-// 좌표는 그림 칸 기준 %. 단일 서버면 엔진처럼 스토리지를 그리지 않음
-function ArchDrawing({ arch, sto, dr, server, cell, pick }) {
+// DBMS Architecture 그림 — PPT 엔진(fill_dbms)과 같은 배치: 고른 서버 대수만큼(2026-12-16, 대마다 DB 라벨), 2대면 HA·이중화 화살표,
+// 서버→스토리지 선, SAN이면 스위치 2대로 교차, A-Sync DR. 좌표는 그림 칸 기준 %. 단일 서버면 엔진처럼 스토리지를 그리지 않음
+function ArchDrawing({ arch, sto, dr, server, nodes, cell, pick }) {
   arch = arch || 'das';
-  const xs = arch === 'single' ? [50] : [27, 73];
+  let labels = nodes && nodes.length ? nodes : [server];
+  if (arch === 'single') labels = labels.slice(0, 1);
+  else { const k = Math.max(2, Math.min(labels.length, 8)); labels = [...labels, ...Array(k).fill(labels[labels.length - 1])].slice(0, k); }
+  const xs = labels.map((_, i) => 4 + 92 * (i + 0.5) / labels.length);
   const scx = dr ? 38 : 50;
   const SB = 84, ST = 72;                          // 서버 라벨 아래 끝(px), 스토리지 위 끝(%)
   const sws = arch === 'san' ? [33, 62] : [];
@@ -228,15 +232,15 @@ function ArchDrawing({ arch, sto, dr, server, cell, pick }) {
         <defs><marker id="dbms-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
           <path d="M0,0 L10,5 L0,10 z" fill="#1F3864" /></marker></defs>
         {lines.map(([x1, y1, x2, y2, c], i) => <line key={i} x1={x1} y1={y1} x2={x2} y2={y2} stroke={c} strokeWidth="1.2" />)}
-        {arch === 'san' && <line x1="34%" y1="34" x2="66%" y2="34" stroke="#1F3864" strokeWidth="2" markerStart="url(#dbms-ar)" markerEnd="url(#dbms-ar)" />}
+        {arch === 'san' && labels.length === 2 && <line x1="34%" y1="34" x2="66%" y2="34" stroke="#1F3864" strokeWidth="2" markerStart="url(#dbms-ar)" markerEnd="url(#dbms-ar)" />}
       </svg>
-      {xs.map(x => (
-        <div key={x} className="absolute top-2 flex flex-col items-center gap-1 -translate-x-1/2" style={{ left: `${x}%` }}>
+      {xs.map((x, i) => (
+        <div key={i} className="absolute top-2 flex flex-col items-center gap-1 -translate-x-1/2" style={{ left: `${x}%` }}>
           <div className="w-9 h-12 bg-slate-200 border border-slate-500 rounded-sm" />
-          <button onClick={() => pick('server_label')} className={`px-2 py-0.5 text-[11px] font-bold text-white bg-[#ffc000] whitespace-nowrap ${cell('server_label', '!bg-[#ffc000]')}`}>{server}</button>
+          <button onClick={() => pick('labels')} title="서버별 DB 라벨 (/로 나눔)" className={`px-2 py-0.5 text-[11px] font-bold text-white bg-[#ffc000] whitespace-nowrap ${cell('labels', '!bg-[#ffc000]')}`}>{labels[i]}</button>
         </div>
       ))}
-      {arch === 'das' && <div className="absolute left-1/2 -translate-x-1/2 top-6 px-3 py-0.5 border-2 border-slate-800 bg-white text-[11px] font-bold">◀ HA ▶</div>}
+      {arch === 'das' && labels.length === 2 && <div className="absolute left-1/2 -translate-x-1/2 top-6 px-3 py-0.5 border-2 border-slate-800 bg-white text-[11px] font-bold">◀ HA ▶</div>}
       {sws.map(x => <div key={x} className="absolute -translate-x-1/2 top-[44%] h-[38px] px-3 flex items-center bg-slate-600 text-white text-[11px] font-bold rounded text-center leading-tight" style={{ left: `${x}%` }}>SAN<br />Switch</div>)}
       {showSto && <button onClick={() => pick('storage_label')} style={{ left: `${scx}%`, top: `${ST}%` }}
         className={`absolute -translate-x-1/2 h-9 px-6 rounded-[50%/14px] bg-slate-400 text-white font-bold whitespace-nowrap ${cell('storage_label', '!bg-slate-400')}`}>{sto}</button>}
