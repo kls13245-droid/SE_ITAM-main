@@ -1,12 +1,20 @@
 from datetime import date
 
 from django.contrib.auth.models import User
-from django.test import Client, TestCase
+import io
+import json
+import os
+import tempfile
+import time
+from unittest import mock
+
+from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 
 from assets.models import Building, Campus, Rack, ServerAsset
 from incidents.models import Incident, IncidentLog
 from reviews.models import ReviewCase
+from workboard import team_sync
 
 
 class WorkboardApiTest(TestCase):
@@ -70,7 +78,9 @@ class WorkboardApiTest(TestCase):
         self.assertEqual(by['UPS 교체']['who'], 'se')
         self.assertEqual(d['logs'][0]['taskId'], by['UPS 교체']['id'])
 
+    @override_settings(TEAM_BOARD_URL='')
     def test_sample_board(self):
+        team_sync._last_try.update(at=0, error='')
         d = self.get(source='sample')
         self.assertEqual(d['source'], 'sample')
         self.assertEqual([c['key'] for c in d['columns']], ['todo', 'doing', 'review', 'done'])
@@ -182,3 +192,85 @@ class WorkboardMoveTest(TestCase):
         self.move('inc-999', 'doing', 404)
         inc = Incident.objects.create(kind='FAULT', title='a', status='WAIT', occurred_on=self.today)
         self.move(f'inc-{inc.id}', 'nope', 400)
+
+
+class TeamBoardSyncTest(TestCase):
+    """2026-12-16: 팀 작업 보드 사본을 GitHub에서 몇 시간마다 받아 온다 (토큰 없이, 못 받으면 마지막 사본)."""
+
+    URL = 'https://example.test/team_board.json'
+
+    def setUp(self):
+        User.objects.create_user('se', password='pw')
+        self.c = Client()
+        self.c.login(username='se', password='pw')
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cache = os.path.join(self.tmp.name, 'team_board.json')
+        self.ov = override_settings(TEAM_BOARD_URL=self.URL, TEAM_BOARD_CACHE=self.cache)
+        self.ov.enable()
+        team_sync._last_try.update(at=0, error='')
+
+    def tearDown(self):
+        self.ov.disable()
+        self.tmp.cleanup()
+
+    def remote(self, title='새 작업', at='2026-12-16T09:00:00+09:00'):
+        body = {'snapshot_at': at, 'members': ['박동인'],
+                'tasks': [{'id': 't1', 'title': title, 'who': '박동인', 'status': 'doing'}],
+                'logs': [{'id': 'l1', 'taskId': 't1', 'who': '박동인', 'text': '했음', 'at': 1}]}
+        r = mock.MagicMock()
+        r.__enter__.return_value = io.BytesIO(json.dumps(body).encode())
+        return r
+
+    def get(self, **q):
+        return self.c.get('/api/workboard/', {'source': 'sample', **q}).json()
+
+    def test_fetch_and_cache(self):
+        with mock.patch('urllib.request.urlopen', return_value=self.remote()) as op:
+            d = self.get()
+        self.assertEqual(op.call_args[0][0].full_url, self.URL)
+        self.assertEqual([t['title'] for t in d['tasks']], ['새 작업'])
+        self.assertEqual(d['source_label'], '팀 작업 보드 · 12/16 09:00 기준')
+        self.assertEqual(d['sync']['origin'], 'remote')
+        self.assertTrue(os.path.exists(self.cache))
+        # 3시간 안에는 다시 받지 않음
+        with mock.patch('urllib.request.urlopen') as op:
+            d = self.get()
+        op.assert_not_called()
+        self.assertEqual(d['sync']['origin'], 'cache')
+
+    def test_stale_refetch_and_failure_keeps_last(self):
+        with mock.patch('urllib.request.urlopen', return_value=self.remote('예전 작업')):
+            self.get()
+        old = time.time() - team_sync.REFRESH - 60
+        os.utime(self.cache, (old, old))
+        team_sync._last_try.update(at=0)
+        with mock.patch('urllib.request.urlopen', side_effect=OSError('no network')):
+            d = self.get()
+        self.assertEqual([t['title'] for t in d['tasks']], ['예전 작업'])
+        self.assertEqual(d['sync']['origin'], 'cache')
+        self.assertIn('받지 못했습니다', d['sync']['error'])
+        # 실패 직후 다시 열어도 곧바로 재시도하지 않음
+        with mock.patch('urllib.request.urlopen') as op:
+            self.get()
+        op.assert_not_called()
+
+    def test_force_refresh_and_bad_format(self):
+        with mock.patch('urllib.request.urlopen', return_value=self.remote('첫 사본')):
+            self.get()
+        team_sync._last_try.update(at=0)
+        with mock.patch('urllib.request.urlopen', return_value=self.remote('지금 받은 사본')):
+            d = self.get(refresh='1')
+        self.assertEqual([t['title'] for t in d['tasks']], ['지금 받은 사본'])
+        # 형식이 틀린 파일은 쓰지 않음
+        team_sync._last_try.update(at=0)
+        bad = mock.MagicMock()
+        bad.__enter__.return_value = io.BytesIO(b'{"oops": 1}')
+        with mock.patch('urllib.request.urlopen', return_value=bad):
+            d = self.get(refresh='1')
+        self.assertEqual([t['title'] for t in d['tasks']], ['지금 받은 사본'])
+
+    def test_no_cache_no_network_uses_bundled(self):
+        with mock.patch('urllib.request.urlopen', side_effect=OSError('x')):
+            d = self.get()
+        self.assertEqual(d['sync']['origin'], 'bundled')
+        self.assertGreater(len(d['tasks']), 10)

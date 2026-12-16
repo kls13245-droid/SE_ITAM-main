@@ -229,6 +229,10 @@ MEDIA_URL = '/media/'
 ADDFILES_ROOT = Path(os.environ.get('ITAM_ADDFILES_ROOT', '/home/mirero/ITAM_ADDFILES'))
 # 견적서 원본: ADDFILES_ROOT/estimate/<연도>/ (따로 옮기려면 ITAM_QUOTE_FILES_ROOT)
 QUOTE_FILES_ROOT = Path(os.environ.get('ITAM_QUOTE_FILES_ROOT', ADDFILES_ROOT / 'estimate'))
+# 팀 작업 보드 사본 (2026-12-16): Claude 예약 작업이 GitHub team-board 브랜치에 올린 파일을 몇 시간마다 받아 옴. 비우면 받지 않음
+TEAM_BOARD_URL = os.environ.get(
+    'ITAM_TEAM_BOARD_URL',
+    'https://raw.githubusercontent.com/kls13245-droid/se_itam-main/team-board/team_board.json')
 # 사내 입고 첨부(셋업 정보·Parts·납품확인서): ADDFILES_ROOT/intake/<종류>/<연도>/ (2026-12-15)
 INTAKE_FILES_ROOT = Path(os.environ.get('ITAM_INTAKE_FILES_ROOT', ADDFILES_ROOT / 'intake'))
 
