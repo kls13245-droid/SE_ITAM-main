@@ -115,6 +115,9 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved, onDraft, 
           {busy === 'save' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} {dirty ? '저장' : '저장됨'}</button>
       </div>
       <div className="flex-1 overflow-auto bg-slate-50 p-5 space-y-5">
+        {rows.every(r => r.existing) && (   // (2026-12-17 강재규) 신규 서버가 없으면 없다고
+          <div className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700"><b>신규 서버 없음</b> — 엑셀 서버 리소스 표·디스크 표에는 '신규 서버 없음'으로 들어가고, 아래 기존 VM 호스트는 VM 이름·VM 외부 스토리지만 씁니다.</div>
+        )}
         <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
           <table className="text-xs border-collapse min-w-full">
             <thead className="sticky top-0 z-10">
@@ -126,6 +129,7 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved, onDraft, 
                 <th colSpan={5} className="px-2 border-l border-slate-500">신규 CPU</th>
                 <th colSpan={3} className="px-2 border-l border-slate-500">기준서버 메모리</th>
                 <th colSpan={3} className="px-2 border-l border-slate-500">신규 메모리</th>
+                <th colSpan={2} className="px-2 border-l border-slate-500" title="엑셀 'Virtual Machine external storage' 표 · 스토리지 'VM Image' 줄 (2026-12-17)">VM 외부 스토리지</th>
                 <th rowSpan={2} className="px-2 border-l border-slate-500" />
               </tr>
               <tr className="bg-slate-600 text-white">
@@ -133,6 +137,7 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved, onDraft, 
                 {['사양 · Core/Thread', 'CPU Spec', 'vCore', 'vCore Spec', '예상 Peak/AVG'].map((h, i) => <th key={h} className={`px-2 font-medium ${i === 0 ? 'border-l border-slate-500' : ''}`}>{h}</th>)}
                 {['GB', 'Peak %', 'AVG %'].map((h, i) => <th key={h} className={`px-2 font-medium ${i === 0 ? 'border-l border-slate-500' : ''}`}>{h}</th>)}
                 {['물리·VM GB', '예상 Peak', '예상 AVG'].map((h, i) => <th key={h} className={`px-2 font-medium ${i === 0 ? 'border-l border-slate-500' : ''}`}>{h}</th>)}
+                {['OS GB', 'Data GB'].map((h, i) => <th key={h} className={`px-2 font-medium ${i === 0 ? 'border-l border-slate-500' : ''}`}>{h}</th>)}
               </tr>
             </thead>
             <tbody>
@@ -148,7 +153,7 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved, onDraft, 
                     <td className="px-2 py-1 text-slate-500 whitespace-nowrap">{r.project || c.title}</td>
                     <td className="px-2 font-bold text-slate-800 whitespace-nowrap">{r.host}
                       <span className="ml-1 font-normal text-slate-500">{r.vm ? `VM 호스트 · ${r.os}` : `B.M · ${r.os}`}{r.qty > 1 ? ` · ${r.qty}대` : ''}</span>
-                      {r.existing && <span className="ml-1 rounded bg-slate-100 text-slate-600 px-1.5 py-0.5 text-[10px] font-bold" title="기존 VM 호스트: VM 이름만 받아 SW·HW 구성도와 LAN/IP 별첨에 씁니다. 엑셀 '리소스 산정' 시트에는 신규 서버만 들어갑니다.">기존 · VM 이름용</span>}</td>
+                      {r.existing && <span className="ml-1 rounded bg-slate-100 text-slate-600 px-1.5 py-0.5 text-[10px] font-bold" title="기존 VM 호스트: VM 이름·VM 외부 스토리지만 엑셀에 들어갑니다 (서버 리소스 표에는 신규 서버만). SW·HW 구성도와 LAN/IP 별첨에도 씁니다.">기존 · VM 이름용</span>}</td>
                     <Cell v={h.C} on={x => setVal(r.key, null, 'C', x)} w={110} text />
                     <Cell v={h.I} on={x => setVal(r.key, null, 'I', x)} w={120} text />
                     <Cell v={h.J} on={x => setVal(r.key, null, 'J', x)} />
@@ -167,6 +172,7 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved, onDraft, 
                     <Cell v={h.Y} on={x => setVal(r.key, null, 'Y', x)} />
                     <Auto>{r.auto.Z ?? '-'}{r.vm ? <> · <MiniCell v={h.AA} on={x => setVal(r.key, null, 'AA', x)} title="하이퍼바이저 몫 메모리 GB (예: 4)" /></> : ''}</Auto>
                     <UseOne v={hostMem[0]} /><UseOne v={hostMem[1]} />
+                    <Auto /><Auto />
                     <td className="px-1">{r.vm && <button onClick={() => addGuest(r.key)} title="VM 줄 추가" className="p-1 rounded text-violet-600 hover:bg-violet-100"><Plus size={14} /></button>}</td>
                   </tr>,
                   ...v.guests.map((g, gi) => {
@@ -193,6 +199,8 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved, onDraft, 
                         <Cell v={g.Y} on={x => setVal(r.key, gi, 'Y', x)} />
                         <Cell v={g.AA} on={x => setVal(r.key, gi, 'AA', x)} />
                         <UseOne v={pct(g.W, g.X, g.AA)} /><UseOne v={pct(g.W, g.Y, g.AA)} />
+                        <Cell v={g.OS} on={x => setVal(r.key, gi, 'OS', x)} placeholder="200" title="VM OS 용량 GB (비우면 200)" />
+                        <Cell v={g.DATA} on={x => setVal(r.key, gi, 'DATA', x)} title="VM Data 용량 GB" />
                         <td className="px-1"><button onClick={() => delGuest(r.key, gi)} title="이 VM 줄 삭제" className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-50"><Trash2 size={13} /></button></td>
                       </tr>
                     );

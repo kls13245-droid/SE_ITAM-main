@@ -2894,8 +2894,10 @@ class ResourceSheetTest(TestCase):
         self.assertEqual([(ws[f'J{top + i}'].value, ws[f'K{top + i}'].value) for i in range(2)], [(800, 7), (6000, 12)])
         self.assertAlmostEqual(ws[f'M{top + 1}'].value, 0.8)                         # (2026-12-11) 가용율 = 구매 사양 값 (RAID 2개 제외 기준)
         self.assertEqual(ws[f'N{top + 1}'].value, f'=IFERROR(J{top + 1}*(K{top + 1}-2)*M{top + 1},"")')
-        self.assertEqual(ws[f'I{top + 2}'].value, f'=SUM(I{top}:I{top + 1})')       # 합계 줄
-        self.assertTrue(any(str(rng).startswith(f'D{top}:D{top + 1}') for rng in ws.merged_cells.ranges))
+        # (2026-12-17) VM 호스트가 있으면 첫 스토리지 표에 'VM Image · rolling' 줄 (VM 외부 스토리지 계)
+        self.assertEqual((ws[f'E{top + 2}'].value, ws[f'F{top + 2}'].value), ('VM Image', 'rolling'))
+        self.assertEqual(ws[f'I{top + 3}'].value, f'=SUM(I{top}:I{top + 2})')       # 합계 줄
+        self.assertTrue(any(str(rng).startswith(f'D{top}:D{top + 2}') for rng in ws.merged_cells.ranges))
 
     def test_storage_same_disk_added_one_row(self):
         """(2026-12-10) 기존 SSD 5 + 증설 SSD 15 (같은 종류·용량) → 한 줄, 개수 '=5+15', 비고 '기존 5 + 증설 15'"""
@@ -2955,7 +2957,7 @@ class ResourceSheetTest(TestCase):
         k = [str(v or '') for v in self.rows(ws, 'K')]
         self.assertTrue(any(v.startswith(' 1. Oracle을 사용하는 경우') for v in k))   # DB 메모
         self.assertTrue(any(v.startswith('디스크 도입 용량 작성 가이드') for v in k))   # 디스크 메모
-        self.assertIn('2) Virtual Machine external storage', b)
+        self.assertIn('◼ Virtual Machine external storage', b)
         self.assertEqual(self.rows(ws, 'F').count(spec.VM_OS_GB), 5)               # VM마다 OS 200GB
 
     def test_disk_groups_pair_same_spec_servers(self):

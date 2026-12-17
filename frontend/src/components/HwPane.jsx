@@ -258,7 +258,8 @@ function Band({ row, servers, devices, label, onDrop, sel, pick }) {
   const slot = 98 / Math.max(n, 1);
   // 위 = 서비스 Active·Standby, 아래 = SAN·관리용·미래로 (2026-12-16: 관리용은 아래쪽, 엔진 _draw_hw와 같음)
   const top = { act: 4, stb: 7.5 };
-  const low = n ? { san: 70, mgmt: 73.5, mir: 77 } : { san: 30, mgmt: 33.5, mir: 37 };
+  // (2026-12-17 강재규 메모) 아래 선 순서 = 미래로 · 관리용 · SAN (SAN이 장비 쪽)
+  const low = n ? { mir: 70, mgmt: 73.5, san: 77 } : { mir: 30, mgmt: 33.5, san: 37 };
   const ys = { ...top, ...low };
   // 장비 나누기 (2026-12-16): 선 위 스위치 / SAN 이중화(스토리지와 한 덩어리) / 나머지 장비 줄
   const onLine = devices.filter(d => d.kind === 'switch' && !d.nets.act && !d.nets.stb && (d.nets.mir || d.nets.mgmt));
@@ -295,7 +296,7 @@ function Band({ row, servers, devices, label, onDrop, sel, pick }) {
               <div className="flex gap-0.5">{Array.from({ length: k }, (_, j) => <div key={j} className="w-4 h-5 border border-slate-500 bg-slate-200 rounded-sm" />)}</div>
               <button onClick={() => pick(x.merged ? x.merged[1] : x.key)} className={`max-w-full border border-slate-400 ${FILL[x.status]} text-center text-[10px] leading-tight px-2 py-0.5 ${mark(x.merged || [x.key])}`}>
                 <div className="font-bold truncate">{x.title}</div>{x.lines.map((l, j) => <div key={j} className="truncate font-normal text-[8.5px]">{l}</div>)}</button>
-              <div className="flex gap-3 h-6">{['san', 'mgmt', 'mir'].map(nk => <span key={nk} className={`border-l ${x.nets[nk] ? NET_STYLE[nk] : 'border-transparent'}`} />)}</div>
+              <div className="flex gap-3 h-6">{['mir', 'mgmt', 'san'].map(nk => <span key={nk} className={`border-l ${x.nets[nk] ? NET_STYLE[nk] : 'border-transparent'}`} />)}</div>
               <div className="w-full flex gap-0.5 mt-1">
                 {x.vmhosts.map(h => (
                   <div key={h.host} className="flex-1 min-w-0 bg-orange-100 p-0.5 text-[9px] text-center">
@@ -307,14 +308,15 @@ function Band({ row, servers, devices, label, onDrop, sel, pick }) {
             </div>
           );
         })}
-        {/* 망 선 위 스위치 (2026-12-16 강재규 메모): 서비스 망 없는 스위치(1G private 등)는 미래로(없으면 관리용) 선 위 오른쪽 */}
+        {/* 일반 스위치 (2026-12-17 강재규 메모): 선 오른쪽 끝, 망 연결 칸에서 고른 선(미래로·관리용)을 덮는 회색 상자 — 선이 여기서 끝남 */}
         {onLine.map((d, j) => {
-          const net = d.nets.mir ? 'mir' : 'mgmt';
+          const nets = ['mir', 'mgmt'].filter(k => d.nets[k]);
+          const y0 = Math.min(...nets.map(k => ys[k])), y1 = Math.max(...nets.map(k => ys[k]));
           return (
-            <div key={d.key} {...drag(d.key)} {...dropOn(d.key)} title="미래로(관리용) 선 위 스위치 · 끌어서 순서·줄 바꾸기"
-              className="absolute flex flex-col items-center -translate-x-1/2 cursor-grab" style={{ left: `${92 - j * 13}%`, top: `calc(${ys[net]}% - 5px)` }}>
-              <DevIcon kind="switch" />
-              <button onClick={() => pick(d.key)} className={`border border-slate-400 ${FILL[d.status]} text-center text-[9px] leading-tight px-1.5 py-0.5 whitespace-nowrap ${mark([d.key])}`}>
+            <div key={d.key} {...drag(d.key)} {...dropOn(d.key)} title="일반 스위치 · 연결 선은 망 연결 칸에서 · 끌어서 순서·줄 바꾸기"
+              className="absolute flex items-center gap-1 -translate-y-1/2 cursor-grab" style={{ right: `${1 + j * 14}%`, top: `${(y0 + y1) / 2}%` }}>
+              <div className="w-8"><DevIcon kind="switch" /></div>
+              <button onClick={() => pick(d.key)} className={`border border-slate-500 bg-slate-300 text-center text-[9px] leading-tight px-1.5 py-0.5 whitespace-nowrap ${mark([d.key])}`}>
                 <div className="font-bold">{d.title}</div>{devLines(d).map((l, i) => <div key={i} className="font-normal text-[8px]">{l}</div>)}
               </button>
             </div>
