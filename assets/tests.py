@@ -1197,3 +1197,23 @@ class PlaceManualTest(BaseTest):
         r = self.post('/api/field-assets/place/', {})
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(ServerAsset.objects.filter(field_asset__isnull=False).count(), 2)
+
+
+class CampusRegionTest(BaseTest):
+    """캠퍼스 지역(국내·미국·중국) — 기준표에 없는 캠퍼스를 고른 지역 아래 사이트로 보이기 (2026-12-17 강민수)"""
+
+    def test_add_with_region_and_site_data(self):
+        r = self.post('/api/campus/add/', {'name': '삼성기타', 'region': '국내'})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['region'], '국내')
+        c = next(x for x in self.c.get('/api/site-data/').json() if x['name'] == '삼성기타')
+        self.assertEqual(c['region'], '국내')
+        self.assertEqual(self.post('/api/campus/add/', {'name': 'X', 'region': '유럽'}).status_code, 400)
+        self.assertEqual(self.post('/api/campus/add/', {'name': '지역없음'}).json()['region'], '')
+
+    def test_update_region_only_or_name(self):
+        cid = self.post('/api/campus/add/', {'name': '단지 미지정'}).json()['id']
+        r = self.put(f'/api/campus/update/{cid}/', {'region': '미국'})
+        self.assertEqual((r.status_code, r.json()['name'], r.json()['region']), (200, '단지 미지정', '미국'))
+        r = self.put(f'/api/campus/update/{cid}/', {'name': 'Austin 기타'})
+        self.assertEqual((r.json()['name'], r.json()['region']), ('Austin 기타', '미국'))

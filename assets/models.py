@@ -2,7 +2,11 @@ from django.db import models
 from simple_history.models import HistoricalRecords
 class Campus(models.Model):
     """Level 1: 사업장 (예: 기흥, 화성, 평택)"""
+    # 지역 (2026-12-17 강민수): 사이트 기준표(화성·평택 …)에 없는 캠퍼스를 추가할 때 고름 → 사이트 현황에서 그 지역 아래에 보임.
+    # 기준표 사이트는 표의 지역을 쓰므로 비워 둬도 됨. 비어 있고 기준표에도 없으면 '미분류'
+    REGIONS = (('국내', '국내'), ('미국', '미국'), ('중국', '중국'))
     name = models.CharField(max_length=100, verbose_name="캠퍼스 이름")
+    region = models.CharField(max_length=10, choices=REGIONS, blank=True, default='', verbose_name="지역")
 
     def __str__(self):
         return self.name
