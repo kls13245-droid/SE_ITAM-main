@@ -214,3 +214,58 @@ class SwFrameTitleTest(SimpleTestCase):
         swarch.write_sheet(ws, lay)
         frames = [ws[f'B{r}'].value for r in range(1, ws.max_row + 1) if ws[f'A{r}'].value == 'FRAME']
         self.assertEqual(frames, ['옛 제품', '새 제품'])
+
+
+class PptReviewFixTest(SimpleTestCase):
+    """12/17 검토: 수량 합계·추진 내용 문구·SAN 스위치 이름·제조사 줄임 (강재규)"""
+
+    def test_qty_total_fixed(self):
+        from pptx import Presentation
+        from pptx.util import Emu
+        from .engine import make_ppt
+        prs = Presentation()
+        sl = prs.slides.add_slide(prs.slide_layouts[6])
+        tf = sl.shapes.add_textbox(Emu(0), Emu(0), Emu(5000000), Emu(500000)).text_frame
+        p = tf.paragraphs[0]
+        for t in ('- 서버 : ', '5', 'ea = DB ', '2', 'ea + MST 2ea + LDR 1ea + Control 1ea'):
+            p.add_run().text = t
+        log = []
+        make_ppt.fix_qty_totals(prs, log)
+        self.assertEqual(p.text, '- 서버 : 6ea = DB 2ea + MST 2ea + LDR 1ea + Control 1ea')
+        self.assertEqual(p.runs[1].text, '6')   # 숫자 run만 바뀜 (색 유지)
+        self.assertTrue(log)
+
+    def test_purchase_kind_upgrade(self):
+        lic = lambda model, origin='new': {'block': 'license', 'kind': 'SW', 'maker': '미래로시스템', 'model': model,   # noqa: E731
+                                           'qty': 10, 'origin': origin, 'data': {'version': '3.0'}}
+        srv_old = {**srv('P4F-DAM-DB-01'), 'origin': 'existing'}
+        self.assertEqual(spec.purchase_kind([srv_old, lic('DAMS')], 'DAMS27'), 'S/W 업그레이드')   # 제품명+버전 업무명
+        self.assertEqual(spec.purchase_kind([srv_old, lic('BATCH+')], 'BATCH+'), 'S/W 신규 도입')
+        self.assertEqual(spec.purchase_kind([srv_old, lic('ABC', 'existing'), lic('ABC')], 'NEW'), 'S/W 업그레이드')
+        ws = spec.build_workbook('DAMS27', [srv_old, lic('DAMS')], purpose='S/W 교체')   # 심의건에서 고친 글이 우선
+        self.assertEqual(ws.properties.description, 'S/W 교체')
+
+    def test_summary_content_follows_kind(self):
+        from .engine import make_ppt
+        self.assertEqual(make_ppt.summary_content('DAMS27', 'S/W 업그레이드'), 'DAMS27 S/W 업그레이드')
+        self.assertEqual(make_ppt.summary_content('DAMS27', 'S/W 신규 도입'), 'DAMS27 S/W 신규 도입')
+        self.assertEqual(make_ppt.summary_content('DAMS27', 'HW 신규 납품'), 'DAMS27 1Set Setup')
+        self.assertEqual(make_ppt.summary_content('DAMS27', 'HW 증설'), 'DAMS27 1Set (증설)')
+
+    def test_short_names(self):
+        from . import hwarch
+        self.assertEqual(hwarch.short_maker('PURESTORAGE'), 'PURE')
+        self.assertEqual(hwarch.short_maker('DELL'), 'DELL')
+        items = [{'id': 1, 'block': 'etc', 'kind': 'SAN', 'name': 'SAN Storage Switch', 'maker': 'CISCO', 'model': 'MDS9148T',
+                  'qty': 2, 'origin': 'existing', 'data': {}},
+                 {'id': 2, 'block': 'storage', 'kind': '스토리지', 'name': 'P4F-DAM-X20', 'maker': 'PURESTORAGE', 'model': 'X20',
+                  'qty': 1, 'origin': 'existing', 'data': {'disks': [{'type': 'NVME', 'size': 2.2, 'unit': 'TB', 'count': 10}]}},
+                 {'id': 3, 'block': 'etc', 'kind': 'Rack', 'name': 'Rack', 'maker': 'DELL', 'model': 'AR3300', 'qty': 1,
+                  'origin': 'existing', 'data': {}}]
+        lay = hwarch.layout(items, {}, None)
+        self.assertIn('SAN Switch', str(lay))
+        self.assertNotIn('SAN Storage Switch', str(lay))
+        self.assertIn('PURE X20', str(lay))
+        ws = spec.build_workbook('DAMS27', items)[spec.SRC_SHEET]
+        vals = [c.value for row in ws.iter_rows() for c in row]
+        self.assertIn('DAMS27 서버 랙', vals)

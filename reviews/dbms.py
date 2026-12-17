@@ -286,6 +286,9 @@ def pages(items, data=None, res_data=None, master=None, projects=None, case_titl
         if 'labels' not in edited:   # DB 종류 글을 고쳤으면 그 글로 다시
             val['labels'] = ' / '.join(node_labels(node_src, val.get('dbtype'), val.get('server_label') or 'DBMS'))
         val['nodes'] = [x.strip() for x in str(val.get('labels') or '').split('/') if x.strip()][:max(n, 1)]
+        # 서버 대마다 호스트명 (2026-12-17 강재규: 그림에 DB 이름만 있고 호스트명이 빠짐)
+        from .rack import unit_names
+        val['hosts'] = [h for host, qty, _ in node_src for h in unit_names(host, qty)][:max(n, 1)]
         if 'caption' not in edited:
             val['caption'] = caption(val['arch'], n, bool(val['storage_label']), val['mode'])
         auto['caption'] = caption(auto['arch'], n, bool(auto['storage_label']), auto['mode'])

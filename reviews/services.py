@@ -1455,7 +1455,7 @@ def rack_product(case):
 
 def rack_args(case):
     """build_workbook에 넘길 구성도 편집 인수 (랙 실장도·리소스 산정·SW 아키텍처)"""
-    return {'rack_data': diagram_data(case, 'rack'), 'product': rack_product(case), 'line': case.line,
+    return {'rack_data': diagram_data(case, 'rack'), 'product': rack_product(case), 'line': case.line, 'purpose': case.purpose,
             'res_data': res_data_of(case), 'sw_data': {**diagram_data(case, 'sw'), '_base': sw_base(case)}, 'hw_data': diagram_data(case, 'hw'),
             'dbms_data': _dbms_with_base(case), 'prices': quote_prices(case)}
     # HW·SW 아키텍처는 저장하지 않아도 자동값으로 그림 (저장 전엔 적용이 안 되던 것, 2026-12-08)
@@ -1469,7 +1469,7 @@ def _dbms_with_base(case):
 def user_args(case):
     """사람이 보는 엑셀(내려받기·배포용·미리 보기): 리소스 산정 값만 넣고 엔진 전용 시트는 만들지 않음 (2026-12-08)"""
     return {'product': rack_product(case), 'line': case.line, 'res_data': res_data_of(case),
-            'prices': quote_prices(case)}
+            'prices': quote_prices(case), 'purpose': case.purpose}
 
 
 def quote_prices(case):
@@ -1851,7 +1851,7 @@ def copy_case(case, user=None, title='', as_existing=True):
     if len(title) > 200:
         raise ValidationError('업무명이 너무 깁니다.')
     with transaction.atomic():
-        new = ReviewCase.objects.create(title=title, line=case.line, product=case.product, year=case.year,
+        new = ReviewCase.objects.create(title=title, line=case.line, product=case.product, purpose=case.purpose, year=case.year,
                                         note=case.note, input_mode='FORM', created_by=user)
         pmap = {}
         for p in case.projects.all().order_by('order'):

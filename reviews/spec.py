@@ -688,8 +688,16 @@ def _compute_one(items, master):
             'license_needs': license_needs(items, sw_total)}
 
 
-def purchase_kind(items):
-    """구매 구분 문구: HW 신규만 = HW 신규 납품, 기존+신규 HW = HW 증설, HW 없이 S/W = S/W 신규 도입, 구매 없음 = 변경 사항 없음"""
+def _sw_base(s):
+    """제품 이름 앞 글자 ('DAMS27' · 'DAMS 3.0' → 'DAMS')"""
+    m = re.match(r'\s*([A-Za-z][A-Za-z+&]*)', text(s))
+    return m.group(1).upper() if m else ''
+
+
+def purchase_kind(items, case_title=''):
+    """구매 구분 문구: HW 신규만 = HW 신규 납품, 기존+신규 HW = HW 증설, HW 없이 S/W = S/W 신규 도입, 구매 없음 = 변경 사항 없음
+    (2026-12-17 강재규) HW 없이 S/W인데 업무명이 '제품명+버전'(DAMS27)이고 그 제품 License(DAMS 3.0)가 있으면 = S/W 업그레이드.
+    기본값일 뿐이고 심의건 '추진 구분'에서 고칠 수 있음"""
     hw = [it for it in items if it.get('block') in HW_BLOCKS]
     hw_new = any(origin_of(it) != 'existing' for it in hw)
     hw_old = any(origin_of(it) == 'existing' for it in hw)
@@ -697,7 +705,17 @@ def purchase_kind(items):
         return 'HW 증설' if hw_old else 'HW 신규 납품'
     rows = compute(items)['rows'] if items else []
     sw_new = any(it.get('block') == 'license' and (c.get('qty') or c.get('qty_blank_ok')) for it, c in zip(items, rows))
-    return 'S/W 신규 도입' if sw_new else '변경 사항 없음'
+    if not sw_new:
+        return '변경 사항 없음'
+    base = _sw_base(case_title)
+    has_ver = bool(re.match(r'\s*[A-Za-z][A-Za-z+&]*\s*[-_ ]?\s*\d', text(case_title)))
+    lic = [it for it in items if it.get('block') == 'license']
+    same = [it for it in lic if base and _sw_base(it.get('model') or it.get('name')) == base]
+    old = {_sw_base(it.get('model') or it.get('name')) for it in lic if origin_of(it) == 'existing'} - {''}
+    new = {_sw_base(it.get('model') or it.get('name')) for it in lic if origin_of(it) != 'existing'} - {''}
+    if (has_ver and same) or (old & new):
+        return 'S/W 업그레이드'
+    return 'S/W 신규 도입'
 
 
 def is_own_sw(item):
@@ -928,7 +946,7 @@ def _hide_empty_groups(ws, header_rows):
 
 
 def build_workbook(case_title, items, master=None, cpus=None, dist=False, projects=None, rack_data=None, product='', line='',
-                   res_data=None, sw_data=None, hw_data=None, prices=None, dbms_data=None):
+                   res_data=None, sw_data=None, hw_data=None, prices=None, dbms_data=None, purpose=''):
     """화면 입력값 → 엑셀(openpyxl Workbook). 수식 대신 계산값을 넣는다
 
     prices: 채택 견적 금액 {구매 사양 줄 id: {'svr','cpu','ram','disks','gpu','war','sto','sto_disks','etc','sw'}}
@@ -963,14 +981,17 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
 
     def use_of(it):
         """PPT 용도: 입력값, 과제가 여럿이면 비었을 때 과제명"""
-        return (it.get('data') or {}).get('ppt_use') or (proj(it) or None)
+        u = (it.get('data') or {}).get('ppt_use')
+        if not u and it.get('block') == 'etc' and 'RACK' in text(it.get('kind')).upper():
+            return f"{proj(it) or case_title or ''} 서버 랙".strip()   # Rack 용도는 고정 '업무명 서버 랙' (2026-12-17 강재규)
+        return u or (proj(it) or None)
 
     wb = openpyxl.Workbook()
     wb.properties.title = case_title or None
     wb.properties.subject = product or None   # 과제 상세 소제목 '▣ 제품 – 업무명' (엔진 retitle_head)
     # 과제 상세 '추진 배경' 문구용: 라인·구매 구분 (엔진 fill_summary, 2026-12-09)
     wb.properties.category = line or None
-    wb.properties.description = purchase_kind(items)   # 서버 줄이 없는 심의건(S/W만 구매)도 엔진이 업무명을 알 수 있게 (2026-12-09)
+    wb.properties.description = text(purpose) or purchase_kind(items, case_title)   # 심의건 '추진 구분'을 고쳤으면 그 글   # 서버 줄이 없는 심의건(S/W만 구매)도 엔진이 업무명을 알 수 있게 (2026-12-09)
     ws = wb.active
     ws.title = SRC_SHEET
     last_col = column_index_from_string(PROJECT_COL if projects else PPT_USE_COL)
