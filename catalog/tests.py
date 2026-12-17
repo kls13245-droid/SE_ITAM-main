@@ -51,6 +51,7 @@ class ModelNoTest(TestCase):
             'Intel Xeon Gold 5515+': '5515+', 'Xeon E-2436': 'E-2436', 'Intel Xeon E5-2620 v4': 'E5-2620 V4',
             'AMD EPYC 72F3': '72F3', 'Intel Pentium Gold G5400': 'G5400', 'Intel Xeon 6503P-B': '6503P-B',
             'Intel Xeon 6 Performance 6511P 2.3G, 16C/32T, 72M Cache, Turbo, (150W) DDR5-6400': '6511P', 'POWER9': '',
+            'Xeon-E-2436': 'E-2436', 'Xeon-Silver-4309Y': '4309Y', 'Xeon-Gold 6248R': '6248R',   # 계열 뒤 하이픈 (2026-12-17)
         }
         for name, want in cases.items():
             self.assertEqual(spec_score.model_no(name), want, name)

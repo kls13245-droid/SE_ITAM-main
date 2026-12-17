@@ -134,7 +134,10 @@ def model_no(name):
     """CPU 이름 → 모델 번호 ('Intel Xeon Silver 4509Y' → '4509Y', 'Xeon E-2436' → 'E-2436', 'Gold 5515+' → '5515+',
     'Xeon E5-2620 v4' → 'E5-2620 V4', 'EPYC 72F3' → '72F3', 'Pentium Gold G5400' → 'G5400').
     숫자가 3개 이상 든 첫 토큰 (DDR5-6400·150W처럼 뒤에 오는 글은 보지 않음)"""
-    toks = re.findall(r'[A-Z0-9][A-Z0-9+\-]*', re.sub(r'[_/,()]', ' ', str(name or '').upper()))
+    s = re.sub(r'[_/,()]', ' ', str(name or '').upper())
+    # (2026-12-17) 'Xeon-E-2436'·'Xeon-Silver-4309Y'처럼 계열 이름 뒤 하이픈: 한 토큰으로 붙어 모델 번호를 못 찾던 것
+    s = re.sub(r'\b(INTEL|AMD|XEON|EPYC|CORE|BRONZE|SILVER|GOLD|PLATINUM|MAX)-', r'\1 ', s)
+    toks = re.findall(r'[A-Z0-9][A-Z0-9+\-]*', s)
     for i, t in enumerate(toks):
         t = t.strip('-')
         if sum(ch.isdigit() for ch in t) < 3 or re.match(r'[A-Z]{3}', t) or not 4 <= len(t) <= 12:
