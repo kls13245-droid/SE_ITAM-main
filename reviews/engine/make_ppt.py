@@ -4448,11 +4448,13 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
     ys = {"act": ay + ah * 0.04, "stb": ay + ah * 0.075}
     icon_bot = ys["stb"] + ah * 0.06 + ic_h0
     lab_y = icon_bot - ic_h0 * 0.12
-    ys["san"] = lab_y + lab_h + ah * 0.05
-    ys["mgmt"] = ys["san"] + ah * 0.035
-    ys["mir"] = ys["mgmt"] + ah * 0.035
+    # (2026-12-17 강재규 메모) 아래쪽 선 순서 = 미래로 · 관리용 · SAN (SAN이 장비 줄에 가장 가까워 SAN 스위치까지 곧은 선)
+    ys["mir"] = lab_y + lab_h + ah * 0.05
+    ys["mgmt"] = ys["mir"] + ah * 0.035
+    ys["san"] = ys["mgmt"] + ah * 0.035
     if not servers:   # 장비만: 망 선을 칸 가운데쯤에
-        ys["san"], ys["mgmt"], ys["mir"] = ay + ah * 0.3, ay + ah * 0.335, ay + ah * 0.37
+        ys["mir"], ys["mgmt"], ys["san"] = ay + ah * 0.3, ay + ah * 0.335, ay + ah * 0.37
+    low_y = max(ys["mir"], ys["mgmt"], ys["san"])
     x_l, x_r = ax + aw * 0.01, ax + aw * 0.99
     for k in HW_NETS:
         if k in used:
@@ -4462,15 +4464,42 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
     vm_pt = 6.5 * fs
 
     def _need(sv):
-        lab = max(_text_em_fine(x) for x in [sv["title"]] + sv["lines"]) * lab_pt * 12700 + 160000
+        lab = max(_text_em_fine(x) for x in [sv["title"]] + sv["lines"]) * lab_pt * 12700 * 1.08 + 220000
         vms = [v for _, vs in sv["vmhosts"] for v in vs] + [h for h, _ in sv["vmhosts"]]
         vm = (max(_text_em_fine(v) for v in vms) * vm_pt * 12700 / 0.84 + 60000) * len(sv["vmhosts"]) if vms else 0
         return max(lab, vm, ic_w0 * min(max(sv["qty"], 1), 6) * 1.1)
     needs = [_need(sv) for sv in servers]
-    scale_ = aw * 0.98 / max(sum(needs), 1)
+    # (2026-12-17 강재규) 서버·VM 칸을 필요한 폭보다 넓히지 않음(여백 최소). 남는 폭은 장비(스토리지·SAN 스위치) 자리로
+    #   가운데 서버 사이에 한 덩어리로 비워 두고, 나머지는 서버 사이에 고르게
+    low_devs = [d for d in devices if (d.get("kind") or "") in ("storage", "san")]
+    dev_need = 0
+    if low_devs:
+        stos_ = [d for d in low_devs if d.get("kind") == "storage"] or low_devs
+        dn = max(_text_em_fine(t) for d in stos_ for t in [d["title"]] + d["lines"]) * 8 * fs * 12700 + 200000
+        dev_need = min(max(dn, aw * 0.07), aw * 0.16) * len(stos_) + aw * 0.02
+        for d in low_devs:   # 이중화 SAN 스위치 라벨(스토리지 오른쪽) 자리
+            if d.get("kind") == "san" and d["qty"] > 1 and stos_ is not low_devs:
+                dev_need += max(_text_em_fine(t) for t in [d["title"]] + d["lines"]) * 8 * fs * 12700 + 120000 + aw * 0.01
+    # 오른쪽 끝 일반 스위치 자리도 비워 둠 (서버 칸과 겹치지 않게)
+    on_sw = [d for d in devices if (d.get("kind") or "switch") == "switch" and not d["nets"].get("act")
+             and not d["nets"].get("stb") and (d["nets"].get("mir") or d["nets"].get("mgmt"))]
+    sw_res = sum(max(_text_em_fine(t) for t in [d["title"]] + d["lines"]) * 6.5 * fs * 12700 + 140000 + aw * 0.04
+                 for d in on_sw)
+    room_w = aw * 0.98 - sw_res
+    scale_ = min(1.0, room_w / max(sum(needs) + dev_need, 1))
     slots = [w * scale_ for w in needs]
-    starts = [ax + aw * 0.01 + sum(slots[:i]) for i in range(n)]
-    vm_top = ys["mir"] + ah * 0.04
+    spare = max(room_w - sum(slots), 0)
+    mid_i = n // 2 if low_devs and n > 1 else None
+    hole = min(spare, dev_need * scale_) if mid_i is not None else 0
+    pad = (spare - hole) / (n + 1) if n else 0
+    starts = []
+    x_ = ax + aw * 0.01 + pad
+    for i in range(n):
+        if i == mid_i:
+            x_ += hole
+        starts.append(x_)
+        x_ += slots[i] + pad
+    vm_top = low_y + ah * 0.04
     vm_spans = []   # VM 칸이 차지한 가로 범위 (아래 장비를 그 사이 빈 곳에 두려고, 2026-12-16)
     for i, sv in enumerate(servers):
         G = S.add_group_shape()
@@ -4498,8 +4527,8 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
                 if sv["nets"].get(net):
                     lx = ix + iw * (0.5 + off)
                     _hw_line(GS, lx, ys[net], lx, icon_bot - ih * 0.95, net)
-        need = max(_text_em_fine(x) for x in [sv["title"]] + sv["lines"]) * lab_pt * 12700 + 140000
-        wl = min(max(need, iw * k + iw * 0.3), lw_)   # 글 길이에 맞춤 (좌우 여백 줄임)
+        need = max(_text_em_fine(x) for x in [sv["title"]] + sv["lines"]) * lab_pt * 12700 * 1.08 + 220000
+        wl = min(max(need, iw * k + iw * 0.3), slot)   # 글 길이에 맞춤 (좌우 여백 줄임)
         lab = _hw_box(GS, cx - wl / 2, lab_y, wl, lab_h, fill=HW_STATUS_FILL.get(sv["status"], "CFEEFD"), line="7F7F7F")
         _hw_write(lab, [sv["title"]] + sv["lines"], lab_pt)
         for off, net in ((-0.15, "san"), (0.0, "mgmt"), (0.15, "mir")):
@@ -4528,8 +4557,8 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
                     gb.text_frame.word_wrap = False
                 vm_spans.append((hx + hw * 0.03, hx + hw * 0.97, vm_top + hh))
         GS._recalculate_extents()
-    # 망 선 위 스위치 (2026-12-16 강재규 메모): 서비스(Active·Standby) 망이 없는 스위치(1G private 등)는
-    #   장비 줄이 아니라 미래로(없으면 관리용) 선 위 오른쪽에 그림 + 아래 라벨
+    # 일반 스위치 (2026-12-17 강재규 메모): 서비스(Active·Standby) 망이 없는 스위치(1G private 등)는 장비 줄이 아니라
+    #   망 선 오른쪽 끝에, 연결된 선(미래로·관리용 — 망 연결 칸에서 고른 것)을 덮는 회색 상자로. 선이 이 스위치에서 끝남
     online = [d for d in devices if (d.get("kind") or "switch") == "switch" and not d["nets"].get("act")
               and not d["nets"].get("stb") and (d["nets"].get("mir") or d["nets"].get("mgmt"))]
     devices = [d for d in devices if d not in online]
@@ -4537,16 +4566,18 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
         G = S.add_group_shape()
         G.name = f"HW {d['title']}"
         GS = G.shapes
-        net = "mir" if d["nets"].get("mir") else "mgmt"
-        w_ = aw * 0.08
-        cx = ax + aw * 0.93 - j * aw * 0.13
-        ih = w_ * 0.11
-        _hw_device_icon(GS, "switch", cx, ys[net] + ih / 2, w_)
+        nets_ = [k for k in ("mir", "mgmt") if d["nets"].get(k)]
+        y0, y1 = min(ys[k] for k in nets_), max(ys[k] for k in nets_)
         txt = [d["title"]] + d["lines"] + ([f"x {d['qty']}"] if d["qty"] > 1 else [])
-        lw2 = max(_text_em_fine(t) for t in txt) * 7 * fs * 12700 + 120000
-        lb = _hw_box(GS, cx - lw2 / 2, ys[net] + ih / 2 + Emu(20000), lw2, Pt(7 * fs) * 1.25 * len(txt) + Emu(50000),
-                     fill=HW_STATUS_FILL.get(d["status"], "CFEEFD"), line="7F7F7F")
-        _hw_write(lb, txt, 7 * fs)
+        pt_ = 6.5 * fs
+        bh = max(y1 - y0 + ah * 0.02, Pt(pt_) * 1.2 * len(txt) + Emu(30000))
+        bw = max(_text_em_fine(t) for t in txt) * pt_ * 12700 + 140000
+        bx = ax + aw * 0.995 - bw - j * (bw + aw * 0.05)
+        by = (y0 + y1) / 2 - bh / 2
+        b_ = _hw_box(GS, bx, by, bw, bh, fill="D9D9D9", line="7F7F7F")
+        _hw_write(b_, txt, pt_)
+        iw_ = aw * 0.035   # 스위치 그림은 상자 왼쪽 (위로 올리면 서버 칸과 겹침)
+        _hw_device_icon(GS, "switch", bx - iw_ * 0.6, (y0 + y1) / 2 + iw_ / 0.6 * 0.11 / 2, iw_ / 0.6)
         GS._recalculate_extents()
     # 아래 줄 장비 (스토리지·SAN 스위치·스위치): 그림 + 라벨 + 망 선을 한 그룹으로
     if devices:
@@ -4571,18 +4602,20 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
             → (줄 장비, 장비 칸 폭, {id: x}, 덩어리 가로 범위)"""
             row = [d for d in devices if d not in pairs]
             # 장비 칸 폭 = 가장 긴 라벨 글 + 여백 (자리가 넉넉해도 0.16 넘지 않음)
-            dneed = max(_text_em_fine(t) for d in row for t in [d["title"]] + d["lines"]) * 8 * fs * 12700 + 260000 if row else 0
-            dw = min(aw * 0.16, aw * 0.9 / max(len(row), 1), max(dneed, aw * 0.08))
+            dneed = max(_text_em_fine(t) for d in row for t in [d["title"]] + d["lines"]) * 8 * fs * 12700 + 200000 if row else 0
+            dw = min(aw * 0.16, aw * 0.9 / max(len(row), 1), max(dneed, aw * 0.07))   # 가운데 비워 둔 자리와 같은 셈
             xs_of = {}
             stos = [d for d in row if (d.get("kind") or "") == "storage"]
             oths = [d for d in row if d not in stos]
             cw = dw * len(stos)
+            ext = max((max(_text_em_fine(t) for t in [p_["title"]] + p_["lines"]) * 8 * fs * 12700 + 120000 + aw * 0.01
+                       for p_ in pairs), default=0)   # 스토리지 오른쪽 SAN 스위치 라벨 폭
             if vm_spans and row:
                 g = max(gaps, key=lambda g: g[1] - g[0]) if gaps else (lo, hi)
-                c0 = min(max((g[0] + g[1]) / 2 - cw / 2, lo), hi - cw - (dw * 0.9 if pairs else 0))
+                c0 = min(max((g[0] + g[1]) / 2 - (cw + ext) / 2, lo), hi - cw - ext)
                 for j, d in enumerate(stos):
                     xs_of[id(d)] = c0 + dw * j
-                used_ = (c0, c0 + cw + (dw * 0.9 if pairs else 0))   # 덩어리 + 오른쪽 SAN 스위치 라벨 자리
+                used_ = (c0, c0 + cw + ext)   # 덩어리 + 오른쪽 SAN 스위치 라벨 자리
                 rest = [(max(g0, used_[1]) if g0 < used_[1] < g1 else g0, min(g1, used_[0]) if g0 < used_[0] < g1 else g1)
                         for g0, g1 in gaps if not (used_[0] <= g0 and g1 <= used_[1])]
                 ow = dw * len(oths)
@@ -4607,7 +4640,7 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
         pairs = [d for d in devices if has_sto and d.get("kind") == "san" and d["qty"] > 1]
         if pairs:
             row, dw, xs_of, span = place(pairs)
-            floor_ = max([y_ for a_, b_, y_ in vm_spans if a_ < span[1] and b_ > span[0]] + [ys["mir"]])
+            floor_ = max([y_ for a_, b_, y_ in vm_spans if a_ < span[1] and b_ > span[0]] + [low_y])
             # (2026-12-16) 자리가 좁아도 스위치를 겹쳐 쌓지 않음: 스토리지 위 간격만 줄여 나란히 + 교차선
         if not pairs:
             row, dw, xs_of, span = place([])
@@ -4626,6 +4659,7 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
             _hw_line(GS_, gx, ys[net], gx, jy, net)
         d0 = ax + aw / 2 - dw * len(row) / 2
         sto_tops = []
+        sto_right = 0
         for i, d in enumerate(row):
             G = S.add_group_shape()
             G.name = f"HW {d['title']}"
@@ -4645,6 +4679,7 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
                 ih = _hw_device_icon(GS, kind, x + w / 2, dy - Emu(15000), dw * 0.84)
             if kind == "storage":
                 sto_tops.append((x + w / 2, dy - Emu(15000) - ih))
+                sto_right = max(sto_right, x + w)
             b = _hw_box(GS, x, dy, w, dh, fill=HW_STATUS_FILL.get(d["status"], "CFEEFD"), line="7F7F7F")
             _hw_write(b, txt, 8 * fs)
             via_sw = kind == "storage" and bool(pairs)   # 이중화 SAN 스위치가 있으면 스토리지 SAN은 스위치를 거침 (직접 선 없음)
@@ -4669,12 +4704,15 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
             for cx_ in xs:
                 ih = _hw_device_icon(GS, "san", cx_, bot, iw / 0.6)
                 if d["nets"].get("san"):
-                    route(GS, cx_, bot - ih, "san")
+                    route(GS, cx_ - iw * 0.12, bot - ih, "san")
+                if d["nets"].get("mgmt"):   # 관리 포트 (2026-12-17 메모 그림)
+                    route(GS, cx_ + iw * 0.12, bot - ih, "mgmt")
                 for scx, stop in sto_tops:
                     _hw_line(GS, cx_, bot, scx, stop, "san", lw=0.75)
             txt = [d["title"]] + d["lines"]
             w = max(_text_em_fine(t) for t in txt) * 8 * fs * 12700 + 120000
-            lb = _hw_box(GS, xs[-1] + iw * 0.75, bot - dh * 0.75, w, dh * 0.75 if len(txt) < 3 else dh,
+            # 라벨: 스토리지 상자 오른쪽, 스위치 그림 아래 높이 (서버 칸·망 선과 겹치지 않게)
+            lb = _hw_box(GS, max(sto_right, xs[-1] + iw * 0.75) + aw * 0.008, bot + ah * 0.01, w, dh * 0.75 if len(txt) < 3 else dh,
                          fill=HW_STATUS_FILL.get(d["status"], "CFEEFD"), line="7F7F7F")
             _hw_write(lb, txt, 8 * fs)
             GS._recalculate_extents()

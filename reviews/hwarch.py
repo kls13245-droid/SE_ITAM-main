@@ -28,7 +28,7 @@ ROWS = ['asis', 'tobe']
 ROW_LABEL = {'asis': 'AS-IS', 'tobe': 'TO-BE'}
 FIELDS = ('status', 'nets', 'row', 'usable', 'pair')
 USABLE_BLANK = 'ooTB'   # 스토리지 usable을 모를 때 PPT에 쓰는 자리 글 (사용자가 채움, 2026-12-10)
-DEV_NETS = {'storage': ['san', 'mgmt'], 'san': ['san'], 'switch': ['mir']}   # 스토리지 관리 포트 = 관리 회선 (2026-12-16, 실제 심의 문서)
+DEV_NETS = {'storage': ['san', 'mgmt'], 'san': ['san', 'mgmt'], 'switch': ['mgmt', 'mir']}   # 2026-12-17: SAN·일반 스위치 관리 회선 (메모 그림)   # 스토리지 관리 포트 = 관리 회선 (2026-12-16, 실제 심의 문서)
 
 
 def _mem_text(it):
@@ -110,8 +110,8 @@ def auto_items(items, res_data=None, master=None):
         usable = ''
         if kind == 'storage':
             usable = _auto_usable(it, c)
-            lines = [f'{name} Storage' if 'STORAGE' not in name.upper() else name,
-                     f"{text(it.get('maker'))} {text(it.get('model'))}".strip()]
+            # (2026-12-17) 이름 뒤 'Storage'는 붙이지 않음 — 호스트명만, 아래 줄에 모델
+            lines = [name, f"{text(it.get('maker'))} {text(it.get('model'))}".strip()]
         else:
             lines = [name or ('SAN Switch' if kind == 'san' else 'Switch'), f"{text(it.get('maker'))} {text(it.get('model'))}".strip()]
         key = f"dev:{it.get('id')}"

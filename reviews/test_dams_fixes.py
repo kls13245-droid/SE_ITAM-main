@@ -261,8 +261,9 @@ class EngineDrawTest(TestCase):
         for sh in flat:   # 칸 전체 가로 망 선의 y (색으로 구분)
             if sh.shape_type == 9 and sh.width > 10000000:
                 wide[str(sh.line.color.rgb)] = sh.top
-        self.assertGreater(wide['595959'], wide['ED7D31'])   # 관리용(회색 점선)이 SAN(주황) 아래
-        self.assertLess(wide['595959'], wide['000000'])      # 미래로(검정) 위
+        # (2026-12-17) 위에서 미래로(검정) · 관리용(회색 점선) · SAN(주황)
+        self.assertGreater(wide['595959'], wide['000000'])
+        self.assertLess(wide['595959'], wide['ED7D31'])
         group = next(sh for sh in sl.shapes if sh.shape_type == 6 and sh.name == 'HW SAN Switch')
         icons = [sh for sh in group.shapes if sh.shape_type == 1 and str(sh.fill.fore_color.rgb) == '404040']
         self.assertEqual(len(icons), 2)                      # 스위치 그림 2대
