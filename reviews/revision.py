@@ -670,7 +670,7 @@ def read_res_table(wb):
         if host:
             cur = out.setdefault(host, {'host': vals(r, resource.HOST_KIND), 'guests': []})
         elif kind == 'VM' and cur is not None:
-            cur['guests'].append(vals(r, resource.GUEST_KIND))
+            cur['guests'].append(vals(r, resource.XL_GUEST_KIND))
     return out
 
 

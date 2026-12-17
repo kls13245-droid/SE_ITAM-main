@@ -1540,7 +1540,8 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None, master=Non
     saved_rows = (res_data or {}).get('rows') or {}   # 구성도 편집 '리소스 산정' 탭에서 채운 값 (2026-12-08)
     ws['B1'] = '리소스 산정'
     ws['B1'].font = TITLE_FONT
-    ws['B3'] = '1.  작성 Guide ※우측 메모 확인!'
+    # (2026-12-17 강재규) 다른 표 제목처럼 검은 네모. '■'(U+25A0)는 아래 표 구역 표시(revision._row_sigs·input_map)라 모양이 같은 '◼'(U+25FC)
+    ws['B3'] = '◼ 작성 Guide ※우측 메모 확인!'
     ws['B3'].font = TITLE_FONT
     _wide(ws, 1)
     _wide(ws, 3)
@@ -1637,6 +1638,9 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None, master=Non
     r += 1
     _memo(ws, f'K{r}:Q{r + 7}', DISK_GUIDE_MEMO)
     memo_end = r + 7
+    if not new:   # (2026-12-17) 스토리지 표처럼 서버 디스크 자리에도 '없음'
+        ws[f'B{r}'] = '신규 서버 없음'
+        r += 1
     for label in _disk_groups(new):
         _note(ws, r)
         r += 1
@@ -1674,6 +1678,10 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None, master=Non
     _title(ws, r, '■ Storage 용량 산정 근거')
     r += 1
     new_sto = [(it, c, lb) for it, c, lb in storages if c.get('origin') != 'existing']
+    # VM 외부 스토리지에 들어갈 VM 호스트 (2026-12-17 강재규, 테일러 자료처럼): 신규 VM 호스트 + VM 이름이 있는 기존 VM 호스트
+    vm_hosts = [(it, c, lb) for it, c, lb in servers if c.get('vm') and (
+        c.get('origin') != 'existing' or any(text(g.get('E')) for g in (saved_rows.get(str(it.get('id'))) or {}).get('guests') or []))]
+    vm_image_cells = []   # 'VM Image' 줄 필요 용량 칸 → 아래 VM 외부 스토리지 표 '계'를 가리킴
     if not new_sto:
         ws[f'B{r}'] = '신규 스토리지 없음'
         r += 2
@@ -1761,6 +1769,17 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None, master=Non
                 FormulaRule(formula=[f'AND(ISNUMBER({need}),ISNUMBER({c_use}{r}),{need}>{c_use}{r})'],
                             font=Font(color='C00000', bold=True), fill=PatternFill('solid', fgColor='F8CBAD')))
             r += 1
+        if vm_hosts and not vm_image_cells:   # VM 이미지(OS·Data) 줄: 테일러 자료 'VM Image · rolling · VM 외부 스토리지 계'
+            ws[f'E{r}'] = 'VM Image'
+            ws[f'F{r}'] = 'rolling'
+            ws[f'H{r}'] = STO_MARGIN
+            ws[f'H{r}'].number_format = '0%'
+            ws[f'I{r}'] = f'=IF(G{r}="","",G{r}/(1-N(H{r})))'
+            for cc in ('G', 'I'):
+                ws[f'{cc}{r}'].number_format = '#,##0'
+            _box(ws, r, 'B', last)
+            vm_image_cells.append(f'G{r}')
+            r += 1
         end = r - 1
         for mc, v in (('B', 'Storage'), ('C', label), ('D', it.get('name') or it.get('model') or '')):
             ws[f'{mc}{top}'] = v
@@ -1809,9 +1828,9 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None, master=Non
     r += 2
 
     # 5. VM 외부 스토리지 (VM 호스트가 있을 때만, OS 200GB 기본, Guest 이름은 1번 표의 VM GUEST 칸을 따라감)
-    hosts = [(it, c, lb) for it, c, lb in new if c['vm']]
+    hosts = vm_hosts
     if hosts:
-        _title(ws, r, '2) Virtual Machine external storage')
+        _title(ws, r, '◼ Virtual Machine external storage')   # ◼: 예전 수정본 칸 이름표(■ DB서버 구역)와 맞춤
         r += 1
         for col, v in (('B', '업무'), ('C', 'HOST(Physical)'), ('D', 'External Storage 용량'), ('H', '비고')):
             ws[f'{col}{r}'] = v
@@ -1826,10 +1845,20 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None, master=Non
         for it, c, label in hosts:
             first = r
             ws[f'C{r}'] = _host_name(it)
-            for gr in guest_rows.get(id(it), (0, []))[1]:
-                ws[f'D{r}'] = f'=IF($E${gr}="","",$E${gr})'
+            sv_g = (saved_rows.get(str(it.get('id'))) or {}).get('guests') or []
+            g_rows = guest_rows.get(id(it), (0, []))[1]
+            # 신규 호스트: 위 서버 리소스 표의 VM 이름을 따라감 / 기존 호스트: VM 이름을 바로 (2026-12-17)
+            for gi in range(len(g_rows) if g_rows else len([g for g in sv_g if text(g.get('E'))])):
+                g = (sv_g[gi] if gi < len(sv_g) else {}) if g_rows else [g for g in sv_g if text(g.get('E'))][gi]
+                if g_rows:
+                    ws[f'D{r}'] = f'=IF($E${g_rows[gi]}="","",$E${g_rows[gi]})'
+                else:
+                    ws[f'D{r}'] = text(g.get('E'))
                 ws[f'E{r}'] = f'=IF(AND(F{r}="",G{r}=""),"",SUM(F{r}:G{r}))'
-                ws[f'F{r}'] = VM_OS_GB
+                ws[f'F{r}'] = num(g.get('OS')) if num(g.get('OS')) is not None else VM_OS_GB   # 원본·화면 값 > 200GB 기본
+                _put(ws, f'G{r}', clean_num(num(g.get('DATA'))))
+                for cc in ('E', 'F', 'G'):
+                    ws[f'{cc}{r}'].number_format = '#,##0"GB"'
                 _box(ws, r, 'B', 'H')
                 _inputs(ws, r, ('F', 'G', 'H'))
                 r += 1
@@ -1841,7 +1870,10 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None, master=Non
         ws.merge_cells(f'B{r}:D{r}')
         for col in 'EFG':
             ws[f'{col}{r}'] = f'=SUM({col}{top}:{col}{r - 1})'
+            ws[f'{col}{r}'].number_format = '#,##0"GB"'
         _box(ws, r, 'B', 'H', bold=True)
+        for cl in vm_image_cells:   # 스토리지 표 'VM Image' 필요 용량 = VM 외부 스토리지 계
+            ws[cl] = f'=E{r}'
 
     widths = {'A': 2, 'B': 16, 'C': 16, 'D': 20, 'E': 22, 'F': 10, 'G': 12, 'AP': 22}
     fit = {}   # 서버 리소스 표 내용 너비 (수식 칸은 숫자 몇 자리로 봄)

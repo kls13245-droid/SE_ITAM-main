@@ -1511,6 +1511,7 @@ def res_payload(case, data=None):
     from . import resource
     if data is None:
         data = diagram_data(case, 'res')
+    data = resource.with_base_values(data, base_res_values(case))   # 원본 엑셀 리소스 산정 값 (2026-12-17)
     data = resource.with_base_guests(data, base_vm_names(case))   # 저장한 VM 줄이 없으면 원본 VM 이름 (2026-12-16)
     names = {p['id']: p['name'] for p in ppt_projects(case)}
     return {'data': data, 'rows': resource.rows(case_items(case), data, spec.Master.from_db(), names),
@@ -1616,10 +1617,57 @@ def base_vm_names(case, items=None):
     return out
 
 
+_RES_XL_CACHE = {}
+
+
+def _excel_res_values(f):
+    """올린 엑셀의 리소스 산정 값 (같은 파일이면 다시 읽지 않음)"""
+    from . import resource
+    try:
+        key = (f.name, f.size)
+    except Exception:
+        return {}
+    if key not in _RES_XL_CACHE:
+        try:
+            with f.open('rb') as fh:
+                _RES_XL_CACHE[key] = resource.read_excel_values(fh.read())
+        except Exception:
+            _RES_XL_CACHE[key] = {}
+        if len(_RES_XL_CACHE) > 32:
+            _RES_XL_CACHE.pop(next(iter(_RES_XL_CACHE)))
+    return _RES_XL_CACHE[key]
+
+
+def base_res_values(case, items=None):
+    """원본(바탕 엑셀·올린 엑셀) 리소스 산정 시트 값 {줄 id: {'host', 'guests', 'vm'}} (2026-12-17 강재규:
+    엑셀 리소스 산정 시트로 만든 심의건인데 기준서버·사용율 값이 탭에 비어 있던 것)"""
+    from .ppt_read import squash
+    items = case_items(case) if items is None else items
+    out = {}
+    for f in (case.base_excel, case.source_excel):
+        if not f:
+            continue
+        vals = _excel_res_values(f)
+        if not vals:
+            continue
+        vm = {squash(g['E']): {k: v for k, v in g.items() if k in ('OS', 'DATA')}
+              for g in (vals.get('__vm__') or {}).get('guests', [])}
+        by = {squash(h): v for h, v in vals.items() if h != '__vm__'}
+        for it in items:
+            if it.get('block') != 'server' or str(it.get('id')) in out:
+                continue
+            v = by.get(squash(spec._host_name(it)))
+            if v or vm:
+                out[str(it.get('id'))] = {'host': dict((v or {}).get('host') or {}),
+                                          'guests': [dict(g) for g in (v or {}).get('guests') or []], 'vm': vm}
+    return out
+
+
 def res_data_of(case, items=None):
     """리소스 산정 값 + 저장한 VM 줄이 없는 서버는 원본 VM 이름 (SW·HW·랙 탭과 PPT 만들기에 씀)"""
     from . import resource
-    return resource.with_base_guests(diagram_data(case, 'res'), base_vm_names(case, items))
+    data = resource.with_base_values(diagram_data(case, 'res'), base_res_values(case, items))
+    return resource.with_base_guests(data, base_vm_names(case, items))
 
 
 def sw_layout(case, data):

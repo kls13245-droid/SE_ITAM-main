@@ -29,9 +29,13 @@ GUEST_FIELDS = [
     ('K', '기준 Thread', 'n'), ('L', '기준 CPU Spec', 'n'), ('M', 'CPU Peak', 'p'), ('N', 'CPU AVG', 'p'),
     ('S', 'vCore', 'n'), ('W', '기준 메모리(GB)', 'n'), ('X', '메모리 Peak', 'p'), ('Y', '메모리 AVG', 'p'),
     ('AA', 'VM 메모리(GB)', 'n'),
+    # VM 외부 스토리지 (2026-12-17): 'Virtual Machine external storage' 표의 OS·Data 용량 GB (서버 리소스 표 열 아님)
+    ('OS', 'VM OS 용량(GB)', 'n'), ('DATA', 'VM Data 용량(GB)', 'n'),
 ]
 HOST_KIND = {c: k for c, _, k in HOST_FIELDS}
 GUEST_KIND = {c: k for c, _, k in GUEST_FIELDS}
+VM_STO_KIND = {'OS': 'n', 'DATA': 'n'}   # VM 외부 스토리지 (엑셀 서버 리소스 표 열이 아닌 값: 그 표에 넣거나 읽지 않음)
+XL_GUEST_KIND = {c: k for c, k in GUEST_KIND.items() if c not in VM_STO_KIND}   # 서버 리소스 표 VM 줄 열
 VM_ONLY = ('S', 'AA')          # 호스트 줄에서 VM 호스트만 쓰는 칸 (하이퍼바이저 몫)
 BM_ONLY = ('R',)               # 베어메탈만 쓰는 칸 (VM 호스트는 R도 VM vCore Spec 계산에 쓰므로 같이 둔다)
 MAX_GUESTS = 64
@@ -255,7 +259,7 @@ def input_map(ws, items, data=None):
                 for col in HOST_KIND:
                     out[(r, col)] = f'h|{cur}|{col}'
         elif text(ws[f'F{r}'].value).upper() == 'VM' and cur:
-            for col in GUEST_KIND:
+            for col in XL_GUEST_KIND:
                 out[(r, col)] = f'g|{cur}|{gi}|{col}'
             gi += 1
     # 2) 아래 표: 노란 칸 전부
@@ -288,7 +292,7 @@ def put_values(ws, r, vals, kinds):
     """엑셀 줄에 저장값을 넣는다. 사용율(%)은 0.45처럼 넣고 % 서식"""
     for col, v in (vals or {}).items():
         kind = kinds.get(col)
-        if kind is None or v in (None, ''):
+        if kind is None or v in (None, '') or col in VM_STO_KIND:
             continue
         if kind == 'p':
             ws[f'{col}{r}'] = v / 100
@@ -343,3 +347,133 @@ def read_excel_vm_names(data):
         elif e and cur and e.lower() not in ('hypervisor', 'baremetal', 'bare metal'):
             out[cur].append(e)
     return {h: v for h, v in out.items() if v}
+
+
+# ── 원본 엑셀 리소스 산정 값 (2026-12-17 강재규) ───────────────────────────────
+# 올린 엑셀(매크로 V2.1 '리소스 산정' / 예전 P4 배포본 '3.서버-리소스산정')의 서버 리소스 표 값(기준서버·사용율·vCore·메모리)과
+# 'Virtual Machine external storage' 표(VM별 OS·Data 용량)를 리소스 산정 탭 기본값으로 읽는다. 저장한 값이 있으면 저장값 우선.
+# 예전 배포본(P4 '3.서버-리소스산정', 머리글에 Bench mark): 열 → 지금 열
+OLD_COLS = {'C': 'C', 'I': 'I', 'J': 'J', 'K': 'K', 'L': 'L', 'O': 'M', 'P': 'N', 'U': 'S',
+            'Y': 'W', 'AA': 'X', 'AB': 'Y', 'AD': 'AA'}
+NEW_COLS = {c: c for c in ('C', 'I', 'J', 'K', 'L', 'M', 'N', 'S', 'W', 'X', 'Y', 'AA')}
+
+
+def _xl_val(kind, v):
+    if v in (None, ''):
+        return None
+    if kind == 'p':
+        n = num(v)
+        if n is None:
+            return None
+        return clean_num(round(n * 100, 2) if n <= 1.5 else n)   # 엑셀 0.648 → 64.8 (%)
+    return _value(kind, v)
+
+
+def read_excel_values(data):
+    """→ {호스트: {'host': {열: 값}, 'guests': [{열: 값}]}} — 서버 리소스 표 + VM 외부 스토리지 표(OS·DATA)"""
+    import io
+    import openpyxl
+    from openpyxl.utils import column_index_from_string
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
+    except Exception:
+        return {}
+    out = {}
+    ws = next((wb[n] for n in wb.sheetnames if '리소스' in n), None)
+    if ws is not None:
+        rows = list(ws.iter_rows(min_row=1, max_row=min(ws.max_row or 0, 600), max_col=44, values_only=True))
+        cell = lambda row, col: row[column_index_from_string(col) - 1] if len(row) >= column_index_from_string(col) else None
+        head = ' '.join(text(v) for row in rows[:8] for v in row if v is not None).upper()
+        cols = OLD_COLS if 'BENCH' in head else NEW_COLS
+        cur, started = None, False
+        for row in rows:
+            b, d, e = text(cell(row, 'B')), text(cell(row, 'D')), text(cell(row, 'E'))
+            if b.startswith('■'):
+                if started:
+                    break
+                continue
+            if not started and ('HOST' in d.upper() or 'GUEST' in e.upper()):   # 머리글
+                started = True
+                continue
+            if started and (d.upper() in ('GUEST', 'GUESET') or 'HOST(' in text(cell(row, 'C')).upper()):
+                break   # 표 아래 VM 외부 스토리지 표
+            if not started or not (d or e):
+                continue
+            if d:
+                cur = out.setdefault(d, {'host': {}, 'guests': []})
+                kinds, tgt = HOST_KIND, cur['host']
+            elif e.lower() == 'hypervisor':   # 호스트 이름이 빈 VM 호스트 줄: 이 아래 VM은 앞 호스트에 붙이지 않음
+                cur = None
+                continue
+            elif cur is not None and e.lower() not in ('baremetal', 'bare metal', 'vcenter'):
+                g = {'E': e}
+                cur['guests'].append(g)
+                kinds, tgt = GUEST_KIND, g
+            else:
+                continue
+            for src, dst in cols.items():
+                if dst == 'E' or dst not in kinds:
+                    continue
+                v = _xl_val(kinds[dst], cell(row, src))
+                if v is not None:
+                    tgt[dst] = v
+    # VM 외부 스토리지 표: 머리글 줄에 Guest(Gueset)·OS
+    vm = {}
+    for ws2 in wb.worksheets:
+        rows = list(ws2.iter_rows(min_row=1, max_row=min(ws2.max_row or 0, 800), max_col=20, values_only=True))
+        for i, row in enumerate(rows):
+            hs = [text(v).upper() for v in row]
+            gi = next((k for k, h in enumerate(hs) if h in ('GUEST', 'GUESET')), None)
+            oi = next((k for k, h in enumerate(hs) if 'OS' in h and gi is not None and k > gi), None)
+            if gi is None or oi is None:
+                continue
+            si = next((k for k in range(gi + 1, len(hs)) if '소계' in hs[k]), None)
+            prev = [text(v).upper() for v in rows[i - 1]] if i else []
+            hi = next((k for k, h in enumerate(prev) if 'HOST' in h), None)
+            for row2 in rows[i + 1:]:
+                if any(text(v) in ('계', 'Total', 'TOTAL') for v in row2[:gi]):
+                    break
+                g = text(row2[gi]) if len(row2) > gi else ''
+                if not g:
+                    continue
+                os_ = num(row2[oi]) if len(row2) > oi else None
+                sub = num(row2[si]) if si is not None and len(row2) > si else None
+                rest = [num(v) for v in row2[oi + 1:] if num(v) is not None]
+                dat = sub - os_ if sub is not None and os_ is not None else (sum(rest) if rest else None)
+                vm[g] = {k: clean_num(v) for k, v in (('OS', os_), ('DATA', dat)) if v is not None}
+            break
+        if vm:
+            break
+    if vm:
+        from .ppt_read import squash
+        by = {squash(k): v for k, v in vm.items()}
+        for h in out.values():
+            for g in h['guests']:
+                g.update(by.get(squash(g.get('E', '')), {}))
+        out['__vm__'] = {'host': {}, 'guests': [{'E': k, **v} for k, v in vm.items()]}
+    return out
+
+
+def with_base_values(data, base):
+    """원본 엑셀 값을 저장값이 없는 칸의 기본으로 (호스트 칸은 빈 칸만, VM 줄은 저장한 VM 줄이 없을 때 통째로).
+    base: {구매 사양 줄 id(str): {'host': {}, 'guests': []}}"""
+    if not base:
+        return data or {}
+    out = dict(data or {})
+    rows = {k: dict(v) for k, v in (out.get('rows') or {}).items()}
+    for key, b in base.items():
+        r = rows.get(str(key)) or {}
+        host = {**(b.get('host') or {}), **(r.get('host') or {})}
+        if host:
+            r['host'] = host
+        if not isinstance(r.get('guests'), list) and b.get('guests'):
+            from .ppt_read import squash
+            r['guests'] = [{**(b.get('vm') or {}).get(squash(text(g.get('E'))), {}), **g} for g in b['guests']]
+            r['base'] = True
+        elif isinstance(r.get('guests'), list) and b.get('vm'):
+            # 저장한 VM 줄에 OS·Data가 비었으면 원본 VM 외부 스토리지 값
+            from .ppt_read import squash
+            r['guests'] = [{**b['vm'].get(squash(text(g.get('E'))), {}), **g} for g in r['guests']]
+        rows[str(key)] = r
+    out['rows'] = rows
+    return out
