@@ -353,9 +353,12 @@ def read_excel_vm_names(data):
 # 올린 엑셀(매크로 V2.1 '리소스 산정' / 예전 P4 배포본 '3.서버-리소스산정')의 서버 리소스 표 값(기준서버·사용율·vCore·메모리)과
 # 'Virtual Machine external storage' 표(VM별 OS·Data 용량)를 리소스 산정 탭 기본값으로 읽는다. 저장한 값이 있으면 저장값 우선.
 # 예전 배포본(P4 '3.서버-리소스산정', 머리글에 Bench mark): 열 → 지금 열
-OLD_COLS = {'C': 'C', 'I': 'I', 'J': 'J', 'K': 'K', 'L': 'L', 'O': 'M', 'P': 'N', 'U': 'S',
+# (2026-12-17 강재규: 예상 사용율이 14361%처럼 나오던 것) 기준 CPU Spec(L)을 원본에서 가져오면 신규 CPU Spec(R)도
+#   같은 원본 값(예전 배포본은 T열 Bench mark)을 함께 가져온다. 기준은 PassMark류 점수(5563)인데 신규만 SPEC 점수(100.4)라
+#   단위가 달라 예상 사용율이 수백 배로 나왔음. 호스트 줄만 R이 있어 VM 줄에는 들어가지 않음
+OLD_COLS = {'C': 'C', 'I': 'I', 'J': 'J', 'K': 'K', 'L': 'L', 'O': 'M', 'P': 'N', 'T': 'R', 'U': 'S',
             'Y': 'W', 'AA': 'X', 'AB': 'Y', 'AD': 'AA'}
-NEW_COLS = {c: c for c in ('C', 'I', 'J', 'K', 'L', 'M', 'N', 'S', 'W', 'X', 'Y', 'AA')}
+NEW_COLS = {c: c for c in ('C', 'I', 'J', 'K', 'L', 'M', 'N', 'R', 'S', 'W', 'X', 'Y', 'AA')}
 
 
 def _xl_val(kind, v):
