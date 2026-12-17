@@ -53,7 +53,7 @@ export default function SwPane({ c, showToast, onDirty, onDraft, bindRef }) {
 
   const take = useCallback((d) => {
     const L = d.layout;
-    const t = Object.fromEntries(L.frames.map(f => [f.key, f.title]));
+    const t = frameTitles(L.frames);
     const o = { layout: L.layout || '', font: L.font || 100 };
     setLay(L); setTitles(t); setBoxes(L.boxes); setSplit(L.split || 'auto'); setOpt(o); setSaved(snap(t, L.boxes, L.split || 'auto', o));
     if (d.suggest) setSuggest(d.suggest);
@@ -124,7 +124,7 @@ export default function SwPane({ c, showToast, onDirty, onDraft, bindRef }) {
   const loadData = async (data) => {   // 저장한 버전·모두 자동값 (저장은 하지 않음)
     try {
       const d = await apiJson(`${url}calc/`, jsonBody('POST', { data }));
-      push(); setTitles(Object.fromEntries(d.layout.frames.map(f => [f.key, f.title]))); setBoxes(d.layout.boxes); setSplit(d.layout.split || 'auto');
+      push(); setTitles(frameTitles(d.layout.frames)); setBoxes(d.layout.boxes); setSplit(d.layout.split || 'auto');
       setOpt({ layout: d.layout.layout || '', font: d.layout.font || 100 });
     } catch (err) { showToast?.(err.message, 'error'); }
   };
@@ -188,10 +188,18 @@ export default function SwPane({ c, showToast, onDirty, onDraft, bindRef }) {
 }
 
 // PPT 쪽과 같은 모양의 미리 보기: 위 AS-IS(기존 서버), 아래 TO-BE (박스 폭은 VM 수에 비례, 프로그램은 아래에서 위로)
-function Preview({ frames, titles, setTitle, boxes, sel, setSel, dropOn, opt }) {
+// 틀 제목: TO-BE = 틀 키, AS-IS = 'asis:틀 키' (2026-12-17 강재규: 한쪽을 고치면 AS-IS·TO-BE가 같이 바뀌던 것)
+function frameTitles(frames) {
+  return Object.fromEntries(frames.flatMap(f => [[f.key, f.title], [`asis:${f.key}`, f.title_asis ?? f.auto_title]]));
+}
+
+function Preview({ frames, titles: allTitles, setTitle: setAny, boxes, sel, setSel, dropOn, opt }) {
   return (
     <div className="bg-white overflow-x-auto divide-y divide-sky-200">
       {['asis', 'tobe'].map(row => {
+        const pre = row === 'asis' ? 'asis:' : '';
+        const titles = Object.fromEntries(frames.map(f => [f.key, allTitles[`${pre}${f.key}`]]));
+        const setTitle = (k, v) => setAny(`${pre}${k}`, v);
         // TO-BE = AS-IS 박스를 그대로 내리고 + 추가(신규) 박스, 같은 용도 신규는 합치거나 바로 옆 (2026-12-10)
         const bs = row === 'asis' ? boxes.filter(b => b.row === 'asis') : tobeBoxes(boxes);
         return (

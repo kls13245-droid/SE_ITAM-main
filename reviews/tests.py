@@ -526,10 +526,14 @@ class SpecApiTest(ReviewBase):
             r = self.c.post(f'{url}pdf/', HTTP_X_CSRFTOKEN=self.token)
         self.assertEqual(r.status_code, 202)
         job = r.json()['job']
-        r = self.c.get(f'{url}pdf/{job}/')
+        r = self.c.get(f'{url}pdf/{job}/')   # (2026-12-17) 끝나면 쪽 목록은 JSON, PDF는 ?pdf=1 (큰 머리글 → nginx 502)
+        self.assertEqual(r.json()['state'], 'done')
+        self.assertIn('titles', r.json()['meta'])
+        self.assertNotIn('X-Preview-Meta', r)
+        r = self.c.get(f'{url}pdf/{job}/?pdf=1')
         self.assertEqual((r.status_code, r['Content-Type']), (200, 'application/pdf'))
         self.assertEqual(r.content, b'%PDF-1.4 fake')
-        self.assertIn('titles', json.loads(unquote(r['X-Preview-Meta'])))
+        self.assertNotIn('X-Preview-Meta', r)
         self.assertIn('--headless', run.call_args.args[0])
         self.assertEqual(run.call_args.args[2], 240)                    # 요청 밖이라 240초까지
         self.assertFalse(ReviewOutput.objects.exists())
@@ -538,9 +542,9 @@ class SpecApiTest(ReviewBase):
         with mock.patch.object(services, 'soffice_path', return_value='/usr/bin/soffice'), \
                 mock.patch.object(services, 'run_soffice', side_effect=fake_run) as run, inline_jobs():
             job = self.c.post(f'{url}pdf/', HTTP_X_CSRFTOKEN=self.token).json()['job']
-        r = self.c.get(f'{url}pdf/{job}/')
+        self.assertTrue(self.c.get(f'{url}pdf/{job}/').json()['meta']['cached'])
+        r = self.c.get(f'{url}pdf/{job}/?pdf=1')
         self.assertEqual(r.content, b'%PDF-1.4 fake')
-        self.assertTrue(json.loads(unquote(r['X-Preview-Meta']))['cached'])
         run.assert_not_called()
         # 편집 창 '이 쪽 미리 보기': 그 쪽만 PDF로
         seen = []
@@ -550,8 +554,7 @@ class SpecApiTest(ReviewBase):
         with mock.patch.object(services, 'soffice_path', return_value='/usr/bin/soffice'), \
                 mock.patch.object(services, 'run_soffice', side_effect=fake_one), inline_jobs():
             job = self.json('post', f'{url}pdf/', {'only': '실장도'}).json()['job']
-            r = self.c.get(f'{url}pdf/{job}/')
-            meta = json.loads(unquote(r['X-Preview-Meta']))
+            meta = self.c.get(f'{url}pdf/{job}/').json()['meta']
             self.assertEqual([t['title'] for t in meta['only']], ['[별첨] DMS25 Rack 실장도'])
             self.assertGreater(len(meta['titles']), 1)
             self.assertEqual(seen, [1])

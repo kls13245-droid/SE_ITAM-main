@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, RefreshCw, ExternalLink, FileSpreadsheet, Presentation, AlertTriangle, EyeOff, Undo2, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
-import { fetchPdf } from './previewApi';
+import { fetchPdf, readMeta } from './previewApi';
 
 /**
  * 심의 미리 보기 칸 (구성도 편집 창 오른쪽, 2026-12-15 한 창으로 합침)
@@ -67,7 +67,7 @@ export default function PreviewPanel({ c, drafts, sig, auto = true, view, setVie
       const blob = await res.blob();
       if (id !== reqRef.current.p) return true;
       try {   // 쪽 제목·바탕 PPT 쪽 목록 (표 API를 다시 부르지 않음, 2026-12-15)
-        const meta = JSON.parse(decodeURIComponent(res.headers.get('X-Preview-Meta') || '') || '{}');
+        const meta = readMeta(res);
         if (meta.titles) setData(d => ({ ...(d || { slides: [], pdf: true }), titles: meta.titles, ...(meta.pages ? { pages: meta.pages } : {}) }));
       } catch { /* 머리글 없음 */ }
       const url = URL.createObjectURL(blob);

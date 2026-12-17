@@ -20,13 +20,19 @@ export async function fetchPdf(caseId, payload, sig, onElapsed) {
     if (sig.aborted) return null;
     const res = await apiFetch(`/api/reviews/${caseId}/preview/pdf/${job}/`, { signal: sig });
     if (!res.ok) await fail(res);
-    if ((res.headers.get('Content-Type') || '').includes('application/pdf')) return res;
     const st = await res.json();
     onElapsed?.(Math.round(st.elapsed || 0));
+    if (st.state === 'done') {   // (2026-12-17) 쪽 목록은 JSON으로, PDF는 따로 (머리글이 커서 nginx 502 나던 것)
+      const pdf = await apiFetch(`/api/reviews/${caseId}/preview/pdf/${job}/?pdf=1`, { signal: sig });
+      if (!pdf.ok) await fail(pdf);
+      pdf.previewMeta = st.meta || {};
+      return pdf;
+    }
   }
 }
 
 export function readMeta(res) {
+  if (res?.previewMeta) return res.previewMeta;
   try { return JSON.parse(decodeURIComponent(res.headers.get('X-Preview-Meta') || '') || '{}'); } catch { return {}; }
 }
 
