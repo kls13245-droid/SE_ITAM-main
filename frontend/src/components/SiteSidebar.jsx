@@ -7,7 +7,7 @@ import { REGIONS, REGION_COLOR, kindTag, classify, buildingName } from './siteSt
  *  사이트(국내·미국·중국, 기준표 순서) ▸ 누르면 펼침 → 기준 건물별로 등록된 건물(라인·D/C) ▸ 건물을 누르면 그 건물의 랙 목록
  *  랙은 체크한 것만 오른쪽 현황판에 보인다 — 건물과 상관없이 체크한 랙을 모두 (이 브라우저에 기억). 건물마다 전체·해제, 맨 위 모두 해제.
  *  기준표에 없는 건물(예: 평택 V2 D/C)도 그 사이트 건물로 그대로 보인다 — 기준 건물 다음에 이름순 (2026-12-16, '기타' 구분 없앰).
- *  사이트와 이름이 맞지 않는 캠퍼스만 맨 아래 '미분류'.
+ *  기준표에 없는 캠퍼스는 추가할 때 고른 지역(국내·미국·중국) 아래 사이트로 (2026-12-17). 지역이 없는 예전 캠퍼스만 맨 아래 '미분류'(「지역 정하기」).
  *  캠퍼스·건물 추가/이름 수정/삭제는 줄에 마우스를 올리면 나오는 버튼 (예전 칩 줄과 같은 처리 함수).
  */
 const iconBtn = 'p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100';
@@ -61,14 +61,16 @@ const rackCount = (b) => (b.racks || []).length;
 
 export default function SiteSidebar({
   siteData, loading, selectedBuilding, shownIds, onToggleRack, onShowRacks,
-  isAddingCampus, newCampusName, setNewCampusName, isAddingBuilding, setNewBuildingName, targetCampusId,
+  isAddingCampus, newCampusName, setNewCampusName, newCampusRegion = '국내', setNewCampusRegion, onSetCampusRegion,
+  isAddingBuilding, setNewBuildingName, targetCampusId,
   onRefresh, onStartAddCampus, onSaveCampus, onCancelCampus,
   onStartAddBuilding, onSaveBuilding, onCancelBuilding, onBuildingClick,
   onRenameCampus, onDeleteCampus, onRenameBuilding, onDeleteBuilding,
 }) {
-  const { sites, unsorted } = classify(siteData);
+  const { sites, custom, unsorted } = classify(siteData);
   const curCampus = siteData.find((c) => (c.buildings || []).some((b) => b.id === selectedBuilding?.id)) || null;
-  const curSiteKey = curCampus ? (sites.find(s => s.campuses.includes(curCampus))?.std.code || '?') : null;
+  const curSiteKey = curCampus ? (sites.find(s => s.campuses.includes(curCampus))?.std.code
+    || (custom.some(x => x.campus === curCampus) ? `c${curCampus.id}` : '?')) : null;
 
   // 펼친 사이트 (코드, '?' = 미분류). 지금 건물의 사이트는 열어 둔다
   // 누른 사이트만 기억하고, 누른 적 없으면 지금 건물의 사이트만 펼침
@@ -177,7 +179,7 @@ export default function SiteSidebar({
             {empty ? (
               <div className="py-1.5 pl-1 text-[12px] text-slate-400">
                 등록된 캠퍼스 없음
-                <button onClick={() => { setNewCampusName(std.name); onStartAddCampus(); }} className="block mt-1 text-blue-600 hover:underline">+ {std.name} 만들기</button>
+                <button onClick={() => { setNewCampusName(std.name); setNewCampusRegion?.(std.region); onStartAddCampus(); }} className="block mt-1 text-blue-600 hover:underline">+ {std.name} 만들기</button>
               </div>
             ) : (
               <ul>
@@ -190,6 +192,39 @@ export default function SiteSidebar({
                 <li>{addBuilding(campuses[0])}</li>
               </ul>
             )}
+          </div>
+        )}
+      </li>
+    );
+  };
+
+  // 기준표에 없지만 지역을 골라 추가한 캠퍼스 (2026-12-17) — 그 지역 아래 일반 사이트처럼, 건물은 이름순
+  const customBlock = ({ campus: c, region }) => {
+    const k = `c${c.id}`;
+    const isOpen = open.has(k);
+    const bs = [...(c.buildings || [])].sort((x, y) => x.name.localeCompare(y.name, 'ko', { numeric: true }));
+    return (
+      <li key={k}>
+        <div className={`group/s flex items-center rounded-lg ${curSiteKey === k && !isOpen ? 'bg-blue-50' : 'hover:bg-slate-50'}`}>
+          <button onClick={() => toggle(k)} aria-expanded={isOpen} className="flex-1 min-w-0 flex items-center gap-2 px-1.5 py-1.5 text-left">
+            <ChevronRight size={14} className={`shrink-0 text-slate-400 transition-transform ${isOpen ? 'rotate-90' : ''}`} />
+            <span aria-hidden="true" className="w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-bold shrink-0 border"
+              style={{ color: REGION_COLOR[region], borderColor: REGION_COLOR[region] }}>{[...c.name][0]}</span>
+            <span className="text-sm font-semibold text-slate-900 truncate">{c.name}</span>
+            <span className="ml-auto text-[11px] text-slate-400">{bs.length}</span>
+          </button>
+          <span className="hidden group-hover/s:inline-flex pr-0.5">
+            <button onClick={() => onRenameCampus(c)} className={iconBtn} title="캠퍼스 이름 수정" aria-label={`${c.name} 이름 수정`}><Pencil size={11} /></button>
+            <button onClick={() => onDeleteCampus(c)} className={`${iconBtn} hover:text-red-600`} title="캠퍼스 삭제" aria-label={`${c.name} 삭제`}><Trash2 size={11} /></button>
+          </span>
+        </div>
+        {isOpen && (
+          <div className="ml-[18px] pl-2 border-l border-slate-200 mb-1.5">
+            <ul>
+              {bs.map(b => <BuildingRow key={b.id} b={b} c={c} />)}
+              {!bs.length && <li className="pl-6 py-0.5 text-[11px] text-slate-300">건물 없음</li>}
+              <li>{addBuilding(c)}</li>
+            </ul>
           </div>
         )}
       </li>
@@ -211,13 +246,16 @@ export default function SiteSidebar({
         {REGIONS.map(region => (
           <div key={region} className="mb-1.5">
             <div className="px-2 pt-2 pb-1 text-[11px] font-semibold text-slate-400">{region}</div>
-            <ul>{sites.filter(s => s.std.region === region).map(siteBlock)}</ul>
+            <ul>
+              {sites.filter(s => s.std.region === region).map(siteBlock)}
+              {custom.filter(x => x.region === region).map(customBlock)}
+            </ul>
           </div>
         ))}
         {unsorted.length > 0 && (
           <div className="mt-2 pt-2 border-t border-slate-100">
             <button onClick={() => toggle('?')} aria-expanded={open.has('?')} className="w-full flex items-center gap-2 px-1.5 py-1.5 rounded-lg hover:bg-amber-50 text-left"
-              title="사이트 기준표와 이름이 맞지 않는 캠퍼스 — 캠퍼스 이름을 '화성'·'평택'처럼 바꾸면 그 사이트로 갑니다">
+              title="지역이 정해지지 않은 캠퍼스 — 「지역 정하기」로 국내·미국·중국을 고르면 그 아래로 갑니다">
               <ChevronRight size={14} className={`shrink-0 text-amber-500 transition-transform ${open.has('?') ? 'rotate-90' : ''}`} />
               <AlertTriangle size={14} className="text-amber-600" />
               <span className="text-sm font-semibold text-amber-800">미분류</span>
@@ -227,8 +265,13 @@ export default function SiteSidebar({
               <div className="ml-[18px] pl-2 border-l border-amber-200">
                 {unsorted.map(c => (
                   <div key={c.id} className="mb-1">
-                    <div className="group/c flex items-center pl-1.5 pt-1 text-[12px] font-semibold text-slate-600">
+                    <div className="group/c flex items-center gap-1 pl-1.5 pt-1 text-[12px] font-semibold text-slate-600">
                       <span className="truncate">{c.name}</span>
+                      <select aria-label={`${c.name} 지역 정하기`} value="" onChange={(e) => e.target.value && onSetCampusRegion?.(c, e.target.value)}
+                        className="ml-1 text-[11px] font-normal border border-amber-300 rounded px-1 py-0 bg-white text-amber-800" title="지역을 정하면 그 지역 아래 사이트로 옮겨 보입니다">
+                        <option value="">지역 정하기</option>
+                        {REGIONS.map(r => <option key={r} value={r}>{r}</option>)}
+                      </select>
                       <span className="hidden group-hover/c:inline-flex ml-auto">
                         <button onClick={() => onRenameCampus(c)} className={iconBtn} title="캠퍼스 이름 수정" aria-label={`${c.name} 이름 수정`}><Pencil size={11} /></button>
                         <button onClick={() => onDeleteCampus(c)} className={`${iconBtn} hover:text-red-600`} title="캠퍼스 삭제" aria-label={`${c.name} 삭제`}><Trash2 size={11} /></button>
@@ -243,7 +286,18 @@ export default function SiteSidebar({
         )}
         <div className="mt-2 px-1">
           {isAddingCampus
-            ? <InlineAdd value={newCampusName} setValue={setNewCampusName} placeholder="캠퍼스 이름" onSave={onSaveCampus} onCancel={onCancelCampus} />
+            ? (
+              <div className="p-2 bg-white border border-blue-300 rounded-lg" role="group" aria-label="캠퍼스 추가">
+                <div role="radiogroup" aria-label="지역" className="flex p-0.5 bg-slate-100 rounded-md mb-1.5">
+                  {REGIONS.map(r => (
+                    <button key={r} type="button" role="radio" aria-checked={newCampusRegion === r} onClick={() => setNewCampusRegion?.(r)}
+                      className={`flex-1 py-1 rounded text-[12px] ${newCampusRegion === r ? 'bg-white shadow-sm font-semibold text-slate-900' : 'text-slate-500'}`}>{r}</button>
+                  ))}
+                </div>
+                <InlineAdd value={newCampusName} setValue={setNewCampusName} placeholder="캠퍼스 이름" onSave={onSaveCampus} onCancel={onCancelCampus} />
+                <p className="text-[11px] text-slate-400 mt-0.5">{newCampusRegion} 아래에 사이트로 보입니다</p>
+              </div>
+            )
             : <button onClick={onStartAddCampus} className="flex items-center gap-1 px-1 py-1 text-[12px] text-slate-400 hover:text-slate-700"><Plus size={12} /> 캠퍼스 추가</button>}
         </div>
       </nav>

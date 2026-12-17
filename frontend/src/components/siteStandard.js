@@ -66,12 +66,14 @@ export const kindTag = (name, kind) => (KIND_LABEL[kind] && !/D\s*\/?\s*C$|라�
 
 // 캠퍼스·건물을 기준표에 맞춰 묶는다 (사이트 현황 사이드바·옮기기 창 공통)
 //  sites: 기준표 순서 [{ std, campuses, slots: {기준 건물 코드: [{ b, c, kind }]}, others: [{ b, c }] }]
-//  unsorted: 기준표 사이트와 이름이 맞지 않는 캠퍼스
+//  custom: 기준표에 없지만 지역(국내·미국·중국)을 고른 캠퍼스 → 그 지역 아래 사이트로 (2026-12-17) [{ campus, region }]
+//  unsorted: 기준표 사이트와 이름이 맞지 않고 지역도 없는 캠퍼스
 export function classify(siteData) {
   const sites = SITE_STANDARD.map(std => ({ std, campuses: [], slots: Object.fromEntries(std.buildings.map(b => [b, []])), others: [] }));
-  const unsorted = [];
+  const unsorted = [], custom = [];
   for (const c of siteData) {
     const std = matchSite(c.name);
+    if (!std && REGIONS.includes(c.region)) { custom.push({ campus: c, region: c.region }); continue; }
     if (!std) { unsorted.push(c); continue; }
     const site = sites.find(x => x.std.code === std.code);
     site.campuses.push(c);
@@ -84,16 +86,26 @@ export function classify(siteData) {
   for (const site of sites) {
     for (const k of Object.keys(site.slots)) site.slots[k].sort((x, y) => KIND_ORDER[x.kind] - KIND_ORDER[y.kind] || x.b.name.localeCompare(y.b.name));
   }
-  return { sites, unsorted };
+  custom.sort((x, y) => x.campus.name.localeCompare(y.campus.name, 'ko', { numeric: true }));
+  return { sites, custom, unsorted };
 }
 
 // 건물 고르기 목록 (옮기기 창): [{ key, label, items: [{ b, c, label }] }] — 사이트 기준표 순서, 그다음 미분류 캠퍼스
 export function buildingGroups(siteData) {
-  const { sites, unsorted } = classify(siteData);
+  const { sites, custom, unsorted } = classify(siteData);
+  const byName = (x, y) => x.b.name.localeCompare(y.b.name, 'ko', { numeric: true });
+  const customGroup = ({ campus: c, region }) => ({ key: `c${c.id}`, label: `${region} · ${c.name}`,
+    items: (c.buildings || []).map(b => ({ b, c, label: b.name })).sort(byName) });
   const groups = sites.filter(s => s.campuses.length).map(s => ({
     key: s.std.code, label: `${s.std.code} ${s.std.name}`,
     items: [...s.std.buildings.flatMap(code => s.slots[code]), ...[...s.others].sort((x, y) => x.b.name.localeCompare(y.b.name, 'ko', { numeric: true }))].map(({ b, c, kind }) => ({ b, c, label: kindTag(b.name, kind) ? `${b.name} · ${kindTag(b.name, kind)}` : b.name })),
   }));
-  for (const c of unsorted) groups.push({ key: `c${c.id}`, label: `미분류 · ${c.name}`, items: (c.buildings || []).map(b => ({ b, c, label: b.name })) });
-  return groups.filter(g => g.items.length);
+  // 지역 순서대로: 기준표 사이트 다음에 그 지역의 추가 캠퍼스
+  const ordered = [];
+  for (const region of REGIONS) {
+    ordered.push(...groups.filter(g => SITE_STANDARD.find(x => x.code === g.key)?.region === region));
+    ordered.push(...custom.filter(x => x.region === region).map(customGroup));
+  }
+  for (const c of unsorted) ordered.push({ key: `c${c.id}`, label: `미분류 · ${c.name}`, items: (c.buildings || []).map(b => ({ b, c, label: b.name })) });
+  return ordered.filter(g => g.items.length);
 }

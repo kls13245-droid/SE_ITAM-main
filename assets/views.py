@@ -185,7 +185,7 @@ def api_site_data(request):
         Prefetch('buildings__racks__servers', queryset=ServerAsset.objects.order_by('id')),
     ).order_by('id')
     data = [{
-        'id': c.id, 'name': c.name,
+        'id': c.id, 'name': c.name, 'region': c.region,
         'buildings': [{
             'id': b.id, 'name': b.name,
             'racks': [{
@@ -207,18 +207,36 @@ def _name(data):
     return name
 
 
+def _region(data, required=False):
+    """캠퍼스 지역: 국내·미국·중국 (없으면 None — 바꾸지 않음)"""
+    if 'region' not in data:
+        return None
+    v = str(data.get('region') or '').strip()
+    if v and v not in dict(Campus.REGIONS):
+        raise ValidationError('지역은 국내·미국·중국 중에서 골라 주세요.')
+    return v
+
+
 @api('POST')
 def add_campus(request):
-    campus = Campus.objects.create(name=_name(body(request)))
-    return JsonResponse({'id': campus.id, 'name': campus.name, 'buildings': []})
+    """캠퍼스 추가 {name, region} — 기준표에 없는 캠퍼스는 지역(국내·미국·중국)을 골라야 사이트 현황 그 지역 아래에 보임"""
+    data = body(request)
+    campus = Campus.objects.create(name=_name(data), region=_region(data) or '')
+    return JsonResponse({'id': campus.id, 'name': campus.name, 'region': campus.region, 'buildings': []})
 
 
 @api('PUT')
 def update_campus(request, campus_id):
+    """캠퍼스 이름·지역 수정 {name?, region?} — 미분류 캠퍼스에 지역만 정할 때는 region 만 보냄"""
     campus = Campus.objects.get(id=campus_id)
-    campus.name = _name(body(request))
+    data = body(request)
+    if 'name' in data or 'region' not in data:
+        campus.name = _name(data)
+    region = _region(data)
+    if region is not None:
+        campus.region = region
     campus.save()
-    return JsonResponse({'id': campus.id, 'name': campus.name})
+    return JsonResponse({'id': campus.id, 'name': campus.name, 'region': campus.region})
 
 
 @api('DELETE')

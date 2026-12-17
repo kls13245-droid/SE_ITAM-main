@@ -530,9 +530,15 @@ export default function App() {
     return { valid: true };
   };
 
+  const [newCampusRegion, setNewCampusRegion] = useState('국내'); // 캠퍼스 추가 때 고르는 지역 (2026-12-17)
+  const handleSetCampusRegion = (campus, region) => {
+    apiJson(`/api/campus/update/${campus.id}/`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ region }) })
+      .then(() => { setSiteData(siteData.map(c => c.id === campus.id ? { ...c, region } : c)); showToast(`${campus.name}: ${region} 아래로 옮겼습니다.`); })
+      .catch(err => showToast(err.message, 'error'));
+  };
   const handleSaveCampus = () => {
     if (!newCampusName.trim()) { showToast("캠퍼스 이름을 입력해주세요.", "error"); return; }
-    apiJson(`/api/campus/add/`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: newCampusName }) })
+    apiJson(`/api/campus/add/`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: newCampusName, region: newCampusRegion }) })
     .then(savedCampus => {
       setSiteData([...siteData, { ...savedCampus, buildings: [] }]);
       setIsAddingCampus(false); setNewCampusName(''); showToast("캠퍼스가 추가되었습니다.", "success");
@@ -1123,6 +1129,9 @@ export default function App() {
             setNewBuildingName={setNewBuildingName}
             targetCampusId={targetCampusId}
             onRefresh={() => fetchSiteData()}
+            newCampusRegion={newCampusRegion}
+            setNewCampusRegion={setNewCampusRegion}
+            onSetCampusRegion={handleSetCampusRegion}
             onStartAddCampus={() => setIsAddingCampus(true)}
             onSaveCampus={handleSaveCampus}
             onCancelCampus={() => { setIsAddingCampus(false); setNewCampusName(''); }}
