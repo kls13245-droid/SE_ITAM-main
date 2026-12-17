@@ -36,7 +36,12 @@ const today = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 const md = (v) => (v ? `${v.slice(5, 7)}/${v.slice(8, 10)}` : '');
-const EMPTY = { kind: 'FAULT', title: '', status: 'IN_PROGRESS', occurred_on: today(), asset_name: '', field_asset_id: '', hide_in_report: false, first_log: '' };
+const EMPTY = { kind: 'FAULT', title: '', status: 'IN_PROGRESS', occurred_on: today(), asset_name: '', field_asset_id: '', hide_in_report: false, first_log: '', cause: '', parts: [] };
+// 원인 (2026-12-17): H/W 현황 장비와 연결되면 진행 중 동안 장비 상태를 바꾼다 (서버 incidents/sync.py)
+const CAUSES = [['HW', 'H/W Parts 불량'], ['OS', 'OS 문제'], ['SW', '제품·SW'], ['NET', '네트워크'], ['ETC', '기타']];
+const CAUSE_LABEL = Object.fromEntries(CAUSES);
+const HW_PARTS = [['cpu', 'CPU'], ['memory', 'Memory'], ['network', 'Network'], ['disk', 'Disk'], ['fans', 'Fan'], ['cache_battery', 'Cache Battery']];
+const willStatus = (cause) => (cause === 'HW' ? 'Parts 교체 필요' : '확인 필요');
 
 function Badge({ cls, children }) {
   return <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium border whitespace-nowrap ${cls}`}>{children}</span>;
@@ -139,9 +144,16 @@ function IncidentForm({ initial, fieldAssets, onClose, onSaved, showToast }) {
     setForm((f) => ({ ...f, asset_name: name, field_asset_id: hit ? hit.id : '' }));
   };
 
+  const togglePart = (k) => setForm((f) => ({ ...f, parts: (f.parts || []).includes(k) ? f.parts.filter((p) => p !== k) : [...(f.parts || []), k] }));
+  const linked = fieldAssets.find((a) => a.id === Number(form.field_asset_id));
+  const syncNote = !form.field_asset_id ? '' : !form.cause ? '원인을 고르면 H/W 현황 상태가 같이 바뀝니다'
+    : form.status === 'DONE' ? `저장하면 ${linked?.hostname || '장비'} 상태를 원래대로(가동) 되돌립니다 (다른 진행 중 건이 없을 때)`
+    : `저장하면 ${linked?.hostname || '장비'} 상태 → ${willStatus(form.cause)}${form.cause === 'HW' && form.parts?.length ? `, ${form.parts.map((p) => HW_PARTS.find(([k]) => k === p)?.[1]).join('·')} → Fault` : ''}`;
+
   const save = () => {
     setSaving(true);
     const payload = { ...form };
+    delete payload.logs;
     if (!isNew) delete payload.first_log;
     apiJson(isNew ? '/api/incidents/' : `/api/incidents/${form.id}/`, jsonBody(isNew ? 'POST' : 'PUT', payload))
       .then((d) => { showToast(isNew ? '건을 추가했습니다.' : '저장했습니다.'); onSaved(d); })
@@ -173,8 +185,31 @@ function IncidentForm({ initial, fieldAssets, onClose, onSaved, showToast }) {
           <datalist id="incident-field-assets">
             {fieldAssets.map((a) => <option key={a.id} value={a.hostname}>{a.site_group}</option>)}
           </datalist>
-          {form.field_asset_id ? <span className="text-xs text-emerald-600">H/W 현황과 연결됨</span> : null}
+          {form.field_asset_id ? <span className="text-xs text-emerald-600">H/W 현황과 연결됨{linked ? ` · 지금 상태: ${linked.status || '-'}` : ''}</span> : null}
         </label>
+        <div className="col-span-2 md:col-span-4 border border-slate-200 rounded-lg p-3 bg-slate-50/60">
+          <div className="text-sm text-slate-600 mb-1.5">원인</div>
+          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="원인">
+            {[['', '선택 안 함'], ...CAUSES].map(([v, l]) => (
+              <button type="button" key={v || 'none'} role="radio" aria-checked={(form.cause || '') === v}
+                onClick={() => setForm((f) => ({ ...f, cause: v, parts: v === 'HW' ? f.parts || [] : [] }))}
+                className={`px-2.5 py-1 rounded-lg text-sm border ${(form.cause || '') === v ? 'bg-blue-600 border-blue-600 text-white font-bold' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}>{l}</button>
+            ))}
+          </div>
+          {form.cause === 'HW' && (
+            <div className="mt-2.5">
+              <div className="text-sm text-slate-600 mb-1.5">불량 부품</div>
+              <div className="flex flex-wrap gap-1.5">
+                {HW_PARTS.map(([k, l]) => (
+                  <label key={k} className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-sm border cursor-pointer ${(form.parts || []).includes(k) ? 'bg-red-50 border-red-300 text-red-700 font-bold' : 'bg-white border-slate-200 text-slate-600'}`}>
+                    <input type="checkbox" checked={(form.parts || []).includes(k)} onChange={() => togglePart(k)} /> {l}
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+          {syncNote && <p className="mt-2 text-xs text-blue-700">↻ {syncNote}</p>}
+        </div>
         {isNew && (
           <label className="text-sm text-slate-600 col-span-2 md:col-span-4">첫 진행 기록 <span className="text-slate-400">(선택, 발생일 날짜로 들어갑니다)</span>
             <textarea className={`${input} resize-y min-h-[12rem]`} rows={10} value={form.first_log} onChange={set('first_log')} placeholder="예: 벤더 RMA 접수" />
@@ -229,7 +264,9 @@ function IncidentDetail({ id, onClose, onChanged, onEdit, onDelete, showToast })
           {STATUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </select>
         <span className="text-sm text-slate-500">발생 {inc.occurred_on}{inc.done_on ? ` · 완료 ${inc.done_on}` : ''}</span>
-        {inc.asset_name && <span className="text-sm text-slate-500">· 장비 {inc.asset_name}</span>}
+        {inc.asset_name && <span className="text-sm text-slate-500">· 장비 {inc.asset_name}{inc.field_asset_id && inc.asset_status ? ` (H/W 현황: ${inc.asset_status})` : ''}</span>}
+        {inc.cause && <Badge cls="bg-violet-50 text-violet-700 border-violet-200">{CAUSE_LABEL[inc.cause]}{inc.parts?.length ? ` · ${inc.parts.map((p) => HW_PARTS.find(([k]) => k === p)?.[1] || p).join('·')}` : ''}</Badge>}
+        {inc.auto_created && <Badge cls="bg-slate-100 text-slate-600 border-slate-200">H/W 현황에서 자동 등록</Badge>}
         {inc.hide_in_report && <Badge cls="bg-slate-100 text-slate-500 border-slate-200">주간보고 제외</Badge>}
         <div className="ml-auto flex gap-2">
           <button className={btnGhost} onClick={() => onEdit(inc)}><Pencil size={14} /> 수정</button>
@@ -376,7 +413,9 @@ export default function IncidentReports({ showToast, askDelete, focusId = null }
             {data.items.map((i) => (
               <tr key={i.id} className="border-t border-slate-100 hover:bg-blue-50/40 cursor-pointer" onClick={() => setDetailId(i.id)}>
                 <td className="px-3 py-2"><Badge cls={KIND_STYLE[i.kind]}>{KIND_LABEL[i.kind]}</Badge></td>
-                <td className="px-3 py-2 font-medium text-slate-800">{i.title} {i.hide_in_report && <EyeOff size={12} className="inline text-slate-400" title="주간보고 제외" />}</td>
+                <td className="px-3 py-2 font-medium text-slate-800">{i.title} {i.hide_in_report && <EyeOff size={12} className="inline text-slate-400" title="주간보고 제외" />}
+                  {i.cause && <span className="ml-1.5 text-[11px] font-bold text-violet-600">{CAUSE_LABEL[i.cause]}</span>}
+                  {i.auto_created && <span className="ml-1.5 text-[11px] text-slate-400" title="H/W 현황에서 자동 등록">↻ 자동</span>}</td>
                 <td className="px-3 py-2 text-slate-500 truncate max-w-40">{i.asset_name}</td>
                 <td className="px-3 py-2 text-center"><Badge cls={STATUS_STYLE[i.status]}>{STATUS_LABEL[i.status]}</Badge></td>
                 <td className="px-3 py-2 text-center text-slate-500 tabular-nums">{md(i.occurred_on)}</td>

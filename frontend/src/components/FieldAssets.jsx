@@ -59,7 +59,7 @@ const typeOf = (a) => (a.hw_type === 'storage' ? 'storage' : 'server');
 
 /* (2026-12-16 강민수) 서버 현황 → H/W 현황: 서버 H/W · 스토리지 H/W 로 나눠 보기 (hwType). 목록·숫자 카드·필터는 고른 종류만.
  * 메뉴 모양 HW_NAV 가 'switch' 면 제목 옆 [서버 H/W | 스토리지 H/W] 전환, 'tabs' 면 탭 줄의 두 탭으로 바꿈 (onHwType) */
-export default function FieldAssets({ hwType = 'server', onHwType, siteData = [], showToast, focusId, onFocusHandled, askDelete, onPlaced, onOpenRack }) {
+export default function FieldAssets({ hwType = 'server', onHwType, siteData = [], showToast, focusId, onFocusHandled, askDelete, onPlaced, onOpenRack, onOpenIncident }) {
   const [data, setData] = useState({ items: [], last_imported_at: null });
   const [loading, setLoading] = useState(true);
   const [quick, setQuick] = useState('all');
@@ -133,7 +133,7 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
     return apiJson(isNew ? '/api/field-assets/add/' : `/api/field-assets/update/${form.id}/`, jsonBody(isNew ? 'POST' : 'PUT', form))
       .then(asset => {
         applyAsset(asset); setFormAsset(null); setSelectedId(asset.id);
-        showToast(isNew ? '장비를 추가했습니다.' : '장비 정보를 저장했습니다.');
+        showToast((isNew ? '장비를 추가했습니다.' : '장비 정보를 저장했습니다.') + syncText(asset.incident_sync));
       })
       .catch(err => showToast(err.message, 'error'));
   };
@@ -142,7 +142,7 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
       const byId = Object.fromEntries(r.items.map(a => [a.id, a]));
       setData(prev => ({ ...prev, items: prev.items.map(a => byId[a.id] || a) }));
       setBulkOpen(false); setChecked(new Set());
-      showToast(`서버 ${r.updated}대를 한꺼번에 바꿨습니다.`);
+      showToast(`서버 ${r.updated}대를 한꺼번에 바꿨습니다.${syncText(r.incident_sync)}`);
     })
     .catch(err => showToast(err.message, 'error'));
   // 고른 서버 한꺼번에 삭제 (2026-12-16): 함께 영향받는 것을 먼저 세어(dry_run) 경고에 보여 준 뒤 관리자 확인
@@ -463,6 +463,7 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
                     <td className="px-2 py-1.5 whitespace-nowrap">{a.product}</td>
                     <td className="px-2 py-1.5 whitespace-nowrap">
                       {a.status && <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${STATUS_STYLE[a.status] || 'bg-slate-100 text-slate-600 border-slate-200'}`}>{a.status}</span>}
+                      {a.open_incidents?.length > 0 && <span className="ml-1 px-1 py-0.5 rounded text-[10px] font-bold text-red-700 bg-red-50 border border-red-200" title={a.open_incidents.map(i => `#${i.id} ${i.title}`).join('\n')}>장애 {a.open_incidents.length}</span>}
                     </td>
                     <td className="px-2 py-1.5 whitespace-nowrap">{a.model_name}</td>
                     <td className="px-2 py-1.5 font-mono whitespace-nowrap">{a.serial_number}</td>
@@ -489,7 +490,7 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
       {/* 화면 전체(사이드바 포함) 위에 띄우기 위해 body에 렌더링 */}
       {selected && !formAsset && createPortal(
         <DetailPanel asset={selected} onClose={() => setSelectedId(null)} onEdit={() => setFormAsset(selected)} onOpenRack={onOpenRack}
-          onDelete={() => deleteAsset(selected)} onAssetChanged={applyAsset} showToast={showToast} />, document.body)}
+          onDelete={() => deleteAsset(selected)} onAssetChanged={applyAsset} showToast={showToast} onOpenIncident={onOpenIncident} />, document.body)}
       {formAsset && createPortal(
         <FieldAssetForm asset={formAsset} options={options} onCancel={() => setFormAsset(null)} onSave={saveAsset} />, document.body)}
       {bulkOpen && createPortal(<FieldAssetBulk assets={checkedAssets} pool={data.items} onCancel={() => setBulkOpen(false)} onSave={saveBulk} />, document.body)}
@@ -505,7 +506,15 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
   );
 }
 
-function DetailPanel({ asset: a, onClose, onEdit, onDelete, onAssetChanged, showToast, onOpenRack }) {
+// 장애·유지보수 보고 연동 결과 안내 (2026-12-17)
+const syncText = (s) => {
+  if (!s) return '';
+  const n = (v) => (Array.isArray(v) ? v.length : v ? 1 : 0);
+  const bits = [n(s.created) && `장애 자동 등록 ${n(s.created)}건`, n(s.logged) && `진행 중 건에 기록 ${n(s.logged)}건`, n(s.closed) && `자동 완료 ${n(s.closed)}건`].filter(Boolean);
+  return bits.length ? ` (장애·유지보수: ${bits.join(', ')})` : '';
+};
+
+function DetailPanel({ asset: a, onClose, onEdit, onDelete, onAssetChanged, showToast, onOpenRack, onOpenIncident }) {
   const [records, setRecords] = useState(null);
   const [adding, setAdding] = useState(false);
   useEffect(() => {
@@ -515,7 +524,7 @@ function DetailPanel({ asset: a, onClose, onEdit, onDelete, onAssetChanged, show
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [a.id]);
   const addRecord = (form) => apiJson(`/api/field-assets/${a.id}/pm/`, jsonBody('POST', form))
-    .then(r => { setRecords(r.records); onAssetChanged(r.asset); setAdding(false); showToast('PM 점검 기록을 추가했습니다.'); })
+    .then(r => { setRecords(r.records); onAssetChanged(r.asset); setAdding(false); showToast(`PM 점검 기록을 추가했습니다.${r.asset.open_incidents?.length > (a.open_incidents?.length || 0) ? ' 장애·유지보수 보고에 자동 등록했습니다.' : ''}`); })
     .catch(err => showToast(err.message, 'error'));
   const deleteRecord = (rec) => {
     if (!window.confirm(`${rec.pm_date} 점검 기록을 삭제할까요?`)) return;
@@ -565,6 +574,21 @@ function DetailPanel({ asset: a, onClose, onEdit, onDelete, onAssetChanged, show
               <p className="text-sm text-slate-500 bg-slate-50 rounded-lg px-3 py-2 border border-slate-100">아직 랙 구성도에 배치되지 않았습니다. 위쪽 <b>랙에 배치</b> 버튼으로 넣을 수 있습니다.</p>
             )}
           </section>
+          {a.open_incidents?.length > 0 && (
+            <section>
+              <h4 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-1">진행 중 장애·유지보수</h4>
+              <ul className="space-y-1">
+                {a.open_incidents.map(i => (
+                  <li key={i.id}>
+                    <button onClick={() => onOpenIncident?.(i.id)} className="w-full flex items-center justify-between gap-2 text-left bg-red-50 border border-red-200 rounded-lg px-3 py-2 hover:bg-red-100">
+                      <span className="text-sm font-bold text-red-800 truncate">#{i.id} {i.title}</span>
+                      <span className="text-xs font-bold text-red-700 shrink-0">보고서에서 보기</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           <section>
             <h4 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-1">기본 정보</h4>
             <dl>{row('제품', a.product)}{row('Model', a.model_name)}{row('S/N', a.serial_number, true)}</dl>

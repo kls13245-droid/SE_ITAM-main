@@ -489,12 +489,26 @@ FIELD_ASSET_FIELDS = ('id', 'monday_item_id', 'hostname', 'hw_type', 'site_group
                       'locally_modified')
 
 
+def _open_incidents(ids=None):
+    """장비별 진행 중 장애·유지보수 건 [{id, title, kind}] (2026-12-17: H/W 현황에 표시)"""
+    from incidents.models import Incident
+    qs = Incident.objects.filter(status__in=('IN_PROGRESS', 'WAIT', 'HOLD'), field_asset__isnull=False)
+    if ids is not None:
+        qs = qs.filter(field_asset_id__in=ids)
+    out = {}
+    for i in qs.order_by('-id').values('id', 'title', 'kind', 'field_asset_id'):
+        out.setdefault(i.pop('field_asset_id'), []).append(i)
+    return out
+
+
 @api('GET')
 def field_assets(request):
     items = list(FieldAsset.objects.values(*FIELD_ASSET_FIELDS))
     placed = rack_servers_by_field_asset()
+    open_incs = _open_incidents()
     for i in items:
         i['rack'] = rack_link(placed.get(i['id']))
+        i['open_incidents'] = open_incs.get(i['id'], [])
         i['size_u_guess'] = guess_size_u(i['model_name'])   # 직접 배치 창에서 차지할 높이 (2026-12-16)
     last = max((i['imported_at'] for i in items if i['imported_at']), default=None)
     unplaced = sum(1 for i in items if not i['rack'])
@@ -504,6 +518,7 @@ def field_assets(request):
 def field_asset_dict(asset):
     d = {f: getattr(asset, f) for f in FIELD_ASSET_FIELDS}
     d['rack'] = rack_link(rack_servers_by_field_asset({asset.id}).get(asset.id))
+    d['open_incidents'] = _open_incidents({asset.id}).get(asset.id, [])
     d['size_u_guess'] = guess_size_u(asset.model_name)   # 직접 배치 창에서 차지할 높이 (2026-12-16)
     return d
 
@@ -514,15 +529,23 @@ def add_field_asset(request):
     return JsonResponse(field_asset_dict(asset))
 
 
+def _incident_sync():
+    from incidents.sync import asset_changed, snapshot
+    return asset_changed, snapshot
+
+
 @api('PUT')
 def update_field_asset(request, asset_id):
+    asset_changed, snapshot = _incident_sync()
     asset = FieldAsset.objects.get(id=asset_id)
+    before = snapshot(asset)
     for k, v in clean_field_asset(body(request), asset).items():
         setattr(asset, k, v)
     with transaction.atomic():
         asset.save()
         sync_rack_server(asset)  # 랙에 배치된 장비면 랙 쪽 값도 같이 바꾼다
-    return JsonResponse(field_asset_dict(asset))
+        linked = asset_changed(asset, before, 'edit', request.user)   # 장애·유지보수 보고에 자동 등록/완료 (2026-12-17)
+    return JsonResponse({**field_asset_dict(asset), 'incident_sync': linked})
 
 
 # 여러 대를 한 번에 바꿀 수 있는 항목 (호스트명·S/N·IP처럼 장비마다 다른 값은 제외)
@@ -534,11 +557,15 @@ BULK_LIMIT = 500
 def bulk_update_field_assets(request):
     """고른 장비 여러 대에 PM 점검 기록을 한꺼번에 넣고/넣거나 정보를 한꺼번에 바꾼다.
 
-    body: {ids: [..], fields: {status: '가동', ...}, pm: {pm_date, pm_status, worker, note, health: {cpu: '정상', ...}}}
-      - fields: 보낸 항목만 바꾼다
-      - pm.health: 보낸 부품만 그 값으로, 안 보낸 부품은 장비마다 지금 값을 그대로 둔다
+    body: {ids: [..], fields: {status: '가동', ...}, per_asset: {id: {status, ipmi_status, health: {disk: 'Fault'}}},
+           pm: {pm_date, pm_status, worker, note, health: {cpu: '정상', ...}}}
+      - fields: 보낸 항목만 고른 장비 모두 같은 값으로
+      - per_asset: 장비마다 다른 상태·IPMI·부품 상태 (2026-12-17 강민수: 고른 장비마다 상태가 다를 수 있음)
+      - pm.health: 보낸 부품만 그 값으로, 안 보낸 부품은 장비마다 지금 값(per_asset 로 바꾼 값 포함)
+    부품이 Fault 가 되거나 상태가 문제 상태가 되면 장애·유지보수 보고에 자동 등록 (incidents/sync.py)
     전부 성공하거나 전부 취소된다.
     """
+    asset_changed, snapshot = _incident_sync()
     data = body(request)
     ids = sorted({int(i) for i in data.get('ids') or []})
     if not ids:
@@ -550,7 +577,15 @@ def bulk_update_field_assets(request):
     if bad:
         raise ValidationError(f"한꺼번에 바꿀 수 없는 항목입니다: {', '.join(bad)}")
     pm = data.get('pm') or None
-    if not fields and not pm:
+    per_asset = {}
+    for k, v in (data.get('per_asset') or {}).items():
+        try:
+            per_asset[int(k)] = v or {}
+        except (TypeError, ValueError):
+            raise ValidationError('장비별 값이 올바르지 않습니다.')
+    if any(set(v) - {'status', 'ipmi_status', 'health'} for v in per_asset.values()):
+        raise ValidationError('장비별로는 상태·IPMI 상태·부품 상태만 바꿀 수 있습니다.')
+    if not fields and not pm and not per_asset:
         raise ValidationError('바꿀 내용이 없습니다.')
 
     assets = list(FieldAsset.objects.filter(id__in=ids))
@@ -572,19 +607,36 @@ def bulk_update_field_assets(request):
         worker = (pm.get('worker') or request.user.username).strip()
         note = (pm.get('note') or '').strip()
 
+    created, logged, closed = [], [], []
     with transaction.atomic():
         for asset in assets:
-            if fields:
-                for k, v in clean_field_asset(fields, asset).items():
+            before = snapshot(asset)
+            mine = per_asset.get(asset.id, {})
+            row_fields = {**fields, **{k: mine[k] for k in ('status', 'ipmi_status') if k in mine}}
+            row_health = {k: v for k, v in (mine.get('health') or {}).items() if v}
+            if any(k not in FieldAsset.HEALTH_PARTS for k in row_health):
+                raise ValidationError(f"{asset.hostname}: 알 수 없는 부품")
+            clean_health(row_health, FieldAsset.HEALTH_PARTS)
+            if row_fields:
+                for k, v in clean_field_asset(row_fields, asset).items():
                     setattr(asset, k, v)
+            if row_health and not pm:   # PM 기록 없이 부품 상태만 바꿈
+                asset.health = {**(asset.health or {}), **row_health}
+                asset.locally_modified = True
+            if row_fields or (row_health and not pm):
                 asset.save()
                 sync_rack_server(asset)
             if pm:
-                health = {**(asset.health or {}), **part_values}  # 고른 부품만 바꾸고 나머지는 그대로
+                health = {**(asset.health or {}), **part_values, **row_health}  # 고른 부품만 바꾸고 나머지는 그대로
                 PMRecord.objects.create(asset=asset, pm_date=pm_date, pm_status=pm_status, health=health,
                                         worker=worker, note=note, created_by=request.user)
                 refresh_asset_pm(asset)
-    return JsonResponse({'updated': len(assets), 'items': [field_asset_dict(a) for a in assets]})
+            r = asset_changed(asset, before, 'pm' if pm else 'bulk', request.user)
+            created += [r['created']] if r['created'] else []
+            logged += [r['logged']] if r['logged'] else []
+            closed += r['closed']
+    return JsonResponse({'updated': len(assets), 'items': [field_asset_dict(a) for a in assets],
+                         'incident_sync': {'created': created, 'logged': logged, 'closed': closed}})
 
 
 @api('POST')
@@ -668,13 +720,17 @@ def field_asset_pm_records(request, asset_id):
         status = (data.get('pm_status') or '완료').strip()
         if status not in PMRecord.PM_STATUSES:
             raise ValidationError(f"점검 결과 값이 올바르지 않습니다: '{status}'")
-        PMRecord.objects.create(
-            asset=asset, pm_date=pm_date, pm_status=status,
-            health=clean_health(data.get('health'), FieldAsset.HEALTH_PARTS),
-            worker=(data.get('worker') or request.user.username).strip(),
-            note=(data.get('note') or '').strip(), created_by=request.user,
-        )
-        refresh_asset_pm(asset)
+        asset_changed, snapshot = _incident_sync()
+        before = snapshot(asset)
+        with transaction.atomic():
+            PMRecord.objects.create(
+                asset=asset, pm_date=pm_date, pm_status=status,
+                health=clean_health(data.get('health'), FieldAsset.HEALTH_PARTS),
+                worker=(data.get('worker') or request.user.username).strip(),
+                note=(data.get('note') or '').strip(), created_by=request.user,
+            )
+            refresh_asset_pm(asset)
+            asset_changed(asset, before, 'pm', request.user)   # PM 후 불량이면 장애·유지보수 보고에 자동 등록
     return JsonResponse({
         'asset': field_asset_dict(asset),
         'records': [pm_record_dict(r) for r in asset.pm_records.select_related('created_by')],

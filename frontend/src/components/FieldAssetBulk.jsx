@@ -6,23 +6,26 @@ import { FIELD_STATUSES, HEALTH_VALUES, IPMI_STATUSES, PARTS, PM_STATUSES } from
  * 서버 여러 대 한꺼번에 바꾸기 (PM 때 여러 대를 한 번에 점검한 경우)
  *  - PM 점검 기록: 고른 서버 모두에 같은 점검일·결과·작업자·내용으로 기록을 넣는다.
  *    부품 상태는 고른 부품만 바꾸고, '그대로'인 부품은 서버마다 지금 값을 유지한다.
+ *  - 장비별 상태 (2026-12-17 강민수): 고른 장비마다 상태가 다를 수 있어 상태·IPMI·부품 상태는 한 줄씩 고친다.
+ *    맨 윗줄 「전체」에서 고르면 모든 줄에 같은 값이 들어가고, 그 뒤 줄마다 따로 바꿀 수 있다. 바꾼 칸만 보낸다.
+ *    부품이 Fault·미사용이 되거나 상태가 문제 상태가 되면 장애·유지보수 보고에 자동 등록된다 (서버 incidents/sync.py).
  *  - 정보 변경: 체크한 항목만 고른 서버 모두 같은 값으로 바꾼다.
  */
 
 const inputCls = 'w-full border border-slate-300 rounded-lg px-2.5 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400';
 const labelCls = 'block text-xs font-bold text-slate-600 mb-1';
+const cellCls = 'w-full border border-slate-200 rounded px-1 py-1 text-xs bg-white outline-none focus:ring-2 focus:ring-blue-500';
+const partCls = 'appearance-none text-center cursor-pointer';
+const PART_KEYS = Object.fromEntries(PARTS.map(([k]) => [k, true]));
 const today = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 const currentUser = () => { try { return localStorage.getItem('itam_user') || ''; } catch { return ''; } };
-const tone = { '정상': 'bg-emerald-600 text-white', Fault: 'bg-red-600 text-white', Disable: 'bg-slate-500 text-white' };
 
 // 한꺼번에 바꿀 수 있는 항목 (백엔드 BULK_FIELDS와 맞춤)
 const FIELDS = [
   ['hw_type', '종류 (서버/스토리지)', 'select', ['서버', '스토리지']],
-  ['status', '상태', 'select', FIELD_STATUSES],
-  ['ipmi_status', 'IPMI 상태', 'select', IPMI_STATUSES],
   ['warranty_end', '워런티 종료', 'date'],
   ['site_group', '현장', 'pick'],
   ['complex', '단지', 'pick'],
@@ -74,6 +77,24 @@ function PickList({ label, values, value, onPick, disabled }) {
   );
 }
 
+const PROBLEM = ['Parts 교체 필요', '확인 필요', '사용불가'];
+const BAD = ['Fault', 'Disable'];
+const hTone = { '정상': 'text-emerald-700', Fault: 'bg-red-50 text-red-700 font-bold', Disable: 'text-slate-500', '': 'text-slate-300' };
+const rowOf = (a) => ({ status: a.status || '', ipmi_status: a.ipmi_status || '', health: Object.fromEntries(PARTS.map(([k]) => [k, (a.health || {})[k] || ''])) });
+
+// 줄마다 장애·유지보수 보고에 어떻게 반영될지 (서버 incidents/sync.asset_changed 와 같은 규칙)
+function syncHint(a, r) {
+  const before = rowOf(a);
+  const newBad = PARTS.filter(([k]) => BAD.includes(r.health[k]) && !BAD.includes(before.health[k]));
+  const problem = PROBLEM.includes(r.status) && !PROBLEM.includes(before.status);
+  const open = a.open_incidents || [];
+  if (newBad.length || problem) return open.length ? { cls: 'text-amber-700', text: `기록 추가 #${open[0].id}` } : { cls: 'text-red-700', text: '장애 새로 등록' };
+  const ok = r.status === '가동' && !PARTS.some(([k]) => BAD.includes(r.health[k]));
+  const wasBad = before.status !== '가동' || PARTS.some(([k]) => BAD.includes(before.health[k]));
+  if (ok && wasBad && open.length) return { cls: 'text-emerald-700', text: '자동 등록 건 완료' };
+  return open.length ? { cls: 'text-slate-400', text: `진행 중 #${open[0].id}` } : null;
+}
+
 const countValues = (list, key) => {
   const m = new Map();
   for (const a of list) { const v = (a[key] || '').trim(); if (v) m.set(v, (m.get(v) || 0) + 1); }
@@ -89,12 +110,10 @@ export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) 
       product: countValues(pool, 'product'), model_name: countValues(sameType, 'model_name') };
   }, [assets, pool]);
   const [doPm, setDoPm] = useState(true);
-  const [pm, setPm] = useState({
-    pm_date: today(), pm_status: '완료', worker: currentUser(), note: '',
-    health: Object.fromEntries(PARTS.map(([k]) => [k, ''])), // '' = 그대로
-  });
+  const [pm, setPm] = useState({ pm_date: today(), pm_status: '완료', worker: currentUser(), note: '' });
   const [on, setOn] = useState({}); // 바꿀 항목 체크
-  const [fields, setFields] = useState({ status: '가동', ipmi_status: '접속 가능', hw_type: '스토리지' });
+  const [fields, setFields] = useState({ hw_type: '스토리지' });
+  const [rows, setRows] = useState(() => Object.fromEntries(assets.map(a => [a.id, rowOf(a)])));  // 장비별 상태
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -103,13 +122,36 @@ export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) 
     return () => window.removeEventListener('keydown', onKey);
   }, [onCancel]);
 
-  const setHealth = (k, v) => setPm(p => ({ ...p, health: { ...p.health, [k]: p.health[k] === v ? '' : v } }));
-  const allHealth = (v) => setPm(p => ({ ...p, health: Object.fromEntries(PARTS.map(([k]) => [k, v])) }));
+  const setCell = (id, k, v) => setRows(rs => ({ ...rs, [id]: k in PART_KEYS ? { ...rs[id], health: { ...rs[id].health, [k]: v } } : { ...rs[id], [k]: v } }));
+  const setAll = (k, v) => { if (v === '') return; setRows(rs => Object.fromEntries(Object.entries(rs).map(([id, r]) => [id, k in PART_KEYS ? { ...r, health: { ...r.health, [k]: v } } : { ...r, [k]: v }]))); };
+  const resetRows = () => setRows(Object.fromEntries(assets.map(a => [a.id, rowOf(a)])));
+  // 바뀐 칸만 보냄
+  const perAsset = useMemo(() => {
+    const out = {};
+    for (const a of assets) {
+      const r = rows[a.id], b = rowOf(a), d = {};
+      if (r.status !== b.status) d.status = r.status;
+      if (r.ipmi_status !== b.ipmi_status) d.ipmi_status = r.ipmi_status;
+      const h = Object.fromEntries(PARTS.filter(([k]) => r.health[k] !== b.health[k] && r.health[k]).map(([k]) => [k, r.health[k]]));
+      if (Object.keys(h).length) d.health = h;
+      if (Object.keys(d).length) out[a.id] = d;
+    }
+    return out;
+  }, [assets, rows]);
+  const changedRows = Object.keys(perAsset).length;
+  const hints = assets.map(a => syncHint(a, rows[a.id]));
+  const willCreate = hints.filter(h => h?.text === '장애 새로 등록').length;
+  const willLog = hints.filter(h => h?.text.startsWith('기록 추가')).length;
+  const willClose = hints.filter(h => h?.text === '자동 등록 건 완료').length;
   const chosenFields = Object.fromEntries(FIELDS.filter(([k]) => on[k]).map(([k]) => [k, fields[k] ?? '']));
-  const nothing = !doPm && Object.keys(chosenFields).length === 0;
+  const nothing = !doPm && Object.keys(chosenFields).length === 0 && changedRows === 0;
 
   const summary = [
     doPm && `PM 기록 ${pm.pm_date} ${pm.pm_status}`,
+    changedRows > 0 && `장비별 상태 ${changedRows}대`,
+    willCreate > 0 && `장애 자동 등록 ${willCreate}건`,
+    willLog > 0 && `진행 중 건 기록 ${willLog}건`,
+    willClose > 0 && `자동 완료 ${willClose}건`,
     ...FIELDS.filter(([k]) => on[k]).map(([k, label]) => `${label.replace(' (덮어씀)', '')} → ${fields[k] || '(비움)'}`),
   ].filter(Boolean);
 
@@ -118,13 +160,13 @@ export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) 
     if (nothing) return;
     if (!window.confirm(`서버 ${assets.length}대에 아래 내용을 적용할까요?\n\n${summary.join('\n')}`)) return;
     setSaving(true);
-    Promise.resolve(onSave({ ids: assets.map(a => a.id), fields: chosenFields, pm: doPm ? pm : null }))
+    Promise.resolve(onSave({ ids: assets.map(a => a.id), fields: chosenFields, per_asset: perAsset, pm: doPm ? { ...pm, health: {} } : null }))
       .finally(() => setSaving(false));
   };
 
   return (
     <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-[70] p-4">
-      <form onSubmit={submit} className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col">
+      <form onSubmit={submit} className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[94vh] flex flex-col">
         <div className="p-5 border-b border-slate-100 flex items-start justify-between">
           <div>
             <h3 className="text-lg font-bold text-slate-800 flex items-center"><ClipboardCheck size={18} className="mr-2 text-blue-600" /> 서버 {assets.length}대 한꺼번에 바꾸기</h3>
@@ -138,7 +180,7 @@ export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) 
           <section className={`border rounded-xl p-4 ${doPm ? 'border-blue-200 bg-blue-50/40' : 'border-slate-200'}`}>
             <label className="flex items-center gap-2 font-bold text-sm text-slate-800 mb-3 cursor-pointer">
               <input type="checkbox" checked={doPm} onChange={(e) => setDoPm(e.target.checked)} /> PM 점검 기록 추가
-              <span className="font-normal text-xs text-slate-500">고른 서버 모두에 같은 점검 기록이 한 건씩 들어갑니다</span>
+              <span className="font-normal text-xs text-slate-500">고른 서버 모두에 점검 기록이 한 건씩 들어갑니다 (부품 상태는 아래 장비별 표의 값)</span>
             </label>
             {doPm && (
               <div className="space-y-3">
@@ -159,37 +201,65 @@ export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) 
                   </div>
                 </div>
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className={labelCls}>부품 상태 <span className="font-normal text-slate-400">(누르지 않은 부품은 서버마다 지금 값 그대로)</span></label>
-                    <span className="flex gap-1">
-                      <button type="button" onClick={() => allHealth('정상')} className="text-[11px] font-bold text-emerald-700 hover:bg-emerald-50 px-1.5 py-0.5 rounded">모두 정상</button>
-                      <button type="button" onClick={() => allHealth('')} className="text-[11px] font-bold text-slate-500 hover:bg-slate-100 px-1.5 py-0.5 rounded">모두 그대로</button>
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 md:grid-cols-3 gap-1.5">
-                    {PARTS.map(([k, label]) => (
-                      <div key={k} className="flex items-center justify-between bg-white border border-slate-200 rounded-lg px-2 py-1">
-                        <span className="text-[11px] font-bold text-slate-600 w-10">{label}</span>
-                        <div className="flex gap-0.5">
-                          {HEALTH_VALUES.map(v => (
-                            <button type="button" key={v} onClick={() => setHealth(k, v)}
-                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${pm.health[k] === v ? tone[v] : 'text-slate-400 hover:bg-slate-100'}`}>
-                              {v === 'Disable' ? '미사용' : v}
-                            </button>
-                          ))}
-                          {!pm.health[k] && <span className="text-[10px] text-slate-400 px-1 py-0.5">그대로</span>}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-                <div>
                   <label className={labelCls}>작업 내용</label>
                   <textarea rows={2} value={pm.note} onChange={(e) => setPm({ ...pm, note: e.target.value })} className={inputCls}
                     placeholder="예: 정기 PM, 펌웨어 점검, 로그 확인" />
                 </div>
               </div>
             )}
+          </section>
+
+          {/* 장비별 상태 (2026-12-17) */}
+          <section className="border border-slate-200 rounded-xl p-4">
+            <div className="flex items-center justify-between mb-1">
+              <div className="font-bold text-sm text-slate-800">장비별 상태 <span className="font-normal text-xs text-slate-500">지금 값이 채워져 있습니다 · 바꾼 칸만 저장</span></div>
+              <button type="button" onClick={resetRows} disabled={!changedRows} className="text-[11px] font-bold text-slate-500 hover:bg-slate-100 px-1.5 py-0.5 rounded disabled:opacity-30">처음 값으로</button>
+            </div>
+            <p className="text-xs text-slate-400 mb-2">부품이 Fault·미사용이 되거나 상태가 확인 필요·Parts 교체 필요·사용불가가 되면 <b className="text-slate-500">장애·유지보수 보고</b>에 자동 등록됩니다.</p>
+            <div className="max-h-72 overflow-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-xs" aria-label="장비별 상태">
+                <thead className="bg-slate-50 text-slate-500 sticky top-0 z-10">
+                  <tr>
+                    <th className="text-left px-2 py-1.5">호스트명</th>
+                    <th className="px-1 py-1.5 w-36">상태</th>
+                    <th className="px-1 py-1.5 w-24">IPMI</th>
+                    {PARTS.map(([k, l]) => <th key={k} className="px-0.5 py-1.5 w-[4.25rem]">{l}</th>)}
+                    <th className="text-left px-2 py-1.5 w-32">장애·유지보수</th>
+                  </tr>
+                  <tr className="bg-blue-50/70 border-t border-slate-200">
+                    <td className="px-2 py-1 font-bold text-blue-700">전체 적용</td>
+                    <td className="px-1 py-1"><select aria-label="전체 상태" value="" onChange={(e) => setAll('status', e.target.value)} className={cellCls}><option value="">—</option>{FIELD_STATUSES.map(v => <option key={v}>{v}</option>)}</select></td>
+                    <td className="px-1 py-1"><select aria-label="전체 IPMI" value="" onChange={(e) => setAll('ipmi_status', e.target.value)} className={cellCls}><option value="">—</option>{IPMI_STATUSES.map(v => <option key={v}>{v}</option>)}</select></td>
+                    {PARTS.map(([k, l]) => (
+                      <td key={k} className="px-0.5 py-1"><select aria-label={`전체 ${l}`} value="" onChange={(e) => setAll(k, e.target.value)} className={`${cellCls} ${partCls}`}><option value="">—</option>{HEALTH_VALUES.map(v => <option key={v} value={v}>{v === 'Disable' ? '미사용' : v}</option>)}</select></td>
+                    ))}
+                    <td />
+                  </tr>
+                </thead>
+                <tbody>
+                  {assets.map((a, i) => {
+                    const r = rows[a.id], b = rowOf(a), h = hints[i];
+                    const ch = (k) => (k in PART_KEYS ? r.health[k] !== b.health[k] : r[k] !== b[k]) ? ' ring-2 ring-amber-400 bg-amber-50' : '';
+                    return (
+                      <tr key={a.id} className="border-t border-slate-100" data-host={a.hostname}>
+                        <td className="px-2 py-1 font-mono text-slate-700 whitespace-nowrap">{a.hostname}</td>
+                        <td className="px-1 py-1"><select aria-label={`${a.hostname} 상태`} value={r.status} onChange={(e) => setCell(a.id, 'status', e.target.value)}
+                          className={`${cellCls} ${PROBLEM.includes(r.status) ? 'text-red-700 font-bold' : ''}${ch('status')}`}><option value="">-</option>{FIELD_STATUSES.map(v => <option key={v}>{v}</option>)}</select></td>
+                        <td className="px-1 py-1"><select aria-label={`${a.hostname} IPMI`} value={r.ipmi_status} onChange={(e) => setCell(a.id, 'ipmi_status', e.target.value)}
+                          className={`${cellCls}${ch('ipmi_status')}`}><option value="">-</option>{IPMI_STATUSES.map(v => <option key={v}>{v}</option>)}</select></td>
+                        {PARTS.map(([k, l]) => (
+                          <td key={k} className="px-0.5 py-1"><select aria-label={`${a.hostname} ${l}`} value={r.health[k]} onChange={(e) => setCell(a.id, k, e.target.value)}
+                            className={`${cellCls} ${partCls} ${hTone[r.health[k]] || ''}${ch(k)}`}>
+                            {!b.health[k] && <option value="">-</option>}
+                            {HEALTH_VALUES.map(v => <option key={v} value={v}>{v === 'Disable' ? '미사용' : v}</option>)}</select></td>
+                        ))}
+                        <td className={`px-2 py-1 whitespace-nowrap font-bold ${h?.cls || ''}`}>{h ? `↻ ${h.text}` : ''}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </section>
 
           {/* 정보 변경 */}
