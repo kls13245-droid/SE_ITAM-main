@@ -111,9 +111,11 @@ def auto_items(items, res_data=None, master=None):
         if kind == 'storage':
             usable = _auto_usable(it, c)
             # (2026-12-17) 이름 뒤 'Storage'는 붙이지 않음 — 호스트명만, 아래 줄에 모델
-            lines = [name, f"{text(it.get('maker'))} {text(it.get('model'))}".strip()]
+            lines = [name, f"{short_maker(it.get('maker'))} {text(it.get('model'))}".strip()]
         else:
-            lines = [name or ('SAN Switch' if kind == 'san' else 'Switch'), f"{text(it.get('maker'))} {text(it.get('model'))}".strip()]
+            if kind == 'san' and name:   # 'SAN Storage Switch' → 'SAN Switch' (2026-12-17 강재규)
+                name = re.sub(r'\s+', ' ', re.sub(r'(?i)\bstorage\b', '', name)).strip() or name
+            lines = [name or ('SAN Switch' if kind == 'san' else 'Switch'), f"{short_maker(it.get('maker'))} {text(it.get('model'))}".strip()]
         key = f"dev:{it.get('id')}"
         devs.append({'key': key, 'kind': kind, 'title': lines[0], 'lines': lines[1:], 'qty': int(num(it.get('qty')) or 1),
                      # 기존 스토리지 + 디스크 증설 = 증설 (2026-12-09)
@@ -126,6 +128,15 @@ def auto_items(items, res_data=None, master=None):
             b['pair_with'] = o['title']
             b['pair'] = b['lines'] == o['lines']   # 사양 라벨이 같으면 기본으로 합침
     return boxes, devs
+
+
+MAKER_SHORT = {'PURESTORAGE': 'PURE', 'PURE STORAGE': 'PURE', 'HEWLETT PACKARD ENTERPRISE': 'HPE', 'HEWLETT-PACKARD': 'HP'}
+
+
+def short_maker(maker):
+    """HW 구성도 라벨용 짧은 제조사 이름 (2026-12-17 강재규: 'PURESTORAGE'가 너무 길어 'PURE'로 고쳐 쓰던 것)"""
+    m = text(maker)
+    return MAKER_SHORT.get(m.upper(), m)
 
 
 def _role(title):

@@ -670,6 +670,12 @@ def merge(original_path, generated_path, out_path, engine_log, skip=()):
         make_ppt.mark_todo(orig, log, sigs=ORIG_SIGNATURES)
     except Exception as e:
         log.append(f'[오류] 노란색 표시: {e!r}')
+    try:   # 원본 쪽 '서버 : 5ea = DB 2ea + …' 합계가 더한 값과 다르면 고침 (2026-12-17)
+        sub = []
+        make_ppt.fix_qty_totals(orig, sub)
+        log += [s.replace('[수정]', '[바꿈] 원본 쪽') for s in sub]
+    except Exception as e:
+        log.append(f'[오류] 수량 합계 확인: {e!r}')
     orig.part.rename_slide_parts([sid.rId for sid in orig.slides._sldIdLst])
     make_ppt.fix_row_ids(orig)
     orig.save(str(out_path))

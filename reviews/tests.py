@@ -5575,7 +5575,7 @@ class DbmsPageTest(TestCase):
             texts = '\n'.join(sh.text_frame.text for sh in sl.shapes if sh.has_text_frame)
             self.assertIn('DBMS 구성', sl.shapes.title.text_frame.text)          # 제목 띠는 그대로
             self.assertIn('Oracle Enterprise 19c', texts)
-            self.assertIn('SAN\nSwitch', texts)
+            self.assertIn('SAN Switch', texts)
             tbl = next(sh.table for sh in sl.shapes if sh.has_table)
             cells = [tbl.cell(r, 2).text for r in range(len(tbl.rows))]
             self.assertIn('100명 / 50명', cells)

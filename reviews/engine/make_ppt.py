@@ -3016,6 +3016,44 @@ def _sto_lines(wb, fwb, sh):
     return out
 
 
+QTY_SUM_LINE = re.compile(r"(서버\s*:\s*)(\d+)(\s*ea\s*=\s*)(.+)", re.I)
+
+
+def fix_qty_totals(prs, log):
+    """'- 서버 : 5ea = DB 2ea + MST 2ea + LDR 1ea + Control 1ea'처럼 합계가 더한 값과 다르면 합계를 고친다
+    (2026-12-17 강재규: 원본(기존 장비만인 심의건) 글의 합계가 6대인데 5대로 남아 있던 것). 글자 모양(색)은 그대로"""
+    for sl in prs.slides:
+        for sh in sl.shapes:
+            if not sh.has_text_frame:
+                continue
+            for p in sh.text_frame.paragraphs:
+                m = QTY_SUM_LINE.search(p.text)
+                if not m:
+                    continue
+                parts = [int(x) for x in re.findall(r"(\d+)\s*ea", m.group(4), re.I)]
+                if len(parts) < 2 or sum(parts) == int(m.group(2)):
+                    continue
+                at, pos = m.start(2), 0   # 합계 숫자가 든 run 찾기
+                for r in p.runs:
+                    if pos <= at < pos + len(r.text):
+                        k = at - pos
+                        end = k + len(m.group(2))
+                        if end <= len(r.text):
+                            log.append(f"[수정] 수량 산정 근거: 서버 합계 {m.group(2)} → {sum(parts)} (더한 값과 맞춤)")
+                            r.text = r.text[:k] + str(sum(parts)) + r.text[end:]
+                        break
+                    pos += len(r.text)
+
+
+def summary_content(task, kind):
+    """과제 상세 '2. 추진 내용' 첫 줄: 추진 배경의 구매 구분과 맞춤 (2026-12-17 강재규: 배경은 'S/W 신규 도입'인데
+    내용은 '1Set Setup'으로 맞지 않던 것). HW 신규 = 1Set Setup, HW 증설 = 1Set (증설), S/W만 = S/W 신규 도입"""
+    if not task:
+        return ""
+    return {"HW 증설": f"{task} 1Set (증설)", "S/W 신규 도입": f"{task} S/W 신규 도입",
+            "변경 사항 없음": f"{task} 변경 사항 없음"}.get(kind, f"{task} 1Set Setup")
+
+
 def fill_qty_basis(prs, wb, sh, cpu_db, log, task="", fwb=None):
     """'수량 산정 근거' 쪽 (자원 현황 HW 다음): 서버 역할별 수량 (2026-12-08) + 스토리지 산정 (2026-12-11)
     fwb: 같은 엑셀을 수식 모드로 연 것 (값 모드에서 비는 수식 칸 계산용, 없어도 됨)"""
@@ -3318,7 +3356,7 @@ def _link(slide, x1, y1, x2, y2, color="1F6E8C", w=1.25, arrows=False):
     return c
 
 
-def _dbms_server(slide, pic, cx, top, w, h, label, lw=None):
+def _dbms_server(slide, pic, cx, top, w, h, label, lw=None, host=""):
     """서버 그림 (템플릿 그림이 있으면 복사, 없으면 서버 모양 상자) + 아래 노란 라벨. 라벨 아래 끝 y
     lw: 라벨 폭 (서버가 많으면 칸에 맞게 줄임, 2026-12-16)"""
     if pic is not None:
@@ -3335,6 +3373,9 @@ def _dbms_server(slide, pic, cx, top, w, h, label, lw=None):
     lw, lh = lw or max(w * 3.2, 1100000), max(h * 0.24, 230000)   # 서버가 많아 그림이 작아도 라벨 글이 잘리지 않게
     ly = top + h * 0.7
     _box_shape(slide, 1, cx - lw / 2, ly, lw, lh, fill="FFC000", line="F2B800", text=label, size=10)
+    if host:   # 호스트명: 라벨 아래 (2026-12-17 강재규)
+        _tbox(slide, cx - lw / 2, ly + lh, lw, lh * 0.9, host, size=9, bold=True, align="center")
+        return ly + lh * 1.9
     return ly + lh
 
 
@@ -3422,8 +3463,10 @@ def fill_dbms(prs, pages, log, task=""):
         sto_y = ab - sto_h
         # 서버별 라벨 (2026-12-16 강재규: 서버 4대를 골라도 2대만 그려지던 것 → 고른 대수만큼, 대마다 DB 이름)
         nodes = [str(x) for x in (v.get("nodes") or []) if str(x).strip()] or [label] * (1 if arch == "single" else 2)
+        hosts = [str(x) for x in (v.get("hosts") or [])]
+        host_of = lambda i: hosts[i] if i < len(hosts) else ""   # noqa: E731
         if arch == "single":
-            _dbms_server(slide, pic, cx, ay + (ab - ay) * 0.2, sw * 1.2, sh_ * 1.2, nodes[0])
+            _dbms_server(slide, pic, cx, ay + (ab - ay) * 0.2, sw * 1.2, sh_ * 1.2, nodes[0], host=host_of(0))
         else:
             k = max(2, min(len(nodes), 8))
             nodes = (nodes + [nodes[-1]] * k)[:k]
@@ -3432,21 +3475,22 @@ def fill_dbms(prs, pages, log, task=""):
             swk = sw if k <= 3 else min(sw, slot * 0.55)
             shk = sh_ * swk / sw
             lab_w = min(max(swk * 3.2, 1100000), slot * 0.92)
-            bottoms = [_dbms_server(slide, pic, x, ay, swk, shk, nodes[i], lw=lab_w) for i, x in enumerate(xs)]
+            bottoms = [_dbms_server(slide, pic, x, ay, swk, shk, nodes[i], lw=lab_w, host=host_of(i)) for i, x in enumerate(xs)]
             lx, rx = xs[0], xs[-1]
             if arch == "san":
                 if k == 2:   # 2대면 서버 사이 이중화 화살표
                     _link(slide, lx + swk * 0.6, ay + shk * 0.35, rx - swk * 0.6, ay + shk * 0.35, color="1F3864", w=1.75, arrows=True)
                 swy = ay + (ab - ay) * 0.45
                 sws = [x1 + rw * 0.33, x1 + rw * 0.62]
+                sbw, sbh = rw * 0.13, H * 0.05   # (2026-12-17) SAN 스위치 상자 작게
                 for x in sws:
-                    _box_shape(slide, 5, x - rw * 0.09, swy, rw * 0.18, H * 0.07, fill="595959", line="404040", text="SAN\nSwitch", size=11)
+                    _box_shape(slide, 5, x - sbw / 2, swy, sbw, sbh, fill="595959", line="404040", text="SAN Switch", size=9)
                 for i, sx in enumerate(xs):   # 서버마다 두 스위치로 교차
                     for x in sws:
                         _link(slide, sx, bottoms[i], x, swy, color="5B9BD5", w=0.75)
                 if sto:
                     for x in sws:
-                        _link(slide, x, swy + H * 0.07, cx, sto_y + sto_h * 0.15, color="5B9BD5", w=0.75)
+                        _link(slide, x, swy + sbh, cx, sto_y + sto_h * 0.15, color="5B9BD5", w=0.75)
             else:
                 if k == 2:
                     _box_shape(slide, 37, cx - rw * 0.12, ay + sh_ * 0.05, rw * 0.24, sh_ * 0.42, fill="FFFFFF", line="000000",
@@ -4378,11 +4422,32 @@ def _hw_write(sh, lines, size, bold_first=True, color="000000", sub=0.85):
         r.font.size = Pt(size if i == 0 else round(size * sub * 2) / 2)
         r.font.bold = bold_first and i == 0
         r.font.color.rgb = _rgb(color)
+        _hw_font(r)
     return sh
 
 
-def _hw_line(S, x1, y1, x2, y2, net, lw=0.5, ends=False):
-    """망 선 (1/2pt). ends: 가로 망 선 양쪽 끝 마름모 꼬리표"""
+HW_FONT = "맑은 고딕"   # (2026-12-17 강재규) 템플릿 기본(굵고 넓은 HY 계열)보다 좁고 가벼워 작은 칸에 잘 들어감
+
+
+def _hw_font(run):
+    """글꼴 이름을 영문·한글 모두 HW_FONT로 (python-pptx font.name은 영문만 바꿈)"""
+    from pptx.oxml.ns import qn
+    run.font.name = HW_FONT
+    rpr = run._r.get_or_add_rPr()
+    for tag in ("a:ea", "a:cs"):
+        el = rpr.find(qn(tag))
+        if el is None:
+            el = rpr.makeelement(qn(tag), {})
+            rpr.append(el)
+        el.set("typeface", HW_FONT)
+
+
+HW_LW = 0.75   # 망 선 두께 하나로 (2026-12-17 강재규: 스토리지↔SAN 등 선 두께가 제각각이던 것)
+
+
+def _hw_line(S, x1, y1, x2, y2, net, lw=None, ends=False):
+    """망 선 (모두 HW_LW). ends: 가로 망 선 양쪽 끝 마름모 꼬리표"""
+    lw = HW_LW
     from pptx.util import Pt
     from pptx.enum.dml import MSO_LINE_DASH_STYLE
     color, dash, _ = HW_NET_STYLE[net]
@@ -4441,7 +4506,7 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
     if not servers and not devices:   # 비어 있으면 N/A
         _hw_write(_hw_box(S, ax + aw * 0.4, ay + ah * 0.4, aw * 0.2, ah * 0.2, line=None), ["N/A"], 10, bold_first=False)
         return
-    fs = 1.0 if n <= 6 else max(0.75, 7 / n)
+    fs = (1.0 if n <= 6 else max(0.75, 7 / n)) * 0.9   # (2026-12-17) 글자가 커 보여 한 단계 작게
     used = {k for s_ in servers + devices for k, v in s_["nets"].items() if v}
     # 글자 크기는 고정(8pt, 서버가 많으면 조금 작게) → 라벨 높이 = 줄 수에 맞춤 (칸 높이에 따라 글이 넘치던 것)
     lab_pt = 8 * fs
@@ -4503,13 +4568,26 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
     pad = (spare - hole) / (n + 1) if n else 0
     starts = []
     x_ = ax + aw * 0.01 + pad
+    hole_c = None   # 비워 둔 장비 자리 가운데 x
     for i in range(n):
         if i == mid_i:
+            hole_c = x_ + hole / 2
             x_ += hole
         starts.append(x_)
         x_ += slots[i] + pad
     vm_top = low_y + ah * 0.04
     vm_spans = []   # VM 칸이 차지한 가로 범위 (아래 장비를 그 사이 빈 곳에 두려고, 2026-12-16)
+    # VM 글자 크기는 모든 서버가 같게 (2026-12-17 강재규: 좌우 VM 박스 글자 크기가 달라 보이던 것) — 가장 좁은 칸에 맞춘 크기
+    host_pt, vm_name_pt = vm_pt, vm_pt * 0.9
+    for i, sv in enumerate(servers):
+        if not sv["vmhosts"]:
+            continue
+        lw0 = slots[i] * 0.92
+        hw0 = min(lw0 / len(sv["vmhosts"]), lw0 * 0.75)
+        for host, vms in sv["vmhosts"]:
+            hn = host.replace("P4M-", "")
+            host_pt = min(host_pt, _sw_fit(hn, hw0 * 0.94, vm_pt, 4.0))
+            vm_name_pt = min([vm_name_pt] + [_sw_fit(v, hw0 * 0.84, vm_pt * 0.9, 4.0) for v in vms])
     for i, sv in enumerate(servers):
         G = S.add_group_shape()
         G.name = f"HW {sv['title']}"
@@ -4555,11 +4633,11 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
                 hx = hx0 + h_i * hw
                 hb = _hw_box(GS, hx + hw * 0.03, vm_top, hw * 0.94, hh, fill="FDE3D3", line=None)
                 hname = host.replace("P4M-", "")
-                _hw_write(hb, [hname], min(vm_pt, _sw_fit(hname, hw * 0.94, vm_pt, 4.0)), bold_first=True)   # 호스트명 굵게
+                _hw_write(hb, [hname], host_pt, bold_first=True)   # 호스트명 굵게 (모든 서버 같은 크기)
                 hb.text_frame.vertical_anchor = MSO_ANCHOR.TOP
                 hb.text_frame.word_wrap = False
                 # VM 이름은 칸 폭에 맞춰 한 줄 (2026-12-16: 'DM25-INFRA-01'이 두 줄로 꺾여 칸을 넘던 것)
-                vsize = min([vm_pt * 0.9] + [_sw_fit(v, hw * 0.84, vm_pt * 0.9, 4.0) for v in vms])   # VM 이름은 일반체·작게
+                vsize = vm_name_pt   # VM 이름은 일반체·작게 (모든 서버 같은 크기)
                 for v_i, vm in enumerate(vms):
                     gb = _hw_box(GS, hx + hw * 0.08, vm_top + gh * (v_i + 1), hw * 0.84, gh * 0.85, fill="F7C4A6", line=None)
                     _hw_write(gb, [vm], vsize, bold_first=False)
@@ -4576,17 +4654,23 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
         G.name = f"HW {d['title']}"
         GS = G.shapes
         nets_ = [k for k in ("mir", "mgmt") if d["nets"].get(k)]
-        y0, y1 = min(ys[k] for k in nets_), max(ys[k] for k in nets_)
         txt = [d["title"]] + d["lines"] + ([f"x {d['qty']}"] if d["qty"] > 1 else [])
-        pt_ = 6.5 * fs
-        bh = max(y1 - y0 + ah * 0.02, Pt(pt_) * 1.2 * len(txt) + Emu(30000))
+        pt_ = 7 * fs
+        # (2026-12-17 강재규: 선 위에 떠 있는 것처럼 보이던 것) 망 선 아래 오른쪽에 스위치 그림 + 라벨,
+        #   연결한 망 선(미래로·관리용)에서 다른 장비처럼 세로선으로 내려 연결이 보이게
+        bh = Pt(pt_) * 1.25 * len(txt) + Emu(40000)
         bw = max(_text_em_fine(t) for t in txt) * pt_ * 12700 + 140000
-        bx = ax + aw * 0.995 - bw - j * (bw + aw * 0.05)
-        by = (y0 + y1) / 2 - bh / 2
-        b_ = _hw_box(GS, bx, by, bw, bh, fill="D9D9D9", line="7F7F7F")
+        bx = ax + aw * 0.985 - bw - j * (bw + aw * 0.03)
+        iw_ = min(bw * 0.8, aw * 0.07)
+        ih_ = iw_ * 0.11 / 0.6
+        top_ = low_y + ah * 0.035   # 그림 위 끝
+        _hw_device_icon(GS, "switch", bx + bw / 2, top_ + ih_, iw_ / 0.6)
+        b_ = _hw_box(GS, bx, top_ + ih_ + Emu(15000), bw, bh, fill="D9D9D9", line="7F7F7F")
         _hw_write(b_, txt, pt_)
-        iw_ = aw * 0.035   # 스위치 그림은 상자 왼쪽 (위로 올리면 서버 칸과 겹침)
-        _hw_device_icon(GS, "switch", bx - iw_ * 0.6, (y0 + y1) / 2 + iw_ / 0.6 * 0.11 / 2, iw_ / 0.6)
+        for k_i, net in enumerate(nets_):
+            lx = bx + bw / 2 + (k_i - (len(nets_) - 1) / 2) * iw_ * 0.3
+            _hw_line(GS, lx, ys[net], lx, top_, net)
+        vm_spans.append((bx, bx + bw, top_ + ih_ + bh))   # 아래 장비 줄 선이 피해 가게
         GS._recalculate_extents()
     # 아래 줄 장비 (스토리지·SAN 스위치·스위치): 그림 + 라벨 + 망 선을 한 그룹으로
     if devices:
@@ -4620,7 +4704,9 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
             ext = max((max(_text_em_fine(t) for t in [p_["title"]] + p_["lines"]) * 8 * fs * 12700 + 120000 + aw * 0.01
                        for p_ in pairs), default=0)   # 스토리지 오른쪽 SAN 스위치 라벨 폭
             if vm_spans and row:
-                g = max(gaps, key=lambda g: g[1] - g[0]) if gaps else (lo, hi)
+                # 비워 둔 가운데 자리가 있으면 그 빈 곳 (2026-12-17: 오른쪽 끝 빈 곳이 더 넓어 장비가 그리로 가고 가운데만 벌어져 보이던 것)
+                hit_ = [g for g in gaps if hole_c is not None and g[0] <= hole_c <= g[1]]
+                g = hit_[0] if hit_ else max(gaps, key=lambda g: g[1] - g[0]) if gaps else (lo, hi)
                 c0 = min(max((g[0] + g[1]) / 2 - (cw + ext) / 2, lo), hi - cw - ext)
                 for j, d in enumerate(stos):
                     xs_of[id(d)] = c0 + dw * j
@@ -4717,7 +4803,7 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
                 if d["nets"].get("mgmt"):   # 관리 포트 (2026-12-17 메모 그림)
                     route(GS, cx_ + iw * 0.12, bot - ih, "mgmt")
                 for scx, stop in sto_tops:
-                    _hw_line(GS, cx_, bot, scx, stop, "san", lw=0.75)
+                    _hw_line(GS, cx_, bot, scx, stop, "san")
             txt = [d["title"]] + d["lines"]
             w = max(_text_em_fine(t) for t in txt) * 8 * fs * 12700 + 120000
             # 라벨: 스토리지 상자 오른쪽, 스위치 그림 아래 높이 (서버 칸·망 선과 겹치지 않게)
@@ -4843,8 +4929,7 @@ def run(excel_path, template_path, out_path=None, mark=True):
         if kind:   # ITAM이 만든 엑셀만 (구매 구분이 있을 때)
             line_ = str(wb.properties.category or "").strip()
             # 증설 심의는 '1Set (증설)' (분석실 ADMS27 v0.3 직접 수정본, 2026-12-11)
-            fill_summary(prs, " ".join(x for x in (line_, task, kind) if x),
-                         (f"{task} 1Set (증설)" if kind == "HW 증설" else f"{task} 1Set Setup") if task else "", log)
+            fill_summary(prs, " ".join(x for x in (line_, task, kind) if x), summary_content(task, kind), log)
     fix_nowrap(prs)
     # (표 이름, 표 데이터를 만드는 함수). 표 이름은 SIGNATURES·설정 값의 키와 같음
     builders = [] if projects else [("추진내용", lambda: build_추진내용(sh))]
@@ -4869,6 +4954,10 @@ def run(excel_path, template_path, out_path=None, mark=True):
         fill_qty_basis(prs, wb, sh, cpu_db, log, task, fwb)
     except Exception as e:
         log.append(f"[오류] 수량 산정 근거: {e!r}")
+    try:
+        fix_qty_totals(prs, log)
+    except Exception as e:
+        log.append(f"[오류] 수량 합계 확인: {e!r}")
     if out_path is None:
         stamp = _now_kst().strftime("%Y%m%d_%H%M")
         out_path = excel_path.with_name(f"{excel_path.stem}_투자심의_{stamp}.pptx")

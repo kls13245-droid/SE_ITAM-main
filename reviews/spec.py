@@ -963,7 +963,10 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
 
     def use_of(it):
         """PPT 용도: 입력값, 과제가 여럿이면 비었을 때 과제명"""
-        return (it.get('data') or {}).get('ppt_use') or (proj(it) or None)
+        u = (it.get('data') or {}).get('ppt_use')
+        if not u and it.get('block') == 'etc' and 'RACK' in text(it.get('kind')).upper():
+            return f"{proj(it) or case_title or ''} 서버 랙".strip()   # Rack 용도는 고정 '업무명 서버 랙' (2026-12-17 강재규)
+        return u or (proj(it) or None)
 
     wb = openpyxl.Workbook()
     wb.properties.title = case_title or None
