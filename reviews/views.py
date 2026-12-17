@@ -17,7 +17,7 @@ from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, add_
                        case_items, case_projects, check_upload, clean_rack_data, rack_payload, save_rack, clean_items, generate, preview_excel, preview_tables, use_drafts, import_items, import_master, import_ppt_items, import_ppt_excel_items, is_ppt,
                        list_dict, missing_codes, read_ppt, safe_stem, save_items, save_projects, set_source_skip, copy_case, next_version)
 
-CASE_FIELDS = ('title', 'line', 'product', 'year', 'status', 'note', 'input_mode')
+CASE_FIELDS = ('title', 'line', 'product', 'year', 'status', 'note', 'input_mode', 'purpose')
 INPUT_MODES = [m for m, _ in ReviewCase.INPUT_CHOICES]
 STATUSES = [s for s, _ in ReviewCase.STATUS_CHOICES]
 STATUS_LABELS = dict(ReviewCase.STATUS_CHOICES)
@@ -71,6 +71,12 @@ def case_dict(c, outputs=False):
     if outputs:
         d['outputs'] = [output_dict(o) for o in c.outputs.select_related('created_by')[:20]]
         d['next_version'] = next_version(c)   # 다음 'PPT·엑셀 만들기' 버전 (수정본 표시 옆 안내)
+        try:   # 추진 구분 자동값 (비워 두면 이 값, 2026-12-17)
+            from .services import case_items
+            from .spec import purchase_kind
+            d['purpose_auto'] = purchase_kind(case_items(c), c.title) if c.pk else ''
+        except Exception:
+            d['purpose_auto'] = ''
     else:
         d['output_count'] = getattr(c, 'output_count', None)
     return d

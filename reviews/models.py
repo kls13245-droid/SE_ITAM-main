@@ -31,6 +31,8 @@ class ReviewCase(models.Model):
     title = models.CharField(max_length=200, verbose_name="업무명")
     line = models.CharField(max_length=100, blank=True, verbose_name="라인명")
     product = models.CharField(max_length=100, blank=True, verbose_name="제품")
+    # 과제 상세 '추진 배경' 끝 문구 (2026-12-17 강재규). 비우면 구매 사양으로 자동 (HW 신규 납품·HW 증설·S/W 업그레이드 …)
+    purpose = models.CharField(max_length=100, blank=True, verbose_name="추진 구분")
     year = models.CharField(max_length=4, blank=True, verbose_name="심의 연도")
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='DRAFT', verbose_name="상태")
     # 구매 사양을 어디서 읽어 PPT를 만들지: 화면에서 입력한 표(FORM) 또는 올린 엑셀(EXCEL)

@@ -447,7 +447,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
       .then(d => { onChanged(d); showToast('만든 자료를 지웠습니다.'); })
       .catch(err => showToast(err.message, 'error'));
   };
-  const startEdit = () => setEdit({ title: c.title, line: c.line, product: c.product, year: c.year, note: c.note,
+  const startEdit = () => setEdit({ title: c.title, line: c.line, product: c.product, year: c.year, note: c.note, purpose: c.purpose || '',
     projects: (c.projects || []).map(p => ({ ...p })), pjts: [...(c.pjts || [])] });
   const save = () => {
     setBusy('save');
@@ -534,6 +534,11 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
                 : <label key={k} className={`text-sm text-slate-600 ${k === 'title' ? 'md:col-span-2' : ''}`}>{label}
                   <input className={input} value={edit[k]} onChange={e => setEdit(s => ({ ...s, [k]: e.target.value }))} /></label>
               ))}
+              <label className="text-sm text-slate-600 md:col-span-2">추진 구분 <span className="text-xs text-slate-400">(과제 상세 '추진 배경' 끝 문구 · 추진 내용 첫 줄. 비우면 자동: {c.purpose_auto || '-'})</span>
+                <input className={input} list="purpose-options" value={edit.purpose} placeholder={c.purpose_auto || ''}
+                  onChange={e => setEdit(s => ({ ...s, purpose: e.target.value }))} />
+                <datalist id="purpose-options">{['HW 신규 납품', 'HW 증설', 'S/W 신규 도입', 'S/W 업그레이드', '변경 사항 없음'].map(o => <option key={o} value={o} />)}</datalist>
+              </label>
               <label className="text-sm text-slate-600 md:col-span-2">메모
                 <textarea className={input} rows={2} value={edit.note} onChange={e => setEdit(s => ({ ...s, note: e.target.value }))} /></label>
               <div className="md:col-span-2 flex justify-end gap-2">
@@ -544,7 +549,9 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
           ) : (
             <div className="min-w-0">
               <h3 className="text-xl font-bold text-slate-800">{c.title}</h3>
-              <p className="text-sm text-slate-500 mt-1">{[c.year, c.line, c.product].filter(Boolean).join(' · ') || '연도·라인·제품 미입력'}</p>
+              <p className="text-sm text-slate-500 mt-1">{[c.year, c.line, c.product].filter(Boolean).join(' · ') || '연도·라인·제품 미입력'}
+                {(c.purpose || c.purpose_auto) && <span className="ml-2 text-xs rounded bg-indigo-50 text-indigo-700 px-1.5 py-0.5" title={c.purpose ? '직접 고친 추진 구분' : '구매 사양으로 정한 추진 구분 (편집에서 고칠 수 있음)'}>
+                  {c.purpose || c.purpose_auto}{c.purpose ? '' : ' (자동)'}</span>}</p>
               {c.pjts?.length ? <PjtChips codes={c.pjts} />
                 : <button onClick={() => startEdit()} className="mt-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5 hover:bg-amber-100 inline-flex items-center gap-1">
                   <AlertTriangle size={11} /> PJT 코드가 없습니다 · 넣기</button>}

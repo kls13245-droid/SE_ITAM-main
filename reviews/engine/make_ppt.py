@@ -3050,8 +3050,12 @@ def summary_content(task, kind):
     내용은 '1Set Setup'으로 맞지 않던 것). HW 신규 = 1Set Setup, HW 증설 = 1Set (증설), S/W만 = S/W 신규 도입"""
     if not task:
         return ""
-    return {"HW 증설": f"{task} 1Set (증설)", "S/W 신규 도입": f"{task} S/W 신규 도입",
-            "변경 사항 없음": f"{task} 변경 사항 없음"}.get(kind, f"{task} 1Set Setup")
+    k = (kind or "").strip()
+    if not k or k == "HW 신규 납품":
+        return f"{task} 1Set Setup"
+    if k == "HW 증설":
+        return f"{task} 1Set (증설)"
+    return f"{task} {k}"   # S/W 신규 도입·S/W 업그레이드·변경 사항 없음·사용자가 고친 글
 
 
 def fill_qty_basis(prs, wb, sh, cpu_db, log, task="", fwb=None):

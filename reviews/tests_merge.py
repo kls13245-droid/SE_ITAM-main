@@ -235,8 +235,19 @@ class PptReviewFixTest(SimpleTestCase):
         self.assertEqual(p.runs[1].text, '6')   # 숫자 run만 바뀜 (색 유지)
         self.assertTrue(log)
 
+    def test_purchase_kind_upgrade(self):
+        lic = lambda model, origin='new': {'block': 'license', 'kind': 'SW', 'maker': '미래로시스템', 'model': model,   # noqa: E731
+                                           'qty': 10, 'origin': origin, 'data': {'version': '3.0'}}
+        srv_old = {**srv('P4F-DAM-DB-01'), 'origin': 'existing'}
+        self.assertEqual(spec.purchase_kind([srv_old, lic('DAMS')], 'DAMS27'), 'S/W 업그레이드')   # 제품명+버전 업무명
+        self.assertEqual(spec.purchase_kind([srv_old, lic('BATCH+')], 'BATCH+'), 'S/W 신규 도입')
+        self.assertEqual(spec.purchase_kind([srv_old, lic('ABC', 'existing'), lic('ABC')], 'NEW'), 'S/W 업그레이드')
+        ws = spec.build_workbook('DAMS27', [srv_old, lic('DAMS')], purpose='S/W 교체')   # 심의건에서 고친 글이 우선
+        self.assertEqual(ws.properties.description, 'S/W 교체')
+
     def test_summary_content_follows_kind(self):
         from .engine import make_ppt
+        self.assertEqual(make_ppt.summary_content('DAMS27', 'S/W 업그레이드'), 'DAMS27 S/W 업그레이드')
         self.assertEqual(make_ppt.summary_content('DAMS27', 'S/W 신규 도입'), 'DAMS27 S/W 신규 도입')
         self.assertEqual(make_ppt.summary_content('DAMS27', 'HW 신규 납품'), 'DAMS27 1Set Setup')
         self.assertEqual(make_ppt.summary_content('DAMS27', 'HW 증설'), 'DAMS27 1Set (증설)')
