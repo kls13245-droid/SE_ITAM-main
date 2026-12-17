@@ -1539,12 +1539,10 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None, master=Non
     from . import resource
     new = [(it, c, lb) for it, c, lb in servers if c.get('origin') != 'existing']
     saved_rows = (res_data or {}).get('rows') or {}   # 구성도 편집 '리소스 산정' 탭에서 채운 값 (2026-12-08)
-    ws['B1'] = '리소스 산정'
-    ws['B1'].font = TITLE_FONT
-    # (2026-12-17 강재규) 다른 표 제목처럼 검은 네모. '■'(U+25A0)는 아래 표 구역 표시(revision._row_sigs·input_map)라 모양이 같은 '◼'(U+25FC)
-    ws['B3'] = '◼ 작성 Guide ※우측 메모 확인!'
+    # (2026-12-17 강재규) 제목 한 줄: '리소스 산정 (작성 Guide 우측 메모 확인)', 다른 표 제목처럼 검은 네모.
+    #   '■'(U+25A0)는 아래 표 구역 표시(revision._row_sigs·input_map)라 모양이 같은 '◼'(U+25FC)
+    ws['B3'] = '◼ 리소스 산정 (작성 Guide ※우측 메모 확인!)'
     ws['B3'].font = TITLE_FONT
-    _wide(ws, 1)
     _wide(ws, 3)
 
     # 1. 서버 리소스 (신규 서버만, 기준서버 HOST·사용률·VM 이름은 사용자가 채움)
