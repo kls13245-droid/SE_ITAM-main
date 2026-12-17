@@ -211,9 +211,11 @@ def clean_data(data, items=None, res_data=None, case_title='', product='', proje
     if title and title != default_title(case_title, product):
         out['title'] = title
     defaults = {f['key']: f['auto_title'] for f in frames_of(projects, case_title, product)}
+    # (2026-12-17 강재규) AS-IS 틀 제목은 따로: 'asis:<틀 키>' (TO-BE 제목을 고치면 AS-IS까지 같이 바뀌던 것)
+    defaults.update({f'asis:{k}': v for k, v in list(defaults.items())})
     titles = {}
     for k, v in (data.get('titles') or {}).items():
-        k, v = text(k)[:20], text(v)[:120] if isinstance(v, str) else ''
+        k, v = text(k)[:30], text(v)[:120] if isinstance(v, str) else ''
         if k in defaults and v and v != defaults[k]:
             titles[k] = v
     if titles:
@@ -280,6 +282,7 @@ def layout(items, data=None, res_data=None, case_title='', product='', projects=
     titles = data.get('titles') or {}
     for f in frames:
         f['title'] = titles.get(f['key']) or (data.get('title') if f['key'] == '' and data.get('title') else f['auto_title'])
+        f['title_asis'] = titles.get(f"asis:{f['key']}") or f['auto_title']   # AS-IS 틀 제목 (따로 고침, 2026-12-17)
         f['boxes'] = [b['key'] for b in boxes if b['group'] == f['key']]
     frames = [f for f in frames if f['boxes']]
     return {'title': frames[0]['title'] if frames else default_title(case_title, product),
@@ -364,7 +367,7 @@ def write_sheet(ws, lay):
     for b, row in [(b, 'AS-IS') for b in olds] + [(b, 'TO-BE') for b in tobe]:
         f = frame_of.get((b.get('merged') or [b['key']])[0])
         if f is not None and (f, row) != cur:   # 바깥 틀(과제·제품) 시작 (AS-IS·TO-BE 따로)
-            ws[f'A{r}'], ws[f'B{r}'] = 'FRAME', f['title']
+            ws[f'A{r}'], ws[f'B{r}'] = 'FRAME', f.get('title_asis', f['title']) if row == 'AS-IS' else f['title']
             ws[f'B{r}'].font = Font(bold=True, color='1F3FD0')
             cur = (f, row)
             r += 1

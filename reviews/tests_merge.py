@@ -190,3 +190,24 @@ class ResourceSourceTest(SimpleTestCase):
         self.assertEqual((vals[f'F{r}'], vals[f'G{r}']), (100, 140))
         total = next(k for k, v in vals.items() if v == '계')
         self.assertEqual(vals[g_cell], f'=E{total[1:]}')
+
+
+class SwFrameTitleTest(SimpleTestCase):
+    """SW 아키텍처 바깥 틀(제품명) 제목: AS-IS·TO-BE 따로 (2026-12-17 강재규)"""
+
+    def test_asis_title_separate(self):
+        import openpyxl
+        from . import swarch
+        items = [{**srv('OLD-01', os='Windows Server 2019'), 'id': 1, 'origin': 'existing'},
+                 {**srv('NEW-01', os='Windows Server 2022'), 'id': 2}]
+        data = swarch.clean_data({'title': '새 제품', 'titles': {'asis:': '옛 제품'}}, items, None, 'T', 'P')
+        self.assertEqual(data['titles'], {'asis:': '옛 제품'})
+        lay = swarch.layout(items, data, None, 'T', 'P')
+        f = lay['frames'][0]
+        self.assertEqual((f['title'], f['title_asis']), ('새 제품', '옛 제품'))
+        lay2 = swarch.layout(items, {'title': '새 제품'}, None, 'T', 'P')
+        self.assertEqual(lay2['frames'][0]['title_asis'], 'T - P')   # TO-BE만 고치면 AS-IS는 그대로
+        ws = openpyxl.Workbook().active
+        swarch.write_sheet(ws, lay)
+        frames = [ws[f'B{r}'].value for r in range(1, ws.max_row + 1) if ws[f'A{r}'].value == 'FRAME']
+        self.assertEqual(frames, ['옛 제품', '새 제품'])

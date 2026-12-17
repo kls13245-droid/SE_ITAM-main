@@ -494,7 +494,6 @@ def case_preview_pdf(request, case_id):
 @api('GET', 'DELETE')
 def case_preview_pdf_job(request, case_id, job):
     """작업 상태 {state: running|error, elapsed, error?} 또는 끝났으면 PDF (머리글 X-Preview-Meta = 쪽 제목·바탕 PPT 쪽 목록)"""
-    from urllib.parse import quote
     from . import preview_jobs
     case = ReviewCase.objects.get(id=case_id)
     if request.method == 'DELETE':
@@ -505,8 +504,12 @@ def case_preview_pdf_job(request, case_id, job):
         raise ValidationError(st.get('error') or 'PDF를 만들지 못했습니다.')
     if not pdf:
         return JsonResponse({'state': st['state'], 'elapsed': st['elapsed']})
+    if request.GET.get('pdf') != '1':
+        # (2026-12-17) 끝나면 쪽 제목·바탕 PPT 쪽 목록은 JSON으로, PDF는 ?pdf=1로 따로.
+        # 원인: 예전엔 이 목록을 응답 머리글(X-Preview-Meta)에 실었는데, 쪽이 많은 심의건은 머리글이 8KB를 넘어
+        # nginx가 'upstream sent too big header'로 502를 냄 (PDF는 다 만들어 놓고 마지막에 실패)
+        return JsonResponse({'state': 'done', 'elapsed': st['elapsed'], 'meta': st.get('meta') or {}})
     res = HttpResponse(pdf.read_bytes(), content_type='application/pdf')
-    res['X-Preview-Meta'] = quote(json.dumps(st.get('meta') or {}, ensure_ascii=False))
     res['Content-Disposition'] = 'inline; filename="preview.pdf"'
     return res
 
