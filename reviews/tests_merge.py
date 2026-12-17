@@ -125,7 +125,7 @@ class ResourceSourceTest(SimpleTestCase):
         ws['D4'], ws['E4'] = '신규/증설\nB.M HOST', '신규/증설서버\nVM GUEST'
         if old:
             ws['L4'] = 'Bench\nmark'
-            ws['D6'], ws['E6'], ws['U6'] = 'HOST-01', 'Hypervisor', 4
+            ws['D6'], ws['E6'], ws['T6'], ws['U6'] = 'HOST-01', 'Hypervisor', 38454, 4
             ws['C7'], ws['E7'], ws['I7'], ws['J7'], ws['L7'], ws['O7'], ws['P7'], ws['U7'], ws['Y7'], ws['AD7'] = \
                 'OLD-DB', 'vDB-A', 'Xeon 4210R', 4, 5563, 0.648, 0.482, 8, 64, 64
             sto = wb.create_sheet('4.스토리지_용량산정')
@@ -154,7 +154,7 @@ class ResourceSourceTest(SimpleTestCase):
         self.assertEqual((g['C'], g['J'], g['M'], g['S'], g['X'], g['AA'], g['OS'], g['DATA']),
                          ('OLD-DB', 8, 39, 16, 38, 24, 100, 140))
         o = resource.read_excel_values(self._xlsx(old=True))['HOST-01']
-        self.assertEqual(o['host'], {'S': 4})
+        self.assertEqual(o['host'], {'S': 4, 'R': 38454})   # 신규 CPU Spec도 원본(Bench mark) 값 → 기준과 같은 단위
         g = o['guests'][0]
         self.assertEqual((g['L'], g['M'], g['N'], g['S'], g['W'], g['AA'], g['OS'], g['DATA']),
                          (5563, 64.8, 48.2, 8, 64, 64, 200, 2048))

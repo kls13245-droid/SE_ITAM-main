@@ -277,5 +277,9 @@ function UseOne({ v }) {
 function Use({ v }) {
   const [a, b] = v;
   const s = (x) => (x != null ? `${x.toFixed(1)}%` : '-');
+  // 1000%가 넘으면 거의 늘 기준·신규 CPU Spec 점수 종류가 다른 것 (예: 기준 PassMark 5563 ↔ 신규 SPEC 100.4, 2026-12-17)
+  if ((a ?? 0) > 1000 || (b ?? 0) > 1000) {
+    return <td className="px-2 text-right whitespace-nowrap text-amber-700 font-bold" title={`${s(a)} / ${s(b)} — 기준 CPU Spec과 신규 CPU Spec 점수 종류(PassMark·SPEC 등)가 다른 것 같습니다. 같은 기준 점수로 맞춰 주세요.`}>단위 확인</td>;
+  }
   return <td className={`px-2 text-right whitespace-nowrap ${(a ?? 0) > LIMIT || (b ?? 0) > LIMIT ? 'text-red-600 font-bold' : 'text-slate-700'}`}>{s(a)} / {s(b)}</td>;
 }
