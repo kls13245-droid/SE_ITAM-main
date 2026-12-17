@@ -1399,6 +1399,7 @@ RES_MERGE = ('AD4:AO4', 'AP4:AP7', 'B4:B7', 'C4:C7', 'D4:D7', 'E4:E7', 'F4:F7', 
              'AD6:AF6', 'AH6:AI6', 'AJ6:AL6', 'AN6:AO6', 'I6:K6', 'L6:L7', 'M6:N6', 'O6:Q6', 'R6:R7', 'S6:S7',
              'T6:T7', 'U6:V6', 'W6:W7', 'X6:Y6', 'Z6:Z7')
 RES_FIRST_ROW = 8
+RES_LAST_COL = 42   # AP
 # 서버 리소스: 사용자가 채우는 칸 (호스트 줄 / VM GUEST 줄)
 RES_HOST_INPUT = ('C', 'I', 'J', 'K', 'L', 'M', 'N', 'R', 'W', 'X', 'Y', 'AD', 'AE', 'AF', 'AG', 'AH', 'AI', 'AL', 'AM')
 RES_GUEST_INPUT = ('C', 'E', 'I', 'J', 'K', 'L', 'M', 'N', 'S', 'W', 'X', 'Y', 'AA')
@@ -1554,7 +1555,15 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None, master=Non
     for m in RES_MERGE:
         ws.merge_cells(m)
     r, runs, guest_rows = RES_FIRST_ROW, [], {}   # guest_rows: 서버 줄 id → VM GUEST 행 (VM 외부 스토리지 표에서 이름 참조)
-    for it, c, label in new:
+    # (2026-12-17 강재규) 기존 장비도 아래에 회색 음영으로 적음 (원본 문서 값 참고용, 노란 입력 칸 아님).
+    #   신규가 먼저 (엑셀 미리 보기 입력 칸 매핑 resource.input_map은 신규 줄 순서를 씀), 신규가 없으면 맨 위에 '신규 서버 없음'
+    old = [(it, c, lb) for it, c, lb in servers if c.get('origin') == 'existing']
+    if not new:
+        ws[f'B{r}'] = '신규 서버 없음'
+        _wide(ws, r)
+        r += 1
+    old_runs = []
+    for (it, c, label), is_old in [(x, False) for x in new] + [(x, True) for x in old]:
         d = it.get('data') or {}
         first = r
         cpu, cpu_qty = text(d.get('cpu')), clean_num(num(d.get('cpu_qty')))
@@ -1567,7 +1576,7 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None, master=Non
                 'AJ': text(gpus[0].get('model')) if gpus else None,
                 'AK': clean_num(num(gpus[0].get('qty'))) if gpus else None}
         qty = num(it.get('qty')) or 1
-        remarks = [f'{clean_num(qty)}대 (대별로 나눠 적어 주세요)'] if qty > 1 else []
+        remarks = ['기존 장비 (참고)'] if is_old else [f'{clean_num(qty)}대 (대별로 나눠 적어 주세요)'] if qty > 1 else []
         score = master.cpu_score(cpu, cpu_qty) if master is not None and cpu else None
         if score is not None:   # 신규 CPU Spec = SPEC CPU2017 점수 (CPU 모델 × 칩 수). 셀 메모는 넣지 않음 (2026-12-15 강재규)
             vals['R'] = score.get('score')
@@ -1591,7 +1600,10 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None, master=Non
             for col in ('AH', 'AI', 'AN', 'AO'):
                 ws[f'{col}{r}'].number_format = '0.0%'
         _box(ws, r, 'B', 'AP')
-        _inputs(ws, r, RES_HOST_INPUT)
+        if is_old:
+            _gray(ws, r, r, 2, RES_LAST_COL)   # 구매 사양 기존 줄과 같은 회색
+        else:
+            _inputs(ws, r, RES_HOST_INPUT)
         saved = saved_rows.get(str(it.get('id'))) or {}
         resource.put_values(ws, r, saved.get('host'), resource.HOST_KIND)
         host_r = r
@@ -1599,19 +1611,25 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None, master=Non
         if c['vm']:
             n = int(num(c.get('guest')) or 0)
             guests = saved.get('guests') if isinstance(saved.get('guests'), list) else None
+            if is_old:   # 기존 호스트: 이름이 있는 VM 줄만
+                guests = [g for g in guests or [] if text(g.get('E'))]
+                n = len(guests)
             rows = []
-            for gi in range(max(len(guests) if guests is not None else n, 1)):
+            for gi in range(len(guests) if is_old else max(len(guests) if guests is not None else n, 1)):
                 if guests is not None and gi < len(guests):
                     resource.put_values(ws, r, guests[gi], resource.GUEST_KIND)
                 ws[f'F{r}'] = 'VM'    # 빈 VM 줄도 엔진이 표 끝으로 보지 않게
                 # vCore Spec = 호스트 CPU Spec ÷ 호스트 Thread × vCore, 예상 사용율 = 기준 Spec × 사용율 ÷ vCore Spec
-                ws[f'T{r}'] = f'=IFERROR($R${host_r}/$Q${host_r}*S{r},"")'
+                ws[f'T{r}'] = f'=IF(OR($R${host_r}="",S{r}=""),"",IFERROR($R${host_r}/$Q${host_r}*S{r},""))'   # CPU Spec·vCore가 비면 0 대신 빈칸
                 for col, (a, b, cc) in {'U': ('L', 'M', 'T'), 'V': ('L', 'N', 'T'),
                                         'AB': ('W', 'X', 'AA'), 'AC': ('W', 'Y', 'AA')}.items():
                     ws[f'{col}{r}'] = f'=IFERROR({a}{r}*{b}{r}/{cc}{r},"")'
                 _box(ws, r, 'B', 'AP')
-                _inputs(ws, r, RES_GUEST_INPUT)
-                if n == 0 and not guests:
+                if is_old:
+                    _gray(ws, r, r, 2, RES_LAST_COL)
+                else:
+                    _inputs(ws, r, RES_GUEST_INPUT)
+                if n == 0 and not guests and not is_old:
                     ws[f'AP{r}'] = 'SW-수량산정 VM 수 미입력'
                 rows.append(r)
                 r += 1
@@ -1619,18 +1637,16 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None, master=Non
         for col in ('U', 'V', 'AB', 'AC'):
             for rr in range(first, r):
                 ws[f'{col}{rr}'].number_format = '0.0%'
-        _add_run(runs, label, first, r - 1)
+        _add_run(old_runs if is_old else runs, label, first, r - 1)
     _merge_runs(ws, 'B', runs)
+    _merge_runs(ws, 'B', old_runs)
     srv_last = r - 1
     # 서버 리소스 줄은 한 줄로 (줄바꿈 없이, 행 높이 최소). 너비는 아래에서 내용에 맞춤 (2026-12-08)
     for rr in range(RES_FIRST_ROW, r):
         for cc in range(3, column_index_from_string('AP') + 1):
             ws.cell(rr, cc).alignment = CENTER
         ws.row_dimensions[rr].height = 17
-    has_vm = any(c['vm'] for _, c, _ in new)
-    if not new:
-        ws[f'B{r}'] = '신규 서버 없음'
-        r += 1
+    has_vm = any(c['vm'] for _, c, _ in new + old)
     r += 1
 
     # 2. 서버별 디스크 도입 용량 (신규 서버만, 같은 사양 A/S·01~03은 한 표, 경로·용량은 사용자가 채움)

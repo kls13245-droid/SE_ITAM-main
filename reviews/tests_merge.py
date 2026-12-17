@@ -184,8 +184,11 @@ class ResourceSourceTest(SimpleTestCase):
         img = next(k for k, v in vals.items() if v == 'VM Image')
         g_cell = 'G' + img[1:]
         vm_title = next(k for k, v in vals.items() if v == '◼ Virtual Machine external storage')
-        guest = next(k for k, v in vals.items() if v == 'vDB-A')
-        r = int(guest[1:])
+        cell_ = next(k for k, v in vals.items() if v == 'vDB-A' and k.startswith('E'))      # 서버 리소스 표 기존 VM 줄 (회색)
+        # VM 외부 스토리지 표: 위 VM 줄 이름을 따라감
+        r = next(int(k[1:]) for k, v in vals.items() if k.startswith('D') and v == f'=IF($E${cell_[1:]}="","",$E${cell_[1:]})')
+        self.assertEqual(ws[cell_].fill.fgColor.rgb[-6:], 'EDEDED')
+        self.assertEqual(vals['B8'], '신규 서버 없음')
         self.assertGreater(r, int(vm_title[1:]))
         self.assertEqual((vals[f'F{r}'], vals[f'G{r}']), (100, 140))
         total = next(k for k, v in vals.items() if v == '계')

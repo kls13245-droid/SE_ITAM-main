@@ -2861,7 +2861,12 @@ class ResourceSheetTest(TestCase):
         hosts = self.rows(ws, 'D')
         self.assertIn('DB-A', hosts)
         self.assertIn('VM-HOST', hosts)
-        self.assertNotIn('OLD-SVR', hosts)          # 기존 장비 제외
+        # (2026-12-17) 기존 장비도 신규 아래에 회색 음영 (참고, 노란 입력 칸 아님)
+        o = hosts.index('OLD-SVR') + 1
+        self.assertGreater(o, hosts.index('VM-HOST') + 1)
+        self.assertEqual(ws[f'D{o}'].fill.fgColor.rgb[-6:], 'EDEDED')
+        self.assertEqual(ws[f'C{o}'].fill.fgColor.rgb[-6:], 'EDEDED')
+        self.assertEqual(ws[f'AP{o}'].value, '기존 장비 (참고)')
         r = hosts.index('DB-A') + 1
         self.assertEqual(r, spec.RES_FIRST_ROW)
         self.assertEqual(ws[f'F{r}'].value, 'B.M')
@@ -2884,7 +2889,7 @@ class ResourceSheetTest(TestCase):
             rr += 1
         self.assertEqual(len(guests), 5)               # Windows 3 + Linux 2
         self.assertTrue(all(ws[f'E{g}'].value is None for g in guests))   # 이름 칸만
-        self.assertEqual(ws[f'T{guests[0]}'].value, f'=IFERROR($R${r}/$Q${r}*S{guests[0]},"")')
+        self.assertEqual(ws[f'T{guests[0]}'].value, f'=IF(OR($R${r}="",S{guests[0]}=""),"",IFERROR($R${r}/$Q${r}*S{guests[0]},""))')
 
     def test_storage_one_table_row_per_disk(self):
         """(2026-12-10) 스토리지마다 표 하나, 디스크 종류마다 한 줄. 디스크가 섞이면 압축률 칸 없음"""
@@ -5327,7 +5332,7 @@ class CpuSpecScoreSheetTest(TestCase):
         self.assertEqual(ws[f'R{r}'].fill.fgColor.rgb[-6:], 'FFF2CC')   # 노란 칸 그대로 (고칠 수 있음)
         h = at['VM-HOST']
         self.assertEqual(ws[f'R{h}'].value, ws[f'R{r}'].value)         # VM 호스트도 (vCore Spec 계산에 씀)
-        self.assertTrue(str(ws[f'T{h + 1}'].value).startswith(f'=IFERROR($R${h}/$Q${h}'))
+        self.assertIn(f'IFERROR($R${h}/$Q${h}', str(ws[f'T{h + 1}'].value))   # (2026-12-17) CPU Spec·vCore가 비면 빈칸
 
     def test_saved_value_wins(self):
         ws, at = self.sheet(res={'rows': {'11': {'host': {'R': 123.4}}}})
