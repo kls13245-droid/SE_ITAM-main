@@ -3318,8 +3318,9 @@ def _link(slide, x1, y1, x2, y2, color="1F6E8C", w=1.25, arrows=False):
     return c
 
 
-def _dbms_server(slide, pic, cx, top, w, h, label):
-    """서버 그림 (템플릿 그림이 있으면 복사, 없으면 서버 모양 상자) + 아래 노란 라벨. 라벨 아래 끝 y"""
+def _dbms_server(slide, pic, cx, top, w, h, label, lw=None):
+    """서버 그림 (템플릿 그림이 있으면 복사, 없으면 서버 모양 상자) + 아래 노란 라벨. 라벨 아래 끝 y
+    lw: 라벨 폭 (서버가 많으면 칸에 맞게 줄임, 2026-12-16)"""
     if pic is not None:
         el = deepcopy(pic)
         _reid(el, _id_gen(slide))
@@ -3331,7 +3332,7 @@ def _dbms_server(slide, pic, cx, top, w, h, label):
             y = top + h * (0.14 + 0.1 * k)
             _link(slide, cx - w * 0.32, y, cx + w * 0.32, y, color="8C8C8C", w=1)
         _box_shape(slide, 9, cx - w * 0.07, top + h * 0.5, w * 0.14, w * 0.14, fill="70AD47", line=None)   # 9 = 원 (전원)
-    lw, lh = max(w * 3.2, 1100000), h * 0.24
+    lw, lh = lw or max(w * 3.2, 1100000), max(h * 0.24, 230000)   # 서버가 많아 그림이 작아도 라벨 글이 잘리지 않게
     ly = top + h * 0.7
     _box_shape(slide, 1, cx - lw / 2, ly, lw, lh, fill="FFC000", line="F2B800", text=label, size=10)
     return ly + lh
@@ -3419,29 +3420,40 @@ def fill_dbms(prs, pages, log, task=""):
         sto = v.get("storage_label") or ""
         sto_w, sto_h = rw * 0.28, (ab - ay) * 0.22
         sto_y = ab - sto_h
+        # 서버별 라벨 (2026-12-16 강재규: 서버 4대를 골라도 2대만 그려지던 것 → 고른 대수만큼, 대마다 DB 이름)
+        nodes = [str(x) for x in (v.get("nodes") or []) if str(x).strip()] or [label] * (1 if arch == "single" else 2)
         if arch == "single":
-            _dbms_server(slide, pic, cx, ay + (ab - ay) * 0.2, sw * 1.2, sh_ * 1.2, label)
+            _dbms_server(slide, pic, cx, ay + (ab - ay) * 0.2, sw * 1.2, sh_ * 1.2, nodes[0])
         else:
-            lx, rx = x1 + rw * 0.27, x1 + rw * 0.73
-            bottoms = [_dbms_server(slide, pic, x, ay, sw, sh_, label) for x in (lx, rx)]
+            k = max(2, min(len(nodes), 8))
+            nodes = (nodes + [nodes[-1]] * k)[:k]
+            slot = rw * 0.92 / k
+            xs = [x1 + rw * 0.04 + slot * (i + 0.5) for i in range(k)]
+            swk = sw if k <= 3 else min(sw, slot * 0.55)
+            shk = sh_ * swk / sw
+            lab_w = min(max(swk * 3.2, 1100000), slot * 0.92)
+            bottoms = [_dbms_server(slide, pic, x, ay, swk, shk, nodes[i], lw=lab_w) for i, x in enumerate(xs)]
+            lx, rx = xs[0], xs[-1]
             if arch == "san":
-                _link(slide, lx + sw * 0.6, ay + sh_ * 0.35, rx - sw * 0.6, ay + sh_ * 0.35, color="1F3864", w=1.75, arrows=True)
+                if k == 2:   # 2대면 서버 사이 이중화 화살표
+                    _link(slide, lx + swk * 0.6, ay + shk * 0.35, rx - swk * 0.6, ay + shk * 0.35, color="1F3864", w=1.75, arrows=True)
                 swy = ay + (ab - ay) * 0.45
                 sws = [x1 + rw * 0.33, x1 + rw * 0.62]
                 for x in sws:
                     _box_shape(slide, 5, x - rw * 0.09, swy, rw * 0.18, H * 0.07, fill="595959", line="404040", text="SAN\nSwitch", size=11)
-                for sx in (lx, rx):
+                for i, sx in enumerate(xs):   # 서버마다 두 스위치로 교차
                     for x in sws:
-                        _link(slide, sx, bottoms[0], x, swy, color="5B9BD5", w=0.75)
+                        _link(slide, sx, bottoms[i], x, swy, color="5B9BD5", w=0.75)
                 if sto:
                     for x in sws:
                         _link(slide, x, swy + H * 0.07, cx, sto_y + sto_h * 0.15, color="5B9BD5", w=0.75)
             else:
-                _box_shape(slide, 37, cx - rw * 0.12, ay + sh_ * 0.05, rw * 0.24, sh_ * 0.42, fill="FFFFFF", line="000000",
-                           text="HA", size=12, color="000000", lw=1.5)   # 37 = 좌우 화살표
+                if k == 2:
+                    _box_shape(slide, 37, cx - rw * 0.12, ay + sh_ * 0.05, rw * 0.24, sh_ * 0.42, fill="FFFFFF", line="000000",
+                               text="HA", size=12, color="000000", lw=1.5)   # 37 = 좌우 화살표
                 if sto:
-                    for x in (lx, rx):
-                        _link(slide, x, bottoms[0], cx, sto_y + sto_h * 0.15)
+                    for i, x in enumerate(xs):
+                        _link(slide, x, bottoms[i], cx, sto_y + sto_h * 0.15)
             if sto:
                 scx = cx - (rw * 0.12 if v.get("async") else 0)
                 _dbms_storage(slide, scx, sto_y, sto_w, sto_h, sto)
@@ -4349,7 +4361,8 @@ def _hw_box(S, x, y, w, h, fill=None, line="7F7F7F", lw=0.75, shape=1):
     return sh
 
 
-def _hw_write(sh, lines, size, bold_first=True, color="000000"):
+def _hw_write(sh, lines, size, bold_first=True, color="000000", sub=0.85):
+    """sub (2026-12-16 강재규): 첫 줄(호스트·장비명) 아래 줄은 일반체 · 크기 × sub"""
     from pptx.util import Pt, Emu
     from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
     tf = sh.text_frame
@@ -4362,7 +4375,7 @@ def _hw_write(sh, lines, size, bold_first=True, color="000000"):
         p.alignment = PP_ALIGN.CENTER
         r = p.add_run()
         r.text = s_
-        r.font.size = Pt(size)
+        r.font.size = Pt(size if i == 0 else round(size * sub * 2) / 2)
         r.font.bold = bold_first and i == 0
         r.font.color.rgb = _rgb(color)
     return sh
@@ -4504,16 +4517,36 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
                 hx = hx0 + h_i * hw
                 hb = _hw_box(GS, hx + hw * 0.03, vm_top, hw * 0.94, hh, fill="FDE3D3", line=None)
                 hname = host.replace("P4M-", "")
-                _hw_write(hb, [hname], min(vm_pt, _sw_fit(hname, hw * 0.94, vm_pt, 4.0)), bold_first=False)
+                _hw_write(hb, [hname], min(vm_pt, _sw_fit(hname, hw * 0.94, vm_pt, 4.0)), bold_first=True)   # 호스트명 굵게
                 hb.text_frame.vertical_anchor = MSO_ANCHOR.TOP
                 hb.text_frame.word_wrap = False
                 # VM 이름은 칸 폭에 맞춰 한 줄 (2026-12-16: 'DM25-INFRA-01'이 두 줄로 꺾여 칸을 넘던 것)
-                vsize = min([vm_pt] + [_sw_fit(v, hw * 0.84, vm_pt, 4.0) for v in vms])
+                vsize = min([vm_pt * 0.9] + [_sw_fit(v, hw * 0.84, vm_pt * 0.9, 4.0) for v in vms])   # VM 이름은 일반체·작게
                 for v_i, vm in enumerate(vms):
                     gb = _hw_box(GS, hx + hw * 0.08, vm_top + gh * (v_i + 1), hw * 0.84, gh * 0.85, fill="F7C4A6", line=None)
-                    _hw_write(gb, [vm], vsize, bold_first=True)
+                    _hw_write(gb, [vm], vsize, bold_first=False)
                     gb.text_frame.word_wrap = False
                 vm_spans.append((hx + hw * 0.03, hx + hw * 0.97, vm_top + hh))
+        GS._recalculate_extents()
+    # 망 선 위 스위치 (2026-12-16 강재규 메모): 서비스(Active·Standby) 망이 없는 스위치(1G private 등)는
+    #   장비 줄이 아니라 미래로(없으면 관리용) 선 위 오른쪽에 그림 + 아래 라벨
+    online = [d for d in devices if (d.get("kind") or "switch") == "switch" and not d["nets"].get("act")
+              and not d["nets"].get("stb") and (d["nets"].get("mir") or d["nets"].get("mgmt"))]
+    devices = [d for d in devices if d not in online]
+    for j, d in enumerate(online):
+        G = S.add_group_shape()
+        G.name = f"HW {d['title']}"
+        GS = G.shapes
+        net = "mir" if d["nets"].get("mir") else "mgmt"
+        w_ = aw * 0.08
+        cx = ax + aw * 0.93 - j * aw * 0.13
+        ih = w_ * 0.11
+        _hw_device_icon(GS, "switch", cx, ys[net] + ih / 2, w_)
+        txt = [d["title"]] + d["lines"] + ([f"x {d['qty']}"] if d["qty"] > 1 else [])
+        lw2 = max(_text_em_fine(t) for t in txt) * 7 * fs * 12700 + 120000
+        lb = _hw_box(GS, cx - lw2 / 2, ys[net] + ih / 2 + Emu(20000), lw2, Pt(7 * fs) * 1.25 * len(txt) + Emu(50000),
+                     fill=HW_STATUS_FILL.get(d["status"], "CFEEFD"), line="7F7F7F")
+        _hw_write(lb, txt, 7 * fs)
         GS._recalculate_extents()
     # 아래 줄 장비 (스토리지·SAN 스위치·스위치): 그림 + 라벨 + 망 선을 한 그룹으로
     if devices:
@@ -4575,9 +4608,7 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
         if pairs:
             row, dw, xs_of, span = place(pairs)
             floor_ = max([y_ for a_, b_, y_ in vm_spans if a_ < span[1] and b_ > span[0]] + [ys["mir"]])
-            room = (dy - dw * 0.84 * 0.26) - (floor_ + ah * 0.02)   # 스토리지 그림 위 ~ 그 자리 VM 칸 아래
-            if room < dh * 0.9 + dh * 0.75:                        # 스위치와 교차선 + 스위치 라벨 높이
-                pairs = []
+            # (2026-12-16) 자리가 좁아도 스위치를 겹쳐 쌓지 않음: 스토리지 위 간격만 줄여 나란히 + 교차선
         if not pairs:
             row, dw, xs_of, span = place([])
 
@@ -4630,7 +4661,9 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
             iw = min(dw * 0.5, aw * 0.07)
             mid = sum(c for c, _ in sto_tops) / len(sto_tops)
             top_s = min(t for _, t in sto_tops)
-            bot = top_s - dh * 0.9
+            ih0 = iw / 0.6 * 0.11
+            room_ = top_s - (floor_ + ih0 + ah * 0.015)          # 스토리지 위 ~ 그 자리 VM 칸 아래
+            bot = top_s - max(min(dh * 0.9, room_), dh * 0.35)
             xs = [mid + (j - (k - 1) / 2) * iw * 1.3 for j in range(k)]
             ih = 0
             for cx_ in xs:

@@ -32,10 +32,55 @@ FIELDS = [
     ('dbtype', 'DB 종류 및 버전', 't'), ('backup', 'DB 백업', 't'), ('dr', 'DR 구성', 't'),
     ('arch', '그림 형태', 'c'), ('async', 'A-Sync DR 스토리지', 'b'), ('dr_name', 'DR 스토리지 이름', 't'),
     ('caption', '그림 위 문구', 't'), ('server_label', '서버 라벨', 't'), ('storage_label', '스토리지 이름', 't'),
+    ('labels', '서버별 DB 라벨 (/로 나눔)', 't'),
     ('os', '아래 글: OS', 't'), ('server', '아래 글: 서버', 't'), ('storage', '아래 글: 스토리지', 't'),
 ]
 FIELD_KEYS = [k for k, _, _ in FIELDS]
 TEXT_MAX = 300
+
+
+DB_SHORT = {'oracle_ee': 'Oracle', 'oracle_se': 'Oracle', 'mssql': 'MS-SQL'}
+OTHER_DB = [(r'postgre', 'PostgreSQL'), (r'mysql', 'MySQL'), (r'maria', 'MariaDB'), (r'tibero', 'Tibero'),
+            (r'altibase', 'Altibase'), (r'cubrid', 'CUBRID'), (r'mongo', 'MongoDB'), (r'ms-?sql|sql\s*server', 'MS-SQL'),
+            (r'oracle', 'Oracle')]
+
+
+def _db_names(dbtype):
+    """'Oracle 19c Ent. / Postgres16' → ['Oracle', 'PostgreSQL'] (글에 나온 순서)"""
+    t = text(dbtype).lower()
+    hits = sorted((m.start(), name) for pat, name in OTHER_DB for m in [re.search(pat, t)] if m)
+    out = []
+    for _, name in hits:
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def node_labels(servers, dbtype, fallback='DBMS'):
+    """서버 대마다 그림 라벨 (2026-12-16 강재규: 4대를 골라도 2대만 그려지던 것).
+    servers = [(호스트, 수량, DBMS 라이선스 키들)]. 라이선스가 잡힌 서버 = 그 DB(Oracle·MS-SQL),
+    같은 역할(DB-01·DB-02)이면 같은 DB, 나머지는 'DB 종류 및 버전' 글에 나온 다른 DB(예: Postgres16 → PostgreSQL)"""
+    names = _db_names(dbtype)
+    by_role = {}
+    for host, _, keys in servers:
+        if keys:
+            by_role.setdefault(_role(host).upper(), DB_SHORT[keys[0]])
+    used = set(by_role.values())
+    others = [n for n in names if n not in used] or names or [fallback]
+    out, oi, role_other = [], 0, {}
+    for host, qty, keys in servers:
+        role = _role(host).upper()
+        if keys:
+            lab = DB_SHORT[keys[0]]
+        elif role in by_role:
+            lab = by_role[role]
+        else:
+            if role not in role_other:
+                role_other[role] = others[min(oi, len(others) - 1)]
+                oi += 1
+            lab = role_other[role]
+        out += [lab] * max(1, qty)
+    return out
 
 
 def _role(host):
@@ -160,6 +205,7 @@ def pages(items, data=None, res_data=None, master=None, projects=None, case_titl
         if not mine:
             continue
         groups = []
+        node_src = [(_host(it), int(num(it.get('qty')) or 1), _sw_keys(it)) for it, _ in mine]
         for it, c in mine:
             d = it.get('data') or {}
             host = _host(it)
@@ -236,6 +282,10 @@ def pages(items, data=None, res_data=None, master=None, projects=None, case_titl
         val = {**auto, **edited}
         if val.get('async') and 'dr' not in edited:
             val['dr'] = f"{val.get('dr_name') or 'DR Storage'}에 A-Sync"
+        auto['labels'] = ' / '.join(node_labels(node_src, auto['dbtype'], auto['server_label']))
+        if 'labels' not in edited:   # DB 종류 글을 고쳤으면 그 글로 다시
+            val['labels'] = ' / '.join(node_labels(node_src, val.get('dbtype'), val.get('server_label') or 'DBMS'))
+        val['nodes'] = [x.strip() for x in str(val.get('labels') or '').split('/') if x.strip()][:max(n, 1)]
         if 'caption' not in edited:
             val['caption'] = caption(val['arch'], n, bool(val['storage_label']), val['mode'])
         auto['caption'] = caption(auto['arch'], n, bool(auto['storage_label']), auto['mode'])
@@ -250,6 +300,8 @@ def caption(arch, n, storage, mode):
     if arch == 'single':
         return f'단일 구성(서버 {n}대)'
     if arch == 'san':
+        if n > 2:   # 서버 4대 등: '이중화 구성(서버 4대 + 스토리지 1대 + 스위치 2대)' (실제 심의 문서)
+            return f'이중화 구성(서버 {n}대' + (' + 스토리지 1대' if storage else '') + ' + 스위치 2대)'
         return f'이중화 구성({mode.replace("/", "-")})'
     return f'이중화 구성(서버 {n}대' + (' + 스토리지 1대)' if storage else ')')
 

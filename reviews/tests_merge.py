@@ -89,3 +89,25 @@ class UnitNamesTest(SimpleTestCase):
         self.assertEqual(unit_names('DAMS-SAN-TOP/BOT', 2), ['DAMS-SAN-TOP', 'DAMS-SAN-BOT'])
         self.assertEqual(unit_names('DAMS AP 01~03', 3), ['DAMS AP 01', 'DAMS AP 02', 'DAMS AP 03'])
         self.assertEqual(unit_names('KVM', 2), ['KVM (1/2)', 'KVM (2/2)'])
+
+
+class DbmsNodesTest(SimpleTestCase):
+    """DBMS 그림: 고른 서버 대수만큼, 대마다 DB 라벨 (2026-12-16 강재규: 4대를 골라도 2대만 그려지던 것)"""
+    def test_labels_by_license_and_role(self):
+        from .dbms import node_labels, caption
+        got = node_labels([('P4F-DAM-DB-01', 1, ['oracle_ee']), ('P4F-DAM-DB-02', 1, []),
+                           ('P4F-DAM-MST-01', 1, []), ('P4F-DAM-MST-02', 1, [])], 'Oracle 19c Ent. / Postgres16')
+        self.assertEqual(got, ['Oracle', 'Oracle', 'PostgreSQL', 'PostgreSQL'])
+        self.assertEqual(node_labels([('DB-A/S', 2, ['oracle_ee'])], 'Oracle Enterprise 19c'), ['Oracle', 'Oracle'])
+        self.assertEqual(caption('san', 4, True, 'Active/Standby'), '이중화 구성(서버 4대 + 스토리지 1대 + 스위치 2대)')
+
+    def test_engine_draws_all_nodes(self):
+        from pptx import Presentation
+        from .engine import make_ppt
+        prs = Presentation()
+        log = []
+        make_ppt.fill_dbms(prs, [{'title': 'DAMS27', 'arch': 'san', 'storage_label': 'X20', 'mode': 'Active/Standby',
+                                  'nodes': ['Oracle', 'Oracle', 'PostgreSQL', 'PostgreSQL']}], log)
+        texts = [sh.text_frame.text for sl in prs.slides for sh in sl.shapes if sh.has_text_frame]
+        self.assertEqual(texts.count('Oracle'), 2)
+        self.assertEqual(texts.count('PostgreSQL'), 2)
