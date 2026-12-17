@@ -4411,7 +4411,16 @@ def _hw_device_icon(S, kind, cx, bottom, w):
         iw, ih = w * 0.32, w * 0.26
         _hw_box(S, cx - iw / 2, bottom - ih, iw, ih, fill="BFBFBF", line="595959", shape=MSO_SHAPE.CAN)
         return ih
-    iw, ih = w * 0.6, w * 0.11            # 스위치: 납작한 상자 + 포트
+    if kind == "san":   # SAN(FC) 스위치 (2026-12-17 강재규): 남색 상자 + 주황(SAN 선 색) 테두리·포트 2줄 — 일반 스위치와 구분
+        iw, ih = w * 0.6, w * 0.15
+        _hw_box(S, cx - iw / 2, bottom - ih, iw, ih, fill="1F3864", line="ED7D31")
+        k = 8
+        pw = iw * 0.7 / (k * 1.5)
+        for row in (0.22, 0.58):
+            for j in range(k):
+                _hw_box(S, cx - iw * 0.35 + j * pw * 1.5 + pw * 0.25, bottom - ih * (1 - row), pw, ih * 0.22, fill="F4B183", line=None)
+        return ih
+    iw, ih = w * 0.6, w * 0.11            # 일반 스위치: 회색 납작한 상자 + 하늘색 포트 1줄
     _hw_box(S, cx - iw / 2, bottom - ih, iw, ih, fill="404040", line="262626")
     k = 8
     pw = iw * 0.7 / (k * 1.5)
@@ -4661,7 +4670,7 @@ def _draw_hw(slide, area, servers, devices, icon, gen):
             iw = min(dw * 0.5, aw * 0.07)
             mid = sum(c for c, _ in sto_tops) / len(sto_tops)
             top_s = min(t for _, t in sto_tops)
-            ih0 = iw / 0.6 * 0.11
+            ih0 = iw / 0.6 * 0.15
             room_ = top_s - (floor_ + ih0 + ah * 0.015)          # 스토리지 위 ~ 그 자리 VM 칸 아래
             bot = top_s - max(min(dh * 0.9, room_), dh * 0.35)
             xs = [mid + (j - (k - 1) / 2) * iw * 1.3 for j in range(k)]

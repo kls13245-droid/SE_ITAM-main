@@ -367,8 +367,14 @@ function Band({ row, servers, devices, label, onDrop, sel, pick }) {
 }
 
 // PPT와 같은 장비 그림: 스토리지 = 원통, 스위치 = 포트가 있는 납작한 상자
+// SAN(FC) 스위치 = 남색 + 주황 테두리·포트 2줄, 일반 스위치 = 회색 + 하늘색 포트 1줄 (2026-12-17)
 function DevIcon({ kind }) {
   if (kind === 'storage') return <div className="w-8 h-6 mb-0.5 bg-slate-300 border border-slate-500 rounded-[50%/25%]" />;
+  if (kind === 'san') return (
+    <div className="w-[60%] h-3.5 mb-0.5 bg-[#1F3864] border border-[#ED7D31] rounded-sm flex flex-col items-center justify-center gap-[2px] px-1" title="SAN(FC) 스위치">
+      {[0, 1].map(r => <div key={r} className="flex gap-[3px]">{Array.from({ length: 8 }, (_, i) => <span key={i} className="w-1 h-[3px] bg-[#F4B183]" />)}</div>)}
+    </div>
+  );
   return (
     <div className="w-[60%] h-2.5 mb-0.5 bg-slate-700 rounded-sm flex items-center justify-center gap-[3px] px-1">
       {Array.from({ length: 8 }, (_, i) => <span key={i} className="w-1 h-1 bg-sky-300" />)}
