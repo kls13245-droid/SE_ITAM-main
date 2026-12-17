@@ -265,7 +265,7 @@ class EngineDrawTest(TestCase):
         self.assertGreater(wide['595959'], wide['000000'])
         self.assertLess(wide['595959'], wide['ED7D31'])
         group = next(sh for sh in sl.shapes if sh.shape_type == 6 and sh.name == 'HW SAN Switch')
-        icons = [sh for sh in group.shapes if sh.shape_type == 1 and str(sh.fill.fore_color.rgb) == '404040']
+        icons = [sh for sh in group.shapes if sh.shape_type == 1 and str(sh.fill.fore_color.rgb) == '1F3864']   # SAN 스위치 그림: 남색 (PR #184)
         self.assertEqual(len(icons), 2)                      # 스위치 그림 2대
         cross = [sh for sh in group.shapes if sh.shape_type == 9 and sh.width > 0 and sh.height > 0]
         self.assertGreaterEqual(len(cross), 4)               # 스위치 2 × 스토리지 2 교차선
