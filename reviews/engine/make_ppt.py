@@ -3906,10 +3906,50 @@ def _sw_target(prs):
     return sl, len(prs.slides) - 1, (int(W * 0.05), int(H * 0.16), int(W * 0.9), int(H * 0.8)), True, None
 
 
+ARCH_GROUP = "architecture"   # HW·SW 구성도를 담는 그룹 이름 (2026-12-17 강재규)
+_ARCH_KINDS = ("p:sp", "p:grpSp", "p:pic", "p:cxnSp", "p:graphicFrame")
+
+
+def _arch_snapshot(slide):
+    """그리기 전 쪽의 도형 목록 (그린 뒤 새로 생긴 도형만 'architecture' 그룹으로 묶으려고)"""
+    return set(slide.shapes._spTree.iterchildren())
+
+
+def _arch_wrap(slide, before):
+    """(2026-12-17 강재규) 새로 그린 구성도 도형을 쪽 안의 'architecture' 그룹 하나로 묶는다 → PPT에서 한 번에 옮기거나 고침.
+    템플릿에 이미 'architecture' 그룹이 있으면 그 안에 남은 것(견본을 지우고 남은 범례 등)도 함께 넣고, 비었으면 지움"""
+    tree = slide.shapes._spTree
+    tags = {qn(t) for t in _ARCH_KINDS}
+
+    def name_of(e):
+        nv = next(iter(e), None)
+        c = nv.find(qn("p:cNvPr")) if nv is not None else None
+        return (c.get("name") if c is not None else "") or ""
+
+    def is_ph(e):
+        return e.find(".//" + qn("p:ph")) is not None
+    new = [e for e in tree.iterchildren() if e not in before and e.tag in tags and not is_ph(e)]
+    if not new:
+        return None
+    old = [e for e in tree.iterchildren() if e.tag == qn("p:grpSp") and e not in new and name_of(e).strip().lower() == ARCH_GROUP]
+    grp = slide.shapes.add_group_shape()
+    grp.name = ARCH_GROUP
+    for e in old:
+        if not any(ch.tag in tags for ch in e):
+            tree.remove(e)
+        else:
+            grp._element.append(e)
+    for e in new:
+        grp._element.append(e)
+    grp.shapes._recalculate_extents()
+    return grp
+
+
 def fill_sw_config(prs, cfg, log, task=""):
     from pptx.util import Pt, Emu
     from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
     slide, idx, area, new, asis_area = _sw_target(prs)
+    snaps = {id(slide): (slide, _arch_snapshot(slide))}
     if new:
         if slide.shapes.title is not None:
             slide.shapes.title.text_frame.text = "Technical Architecture 변화 (SW Configuration)"
@@ -3934,6 +3974,7 @@ def fill_sw_config(prs, cfg, log, task=""):
     if asis_frames and tobe_frames and _split_pages((cfg.get("opts") or {}).get("split"), n_a, n_t, SW_SPLIT_AT):
         # 서버가 많으면 AS-IS·TO-BE를 한 쪽씩 (2026-12-09): 이 쪽 = AS-IS, 바로 뒤 복사한 쪽 = TO-BE
         dup = duplicate_slide(prs, slide, idx)
+        snaps[id(dup)] = (dup, _arch_snapshot(dup))
         full = _sw_full_area(slide, area, asis_area)
         _sw_only_row(slide, "asis")
         _sw_only_row(dup, "tobe")
@@ -3955,6 +3996,8 @@ def fill_sw_config(prs, cfg, log, task=""):
             _draw_sw(slide, area, tobe_frames, task, SW_GROUP_TOBE, opts)
         else:   # 그릴 박스가 없으면 N/A (S/W만 구매하고 박스를 넣지 않은 경우 등, 템플릿 견본이 남던 것)
             _draw_sw(slide, area, [], task, SW_GROUP_TOBE)
+    for sl_, before_ in snaps.values():
+        _arch_wrap(sl_, before_)
     log.append(f"[완료] SW 구성도: 편집값 서버 박스 {n_t}개" + (f" (AS-IS {n_a}개)" if n_a else "")
                + f" → 슬라이드 {', '.join(map(str, nos))}" + (" (새 쪽)" if new else "")
                + (" (AS-IS·TO-BE 쪽 나눔)" if len(nos) > 1 else ""))
@@ -4311,6 +4354,7 @@ def _tc_clear(tc):
 
 def fill_hw_config(prs, cfg, log):
     slide, idx, areas, icon, new, cells = _hw_target(prs)
+    snaps = {id(slide): (slide, _arch_snapshot(slide))}
     servers, devices = cfg["servers"], cfg["devices"]
     a_srv, a_dev = [x for x in servers if x.get("asis")], [x for x in devices if x.get("asis")]
     t_srv, t_dev = [x for x in servers if not x.get("asis")], [x for x in devices if not x.get("asis")]
@@ -4333,6 +4377,7 @@ def fill_hw_config(prs, cfg, log):
                 e.getparent().remove(e)
         _tc_clear(cells.get("asis"))
         dup = duplicate_slide(prs, slide, idx)
+        snaps[id(dup)] = (dup, _arch_snapshot(dup))
         _draw_hw(slide, _hw_one_row(slide, "asis"), a_srv, a_dev, icon, gen)
         _draw_hw(dup, _hw_one_row(dup, "tobe"), t_srv, t_dev, icon, _id_gen(dup))
         nos.append(idx + 2)
@@ -4380,6 +4425,8 @@ def fill_hw_config(prs, cfg, log):
                     for r in para.runs[1:]:
                         r._r.getparent().remove(r._r)
                 break
+    for sl_, before_ in snaps.values():
+        _arch_wrap(sl_, before_)
     vm_n = sum(len(v) for s_ in servers for _, v in s_["vmhosts"])
     log.append(f"[완료] HW 구성도: TO-BE 편집값 서버 {len(t_srv)}묶음·장비 {len(t_dev)}개·VM {vm_n}개"
                + (f" (AS-IS 서버 {len(a_srv)}묶음·장비 {len(a_dev)}개)" if a_srv or a_dev else "")
