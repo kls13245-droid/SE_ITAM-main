@@ -448,6 +448,7 @@ def build_추진내용(sh, project=None):
     hw = {"Server": 0.0, "Storage": 0.0, "SAN Switch": 0.0, "Switch": 0.0}
     sw, task_name = {}, project or ""
     sw_red = set()   # 변경(증설) License (빨간 글씨)
+    own_names = set()   # 자사SW 줄 이름 (업무명 줄과 합칠 후보)
     oc, _ = origin_cols(sh)
     pc = project_col(sh) if project else None
     for r in range(3, sh.last_row(3) + 1):
@@ -492,6 +493,19 @@ def build_추진내용(sh, project=None):
                 sw[name] = sw.get(name, 0) + qty
                 if origin_at(sh, r, oc) == "변경(증설)":
                     sw_red.add(name)
+                if own_sw(t_type, manuf):
+                    own_names.add(name)
+
+    # (2026-12-17 강재규) 자사SW 줄 이름이 업무명의 앞부분이면(License 'DAMS' ↔ 업무명 'DAMS27' 업그레이드) 업무명 한 줄로 합침.
+    #   'DAMS27'과 'DAMS'가 두 줄로 나와 기존 제품이 또 들어간 것처럼 보이던 것
+    tn = _norm(task_name)
+    for n in [x for x in sw if x in own_names]:
+        base = _norm(n.split(" ")[0])
+        if tn and base and tn != _norm(n) and tn.startswith(base) and task_name not in sw:
+            sw[task_name] = sw.pop(n)
+            if n in sw_red:
+                sw_red.discard(n)
+                sw_red.add(task_name)
 
     rows = [R(["H/W", k, qty_str(v) + "ea"], group="H/W", red=(1, 2) if "증설" in k else ()) for k, v in hw.items() if v > 0]
     sw_rows = []

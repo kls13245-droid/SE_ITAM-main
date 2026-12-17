@@ -269,3 +269,20 @@ class PptReviewFixTest(SimpleTestCase):
         ws = spec.build_workbook('DAMS27', items)[spec.SRC_SHEET]
         vals = [c.value for row in ws.iter_rows() for c in row]
         self.assertIn('DAMS27 서버 랙', vals)
+
+
+class SwRowTaskMergeTest(SimpleTestCase):
+    def test_own_sw_prefix_merged_into_task(self):
+        """License 'DAMS'(신규, 업그레이드) + 'DAMS 3.0'(기존) → 추진 내용 S/W는 'DAMS27' 한 줄 (2026-12-17 강재규)"""
+        import tempfile
+        import openpyxl
+        from .engine import make_ppt
+        srv_old = {**srv('P4F-DAM-DB-01'), 'origin': 'existing'}
+        new = {'block': 'license', 'kind': 'SW', 'maker': '미래로시스템', 'model': 'DAMS', 'qty': None, 'origin': 'new', 'data': {}}
+        old = {'block': 'license', 'kind': 'SW', 'maker': '미래로시스템', 'model': 'DAMS', 'qty': 10, 'origin': 'existing', 'data': {'version': '3.0'}}
+        wb = spec.build_workbook('DAMS27', [srv_old, new, old])
+        p = tempfile.mktemp(suffix='.xlsx')
+        wb.save(p)
+        sh = make_ppt.Sheet(openpyxl.load_workbook(p, data_only=True)[spec.SRC_SHEET])
+        rows, _ = make_ppt.build_추진내용(sh)
+        self.assertEqual([r[0]['cells'][1] for r in rows], ['DAMS27'])
