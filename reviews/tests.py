@@ -23,6 +23,17 @@ from catalog.models import CpuSpec, MasterList, PartCode, ValueAlias
 XLSM = 'application/vnd.ms-excel.sheet.macroEnabled.12'
 
 
+
+def arch_items(slide):
+    """쪽 도형 + 'architecture' 그룹 안 도형 (2026-12-17: HW·SW 구성도를 'architecture' 그룹 하나로 묶음)"""
+    out = []
+    for sh in slide.shapes:
+        if sh.shape_type == 6 and sh.name == 'architecture':
+            out += list(sh.shapes)
+        else:
+            out.append(sh)
+    return out
+
 def make_workbook(cis_r660='Q430-128953', with_spec=True):
     """심의 매크로 엑셀을 흉내 낸 작은 워크북 (DB 시트 + 이름 관리자 + CPU 호환 모델 + 구매 사양)"""
     wb = openpyxl.Workbook()
@@ -3279,7 +3290,7 @@ class SwArchTest(TestCase):
         # 같은 쪽에 다시 그리면 그 자리(그룹)를 바꿈 — 쪽이 늘지 않음
         make_ppt.fill_sw_config(prs, cfg, log, 'AEGIS')
         self.assertEqual(len(prs.slides), 1)
-        groups = [sh.name for sh in prs.slides[0].shapes if sh.shape_type == 6]
+        groups = [sh.name for sh in arch_items(prs.slides[0]) if sh.shape_type == 6]
         asis = any(b.get('asis') for b in cfg['boxes'])
         self.assertEqual(sorted(groups), sorted([make_ppt.SW_GROUP_TOBE] + ([make_ppt.SW_GROUP_ASIS] if asis else [])))
 
@@ -3855,31 +3866,31 @@ class BugFix1209Test(ReviewBase):
         self.assertIn('(AS-IS 서버 1묶음·장비 0개)', log)
         self.assertIn('(AS-IS 1개)', log)
         sw_slide, hw_slide = prs.slides[0], prs.slides[1]
-        self.assertEqual(sorted(sh.name for sh in sw_slide.shapes if sh.shape_type == 6),
+        self.assertEqual(sorted(sh.name for sh in arch_items(sw_slide) if sh.shape_type == 6),
                          [make_ppt.SW_GROUP_ASIS, make_ppt.SW_GROUP_TOBE])
         self.assertFalse(any(sh.has_text_frame and sh.text_frame.text == 'N/A' for sh in sw_slide.shapes))   # AS-IS 견본 N/A 지움
         tbl = next(sh for sh in hw_slide.shapes if sh.has_table).table
         self.assertEqual(tbl.cell(1, 1).text, '')
-        groups = {sh.name: sh for sh in hw_slide.shapes if sh.shape_type == 6}
+        groups = {sh.name: sh for sh in arch_items(hw_slide) if sh.shape_type == 6}
         self.assertEqual(sorted(groups), ['HW DB-A/S', 'HW L2', 'HW WEB01/02'])
         self.assertTrue(any(x.shape_type == 9 for x in groups['HW WEB01/02'].shapes))   # 세로 망 선이 그룹 안에
         self.assertGreater(len(groups['HW L2'].shapes), 2)                             # 스위치 그림 + 라벨
         # (2026-12-10) 기존 장비는 AS-IS 줄과 TO-BE 줄 모두에, 신규는 TO-BE 줄에만
         mid = tbl.rows[0].height + tbl.rows[1].height + next(sh for sh in hw_slide.shapes if sh.has_table).top
-        tops = lambda n: sorted(sh.top < mid for sh in hw_slide.shapes if sh.shape_type == 6 and sh.name == n)  # noqa: E731
+        tops = lambda n: sorted(sh.top < mid for sh in arch_items(hw_slide) if sh.shape_type == 6 and sh.name == n)  # noqa: E731
         self.assertEqual(tops('HW DB-A/S'), [False, True])   # AS-IS 1 + TO-BE 1
         self.assertEqual(tops('HW WEB01/02'), [False])       # TO-BE만
         # TO-BE 줄에서 서버 순서 = 기존 → 신규
-        tobe = sorted((sh.left, sh.name) for sh in hw_slide.shapes if sh.shape_type == 6 and sh.top >= mid and sh.name != 'HW L2')
+        tobe = sorted((sh.left, sh.name) for sh in arch_items(hw_slide) if sh.shape_type == 6 and sh.top >= mid and sh.name != 'HW L2')
         self.assertEqual([n for _, n in tobe], ['HW DB-A/S', 'HW WEB01/02'])
         # AS-IS 줄은 지금 모습(흰색), TO-BE 줄 신규 = 신규 색
         fills = lambda g: {x.fill.fore_color.rgb for x in g.shapes if x.shape_type == 1 and x.fill.type == 1}  # noqa: E731
-        a_db = next(sh for sh in hw_slide.shapes if sh.shape_type == 6 and sh.name == 'HW DB-A/S' and sh.top < mid)
+        a_db = next(sh for sh in arch_items(hw_slide) if sh.shape_type == 6 and sh.name == 'HW DB-A/S' and sh.top < mid)
         self.assertIn('FFFFFF', {str(c) for c in fills(a_db)})
         self.assertFalse({'CFEEFD', 'D9F2D0'} & {str(c) for c in fills(a_db)})
         self.assertIn('CFEEFD', {str(c) for c in fills(groups['HW WEB01/02'])})
         # SW: TO-BE 칸에 기존 박스(DB-A/S)도 같이 (박스 색은 칠하지 않음)
-        sw_g = {sh.name: sh for sh in sw_slide.shapes if sh.shape_type == 6}
+        sw_g = {sh.name: sh for sh in arch_items(sw_slide) if sh.shape_type == 6}
         tobe_txt = make_ppt._el_text(sw_g[make_ppt.SW_GROUP_TOBE]._element)
         self.assertIn('DB-A/S', tobe_txt)
         self.assertIn('WEB01/02', tobe_txt)
@@ -4519,13 +4530,20 @@ class HwPair1210Test(TestCase):
         log = []
         make_ppt.fill_hw_config(prs, cfg, log)
         sl = prs.slides[1]
+        # (2026-12-17) 구성도는 'architecture' 그룹 하나에. 같은 쪽에 다시 그려도 그룹이 늘지 않음
+        self.assertEqual([g.name for g in sl.shapes if g.shape_type == 6], ['architecture'])
+        n_slides = len(prs.slides)
+        make_ppt.fill_hw_config(prs, cfg, [])
+        self.assertEqual(len(prs.slides), n_slides)
+        self.assertEqual([g.name for g in sl.shapes if g.shape_type == 6], ['architecture'])
+        self.assertEqual(sum(1 for g in arch_items(sl) if g.shape_type == 6 and g.name == 'HW MANL-ADMS-NEW'), 1)
         tbl = next(sh for sh in sl.shapes if sh.has_table)
         mid = tbl.top + tbl.table.rows[0].height + tbl.table.rows[1].height
         tobe = sorted((g.left, g.name, sum(1 for x in g.shapes if x.shape_type == 1 and x.fill.type == 1 and str(x.fill.fore_color.rgb) == 'D9D9D9'))
-                      for g in sl.shapes if g.shape_type == 6 and g.top >= mid)
+                      for g in arch_items(sl) if g.shape_type == 6 and g.top >= mid)
         self.assertEqual([(n, k) for _, n, k in tobe],
                          [('HW MANL-ADMS-DB-A/S', 2), ('HW MANL-ADMS-SVC-A/S', 2), ('HW MANL-ADMS-CTR', 1), ('HW MANL-ADMS-NEW', 1)])   # 서버 그림 2대
-        lab = next(g for g in sl.shapes if g.shape_type == 6 and g.name == 'HW MANL-ADMS-DB-A/S')
+        lab = next(g for g in arch_items(sl) if g.shape_type == 6 and g.name == 'HW MANL-ADMS-DB-A/S')
         self.assertIn('D9F2D0', {str(x.fill.fore_color.rgb) for x in lab.shapes if x.shape_type == 1 and x.fill.type == 1})   # 증설 색
 
 
@@ -4555,7 +4573,7 @@ class SwPair1210Test(TestCase):
         prs = P(io.BytesIO(_arch_template()))
         log = []
         make_ppt.fill_sw_config(prs, cfg, log, 'ADMS')
-        g = {sh.name: sh for sh in prs.slides[0].shapes if sh.shape_type == 6}
+        g = {sh.name: sh for sh in arch_items(prs.slides[0]) if sh.shape_type == 6}
         tobe = make_ppt._el_text(g[make_ppt.SW_GROUP_TOBE]._element)
         self.assertIn('MANL-ADMS-DB-A/S', tobe)
         self.assertNotIn('MANL-ADMS-DB-S', tobe)
