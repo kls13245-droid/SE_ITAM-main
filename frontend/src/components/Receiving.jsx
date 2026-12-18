@@ -89,7 +89,7 @@ export function PjtPicker({ value, onPick }) {
 }
 
 // 새 프로젝트 (2026-12-18 강민수): PJT 코드는 심의에서 정하고 최종 심의 자료가 발주로 넘어가므로,
-// PJT 검색 대신 '진행 중인 심의건 중 PJT 코드가 정해진 것'만 보여 주고 고른다 (GET /api/receiving/pjt-choices/).
+// PJT 검색 대신 '심의가 완료된 심의건 중 PJT 코드가 정해진 것'만 보여 주고 고른다 (GET /api/receiving/pjt-choices/).
 // 고르면 심의건·이름(업무명)·고객사가 함께 채워진다. 이미 프로젝트로 만든 PJT 는 고를 수 없음.
 function NewProject({ onClose, onCreated, showToast }) {
   const [choices, setChoices] = useState(null);
@@ -128,13 +128,13 @@ function NewProject({ onClose, onCreated, showToast }) {
         <div className="p-5 space-y-3 text-sm">
           <div>
             <div className="flex items-end justify-between gap-2">
-              <span className="text-slate-600">PJT 코드 <b className="text-red-500">*</b> <span className="text-xs text-slate-400">진행 중인 심의건에 정해 둔 PJT 코드에서 고릅니다</span></span>
+              <span className="text-slate-600">PJT 코드 <b className="text-red-500">*</b> <span className="text-xs text-slate-400">심의가 완료된 심의건에 정해 둔 PJT 코드에서 고릅니다</span></span>
               {choices && <span className="text-xs text-slate-400 shrink-0">심의건 {caseCount}건 · PJT {choices.length}개</span>}
             </div>
             <input className={`${input} w-full mt-1`} value={q} onChange={(e) => setQ(e.target.value)} placeholder="PJT 코드·심의 업무명·고객사로 좁히기" aria-label="PJT 좁히기" />
             <div className="mt-1.5 max-h-64 overflow-auto border border-slate-200 rounded-lg divide-y divide-slate-100" role="listbox" aria-label="심의건 PJT">
               {!choices ? <div className="p-4 text-center text-slate-400"><Loader2 size={16} className="animate-spin inline" /></div>
-                : choices.length === 0 ? <div className="p-4 text-slate-500 text-xs leading-relaxed">진행 중인 심의건 중 PJT 코드가 정해진 건이 없습니다.<br />ADB 심의 › H/W SPEC 산정 › 견적서에서 심의건의 PJT 코드를 먼저 넣어 주세요.</div>
+                : choices.length === 0 ? <div className="p-4 text-slate-500 text-xs leading-relaxed">심의가 완료된 심의건 중 PJT 코드가 정해진 건이 없습니다.<br />심의건을 「완료」로 바꾸고, ADB 심의 › H/W SPEC 산정 › 견적서에서 PJT 코드를 넣어 주세요.</div>
                 : shown.length === 0 ? <div className="p-4 text-center text-slate-400 text-xs">맞는 PJT 가 없습니다.</div>
                 : shown.map((c) => {
                   const on = picked === c;
