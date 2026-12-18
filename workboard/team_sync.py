@@ -25,6 +25,41 @@ BUNDLED = Path(__file__).resolve().parent / 'sample_board.json'
 _last_try = {'at': 0.0, 'error': ''}
 
 
+def to_ms(v):
+    """보드 시각 → 밀리초 숫자 (2026-12-18 강민수: 일부 카드·기록이 '2026-12-17T17:35:00+09:00' 글자로 들어와
+    숫자와 섞여 정렬이 깨짐 → 숫자·숫자 글자·ISO 시각 글자 모두 밀리초로. 못 읽으면 None)"""
+    from datetime import datetime, timedelta, timezone
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return int(v)
+    s = str(v).strip()
+    if not s:
+        return None
+    if s.lstrip('-').isdigit():
+        return int(s)
+    try:
+        dt = datetime.fromisoformat(s.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:   # 시간대 없으면 한국 시각으로 본다
+        dt = dt.replace(tzinfo=timezone(timedelta(hours=9)))
+    return int(dt.timestamp() * 1000)
+
+
+def normalize(data):
+    """tasks·logs 의 시각 칸(at·createdAt·updatedAt·order)을 밀리초 숫자로 맞춘다 (제자리에서 바꾸고 돌려줌)"""
+    for t in data.get('tasks', []):
+        if isinstance(t, dict):
+            for k in ('createdAt', 'updatedAt', 'order'):
+                if k in t:
+                    t[k] = to_ms(t[k])
+    for lg in data.get('logs', []):
+        if isinstance(lg, dict) and 'at' in lg:
+            lg['at'] = to_ms(lg['at'])
+    return data
+
+
 def cache_path():
     return Path(getattr(settings, 'TEAM_BOARD_CACHE', None) or ((settings.DATA_DIR or settings.BASE_DIR) / 'team_board.json'))
 

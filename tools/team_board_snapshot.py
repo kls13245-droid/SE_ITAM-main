@@ -30,10 +30,35 @@ def read(path):
     return out
 
 
+def to_ms(v):
+    """시각 → 밀리초 숫자 (숫자·숫자 글자·ISO 글자 모두). workboard/team_sync.to_ms 와 같은 규칙 (2026-12-18)"""
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return int(v)
+    s = str(v).strip()
+    if s.lstrip('-').isdigit():
+        return int(s)
+    try:
+        dt = datetime.fromisoformat(s.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone(timedelta(hours=9)))
+    return int(dt.timestamp() * 1000)
+
+
 def build(tasks_path, logs_path):
     tasks = [{'id': i, **{k: d.get(k) for k in TASK_KEYS if k in d}} for i, d in read(tasks_path)]
+    for t in tasks:
+        for k in ('createdAt', 'updatedAt'):
+            if k in t:
+                t[k] = to_ms(t[k])
     tasks.sort(key=lambda t: (t.get('createdAt') or 0))
     logs = [{'id': i, **{k: d.get(k) for k in LOG_KEYS if k in d}} for i, d in read(logs_path) if d.get('text')]
+    for lg in logs:
+        if 'at' in lg:
+            lg['at'] = to_ms(lg['at'])
     logs.sort(key=lambda l: (l.get('at') or 0), reverse=True)
     kst = timezone(timedelta(hours=9))
     return {'source': 'team-board', 'snapshot_at': datetime.now(kst).isoformat(timespec='seconds'),

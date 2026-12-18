@@ -196,6 +196,7 @@ def _snap_label(data, info):
 
 def _sample(refresh=False):
     data, info = team_sync.load(force=refresh)
+    data = team_sync.normalize(data)   # 시각이 글자로 섞여 들어와도 정렬·표시가 되게 (2026-12-18)
     keys = {c['key'] for c in SAMPLE_COLUMNS}
     tasks = []
     for t in data.get('tasks', []):
