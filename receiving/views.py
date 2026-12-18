@@ -170,7 +170,9 @@ def line_reason(request, line_id):
 def confirm_round(request, round_id):
     r = CheckRound.objects.get(id=round_id)
     units = services.confirm(r, request.user)
-    return JsonResponse({**round_dict(r), 'units_created': len(units)})
+    reg = getattr(r, 'intake_registered', None) or {}
+    return JsonResponse({**round_dict(r), 'units_created': len(units),
+                         'intake_registered': len(reg.get('placed') or []), 'intake_waiting': reg.get('waiting', 0)})
 
 
 @api('POST')

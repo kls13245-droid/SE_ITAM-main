@@ -39,7 +39,8 @@ class IntakeRack(models.Model):
 class IntakeServer(models.Model):
     TYPE_CHOICES = [('server', '서버'), ('storage', '스토리지'), ('switch', '스위치'), ('kvm', 'KVM')]   # KVM 2026-12-15
 
-    rack = models.ForeignKey(IntakeRack, on_delete=models.PROTECT, related_name='servers', verbose_name="랙")
+    # 사이트 현황으로 넘긴 장비는 rack 을 비우고(origin_rack 에 원래 랙) 기록으로 남긴다 (2026-12-18 강민수)
+    rack = models.ForeignKey(IntakeRack, on_delete=models.PROTECT, related_name='servers', null=True, blank=True, verbose_name="랙")
     start_u = models.PositiveIntegerField(verbose_name="시작 U")
     size_u = models.PositiveIntegerField(default=1, verbose_name="크기 (U)")
     asset_type = models.CharField(max_length=10, choices=TYPE_CHOICES, default='server', verbose_name="종류")
@@ -54,6 +55,16 @@ class IntakeServer(models.Model):
     setup = models.JSONField(default=dict, blank=True, verbose_name="셋업 정보")
     # 후면 포트 구성·연결 (assets/rear.py, 사이트 현황과 같은 형식, 2026-12-15)
     rear = models.JSONField(default=dict, blank=True, verbose_name="후면 포트")
+    # 발주·납품 비교에서 확정한 입고 장비에서 자동 등록 (2026-12-18 강민수)
+    receiving_unit = models.OneToOneField('receiving.ReceivingUnit', on_delete=models.SET_NULL, null=True, blank=True,
+                                          related_name='intake_server', verbose_name="입고 장비 (발주·납품 비교)")
+    # 사이트 현황·H/W 현황으로 넘김 (2026-12-18 강민수)
+    origin_rack = models.ForeignKey(IntakeRack, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='transferred_servers', verbose_name="넘기기 전 랙")
+    transferred_to = models.ForeignKey('assets.ServerAsset', on_delete=models.SET_NULL, null=True, blank=True,
+                                       related_name='intake_records', verbose_name="넘긴 랙 장비 (사이트 현황)")
+    transferred_where = models.CharField(max_length=300, blank=True, verbose_name="넘긴 곳 (캠퍼스 › 건물 › 랙 U)")
+    transferred_at = models.DateTimeField(null=True, blank=True, verbose_name="넘긴 시각")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="만든 시각")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="수정 시각")
     history = HistoricalRecords()

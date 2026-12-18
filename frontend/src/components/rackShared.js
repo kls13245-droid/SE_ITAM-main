@@ -31,3 +31,12 @@ export function useFit(maxTotal) {
   return [ref, px];
 }
 
+
+// 랙의 데이터센터 안 실제 위치 (2026-12-18 강민수): 좌표 X·Y (숫자 또는 s숫자) + 선택: 층 · 실/구역
+export const rackXY = (r) => [r?.x && `X : ${r.x}`, r?.y && `Y : ${r.y}`].filter(Boolean).join(', ');
+export const rackPlace = (r) => [r?.floor, r?.room, rackXY(r)].filter(Boolean).join(' · ');
+export const rackPlaceShort = (r) => [r?.x && `X:${r.x}`, r?.y && `Y:${r.y}`].filter(Boolean).join(' ');
+export const COORD_RE = /^[sS]?\d{1,6}$/;   // 서버 assets/views.py COORD_RE 와 같은 규칙
+export const cleanCoord = (v) => String(v || '').replace(/\s+/g, '').toLowerCase();
+// 열·번호 정렬: 숫자는 숫자로, 글자는 글자로 (A, B, … / 1, 2, 10)
+export const natCmp = (a, b) => String(a).localeCompare(String(b), 'ko', { numeric: true, sensitivity: 'base' });

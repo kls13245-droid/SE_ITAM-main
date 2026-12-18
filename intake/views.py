@@ -24,6 +24,10 @@ from .models import IntakeFile, IntakeRack, IntakeServer
 
 
 def _rack_response(rack, **extra):
+    reg = getattr(rack, '_registered', None)   # 랙 저장 때 납품 확정 장비를 자동으로 올렸으면 알림
+    if reg and reg['placed']:
+        extra['registered'] = reg
+        extra['warnings'] = list(extra.get('warnings') or []) + reg['warnings']
     return JsonResponse({'rack': sv.rack_detail(rack), 'racks': sv.rack_list(), **extra})
 
 
@@ -51,6 +55,29 @@ def rack_detail(request, rack_id):
         sv.delete_file(f)
     rack.delete()
     return JsonResponse({'racks': sv.rack_list()})
+
+
+@api('POST')
+def receiving(request, rack_id):
+    """같은 PJT 의 납품 확정 장비 중 아직 안 올린 것을 빈 자리에 다시 올림 (2026-12-18)"""
+    from .flow import register_receiving
+    rack = IntakeRack.objects.get(id=rack_id)
+    if not rack.pjt_code:
+        raise ValidationError('이 랙에 PJT 코드가 없습니다. 랙 정보에서 PJT 를 먼저 골라 주세요.')
+    res = register_receiving(rack.pjt_code)
+    return _rack_response(rack, registered=res, warnings=res['warnings'])
+
+
+@api('POST')
+def transfer(request, rack_id):
+    """셋업 끝난 장비를 사이트 현황 랙 + H/W 현황으로 넘김. dry_run=true 면 검사만 (2026-12-18)"""
+    from .flow import transfer as do_transfer
+    rack = IntakeRack.objects.get(id=rack_id)
+    data = body(request)
+    res = do_transfer(rack, data, user=request.user, dry_run=bool(data.get('dry_run')))
+    if not res['done']:
+        return JsonResponse({'plan': res})
+    return _rack_response(rack, plan=res)
 
 
 @api('POST')

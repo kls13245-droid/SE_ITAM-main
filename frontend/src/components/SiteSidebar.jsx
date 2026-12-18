@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Plus, Pencil, Trash2, RefreshCw, CheckCircle, X, ChevronRight, AlertTriangle, Check } from 'lucide-react';
 import { REGIONS, REGION_COLOR, kindTag, classify, buildingName } from './siteStandard';
+import { rackPlace, rackPlaceShort } from './rackShared';
 
 /*
  * 사이트 현황 왼쪽 사이드바 (2026-12-16 강민수 요청 — 위쪽 사이트 칩 줄 대신)
@@ -127,12 +128,13 @@ export default function SiteSidebar({
                     const on = shown.has(r.id);
                     return (
                       <li key={r.id}>
-                        <button role="checkbox" aria-checked={on} onClick={() => onToggleRack(r.id)}
+                        <button role="checkbox" aria-checked={on} onClick={() => onToggleRack(r.id)} title={rackPlace(r) ? `${r.name} · ${rackPlace(r)}` : r.name}
                           className={`w-full flex items-center gap-2 pl-1 pr-1.5 py-1 rounded-md text-left ${on ? 'text-slate-900' : 'text-slate-500 hover:bg-slate-50'}`}>
                           <span className={`w-3.5 h-3.5 rounded-[4px] border flex items-center justify-center shrink-0 ${on ? 'bg-blue-600 border-blue-600 text-white' : 'border-slate-300 bg-white'}`}>
                             {on && <Check size={11} strokeWidth={3} />}
                           </span>
                           <span className={`text-[12.5px] truncate ${on ? 'font-semibold' : ''}`}>{r.name}</span>
+                          {rackPlaceShort(r) && <span className="text-[10.5px] text-rose-500/80 font-mono shrink-0">{rackPlaceShort(r)}</span>}
                           <span className="ml-auto text-[11px] text-slate-400 shrink-0">{(r.servers || []).length}대</span>
                         </button>
                       </li>

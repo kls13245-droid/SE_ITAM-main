@@ -47,6 +47,9 @@ def server_dict(s, macs=None, files=None, parts=None, matched=None):
             'macs': [mac_dict(m) for m in (macs if macs is not None else s.macs.all())],
             'parts': [part_dict(p) for p in (parts if parts is not None else s.parts.all())],
             'setup': s.setup or {},
+            'receiving_unit': s.receiving_unit_id,
+            'transferred_where': s.transferred_where,
+            'transferred_at': timezone.localtime(s.transferred_at).isoformat() if s.transferred_at else '',
             'files': all_files}
 
 
@@ -92,7 +95,17 @@ def rack_detail(r):
                                     list(s.matched_files.all())) for s in servers],
             'files': [file_dict(f) for f in rack_files if f.kind == 'RACK_SETUP'],
             'parts_files': parts_files,
+            'transferred': [{'id': s.id, 'hostname': s.hostname, 'model_name': s.model_name, 'asset_type': s.asset_type,
+                             'serial_number': s.serial_number or '', 'where': s.transferred_where,
+                             'at': timezone.localtime(s.transferred_at).isoformat() if s.transferred_at else ''}
+                            for s in r.transferred_servers.order_by('-transferred_at', 'id')],
+            'receiving': receiving_status(r),
             'project': pjt_info(r.pjt_code)}
+
+
+def receiving_status(r):
+    from .flow import receiving_status as rs
+    return rs(r)
 
 
 def rack_list():
@@ -139,6 +152,9 @@ def save_rack(data, rack=None, user=None):
     rack.note = str(data.get('note') or '').strip()
     rack.pjt_code = clean_pjt(data.get('pjt_code'))
     rack.save()
+    if rack.pjt_code:   # 같은 PJT 의 납품 확정 장비 중 아직 안 올린 것을 빈 자리에 자동 등록 (2026-12-18)
+        from .flow import register_receiving
+        rack._registered = register_receiving(code=rack.pjt_code)
     return rack
 
 
@@ -161,7 +177,7 @@ def save_server(rack, data, server=None):
     if sn:
         other = IntakeServer.objects.filter(serial_number__iexact=sn).exclude(id=server.id if server else None).first()
         if other:
-            raise ValidationError(f"S/N {sn}은(는) 이미 '{other}'({other.rack.name} U{other.start_u})에 있습니다.")
+            raise ValidationError(f"S/N {sn}은(는) 이미 '{other}'({_where(other)})에 있습니다.")
     server = server or IntakeServer(rack=rack)
     server.start_u, server.size_u, server.asset_type = start_u, size_u, asset_type
     server.hostname = _text(data, 'hostname', 150)
@@ -173,13 +189,21 @@ def save_server(rack, data, server=None):
     return server
 
 
+def _where(s):
+    """사내 입고 장비가 있는 곳 (넘긴 장비는 넘긴 곳)"""
+    if s.rack_id:
+        return f"{s.rack.name} U{s.start_u}"
+    return f"사이트 현황으로 넘김: {s.transferred_where}" if s.transferred_at else '랙 없음'
+
+
 def server_warnings(server):
     """막지는 않고 알려 줄 것: 호스트명이 다른 사내 입고 장비와 같음"""
     out = []
     if server.hostname:
-        dup = IntakeServer.objects.filter(hostname__iexact=server.hostname).exclude(id=server.id).select_related('rack')
+        dup = (IntakeServer.objects.filter(hostname__iexact=server.hostname, rack__isnull=False)
+               .exclude(id=server.id).select_related('rack'))
         for o in dup[:3]:
-            out.append(f"호스트명 {server.hostname}이(가) {o.rack.name} U{o.start_u}에도 있습니다.")
+            out.append(f"호스트명 {server.hostname}이(가) {_where(o)}에도 있습니다.")
     return out
 
 
@@ -188,7 +212,7 @@ def mac_warnings(macs, server_id):
     values = {m['mac'] for m in macs}
     out = []
     for m in IntakeMac.objects.filter(mac__in=values).exclude(server_id=server_id).select_related('server__rack'):
-        out.append(f"MAC {m.mac}이(가) {m.server.rack.name} '{m.server}'에도 있습니다.")
+        out.append(f"MAC {m.mac}이(가) {_where(m.server)} '{m.server}'에도 있습니다.")
     return out
 
 
