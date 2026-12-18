@@ -14,6 +14,8 @@ import { ALL_VIEWS, COMING_SOON } from './components/navConfig';
 import SiteSidebar from './components/SiteSidebar';
 import { buildingGroups } from './components/siteStandard';
 import RackBoard from './components/RackBoard';
+import RackInfoModal from './components/RackInfoModal';
+import { findBuilding } from './components/rackShared';
 import MoveElsewhere from './components/MoveElsewhere';
 import Dashboard from './components/Dashboard';
 import ServerForm from './components/ServerForm';
@@ -69,8 +71,6 @@ export default function App() {
   const [activePort, setActivePort] = useState(null);
   const [portInputValue, setPortInputValue] = useState('');
 
-  const [isAddingRack, setIsAddingRack] = useState(false);
-  const [newRackForm, setNewRackForm] = useState({ name: '', location: '', total_u_space: 42 });
 
   const [isAddingCampus, setIsAddingCampus] = useState(false);
   const [newCampusName, setNewCampusName] = useState('');
@@ -595,18 +595,27 @@ export default function App() {
       },
     });
   };
-  const handleRenameRack = (rack) => {
-    const name = window.prompt('랙 이름', rack.name);
-    if (!name || name === rack.name) return;
-    apiJson(`/api/rack/update/${rack.id}/`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) })
-      .then(() => {
-        const updated = { ...selectedBuilding, racks: selectedBuilding.racks.map(r => r.id === rack.id ? { ...r, name } : r) };
-        setSelectedBuilding(updated);
-        if (selectedRack?.id === rack.id) setSelectedRack({ ...selectedRack, name });
-        fetchSiteData(true);
-        showToast('랙 이름이 수정되었습니다.');
-      })
-      .catch(err => showToast(err.message, 'error'));
+  // 랙 추가·수정 창 (2026-12-18: 이름·높이 + 데이터센터 안 위치)
+  const [rackInfo, setRackInfo] = useState(null);   // { rack(없으면 추가), building }
+  const rackBuilding = (rack) => {
+    for (const c of siteData) for (const b of (c.buildings || [])) if ((b.racks || []).some(r => r.id === rack.id)) return b;
+    return selectedBuilding;
+  };
+  const handleRenameRack = (rack) => setRackInfo({ rack, building: rackBuilding(rack) });
+  const onRackSaved = (saved, isNew) => {
+    const patch = (r) => (r.id === saved.id ? { ...r, ...saved, servers: r.servers || [] } : r);
+    setSiteData(prev => prev.map(c => ({ ...c, buildings: (c.buildings || []).map(b => (
+      isNew && b.id === rackInfo.building.id ? { ...b, racks: [...(b.racks || []), { ...saved, servers: [] }] } : { ...b, racks: (b.racks || []).map(patch) }
+    )) })));
+    if (selectedBuilding) {
+      const racks = isNew && selectedBuilding.id === rackInfo.building.id ? [...(selectedBuilding.racks || []), { ...saved, servers: [] }] : (selectedBuilding.racks || []).map(patch);
+      setSelectedBuilding({ ...selectedBuilding, racks });
+    }
+    if (selectedRack?.id === saved.id) setSelectedRack({ ...selectedRack, ...saved, servers: selectedRack.servers });
+    setRackInfo(null);
+    if (isNew) showRacks([saved.id], true);
+    showToast(isNew ? '새 랙을 추가했습니다.' : '랙 정보를 저장했습니다.');
+    fetchSiteData(true);
   };
   const handleDeleteRack = (rack) => {
     const n = rack.servers?.length || 0;
@@ -616,24 +625,7 @@ export default function App() {
       onDone: (r) => { fetchSiteData(true); showToast(`랙을 삭제했습니다.${r.deleted_servers ? ` (장비 ${r.deleted_servers}대 포함)` : ''}`); },
     });
   };
-  const handleAddRackClick = () => { setNewRackForm({ name: '', location: '', total_u_space: 42 }); setIsAddingRack(true); };
-  const handleNewRackChange = (field, value) => setNewRackForm(prev => ({ ...prev, [field]: value }));
-  const handleSaveRack = () => {
-    if (!newRackForm.name.trim()) { showToast("랙 이름을 입력해주세요.", "error"); return; }
-    apiJson(`/api/rack/add/`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...newRackForm, building_id: selectedBuilding.id }) })
-    .then(savedRack => {
-      const newRackData = { ...savedRack, servers: [] };
-      const updatedSiteData = siteData.map(c => ({ ...c, buildings: c.buildings?.map(b => {
-          if (b.id === selectedBuilding.id) {
-            const newRacks = [...(b.racks || []), newRackData];
-            if (selectedBuilding.id === b.id) setSelectedBuilding({ ...b, racks: newRacks, campusName: c.name });
-            return { ...b, racks: newRacks };
-          } return b;
-      })}));
-      setSiteData(updatedSiteData); setIsAddingRack(false); showRacks([savedRack.id], true); showToast("새 랙이 추가되었습니다!", "success");
-    }).catch(err => showToast(err.message, 'error'));
-  };
-
+  const handleAddRackClick = () => setRackInfo({ rack: null, building: findBuilding(siteData, selectedBuilding?.id)?.b || selectedBuilding });
   const handleEditClick = () => { setEditForm({ ...selectedServer, specs: { ...(selectedServer.specs || {}) } }); setIsEditing(true); setActivePort(null); };
   
   const handleEmptyUClick = (uSpace) => {
@@ -1161,7 +1153,7 @@ export default function App() {
           ) : view === 'setupdocs' ? (
             <SetupDocs showToast={showToast} user={currentUser} />
           ) : view === 'intake' ? (
-            <Intake showToast={showToast} onOpenReview={(id) => { setReviewPick(null); setSearchFocus((f) => ({ view: 'reviews', id, n: (f?.n || 0) + 1 })); setView('reviews'); setSearchTerm(''); }} />
+            <Intake showToast={showToast} onSiteChanged={() => fetchSiteData(true)} onOpenReview={(id) => { setReviewPick(null); setSearchFocus((f) => ({ view: 'reviews', id, n: (f?.n || 0) + 1 })); setView('reviews'); setSearchTerm(''); }} />
           ) : COMING_SOON[view] ? (
             <ComingSoon {...COMING_SOON[view]} />
           ) : view === 'workboard' ? (
@@ -1666,33 +1658,8 @@ export default function App() {
           )}
 
           {/* 신규 랙 추가 팝업 모달 */}
-          {isAddingRack && (
-            <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-[70] p-4">
-              <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md flex flex-col animate-in zoom-in-95 duration-200 overflow-hidden">
-                <div className="p-5 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
-                  <h3 className="text-lg font-bold text-slate-800 flex items-center"><Server className="mr-2 text-blue-500" size={20} /> 신규 랙(Rack) 추가</h3>
-                  <button onClick={() => setIsAddingRack(false)} className="text-slate-400 hover:text-slate-600 hover:bg-slate-200 p-1.5 rounded-full transition-colors"><X size={20} /></button>
-                </div>
-                <div className="p-6 space-y-4">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">랙 이름 (필수)</label>
-                    <input type="text" value={newRackForm.name} onChange={(e) => handleNewRackChange('name', e.target.value)} className="w-full border border-slate-300 rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none" placeholder="예: NRD-K DAQ Rack 3" autoFocus onKeyDown={(e) => { if(e.key==='Enter') handleSaveRack(); }}/>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">상세 위치</label>
-                    <input type="text" value={newRackForm.location} onChange={(e) => handleNewRackChange('location', e.target.value)} className="w-full border border-slate-300 rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none" placeholder="예: 3층 통신실 A구역" onKeyDown={(e) => { if(e.key==='Enter') handleSaveRack(); }}/>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">전체 상면 크기 (U)</label>
-                    <input type="number" value={newRackForm.total_u_space} onChange={(e) => handleNewRackChange('total_u_space', parseInt(e.target.value) || 0)} className="w-full border border-slate-300 rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none" placeholder="기본값: 42" onKeyDown={(e) => { if(e.key==='Enter') handleSaveRack(); }}/>
-                  </div>
-                </div>
-                <div className="p-5 border-t border-slate-100 bg-slate-50 flex justify-end gap-2">
-                  <button onClick={() => setIsAddingRack(false)} className="px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-200 rounded-lg transition-colors">취소</button>
-                  <button onClick={handleSaveRack} className="px-4 py-2 text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors shadow-sm">추가하기</button>
-                </div>
-              </div>
-            </div>
+          {rackInfo && (
+            <RackInfoModal rack={rackInfo.rack} building={rackInfo.building} showToast={showToast} onClose={() => setRackInfo(null)} onSaved={onRackSaved} />
           )}
 
         </main>

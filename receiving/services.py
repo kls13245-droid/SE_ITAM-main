@@ -295,6 +295,9 @@ def confirm(rnd, user=None):
                         project=rnd.project, source_item=it, spec_item_id=spec_by_target.get(it.id), seq=n,
                         block=it.block, maker=it.maker, model=it.model,
                         serial_number=serials[n - 1] if n <= len(serials) else None))
+            if created:   # 같은 PJT 사내 입고 랙 빈 자리에 자동 등록 (2026-12-18 강민수)
+                from intake.flow import register_receiving
+                rnd.intake_registered = register_receiving(rnd.project.project_code)
     return created
 
 

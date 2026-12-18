@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Boxes, Plus, Loader2, X, Upload, Download, Trash2, ClipboardPaste, FileSpreadsheet, Server, Network, Database,
-  AlertTriangle, ExternalLink, Save, Eye, Wand2, Cpu, Monitor,
+  AlertTriangle, ExternalLink, Save, Eye, Wand2, Cpu, Monitor, Send, PackageCheck, History,
 } from 'lucide-react';
 import { apiJson, apiFetch, jsonBody, API_BASE_URL } from '../api/client';
 import RackDiagram from './RackDiagram';
@@ -9,6 +9,7 @@ import { PjtPicker } from './Receiving';
 import RearPanel from './RearPanel';
 import { btnGhost, btnPrimary, input, fmtDate } from './receivingUi';
 import MenuIcon from './MenuIcon';
+import IntakeTransfer from './IntakeTransfer';
 
 /*
  * 유지보수 › 5 사내 입고 (2026-12-15 박동인, 12-16 셋업 문서 추가로 4 → 5)
@@ -18,6 +19,8 @@ import MenuIcon from './MenuIcon';
  *        발주·납품 비교에 같은 PJT로 올린 납품확인서도 함께 보여 줌)
  *  MAC: 장비마다 포트별 여러 줄, 엑셀·표 붙여넣기로 한꺼번에 (호스트명 또는 S/N로 장비를 찾음)
  *  랙 그림 색: 초록 = 필요정보 충족(S/N·MAC·Parts), 노랑 = 필요정보 부족
+ *  (2026-12-18 강민수) 발주·납품 비교에서 확정한 입고 장비는 같은 PJT 랙 빈 자리에 자동 등록 (intake/flow.py)
+ *                     셋업 끝난 장비는 「사이트 현황으로 넘기기」 → 캠퍼스·건물·랙 고르고 사이트 현황 + H/W 현황(서버/스토리지)
  */
 
 const TYPES = [['server', '서버', Server], ['storage', '스토리지', Database], ['switch', '스위치', Network], ['kvm', 'KVM', Monitor]];
@@ -500,6 +503,7 @@ function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs, showToast }) 
         <div className="text-xs text-slate-500">U{server.start_u}{server.size_u > 1 ? `~U${server.start_u + server.size_u - 1}` : ''} · {TYPES.find((t) => t[0] === server.asset_type)?.[1]}</div>
         <h3 className="text-xl font-bold font-mono text-slate-800">{server.hostname || server.model_name || '(이름 없음)'}</h3>
         {!ready(server) && <p className="text-xs text-amber-700 mt-0.5">{missing(server).join(' · ')} 없음</p>}
+        {server.receiving_unit && <p className="text-[11px] text-blue-700 mt-0.5 inline-flex items-center gap-1"><PackageCheck size={12} /> 발주·납품 비교 확정에서 자동 등록</p>}
       </div>
       <button className={`${btnGhost} text-red-600`} onClick={onDelete}><Trash2 size={14} /> 지우기</button>
     </div>
@@ -519,7 +523,7 @@ function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs, showToast }) 
   </>;
 }
 
-export default function Intake({ showToast, onOpenReview }) {
+export default function Intake({ showToast, onOpenReview, onSiteChanged }) {
   const [racks, setRacks] = useState(null);
   const [rack, setRack] = useState(null);
   const [selId, setSelId] = useState(null);
@@ -530,12 +534,17 @@ export default function Intake({ showToast, onOpenReview }) {
   const [viewFile, setViewFile] = useState(null);     // 엑셀 팝업 보기
   const [setupFile, setSetupFile] = useState(null);   // 셋업 자료로 랙 채우기
   const [busy, setBusy] = useState('');
+  const [transferring, setTransferring] = useState(false);   // 사이트 현황으로 넘기기 창
   const dragRef = useRef(null);
 
   const take = useCallback((d) => {
     if (d.racks) setRacks(d.racks);
     if (d.rack) setRack(d.rack);
     if (d.selected) { setSelId(d.selected); setTab('server'); }
+    if (d.registered) {
+      const n = d.registered.placed.length, w = d.registered.waiting;
+      if (n || w) showToast(`납품 확정 장비 ${n}대를 빈 자리에 올렸습니다.${w ? ` (자리가 없어 ${w}대는 대기)` : ''}`, w ? 'warning' : 'success');
+    }
     (d.warnings || []).forEach((w) => showToast(w, 'warning'));
   }, [showToast]);
   const fail = (e) => showToast(e.message, 'error');
@@ -670,6 +679,8 @@ export default function Intake({ showToast, onOpenReview }) {
                         {rack.note && <p className="text-sm text-slate-600 mt-1 whitespace-pre-wrap">{rack.note}</p>}
                       </div>
                       <div className="flex gap-2 shrink-0">
+                        <button className={`${btnPrimary} !bg-emerald-600 hover:!bg-emerald-700`} disabled={!rack.servers.length} onClick={() => setTransferring(true)}
+                          title="셋업이 끝난 장비를 사이트 현황 랙과 H/W 현황으로"><Send size={14} /> 사이트 현황으로 넘기기</button>
                         <button className={btnGhost} onClick={() => setForm({ kind: 'rack' })}>고치기</button>
                         <button className={`${btnGhost} text-red-600`} onClick={deleteRack} disabled={rack.servers.length > 0} title={rack.servers.length ? '장비가 있으면 지울 수 없습니다' : ''}><Trash2 size={14} /></button>
                       </div>
@@ -679,6 +690,30 @@ export default function Intake({ showToast, onOpenReview }) {
                         <div key={t} className="rounded-xl bg-slate-50 border border-slate-200 py-2"><div className="text-xl font-bold text-slate-800">{n}</div><div className="text-xs text-slate-500">{t}</div></div>
                       ))}
                     </div>
+                    {rack.receiving && (
+                      <section className="border border-blue-200 bg-blue-50/40 rounded-xl p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-sm font-bold text-slate-800 flex items-center gap-1.5"><PackageCheck size={15} className="text-blue-600" /> 발주·납품 비교 확정 장비 <span className="font-normal text-slate-500">({rack.pjt_code})</span></h4>
+                          {rack.receiving.waiting.length > 0 && <button className={btnGhost} disabled={busy === 'recv'}
+                            onClick={() => call('recv', apiJson(`/api/intake/racks/${rack.id}/receiving/`, jsonBody('POST', {})))}>{busy === 'recv' && <Loader2 size={13} className="animate-spin" />} 남은 장비 다시 올리기</button>}
+                        </div>
+                        {!rack.receiving.total ? <p className="text-xs text-slate-500 mt-1">발주·납품 비교에서 이 PJT 의 납품확인서 비교를 확정하면, 입고 장비가 이 랙 빈 자리에 자동으로 올라옵니다.</p> : <>
+                          <div className="grid grid-cols-4 gap-2 mt-2 text-center">
+                            {[['확정', rack.receiving.total, 'text-slate-800'], ['이 랙', rack.receiving.here, 'text-blue-700'], ['다른 랙', rack.receiving.other, 'text-slate-600'],
+                              ['대기 (자리 없음)', rack.receiving.waiting.length, rack.receiving.waiting.length ? 'text-amber-600' : 'text-slate-400']].map(([t, n, c]) => (
+                              <div key={t} className="rounded-lg bg-white border border-blue-100 py-1.5"><div className={`text-lg font-bold ${c}`}>{n}</div><div className="text-[11px] text-slate-500">{t}</div></div>
+                            ))}
+                          </div>
+                          {rack.receiving.waiting.length > 0 && (
+                            <ul className="mt-2 text-xs text-amber-800 space-y-0.5">
+                              {rack.receiving.waiting.slice(0, 8).map((u) => <li key={u.id}>· {TYPES.find((t) => t[0] === u.type)?.[1]} {u.model} #{u.seq}{u.serial_number ? ` (${u.serial_number})` : ''}</li>)}
+                              {rack.receiving.waiting.length > 8 && <li>… 외 {rack.receiving.waiting.length - 8}대</li>}
+                            </ul>
+                          )}
+                          {rack.receiving.moved > 0 && <p className="text-[11px] text-slate-500 mt-1.5">사이트 현황으로 넘긴 장비 {rack.receiving.moved}대</p>}
+                        </>}
+                      </section>
+                    )}
                     <FileBox title="랙 셋업 정보" hint="셋업 자료 엑셀을 올리면 장비를 랙에 자동으로 놓고 IP·iDRAC·VM 정보를 넣습니다 (스위치 맨 위 · 그 아래 KVM, 스토리지 맨 아래, 서버는 그 위에 문서 순서대로 · GPU 서버 2U)"
                       files={rack.files} busy={busy === 'file-RACK_SETUP'} onUpload={(f) => upload('RACK_SETUP', rack.id, f)} onDelete={delFile} onView={setViewFile}
                       extra={(f) => isXlsx(f.file_name) && <button className="text-xs text-emerald-700 hover:underline whitespace-nowrap inline-flex items-center gap-0.5" onClick={() => setSetupFile(f)}><Wand2 size={12} /> 랙에 반영</button>} />
@@ -691,6 +726,21 @@ export default function Intake({ showToast, onOpenReview }) {
                         <ul className="mt-1 text-sm">
                           {rack.servers.filter((s) => !ready(s)).map((s) => (
                             <li key={s.id}><button className="hover:underline font-mono" onClick={() => { setSelId(s.id); setTab('server'); }}>U{s.start_u} {s.hostname || s.model_name || '(이름 없음)'}</button> <span className="text-amber-700 text-xs">— {missing(s).join(' · ')} 없음</span></li>
+                          ))}
+                        </ul>
+                      </section>
+                    )}
+                    {rack.transferred.length > 0 && (
+                      <section className="border border-slate-200 rounded-xl p-3">
+                        <h4 className="text-sm font-bold text-slate-800 flex items-center gap-1.5"><History size={15} className="text-emerald-600" /> 사이트 현황으로 넘긴 장비 <span className="font-normal text-slate-500">{rack.transferred.length}대</span></h4>
+                        <ul className="mt-1 divide-y divide-slate-100 text-sm">
+                          {rack.transferred.map((t) => (
+                            <li key={t.id} className="py-1.5 flex items-center gap-2">
+                              <span className="text-[11px] px-1.5 py-0.5 rounded border border-slate-200 text-slate-600 whitespace-nowrap">{TYPES.find((x) => x[0] === t.asset_type)?.[1]}</span>
+                              <span className="font-mono font-semibold truncate">{t.hostname || t.model_name}</span>
+                              <span className="flex-1 min-w-0 text-xs text-slate-500 truncate">→ {t.where}</span>
+                              <span className="text-[11px] text-slate-400 whitespace-nowrap">{fmtDate(t.at).slice(0, 10)}</span>
+                            </li>
                           ))}
                         </ul>
                       </section>
@@ -766,6 +816,9 @@ export default function Intake({ showToast, onOpenReview }) {
         onClose={() => setSetupFile(null)} onDone={(d) => { take(d); setSetupFile(null); }} />}
       {partsFile && rack && <PartsImport rack={rack} file={partsFile} showToast={showToast} onClose={() => setPartsFile(null)}
         onDone={(d) => { take(d); setPartsFile(null); }} />}
+      {transferring && rack && <IntakeTransfer rack={rack} showToast={showToast} onClose={() => setTransferring(false)}
+        onDone={(d) => { take(d); setTransferring(false); setSelId(null); onSiteChanged?.();
+          const c = d.plan.counts; showToast(`${d.plan.rows.length}대를 넘겼습니다 → ${d.plan.where} · ${d.plan.target.name} (서버 H/W ${c.server} · 스토리지 H/W ${c.storage} · 랙에만 ${c.rack_only})`); }} />}
       {paste && rack && <PasteMacs rack={rack} showToast={showToast} onClose={() => setPaste(false)} onDone={(d) => { take(d); setPaste(false); }} />}
     </div>
   );

@@ -1,3 +1,4 @@
+import re
 import json
 from functools import wraps
 
@@ -190,6 +191,7 @@ def api_site_data(request):
             'id': b.id, 'name': b.name,
             'racks': [{
                 'id': r.id, 'name': r.name, 'location': r.location, 'total_u_space': r.total_u_space,
+                'floor': r.floor, 'room': r.room, 'x': r.x, 'y': r.y,
                 'servers': [server_dict(s) for s in r.servers.all()],
             } for r in b.racks.all()],
         } for b in c.buildings.all()],
@@ -290,16 +292,56 @@ def _rack_height(value, rack=None):
     return total
 
 
+RACK_PLACE = (('floor', 20, '층'), ('room', 50, '실·구역'), ('x', 10, 'X'), ('y', 10, 'Y'), ('location', 100, '상세 위치 메모'))
+COORD_RE = re.compile(r'^[sS]?\d{1,6}$')
+
+
+def clean_coord(v, label):
+    """좌표 X·Y: 숫자(12) 또는 s숫자(s12). 띄어쓰기 빼고 s 는 소문자로"""
+    v = re.sub(r'\s+', '', str(v or ''))
+    if v and not COORD_RE.match(v):
+        raise ValidationError(f'{label} 좌표는 숫자 또는 s숫자로 입력해 주세요. (예: 12, s12)')
+    return v.lower()
+
+
+def _rack_place(rack, data):
+    """데이터센터 안 실제 위치 (2026-12-18 강민수): 보낸 칸만 바꿈"""
+    for k, n, label in RACK_PLACE:
+        if k in data:
+            v = clean_coord(data.get(k), label) if k in ('x', 'y') else str(data.get(k) or '').strip()
+            if len(v) > n:
+                raise ValidationError(f'{label}은(는) {n}자까지 입력할 수 있습니다.')
+            setattr(rack, k, v)
+
+
+def _place_warnings(rack):
+    """같은 건물·층·실·열·번호에 다른 랙이 있으면 알림 (저장은 됨)"""
+    if not (rack.x and rack.y):
+        return []
+    dup = Rack.objects.filter(building_id=rack.building_id, floor__iexact=rack.floor, room__iexact=rack.room,
+                              x__iexact=rack.x, y__iexact=rack.y).exclude(id=rack.id).first()
+    return [f"같은 위치({rack_place_text(rack)})에 {dup.name} 랙이 이미 있습니다."] if dup else []
+
+
+def rack_place_text(r):
+    xy = ', '.join(b for b in (f"X : {r.x}" if r.x else '', f"Y : {r.y}" if r.y else '') if b)
+    return ' · '.join(b for b in (r.floor, r.room, xy) if b)
+
+
+def _rack_json(rack, **extra):
+    return JsonResponse({'id': rack.id, 'name': rack.name, 'location': rack.location, 'total_u_space': rack.total_u_space,
+                         'floor': rack.floor, 'room': rack.room, 'x': rack.x, 'y': rack.y,
+                         'warnings': _place_warnings(rack), **extra})
+
+
 @api('POST')
 def add_rack(request):
     data = body(request)
     building = Building.objects.get(id=data['building_id'])
-    rack = Rack.objects.create(
-        building=building, name=_name(data),
-        location=data.get('location', ''), total_u_space=_rack_height(data.get('total_u_space', 42)),
-    )
-    return JsonResponse({'id': rack.id, 'name': rack.name, 'location': rack.location,
-                         'total_u_space': rack.total_u_space, 'servers': []})
+    rack = Rack(building=building, name=_name(data), total_u_space=_rack_height(data.get('total_u_space', 42)))
+    _rack_place(rack, data)
+    rack.save()
+    return _rack_json(rack, servers=[])
 
 
 @api('PUT')
@@ -308,12 +350,11 @@ def update_rack(request, rack_id):
     data = body(request)
     if 'name' in data:
         rack.name = _name(data)
-    rack.location = data.get('location', rack.location)
+    _rack_place(rack, data)
     if 'total_u_space' in data:
         rack.total_u_space = _rack_height(data['total_u_space'], rack)
     rack.save()
-    return JsonResponse({'id': rack.id, 'name': rack.name, 'location': rack.location,
-                         'total_u_space': rack.total_u_space})
+    return _rack_json(rack)
 
 
 @api('DELETE')

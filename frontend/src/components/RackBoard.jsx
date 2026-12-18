@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, Edit, Trash2, Loader2, ArrowRight, CheckCircle2, AlertTriangle, MoveRight } from 'lucide-react';
+import { Plus, Edit, Trash2, Loader2, ArrowRight, CheckCircle2, AlertTriangle, MoveRight, MapPin, LayoutGrid, Server } from 'lucide-react';
 import RackMoveModal from './RackMoveModal';
 import { apiJson, jsonBody } from '../api/client';
 import MenuIcon from './MenuIcon';
+import RackFloorMap from './RackFloorMap';
+import { findBuilding, rackPlace } from './rackShared';
 
 /*
  * 랙 현황판 (2026-12-09): 랙 U 그림을 나란히. (2026-12-16) 사이드바에서 체크한 랙을 건물과 상관없이 모두, 건물별로 묶어 보여 준다. 서버를 다른 랙(또는 같은 랙)의 빈 U로 끌어 놓으면
@@ -113,6 +115,9 @@ export default function RackBoard({ building, siteData = [], shown = [], onShowR
   const [drag, setDrag] = useState(null);     // { server, rack, where }
   const [hover, setHover] = useState(null);   // { rackId, start, error }
   const [move, setMove] = useState(null);
+  // 보기: 랙 구성도 | 위치 배치도 (2026-12-18, 브라우저에 기억)
+  const [mode, setModeRaw] = useState(() => { try { return localStorage.getItem('rackBoardMode') || 'rack'; } catch { return 'rack'; } });
+  const setMode = (m) => { setModeRaw(m); try { localStorage.setItem('rackBoardMode', m); } catch { /* 저장 못 해도 괜찮음 */ } };
   const racks = shown.map((x) => x.rack);
   const count = racks.reduce((n, r) => n + (r.servers || []).length, 0);
   const [boardRef, PX] = useFitPx(Math.max(1, ...racks.map((r) => r.total_u_space || 42)), racks.length > 0);
@@ -125,6 +130,13 @@ export default function RackBoard({ building, siteData = [], shown = [], onShowR
   const where = (x) => `${x.c.name} › ${x.b.name}`;
   // 옮기기 창의 출발 건물: 지금 고른 건물, 없으면 첫 번째로 보이는 랙의 건물
   const moveFrom = building || (shown[0] && { ...shown[0].b, campusName: shown[0].c.name });
+  // 위치 배치도에 그릴 건물: 고른 랙들의 건물 + 지금 고른 건물
+  const mapBuildings = [];
+  for (const id of [...(building ? [building.id] : []), ...groups.map((g) => g.b.id)]) {
+    const hit = findBuilding(siteData, id);
+    if (hit && !mapBuildings.some((x) => x.b.id === id)) mapBuildings.push(hit);
+  }
+  const shownIds = new Set(racks.map((r) => r.id));
 
   const startAt = (e, rack) => {
     const total = rack.total_u_space || 42;
@@ -157,6 +169,12 @@ export default function RackBoard({ building, siteData = [], shown = [], onShowR
     <div className="flex-1 min-w-0 animate-in fade-in duration-300">
       <div className="flex flex-wrap items-center gap-3 mb-4">
         <h2 className="text-xl font-bold text-slate-800 flex items-center"><MenuIcon view="topology" size={20} className="mr-2" /> 랙 현황판</h2>
+        <div className="flex rounded-lg border border-slate-200 bg-slate-100 p-0.5" role="radiogroup" aria-label="보기">
+          {[['rack', '랙 구성도', Server], ['map', '위치 배치도', LayoutGrid]].map(([k, l, Icon]) => (
+            <button key={k} role="radio" aria-checked={mode === k} onClick={() => setMode(k)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-sm ${mode === k ? 'bg-white shadow-sm font-bold text-slate-800' : 'text-slate-500 hover:text-slate-700'}`}><Icon size={14} /> {l}</button>
+          ))}
+        </div>
         <span className="text-sm text-slate-500">고른 랙 {racks.length}개{groups.length > 1 ? ` (건물 ${groups.length}곳)` : ''} · 장비 {count}대 · 서버를 다른 랙의 빈 U로 끌어 놓으면 옮깁니다</span>
         <span className="flex-1" />
         {moveFrom && (
@@ -171,7 +189,9 @@ export default function RackBoard({ building, siteData = [], shown = [], onShowR
         <RackMoveModal siteData={siteData} building={moveFrom} initialRackId={shown.find((x) => x.b.id === moveFrom.id)?.rack.id} showToast={showToast} onOpenFieldAsset={onOpenFieldAsset}
           onClose={() => setMovingRacks(false)} onMoved={onMoved} />
       )}
-      {racks.length === 0 ? (
+      {mode === 'map' ? (
+        <RackFloorMap buildings={mapBuildings} shownIds={shownIds} onToggle={(r) => onShowRacks?.([r.id], !shownIds.has(r.id))} onEdit={onRenameRack} />
+      ) : racks.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center">
           <p className="text-sm text-slate-600">볼 랙을 고르세요. 왼쪽에서 건물을 펼쳐 랙을 체크하면 여기에 모두 나옵니다 (다른 건물 랙도 같이).</p>
           {building && (building.racks || []).length > 0 && (
@@ -210,7 +230,11 @@ export default function RackBoard({ building, siteData = [], shown = [], onShowR
                     <button onClick={() => onDeleteRack(rack)} className="text-slate-400 hover:text-red-600" title="랙 삭제" aria-label={`${rack.name} 삭제`}><Trash2 size={15} /></button>
                   </span>
                 </div>
-                <div className="text-xs text-slate-500 mb-2 truncate">{rack.location || '위치 미지정'} · {used}/{total}U · {(rack.servers || []).length}대</div>
+                <div className="text-xs text-slate-500 truncate flex items-center gap-1" title={[rackPlace(rack), rack.location].filter(Boolean).join(' · ') || '위치 미입력 — 수정에서 넣으세요'}>
+                  <MapPin size={12} className={rackPlace(rack) ? 'text-rose-500 shrink-0' : 'text-slate-300 shrink-0'} />
+                  <span className={`truncate ${rackPlace(rack) ? 'text-slate-700 font-semibold' : 'text-slate-400'}`}>{rackPlace(rack) || rack.location || '위치 미입력'}</span>
+                </div>
+                <div className="text-xs text-slate-500 mb-2 truncate">{used}/{total}U · {(rack.servers || []).length}대{rackPlace(rack) && rack.location ? ` · ${rack.location}` : ''}</div>
                 <div data-rack-body className="relative bg-slate-800 rounded-md" style={{ height: total * PX }}
                   onDragOver={(e) => over(e, rack)} onDragLeave={() => setHover((h) => (h?.rackId === rack.id ? null : h))} onDrop={(e) => drop(e, x)}>
                   {(rack.servers || []).filter((s) => s.start_u != null).map((s) => {

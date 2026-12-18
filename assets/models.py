@@ -23,7 +23,13 @@ class Rack(models.Model):
     """Level 3: 랙 단위 정보"""
     building = models.ForeignKey(Building, on_delete=models.CASCADE, related_name='racks', verbose_name="소속 건물")
     name = models.CharField(max_length=50, verbose_name="랙 이름 (예: NRD-K-RACK-01)")
-    location = models.CharField(max_length=100, blank=True, verbose_name="상세 위치 (예: Row A - 01)")
+    location = models.CharField(max_length=100, blank=True, verbose_name="상세 위치 메모 (예: 출입문 옆)")
+    # 데이터센터 안 실제 위치 (2026-12-18 강민수): 좌표 X·Y — 숫자(예: 12) 또는 s숫자(예: s12, 데이터센터마다 다름)
+    #   층·실/구역은 선택 (한 데이터센터 안에서 구역을 나눌 때). 사이트 현황 '위치 배치도'가 이 값으로 그림
+    floor = models.CharField(max_length=20, blank=True, verbose_name="층 (예: 3F, B1)")
+    room = models.CharField(max_length=50, blank=True, verbose_name="실·구역 (예: 전산실 A)")
+    x = models.CharField(max_length=10, blank=True, verbose_name="X 좌표 (예: 12, s12)")
+    y = models.CharField(max_length=10, blank=True, verbose_name="Y 좌표 (예: 5, s5)")
     total_u_space = models.IntegerField(default=42, verbose_name="총 U 높이")
 
     def __str__(self):
