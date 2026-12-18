@@ -274,3 +274,53 @@ class TeamBoardSyncTest(TestCase):
             d = self.get()
         self.assertEqual(d['sync']['origin'], 'bundled')
         self.assertGreater(len(d['tasks']), 10)
+
+
+class TeamBoardMixedTimeTest(TeamBoardSyncTest):
+    """2026-12-18 강민수: 보드 일부 카드·기록의 시각이 ISO 글자로 들어와 숫자와 섞이면
+    '<' not supported between 'str' and 'int' 로 작업 보드가 안 열리던 문제"""
+
+    def test_mixed_time_formats(self):
+        body = {'snapshot_at': '2026-12-18T12:37:43+09:00', 'members': [],
+                'tasks': [{'id': 't1', 'title': '숫자', 'status': 'done', 'createdAt': 1797573700000, 'updatedAt': 1797573700000},
+                          {'id': 't2', 'title': '글자', 'status': 'doing', 'createdAt': '2026-12-17T10:40:00+09:00',
+                           'updatedAt': '2026-12-17T10:30:00+09:00'}],
+                'logs': [{'id': 'l1', 'taskId': 't1', 'text': '숫자 기록', 'at': 1797573700000},
+                         {'id': 'l2', 'taskId': 't2', 'text': '글자 기록', 'at': '2026-12-17T17:35:00+09:00'},
+                         {'id': 'l3', 'taskId': 't2', 'text': '시각 없음'},
+                         {'id': 'l4', 'taskId': 't2', 'text': '이상한 값', 'at': '어제'}]}
+        r = mock.MagicMock()
+        r.__enter__.return_value = io.BytesIO(json.dumps(body).encode())
+        with mock.patch('urllib.request.urlopen', return_value=r):
+            res = self.c.get('/api/workboard/', {'source': 'sample'})
+        self.assertEqual(res.status_code, 200, res.content)
+        d = res.json()
+        self.assertEqual([l['text'] for l in d['logs']], ['숫자 기록', '글자 기록', '시각 없음', '이상한 값'])
+        self.assertTrue(all(isinstance(l['at'], int) or l['at'] is None for l in d['logs']))
+        t2 = next(t for t in d['tasks'] if t['id'] == 't2')
+        self.assertEqual(t2['createdAt'], 1797471600000)   # 2026-12-17 10:40 KST
+
+    def test_to_ms(self):
+        self.assertEqual(team_sync.to_ms('2026-12-17T10:40:00+09:00'), 1797471600000)
+        self.assertEqual(team_sync.to_ms('2026-12-17T10:40:00'), 1797471600000)   # 시간대 없으면 한국 시각
+        self.assertEqual(team_sync.to_ms('1797471600000'), 1797471600000)
+        self.assertEqual(team_sync.to_ms(1797471600000.0), 1797471600000)
+        self.assertIsNone(team_sync.to_ms('어제'))
+        self.assertIsNone(team_sync.to_ms(None))
+
+    def test_snapshot_tool(self):
+        import importlib.util
+        from pathlib import Path
+        spec = importlib.util.spec_from_file_location('snap', Path(__file__).resolve().parent.parent / 'tools' / 'team_board_snapshot.py')
+        snap = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(snap)
+        tp, lp = os.path.join(self.tmp.name, 't.jsonl'), os.path.join(self.tmp.name, 'l.jsonl')
+        with open(tp, 'w', encoding='utf-8') as f:
+            f.write(json.dumps({'id': 'a', 'data': {'title': 'A', 'createdAt': 1797573700000}}) + '\n')
+            f.write(json.dumps({'id': 'b', 'data': {'title': 'B', 'createdAt': '2026-12-17T10:40:00+09:00'}}) + '\n')
+        with open(lp, 'w', encoding='utf-8') as f:
+            f.write(json.dumps({'id': 'x', 'data': {'text': 'X', 'at': '2026-12-17T17:35:00+09:00'}}) + '\n')
+            f.write(json.dumps({'id': 'y', 'data': {'text': 'Y', 'at': 1797573700000}}) + '\n')
+        data = snap.build(tp, lp)
+        self.assertEqual([t['id'] for t in data['tasks']], ['b', 'a'])
+        self.assertEqual([lg['id'] for lg in data['logs']], ['y', 'x'])
