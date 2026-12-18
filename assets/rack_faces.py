@@ -1,0 +1,195 @@
+"""랙 장비 앞면 그림 (2026-12-18 강민수)
+
+Visio 스텐실에서 뽑은 장비 앞면 그림을 랙 실장도에 쓴다.
+그림은 제조사 저작물이라 Git에 넣지 않고 서버 데이터 폴더에만 둔다:
+
+    <DATA_DIR>/rack_faces/index.json        그림 목록 (tools/visio_faces.py 가 만든다)
+    <DATA_DIR>/rack_faces/<제조사>/<이름>.webp
+    <DATA_DIR>/rack_faces/overrides.json     (선택) {"모델명": "제조사/파일.webp" 또는 ""} 수동 지정
+
+폴더가 없으면 기능이 꺼진 것처럼 동작한다 (지금처럼 기본 그림).
+"""
+import json
+import re
+from pathlib import Path
+
+from django.conf import settings
+
+GENERIC = {
+    'FRONT', 'VIEW', 'OPEN', 'BEZEL', 'W', 'LCD', 'OEM', 'TELCO', 'FULL', 'MINIMUM', 'BASE', 'CHASSIS', 'STORAGE',
+    'SYSTEM', 'SWITCH', 'SERVER', 'ARRAY', 'THE', 'AND', 'WITH', 'NB', 'SF', 'NHP', 'F', 'SFF', 'LFF', 'DRIVE',
+    'DELL', 'EMC', 'POWEREDGE', 'HPE', 'HP', 'PROLIANT', 'NETAPP', 'PURE', 'INC', 'SUPERMICRO', 'MELLANOX', 'NVIDIA',
+    'CISCO', 'FORTINET', 'NIMBLE', 'PRIMERGY', 'ARUBA', 'FLEXNETWORK', 'PORT', 'PORTS', 'HI', 'EI', 'SI', 'G',
+}
+# 드라이브 수·크기 같은 구성 표시 (8D, 24SFF, 2.5 …) — 모델을 가르는 글자가 아니다
+DESCRIPTOR = re.compile(r'^(\d+(D|SFF|LFF|X|XPCI|PCI|P|G|GB|GBE|T|TB|U|W)|\d{1,2})$')
+# 모델명만으로는 이어지지 않는 것들: (모델명 정규식, 그림 이름 정규식)
+ALIASES = [
+    (r'UNITY', r'^25x 2\.5"* DPE Front$'),
+    (r'\bFA-?\s?M\d{2}', r'^FA M70 front$'),            # FlashArray//M10·M20 → 같은 섀시 M70
+    (r'^PURE( STORAGE)?$', r'^FlashArray//X front$'),
+    (r'\bMSA\s?20[56]\d', r'^MSA 2050 SFF front$'),       # MSA 2060 은 스텐실 없음 → 2050 (같은 2U 24SFF)
+    (r'\bDS212', r'^DS212C front$'),
+    (r'\bNS224', r'^DS224C front$'),
+    (r'\bDL20 GEN11\b', r'^DL20 Gen10 Plus 6SFF front$'),  # DL20 Gen11 스텐실 없음
+    (r'INSTANT ON 1830 48G', r'Instant On 1830 48G 4SFP Switch$'),
+]
+VENDOR_HINTS = [
+    ('Dell', r'\bDELL\b|POWEREDGE|^R\d{3}|\bR\d{3}[A-Z]{0,2}\b'),
+    ('HPE', r'\bHPE?\b|PROLIANT|\bDL\d{2,3}\b'),
+]
+
+
+def root():
+    base = Path(settings.DATA_DIR or settings.BASE_DIR)
+    return base / 'rack_faces'
+
+
+_cache = {'mtime': None, 'faces': []}
+
+
+def faces():
+    """index.json 을 읽어 둔다 (파일이 바뀌면 다시 읽음)"""
+    f = root() / 'index.json'
+    try:
+        mtime = f.stat().st_mtime
+    except OSError:
+        _cache.update(mtime=None, faces=[])
+        return []
+    if _cache['mtime'] != mtime:
+        try:
+            data = json.loads(f.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            data = []
+        for e in data:
+            e['_primary'], e['_words'] = face_keys(e.get('name', ''), e.get('family', ''))
+        _cache.update(mtime=mtime, faces=data)
+    return _cache['faces']
+
+
+def overrides():
+    f = root() / 'overrides.json'
+    try:
+        return {k.strip().upper(): v for k, v in json.loads(f.read_text(encoding='utf-8')).items()}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def tokens(text):
+    t = (text or '').upper().replace('//', ' ')
+    t = re.sub(r'\.\d+$', '', t)  # "AFF A400 front.20" 같은 스텐실 일련번호
+    t = re.sub(r'(?<=\d)(?=GEN\d)', ' ', t)  # DL380GEN9 → DL380 GEN9
+    return [x for x in re.split(r'[^A-Z0-9]+', t) if x]
+
+
+def face_keys(name, family=''):
+    """그림 이름 → (꼭 맞아야 하는 모델 글자, 같이 맞으면 좋은 단어)"""
+    toks = tokens(name)
+    primary = {t for t in toks if re.search(r'\d', t) and not DESCRIPTOR.match(t)}
+    if 'PLUS' in toks:
+        primary.add('PLUS')
+    words = {t for t in toks if t not in GENERIC and not re.search(r'\d', t) and len(t) >= 1}
+    words |= set(tokens(family))
+    if not primary:
+        primary = {t for t in words if t not in set(tokens(family))} or words
+    return primary, words
+
+
+def _model_tokens(model, maker=''):
+    toks = set(tokens(f'{maker} {model}'))
+    # Pure FlashArray X20/X50/C60 → 그림은 'FlashArray//X', '//C'
+    lst = tokens(f'{maker} {model}')
+    for a, b in zip(lst, lst[1:]):  # FA-420 → FA420 (그림 이름은 붙여 씀)
+        if a == 'FA' and b.isdigit():
+            toks.add('FA' + b)
+    for t in list(toks):
+        m = re.match(r'^([XC])\d{2,3}(R\d)?$', t)
+        if m and (({'PURE', 'FLASHARRAY', 'FA'} & toks) or m.group(2)):
+            toks.add(m.group(1))
+            toks.add('FLASHARRAY')
+        # MSN2410-CB2F → SN2410 (Mellanox 주문 코드 앞 M)
+        m = re.match(r'^M(S[NBX]\d{4})', t)
+        if m:
+            toks.add(m.group(1))
+    return toks
+
+
+def _token_hit(p, toks):
+    return p in toks
+
+
+def _kind_rank(e):
+    return {'front': 3, 'open': 2, 'bezel': 0}.get(e.get('kind'), 1)
+
+
+def match(model, maker='', size_u=None, asset_type=''):
+    """모델명 → 그림 한 장 (dict) 또는 None"""
+    model = (model or '').strip()
+    if not model:
+        return None
+    all_faces = faces()
+    if not all_faces:
+        return None
+    ov = overrides().get(model.upper())
+    if ov is not None:
+        if not ov:
+            return None
+        return next((e for e in all_faces if e.get('file') == ov), None)
+
+    text = f'{maker} {model}'.upper().strip()
+    for model_re, face_re in ALIASES:
+        if re.search(model_re, text):
+            hit = [e for e in all_faces if re.search(face_re, e.get('name', ''), re.I)]
+            if hit:
+                return hit[0]
+
+    toks = _model_tokens(model, maker)
+    best, best_score = None, 0
+    for i, e in enumerate(all_faces):
+        primary, words = e['_primary'], e['_words']
+        if not primary or not all(_token_hit(p, toks) for p in primary):
+            continue
+        if all(re.match(r'^GEN\d+$', p) for p in primary):
+            continue  # 'Gen10 1U bezel' 처럼 세대만 있는 그림은 아무 모델에나 붙지 않게 (아래 베젤 대체에서만)
+        # 숫자만으로 된 모델 글자(예: Brocade '300')는 제조사·제품 단어도 같이 맞아야 한다
+        if all(p.isdigit() for p in primary) and not (words & toks):
+            continue
+        desc = set(tokens(e.get('name', ''))) - primary - words
+        score = 100 * len(primary) + 10 * len(words & toks) + 5 * len(desc & toks) + _kind_rank(e)
+        if re.search(r'SFF|2\.5', e.get('name', ''), re.I):
+            score += 1  # 구성을 모르면 2.5인치(SFF) 앞면을 기본으로
+        if size_u and e.get('u') == size_u:
+            score += 20
+        score -= i * 1e-6  # 같은 점수면 스텐실 앞쪽(보통 기본 구성)
+        if score > best_score:
+            best, best_score = e, score
+    if best:
+        return best
+
+    # 모르는 신모델: 같은 제조사·같은 높이의 베젤 그림
+    if (asset_type or 'server') == 'server' and size_u:
+        for vendor, pat in VENDOR_HINTS:
+            if re.search(pat, text):
+                bezels = [e for e in all_faces if e.get('vendor') == vendor and e.get('kind') == 'bezel'
+                          and e.get('u') == size_u and e.get('group') == 'server']
+                gen = lambda e: max([int(x) for x in re.findall(r'(\d+)G\b|GEN(\d+)', e['name'].upper()) for x in x if x] or [0])
+                bezels.sort(key=lambda e: (-gen(e), 'OEM' in e['name'].upper() or 'TELCO' in e['name'].upper(),
+                                           'LCD' not in e['name'].upper()))
+                if bezels:
+                    return dict(bezels[0], generic=True)
+    return None
+
+
+def public(e):
+    if not e:
+        return None
+    return {k: e[k] for k in ('file', 'name', 'vendor', 'kind', 'u', 'ratio', 'generic') if k in e}
+
+
+def image_path(rel):
+    """'Dell/R760-8D-2-5-Front.webp' → 실제 파일 (폴더 밖으로 못 나가게)"""
+    base = root().resolve()
+    p = (base / rel).resolve()
+    if base not in p.parents or p.suffix.lower() not in ('.webp', '.png', '.jpg'):
+        return None
+    return p if p.is_file() else None

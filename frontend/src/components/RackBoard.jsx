@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, Edit, Trash2, Loader2, ArrowRight, CheckCircle2, AlertTriangle, MoveRight, MapPin, LayoutGrid, Server } from 'lucide-react';
+import { Plus, Edit, Trash2, Loader2, ArrowRight, CheckCircle2, AlertTriangle, MoveRight, MapPin, LayoutGrid, Server, Image as ImageIcon } from 'lucide-react';
+import { faceKey, readFacePref, useRackFaces, writeFacePref } from './rackFaces';
 import RackMoveModal from './RackMoveModal';
 import { apiJson, jsonBody } from '../api/client';
 import MenuIcon from './MenuIcon';
@@ -119,6 +120,10 @@ export default function RackBoard({ building, siteData = [], shown = [], onShowR
   const [mode, setModeRaw] = useState(() => { try { return localStorage.getItem('rackBoardMode') || 'rack'; } catch { return 'rack'; } });
   const setMode = (m) => { setModeRaw(m); try { localStorage.setItem('rackBoardMode', m); } catch { /* 저장 못 해도 괜찮음 */ } };
   const racks = shown.map((x) => x.rack);
+  // 장비 앞면 그림 (2026-12-18): 서버 데이터 폴더에 Visio 그림이 있으면 모델별로 깐다. 켜고 끄기는 브라우저에 기억
+  const [showFaces, setShowFaces] = useState(readFacePref);
+  const faces = useRackFaces(racks.flatMap((r) => r.servers || []), showFaces && mode === 'rack');
+  const toggleFaces = () => { writeFacePref(!showFaces); setShowFaces(!showFaces); };
   const count = racks.reduce((n, r) => n + (r.servers || []).length, 0);
   const [boardRef, PX] = useFitPx(Math.max(1, ...racks.map((r) => r.total_u_space || 42)), racks.length > 0);
   // 건물별로 묶기 (순서 = 사이트 기준표)
@@ -175,6 +180,13 @@ export default function RackBoard({ building, siteData = [], shown = [], onShowR
               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-sm ${mode === k ? 'bg-white shadow-sm font-bold text-slate-800' : 'text-slate-500 hover:text-slate-700'}`}><Icon size={14} /> {l}</button>
           ))}
         </div>
+        {mode === 'rack' && (
+          <button onClick={toggleFaces} aria-pressed={showFaces}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-sm ${showFaces ? 'border-blue-300 bg-blue-50 text-blue-700 font-semibold' : 'border-slate-200 text-slate-500 hover:text-slate-700'}`}
+            title="장비 앞면 그림(Visio 스텐실)을 모델별로 보여 줍니다. 맞는 그림이 없는 모델은 지금처럼 이름만">
+            <ImageIcon size={14} /> 장비 그림
+          </button>
+        )}
         <span className="text-sm text-slate-500">고른 랙 {racks.length}개{groups.length > 1 ? ` (건물 ${groups.length}곳)` : ''} · 장비 {count}대 · 서버를 다른 랙의 빈 U로 끌어 놓으면 옮깁니다</span>
         <span className="flex-1" />
         {moveFrom && (
@@ -240,6 +252,22 @@ export default function RackBoard({ building, siteData = [], shown = [], onShowR
                   {(rack.servers || []).filter((s) => s.start_u != null).map((s) => {
                     const size = s.size_u || 1;
                     const dragging = drag?.server.id === s.id;
+                    const face = faces[faceKey(s)];
+                    if (face) {
+                      const h = size * PX - 2;
+                      return (
+                        <button key={s.id} draggable title={`${s.hostname} · U${s.start_u}${size > 1 ? `~U${s.start_u + size - 1}` : ''} · ${s.model_name || ''}\n그림: ${face.name}${face.generic ? ' (같은 제조사 기본 베젤)' : ''}`}
+                          onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(s.id)); setDrag({ server: s, rack, where: x }); }}
+                          onDragEnd={() => { setDrag(null); setHover(null); }}
+                          onClick={() => onOpenServer(rack, s, x.b, x.c)}
+                          className={`absolute left-1 right-1 rounded-[2px] overflow-hidden cursor-grab bg-slate-900 hover:ring-2 hover:ring-blue-400 ${dragging ? 'opacity-35 outline outline-2 outline-dashed outline-slate-400' : ''}`}
+                          style={{ top: (total - (s.start_u + size - 1)) * PX + 1, height: h }}>
+                          <img src={face.url} alt="" draggable={false} className="absolute inset-0 w-full h-full object-fill pointer-events-none select-none" />
+                          <span className="absolute left-1 top-1/2 -translate-y-1/2 max-w-[80%] truncate rounded-[3px] bg-black/70 text-white font-semibold px-1 leading-tight"
+                            style={{ fontSize: Math.min(11, Math.max(9, h - 4)) }}>{s.hostname}</span>
+                        </button>
+                      );
+                    }
                     return (
                       <button key={s.id} draggable title={`${s.hostname} · U${s.start_u}${size > 1 ? `~U${s.start_u + size - 1}` : ''} · ${s.model_name || ''}`}
                         onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(s.id)); setDrag({ server: s, rack, where: x }); }}

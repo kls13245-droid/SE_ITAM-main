@@ -1217,3 +1217,127 @@ class CampusRegionTest(BaseTest):
         self.assertEqual((r.status_code, r.json()['name'], r.json()['region']), (200, '단지 미지정', '미국'))
         r = self.put(f'/api/campus/update/{cid}/', {'name': 'Austin 기타'})
         self.assertEqual((r.json()['name'], r.json()['region']), ('Austin 기타', '미국'))
+
+
+class RackFacesTest(BaseTest):
+    """랙 장비 앞면 그림 (2026-12-18) — 실제 스텐실 그림 대신 같은 모양의 가짜 목록으로 시험"""
+    FACES = [
+        ('Dell', 'R660 0D Front', 'front', 1, 'server', ''),
+        ('Dell', 'R660 10D 2.5 Front', 'front', 1, 'server', ''),
+        ('Dell', 'R660xs 8D 2.5 Front', 'front', 1, 'server', ''),
+        ('Dell', 'R760 8D 2.5 Front', 'front', 2, 'server', ''),
+        ('Dell', 'R760 24D 2.5 Front', 'front', 2, 'server', ''),
+        ('Dell', 'R760xa 6D 2.5 GPU Front', 'front', 2, 'server', ''),
+        ('Dell', 'R760xa 8D 2.5 Front', 'front', 2, 'server', ''),
+        ('Dell', '2U 16G Bezel w/LCD', 'bezel', 2, 'server', ''),
+        ('Dell', '1U 16G Bezel', 'bezel', 1, 'server', ''),
+        ('HPE', 'DL360 Gen10 8SFF front', 'front', 1, 'server', ''),
+        ('HPE', 'DL360 Gen10 Plus 8SFF front', 'front', 1, 'server', ''),
+        ('HPE', 'DL380 Gen10 SFF front', 'front', 2, 'server', ''),
+        ('Dell EMC', '25x 2.5" DPE Front', 'front', 2, 'storage', 'UNITY'),
+        ('Pure Storage', 'FlashArray//X Bezel', 'bezel', 3, 'storage', 'PURE'),
+        ('Pure Storage', 'FlashArray//X front', 'front', 3, 'storage', 'PURE'),
+        ('Pure Storage', 'FlashArray//C front', 'front', 3, 'storage', 'PURE'),
+        ('NVIDIA Mellanox', 'SN2410_Front', 'front', 1, 'network', 'MELLANOX'),
+        ('Brocade', 'Brocade 300', 'front', 1, 'network', 'BROCADE'),
+        ('NetApp', 'AFF A400 front.20', 'front', 4, 'storage', 'NETAPP'),
+    ]
+
+    def setUp(self):
+        super().setUp()
+        import tempfile
+        from django.test import override_settings
+        from . import rack_faces
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        o = override_settings(DATA_DIR=__import__('pathlib').Path(self.tmp.name))
+        o.enable()
+        self.addCleanup(o.disable)
+        rack_faces._cache.update(mtime=None, faces=[])
+        self.root = rack_faces.root()
+        self.root.mkdir()
+        idx = []
+        for i, (v, name, kind, u, group, fam) in enumerate(self.FACES):
+            f = f'{v}/f{i}.webp'
+            (self.root / v).mkdir(exist_ok=True)
+            (self.root / f).write_bytes(b'RIFF0000WEBP')
+            idx.append({'vendor': v, 'name': name, 'kind': kind, 'u': u, 'ratio': 10, 'file': f,
+                        'group': group, 'family': fam})
+        (self.root / 'index.json').write_text(json.dumps(idx), encoding='utf-8')
+        self.rf = rack_faces
+
+    def name(self, model, maker='', u=None, t=''):
+        e = self.rf.match(model, maker, u, t)
+        return e and e['name']
+
+    def test_dell_models(self):
+        self.assertEqual(self.name('PowerEdge R660', 'Dell', 1), 'R660 10D 2.5 Front')  # 구성을 모르면 2.5인치 앞면
+        self.assertEqual(self.name('R660xs'), 'R660xs 8D 2.5 Front')
+        self.assertEqual(self.name('Dell R760', u=2), 'R760 8D 2.5 Front')        # R760xa 로 새지 않음
+        self.assertEqual(self.name('PowerEdge R760xa GPU', u=2), 'R760xa 6D 2.5 GPU Front')
+
+    def test_hpe_gen_and_plus(self):
+        self.assertEqual(self.name('ProLiant DL360 Gen10'), 'DL360 Gen10 8SFF front')
+        self.assertEqual(self.name('DL360 Gen10 Plus'), 'DL360 Gen10 Plus 8SFF front')
+        self.assertEqual(self.name('ProLiant DL380 Gen10', 'HPE', 2), 'DL380 Gen10 SFF front')
+
+    def test_storage_and_switch(self):
+        self.assertEqual(self.name('Unity XT 480', 'Dell'), '25x 2.5" DPE Front')
+        self.assertEqual(self.name('Pure FlashArray X20'), 'FlashArray//X front')
+        self.assertEqual(self.name('X70R3', 'Pure Storage'), 'FlashArray//X front')
+        self.assertEqual(self.name('MSN2410-CB2F'), 'SN2410_Front')
+        self.assertEqual(self.name('AFF A400', 'NetApp'), 'AFF A400 front.20')
+
+    def test_no_false_match(self):
+        self.assertIsNone(self.name('Avocent KVM', 'Dell', 1, 'kvm'))
+        self.assertIsNone(self.name('Synology RS3621'))
+        self.assertIsNone(self.name('Cisco 300 Router'))       # 숫자만 같은 Brocade 300
+        self.assertEqual(self.name('Brocade 300 SAN Switch'), 'Brocade 300')
+        self.assertIsNone(self.name('Dell S5248F-ON', u=1, t='switch'))  # 스위치는 베젤로 대신하지 않음
+
+    def test_unknown_new_server_uses_vendor_bezel(self):
+        e = self.rf.match('PowerEdge R770', 'Dell', 2, 'server')
+        self.assertEqual((e['name'], e.get('generic')), ('2U 16G Bezel w/LCD', True))
+        self.assertIsNone(self.rf.match('PowerEdge R770', 'Dell', 4, 'server'))  # 같은 높이 베젤 없음
+
+    def test_override(self):
+        (self.root / 'overrides.json').write_text(json.dumps({'Dell R760': 'Dell/f4.webp', 'R660': ''}), encoding='utf-8')
+        self.assertEqual(self.name('dell r760'), 'R760 24D 2.5 Front')
+        self.assertIsNone(self.name('R660'))
+
+    def test_api_resolve_and_image(self):
+        r = self.c.get('/api/rack-faces/resolve/', {'m': ['PowerEdge R660', 'Synology'], 'u': ['1', ''], 't': ['', ''], 'k': ['Dell', '']})
+        d = r.json()
+        self.assertTrue(d['enabled'])
+        self.assertEqual(d['faces']['PowerEdge R660|1||Dell']['name'], 'R660 10D 2.5 Front')
+        self.assertIsNone(d['faces']['Synology|||'])
+        f = d['faces']['PowerEdge R660|1||Dell']['file']
+        img = self.c.get(f'/api/rack-faces/img/{f}')
+        self.assertEqual((img.status_code, img['Content-Type']), (200, 'image/webp'))
+        self.assertEqual(self.c.get('/api/rack-faces/img/../index.json').status_code, 404)
+        self.assertEqual(self.c.get('/api/rack-faces/img/Dell/none.webp').status_code, 404)
+        Client().get('/api/rack-faces/resolve/')
+        self.assertEqual(Client().get(f'/api/rack-faces/img/{f}').status_code, 401)  # 로그인 필요
+
+    def test_disabled_without_folder(self):
+        import shutil
+        shutil.rmtree(self.root)
+        d = self.c.get('/api/rack-faces/resolve/', {'m': 'R660'}).json()
+        self.assertEqual((d['enabled'], d['faces']), (False, {'R660|||': None}))
+
+    def test_real_model_names(self):
+        """서버에 실제로 있는 모델명 표기 (2026-12-18 목록)"""
+        self.FACES  # noqa
+        self.assertEqual(self.name('DL380gen9 '), None)  # 이 가짜 목록엔 Gen9 없음
+        self.assertEqual(self.name('DL360 gen10'), 'DL360 Gen10 8SFF front')
+        self.assertEqual(self.name('ProLiant DL360 Gen10 8SFF CTO Svr'), 'DL360 Gen10 8SFF front')
+        self.assertEqual(self.name('ProLiant DL360 Gen10 Plus 8SFF NC CTO Svr'), 'DL360 Gen10 Plus 8SFF front')
+        self.assertEqual(self.name('DELL PowerEdge R650'), None)
+        for m in ('FA-X10R2', 'FA-X20R4', 'FA X20 R4', 'X20R4', 'X204R4', 'PURE X20', 'Pure Storage'):
+            self.assertEqual(self.name(m), 'FlashArray//X front', m)
+        for m in ('Unity380', 'UNITY 380H', 'Unity 380 Hybrid / Unity 3U 15x3.5 DAE'):
+            self.assertEqual(self.name(m), '25x 2.5" DPE Front', m)
+        for m in ('조립 PC', 'VM', 'Gen10', 'ML350 Gen10', '42U 600x1075mm Adv G2 Kit Pllt Rack', 'NETAPP Storage'):
+            self.assertIsNone(self.name(m), m)
+        e = self.rf.match('PowerEdge R360 Server', '', 1, 'server')
+        self.assertEqual((e['name'], e['generic']), ('1U 16G Bezel', True))
