@@ -85,7 +85,7 @@ def clean_incident(data, partial=False, current=None):
     if 'cause' in data:
         cause = str(data.get('cause') or '').strip().upper()
         if cause and cause not in dict(Incident.CAUSE_CHOICES):
-            raise ValidationError('원인은 H/W Parts 불량·OS 문제·제품·SW·네트워크·기타 중에서 골라 주세요.')
+            raise ValidationError('원인은 H/W Parts 불량·F/W(펌웨어)·OS 문제·제품·SW·네트워크·기타 중에서 골라 주세요.')
         out['cause'] = cause
     if 'parts' in data:
         parts = data.get('parts') or []

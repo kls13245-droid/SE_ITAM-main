@@ -266,3 +266,15 @@ class HwLinkTest(TestCase):
         self.assertEqual(len(r.json()['items']), 1)
         r = self.c.get(f'/api/incidents/?field_asset={self.b.id}&year=2026')
         self.assertEqual(len(r.json()['items']), 0)
+
+
+class CauseFwTest(HwLinkTest):
+    """F/W(펌웨어) 원인 (2026-12-18 강민수: 스토리지 F/W 장애)"""
+    def test_fw_cause_marks_check_needed(self):
+        r = self.j('post', '/api/incidents/', {'kind': 'FAULT', 'title': 'PureStorage F/W 장애', 'occurred_on': '2026-12-18',
+                                              'field_asset_id': self.a.id, 'cause': 'FW', 'parts': ['disk']})
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual((r.json()['cause'], r.json()['cause_label'], r.json()['parts']), ('FW', 'F/W(펌웨어)', []))
+        self.assertEqual(self.fresh(self.a).status, '확인 필요')
+        self.j('put', f"/api/incidents/{r.json()['id']}/", {'status': 'DONE'})
+        self.assertEqual(self.fresh(self.a).status, '가동')

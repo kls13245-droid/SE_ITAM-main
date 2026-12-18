@@ -38,7 +38,7 @@ const today = () => {
 const md = (v) => (v ? `${v.slice(5, 7)}/${v.slice(8, 10)}` : '');
 const EMPTY = { kind: 'FAULT', title: '', status: 'IN_PROGRESS', occurred_on: today(), asset_name: '', field_asset_id: '', hide_in_report: false, first_log: '', cause: '', parts: [] };
 // 원인 (2026-12-17): H/W 현황 장비와 연결되면 진행 중 동안 장비 상태를 바꾼다 (서버 incidents/sync.py)
-const CAUSES = [['HW', 'H/W Parts 불량'], ['OS', 'OS 문제'], ['SW', '제품·SW'], ['NET', '네트워크'], ['ETC', '기타']];
+const CAUSES = [['HW', 'H/W Parts 불량'], ['FW', 'F/W(펌웨어)'], ['OS', 'OS 문제'], ['SW', '제품·SW'], ['NET', '네트워크'], ['ETC', '기타']];
 const CAUSE_LABEL = Object.fromEntries(CAUSES);
 const HW_PARTS = [['cpu', 'CPU'], ['memory', 'Memory'], ['network', 'Network'], ['disk', 'Disk'], ['fans', 'Fan'], ['cache_battery', 'Cache Battery']];
 const willStatus = (cause) => (cause === 'HW' ? 'Parts 교체 필요' : '확인 필요');

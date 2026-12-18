@@ -10,7 +10,7 @@ class Incident(models.Model):
     KIND_TAG = {'FAULT': '장애', 'PM': 'PM', 'MAINT': '유지보수'}
     STATUS_CHOICES = [('IN_PROGRESS', '진행 중'), ('WAIT', '대기'), ('HOLD', '보류'), ('DONE', '완료')]
     # 원인 (2026-12-17 강민수: H/W 현황과 연동). H/W 현황 장비와 연결된 건이면 진행 중 동안 장비 상태를 바꿈 (incidents/sync.py)
-    CAUSE_CHOICES = [('HW', 'H/W Parts 불량'), ('OS', 'OS 문제'), ('SW', '제품·SW'), ('NET', '네트워크'), ('ETC', '기타')]
+    CAUSE_CHOICES = [('HW', 'H/W Parts 불량'), ('FW', 'F/W(펌웨어)'), ('OS', 'OS 문제'), ('SW', '제품·SW'), ('NET', '네트워크'), ('ETC', '기타')]
 
     kind = models.CharField(max_length=10, choices=KIND_CHOICES, default='FAULT', verbose_name="유형")
     title = models.CharField(max_length=200, verbose_name="제목")
