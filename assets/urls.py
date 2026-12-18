@@ -2,9 +2,12 @@ from django.urls import path
 from . import views
 
 from . import rear_views
+from . import rack_face_views
 
 urlpatterns = [
     path('api/rear/<str:scope>/<int:dev_id>/', rear_views.device_rear, name='device_rear'),
+    path('api/rack-faces/resolve/', rack_face_views.resolve, name='rack_faces_resolve'),
+    path('api/rack-faces/img/<path:path>', rack_face_views.image, name='rack_faces_image'),
     # ⭐️ 프론트엔드 로그인 인증 API
     path('api/csrf/', views.api_csrf, name='api_csrf'),
     path('api/login/', views.api_login, name='api_login'),

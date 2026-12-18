@@ -1,6 +1,7 @@
-import React from 'react';
+import { useState } from 'react';
 import { matchesSearch } from '../utils/server';
-import { AlignJustify, Copy, Plus, Server, Network, Database, Monitor } from 'lucide-react';
+import { AlignJustify, Copy, Plus, Server, Network, Database, Monitor, Image as ImageIcon } from 'lucide-react';
+import { faceKey, readFacePref, useRackFaces, writeFacePref } from './rackFaces';
 
 const U_HEIGHT = 20;
 
@@ -22,6 +23,15 @@ function getAssetTypeIcon(type, size = 12, className = '') {
   if (type === 'kvm') return <Monitor size={size} className={className} />;
   return <Server size={size} className={className} />;
 }
+
+const FACE_EDGE = {
+  OPER: 'border-l-emerald-500',
+  MAINT: 'border-l-red-500',
+  IDLE: 'border-l-slate-400',
+  WAIT: 'border-l-amber-400',
+  SETUP: 'border-l-sky-500',
+  HOLD: 'border-l-orange-500',
+};
 
 function statusBorderClass(status) {
   switch (status) {
@@ -55,7 +65,11 @@ export default function RackDiagram({
   onRackNameClick,
   onCopyImage,
 }) {
+  const [showFaces, setShowFaces] = useState(readFacePref);
+  const faces = useRackFaces(rack ? servers : [], showFaces);
   if (!rack) return null;
+  const hasFaces = Object.keys(faces).length > 0;
+  const toggleFaces = () => { writeFacePref(!showFaces); setShowFaces(!showFaces); };
 
   const totalU = rack.total_u_space || 42;
   const term = searchTerm.toLowerCase();
@@ -75,6 +89,13 @@ export default function RackDiagram({
           <h3 className="font-bold tracking-wide">{rack.name}</h3>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            onClick={toggleFaces}
+            className={`p-1.5 rounded transition-colors ${showFaces ? 'bg-blue-600 text-white hover:bg-blue-500' : 'bg-slate-700 text-slate-300 hover:text-white'}`}
+            title={showFaces ? (hasFaces ? '장비 앞면 그림 끄기' : '장비 앞면 그림: 맞는 그림이 없거나 그림 폴더가 없습니다') : '장비 앞면 그림 켜기'}
+          >
+            <ImageIcon size={16} />
+          </button>
           <button
             onClick={onCopyImage}
             className="bg-slate-700 hover:bg-blue-600 text-slate-200 hover:text-white p-1.5 rounded transition-colors"
@@ -115,6 +136,38 @@ export default function RackDiagram({
           {servers.map((server) => {
             if (!server.start_u) return null;
             const match = isMatch(server);
+            const face = showFaces ? faces[faceKey(server)] : null;
+            const pos = {
+              top: `${(totalU - server.start_u - (server.size_u || 1) + 1) * U_HEIGHT}px`,
+              height: `${(server.size_u || 1) * U_HEIGHT}px`,
+            };
+            const ring = selectedServerId === server.id ? 'ring-2 ring-blue-500 ring-offset-1 ring-offset-slate-800 z-20 scale-[1.02]' : 'z-10';
+            const dim = !match && searchTerm ? 'opacity-20 grayscale' : 'opacity-100';
+            if (face) {
+              const label = server.hostname || server.model_name;
+              return (
+                <div
+                  key={server.id}
+                  onClick={() => onServerClick?.(server)}
+                  draggable
+                  onDragStart={(e) => onDragStart?.(e, server)}
+                  onDragOver={onDragOver}
+                  onDrop={(e) => {
+                    e.stopPropagation();
+                    onDrop?.(e, server.start_u);
+                  }}
+                  className={`absolute left-7 right-1 rounded-[2px] overflow-hidden cursor-pointer transition-all hover:brightness-125 shadow-md bg-slate-900 box-border border-l-4 ${FACE_EDGE[server.status] || 'border-l-slate-500'} ${ring} ${dim}`}
+                  style={pos}
+                  title={`${label}${server.hostname && server.model_name ? ` · ${server.model_name}` : ''}\n그림: ${face.name}${face.generic ? ' (같은 제조사 기본 베젤)' : ''}`}
+                >
+                  <img src={face.url} alt="" draggable={false} className="absolute inset-0 w-full h-full object-fill pointer-events-none select-none" />
+                  <div className={`absolute left-1 top-1/2 -translate-y-1/2 max-w-[78%] flex items-center gap-1 bg-black/70 text-white rounded-[3px] px-1 ${(server.size_u || 1) === 1 ? 'py-0' : 'py-0.5'}`}>
+                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${getStatusLED(server.status)}`} />
+                    <span className={`font-mono font-bold truncate leading-tight tracking-tight ${(server.size_u || 1) === 1 ? 'text-[9px]' : 'text-[10px]'}`}>{label}</span>
+                  </div>
+                </div>
+              );
+            }
             return (
               <div
                 key={server.id}
@@ -126,11 +179,8 @@ export default function RackDiagram({
                   e.stopPropagation();
                   onDrop?.(e, server.start_u);
                 }}
-                className={`absolute left-7 right-1 rounded-[3px] border flex items-center px-1.5 cursor-pointer transition-all hover:brightness-110 shadow-md overflow-hidden bg-gradient-to-r from-slate-100 to-white box-border ${statusBorderClass(server.status)} ${selectedServerId === server.id ? 'ring-2 ring-blue-500 ring-offset-1 ring-offset-slate-800 z-20 scale-[1.02]' : 'z-10'} ${!match && searchTerm ? 'opacity-20 grayscale' : 'opacity-100'}`}
-                style={{
-                  top: `${(totalU - server.start_u - (server.size_u || 1) + 1) * U_HEIGHT}px`,
-                  height: `${(server.size_u || 1) * U_HEIGHT}px`,
-                }}
+                className={`absolute left-7 right-1 rounded-[3px] border flex items-center px-1.5 cursor-pointer transition-all hover:brightness-110 shadow-md overflow-hidden bg-gradient-to-r from-slate-100 to-white box-border ${statusBorderClass(server.status)} ${ring} ${dim}`}
+                style={pos}
               >
                 <div className="absolute right-1 top-1/2 -translate-y-1/2 flex flex-col gap-0.5 opacity-20 cursor-grab active:cursor-grabbing">
                   <div className="w-1 h-1 rounded-full bg-black" />
