@@ -147,10 +147,12 @@ class ApiTest(TestCase):
         self.token = r.json()['csrf_token']
         self.case = ReviewCase.objects.create(title='T')
         SpecItem.objects.create(case=self.case, block='server', model=R760, qty=2)
-        # 새 프로젝트 코드는 기준정보 PJT 코드에서 고른다 (2026-12-09)
+        # 새 프로젝트 코드는 진행 중인 심의건에 정해 둔 PJT 코드에서 고른다 (2026-12-18)
         from core.models import PjtCode
+        from reviews.models import ReviewCasePjt
         for i, code in enumerate(('P-1', 'P-9', 'D-1')):
-            PjtCode.objects.create(monday_item_id=f't{i}', code=code, suffix='01')
+            p = PjtCode.objects.create(monday_item_id=f't{i}', code=code, suffix='01')
+            ReviewCasePjt.objects.create(case=self.case, order=i, code=code, pjt=p)
 
     def call(self, method, url, data=None):
         if method == 'get':
@@ -927,15 +929,47 @@ class PjtPickTest(ApiTest):
         self.assertEqual(self.call('get', '/api/core/pjt-codes/search/?q=40-51').json()['codes'], [])
 
     def test_create_needs_pjt_code(self):
+        from reviews.models import ReviewCasePjt
+        ReviewCasePjt.objects.create(case=self.case, order=9, code='H26-SEC15L-IRS40-01')
+        # 심의건에 없는 코드 / 심의건 없이 → 막음
         r = self.call('post', '/api/receiving/projects/', {'project_code': 'P-2026-0412', 'case_id': self.case.id})
         self.assertEqual(r.status_code, 400)
-        self.assertIn('기준정보', r.json()['error'])
-        # 대소문자가 달라도 기준정보 표기로 저장
+        self.assertIn('견적서', r.json()['error'])
+        self.assertEqual(self.call('post', '/api/receiving/projects/', {'project_code': 'P-1'}).status_code, 400)
+        # 대소문자가 달라도 심의건 PJT 표기로 저장
         r = self.call('post', '/api/receiving/projects/', {'project_code': 'h26-sec15l-irs40-01', 'case_id': self.case.id})
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(r.json()['project_code'], 'H26-SEC15L-IRS40-01')
-        r = self.call('post', '/api/receiving/projects/', {'project_code': 'H26-OLD999-XXX10-01'})
+
+
+class PjtFromReviewTest(ApiTest):
+    """새 프로젝트 PJT = 진행 중인 심의건의 PJT 코드 (2026-12-18 강민수)"""
+
+    def test_choices_only_open_cases_with_pjt(self):
+        from reviews.models import ReviewCasePjt, ReviewProject
+        ReviewProject.objects.create(case=self.case, name='과제 A')
+        done = ReviewCase.objects.create(title='끝난 심의', status='DONE')
+        ReviewCasePjt.objects.create(case=done, code='X-DONE')
+        rej = ReviewCase.objects.create(title='반려 심의', status='REJECTED')
+        ReviewCasePjt.objects.create(case=rej, code='X-REJ')
+        ReviewCase.objects.create(title='PJT 없는 심의')
+        items = self.call('get', '/api/receiving/pjt-choices/').json()['items']
+        self.assertEqual([i['code'] for i in items], ['P-1', 'P-9', 'D-1'])
+        self.assertEqual({i['case_title'] for i in items}, {'T'})
+        self.assertEqual(items[0]['review_projects'][0]['name'], '과제 A')
+        self.assertFalse(any(i['used'] for i in items))
+        self.call('post', '/api/receiving/projects/', {'project_code': 'P-1', 'case_id': self.case.id})
+        items = self.call('get', '/api/receiving/pjt-choices/').json()['items']
+        self.assertEqual([i['code'] for i in items if i['used']], ['P-1'])
+
+    def test_closed_case_rejected(self):
+        self.case.status = 'DONE'
+        self.case.save()
+        r = self.call('post', '/api/receiving/projects/', {'project_code': 'P-1', 'case_id': self.case.id})
         self.assertEqual(r.status_code, 400)
-        r = self.call('post', '/api/receiving/projects/', {'project_code': 'H26-SEC15L-IRS40-51'})
+        self.assertIn('진행 중인 심의건만', r.json()['error'])
+
+    def test_code_from_other_case_rejected(self):
+        other = ReviewCase.objects.create(title='다른 심의')
+        r = self.call('post', '/api/receiving/projects/', {'project_code': 'P-1', 'case_id': other.id})
         self.assertEqual(r.status_code, 400)
-        self.assertIn('01', r.json()['error'])

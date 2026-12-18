@@ -63,29 +63,61 @@ def unit_dict(u):
             'spec_item_id': u.spec_item_id, 'server_asset_id': u.server_asset_id, 'field_asset_id': u.field_asset_id}
 
 
+CLOSED_CASE = ('RECEIVED', 'DONE', 'REJECTED')   # 고를 수 없는 심의건 (입고완료·완료·반려)
+
+
+@api('GET')
+def pjt_choices(request):
+    """새 프로젝트에서 고를 PJT: 진행 중인 심의건에 정해 둔 PJT 코드 (2026-12-18 강민수)
+    이미 프로젝트로 만든 코드는 used=프로젝트 코드로 표시 (화면에서 고르지 못하게)"""
+    from core.views import site_map
+    from reviews.models import ReviewCasePjt
+    sites = site_map()
+    used = {c.lower() for c in Project.objects.values_list('project_code', flat=True)}
+    rows = (ReviewCasePjt.objects.exclude(case__status__in=CLOSED_CASE)
+            .select_related('case', 'pjt').order_by('-case__updated_at', 'case_id', 'order', 'id'))
+    projects_of = {}
+    items = []
+    for r in rows:
+        c, p = r.case, r.pjt
+        if c.id not in projects_of:
+            projects_of[c.id] = [{'id': x.id, 'name': x.name} for x in c.projects.all()]
+        items.append({
+            'code': r.code, 'case_id': c.id, 'case_title': c.title, 'case_status': c.status,
+            'case_status_label': c.get_status_display(), 'case_year': c.year, 'case_line': c.line, 'case_product': c.product,
+            'customer': (p.customer if p else '') or '', 'site': ', '.join(sites.get(p.customer_line.upper(), [])) if p and p.customer else '', 'line': (p.line if p else '') or c.line,
+            'product': (p.product if p else '') or c.product, 'sales_year': (p.sales_year if p else '') or '',
+            'review_projects': projects_of[c.id], 'used': r.code.lower() in used,
+        })
+    return JsonResponse({'items': items})
+
+
 @api('GET', 'POST')
 def projects(request):
     if request.method == 'GET':
         return JsonResponse({'projects': [project_dict(p) for p in Project.objects.select_related('case')]})
     data = body(request)
     code = str(data.get('project_code') or '').strip()
-    if not code:
-        raise ValidationError('프로젝트 코드를 입력해 주세요.')
-    # 프로젝트 코드는 기준정보 PJT 코드(monday)에서 고른다 (2026-12-09). 표기는 기준정보 그대로.
-    from core.models import PjtCode
-    pjt = PjtCode.main_codes().filter(code__iexact=code).first()
-    if not pjt:
-        if PjtCode.objects.filter(is_active=True, code__iexact=code).exists():
-            raise ValidationError(f'{code}은(는) 끝이 01 인 PJT 코드가 아닙니다. 끝이 01 인 코드를 골라 주세요.')
-        raise ValidationError(f'{code}은(는) 기준정보 PJT 코드에 없습니다. 목록에서 고르거나, '
-                              f'기준정보 › PJT 코드에서 monday 자료를 먼저 가져와 주세요.')
-    code = pjt.code
+    # 프로젝트 코드는 진행 중인 심의건에 정해 둔 PJT 코드에서 고른다 (2026-12-18 강민수:
+    # 심의에서 PJT 를 정하고 그 최종 심의 자료가 발주로 넘어감 → 검색 대신 심의건 PJT 목록에서 선택)
+    if not code or not data.get('case_id'):
+        raise ValidationError('진행 중인 심의건의 PJT 코드를 골라 주세요.')
+    try:
+        case = ReviewCase.objects.get(id=int(data['case_id']))
+    except (ReviewCase.DoesNotExist, TypeError, ValueError):
+        raise ValidationError('심의건을 찾을 수 없습니다. 화면을 새로 고쳐 주세요.')
+    if case.status in CLOSED_CASE:
+        raise ValidationError(f"심의건 '{case.title}'은(는) {case.get_status_display()} 상태라 고를 수 없습니다. 진행 중인 심의건만 고를 수 있습니다.")
+    cp = case.pjts.filter(code__iexact=code).first()
+    if not cp:
+        raise ValidationError(f"심의건 '{case.title}'에 PJT 코드 {code}가 없습니다. "
+                              f"ADB 심의 › H/W SPEC 산정 › 견적서에서 PJT 코드를 먼저 넣어 주세요.")
+    code = cp.code
     if len(code) > Project._meta.get_field('project_code').max_length:
         raise ValidationError(f'PJT 코드 {code}가 너무 깁니다.')
     if Project.objects.filter(project_code__iexact=code).exists():
         raise ValidationError(f'프로젝트 코드 {code}가 이미 있습니다.')
-    case = ReviewCase.objects.get(id=data['case_id']) if data.get('case_id') else None
-    rp = case.projects.get(id=data['review_project_id']) if case and data.get('review_project_id') else None
+    rp = case.projects.get(id=data['review_project_id']) if data.get('review_project_id') else None
     p = Project.objects.create(project_code=code, case=case, review_project=rp, created_by=request.user,
                                **{k: str(data.get(k) or '').strip() for k in ('name', 'customer', 'line')})
     return JsonResponse(project_dict(p, detail=True))

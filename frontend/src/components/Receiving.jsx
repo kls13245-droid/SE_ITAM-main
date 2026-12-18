@@ -88,16 +88,26 @@ export function PjtPicker({ value, onPick }) {
   );
 }
 
+// 새 프로젝트 (2026-12-18 강민수): PJT 코드는 심의에서 정하고 최종 심의 자료가 발주로 넘어가므로,
+// PJT 검색 대신 '진행 중인 심의건 중 PJT 코드가 정해진 것'만 보여 주고 고른다 (GET /api/receiving/pjt-choices/).
+// 고르면 심의건·이름(업무명)·고객사가 함께 채워진다. 이미 프로젝트로 만든 PJT 는 고를 수 없음.
 function NewProject({ onClose, onCreated, showToast }) {
-  const [cases, setCases] = useState([]);
+  const [choices, setChoices] = useState(null);
+  const [q, setQ] = useState('');
   const [form, setForm] = useState({ project_code: '', case_id: '', review_project_id: '', name: '', customer: '' });
-  const [pjt, setPjt] = useState(null); // 고른 PJT 코드
   const [saving, setSaving] = useState(false);
   useEffect(() => {
-    apiJson('/api/reviews/').then((r) => setCases(r.items || [])).catch((e) => showToast(e.message, 'error'));
+    apiJson('/api/receiving/pjt-choices/').then((r) => setChoices(r.items || [])).catch((e) => showToast(e.message, 'error'));
   }, [showToast]);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
-  const kase = cases.find((c) => String(c.id) === String(form.case_id));
+  const picked = (choices || []).find((c) => c.code === form.project_code && String(c.case_id) === String(form.case_id));
+  const kase = picked && { projects: picked.review_projects };
+  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = (choices || []).filter((c) => words.every((w) => [c.code, c.case_title, c.customer, c.line, c.product, c.site].join(' ').toLowerCase().includes(w)));
+  const pick = (c) => setForm((f) => ({
+    ...f, project_code: c.code, case_id: c.case_id, review_project_id: '',
+    name: c.case_title, customer: [c.customer, c.site].filter(Boolean).join(' '),
+  }));
   const save = () => {
     setSaving(true);
     apiJson('/api/receiving/projects/', jsonBody('POST', {
@@ -107,31 +117,43 @@ function NewProject({ onClose, onCreated, showToast }) {
       .catch((e) => showToast(e.message, 'error'))
       .finally(() => setSaving(false));
   };
+  const caseCount = new Set((choices || []).map((c) => c.case_id)).size;
   return (
     <div className="fixed inset-0 bg-slate-900/40 z-50 flex items-center justify-center p-4" onMouseDown={onClose}>
-      <div className="bg-white rounded-xl shadow-xl w-full max-w-lg" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl" onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-label="새 프로젝트">
         <div className="flex items-center justify-between px-5 py-3 border-b">
           <h3 className="font-bold text-slate-800">새 프로젝트</h3>
           <button onClick={onClose} className="p-1 rounded hover:bg-slate-100" aria-label="닫기"><X size={18} /></button>
         </div>
         <div className="p-5 space-y-3 text-sm">
-          <label className="block">
-            <span className="text-slate-600">프로젝트 코드 <b className="text-red-500">*</b> <span className="text-xs text-slate-400">기준정보 PJT 코드 중 끝이 01 인 코드에서 고릅니다</span></span>
-            <PjtPicker value={pjt} onPick={(p) => {
-              setPjt(p);
-              // PJT를 바꾸면 고객사도 그 PJT 값으로 바꾼다 (2026-12-09). 지우는 중에는 고객사를 그대로 둔다
-              setForm((f) => ({ ...f, project_code: p ? p.code : '', customer: p ? [p.customer, p.site].filter(Boolean).join(' ') : f.customer }));
-            }} />
-            {pjt && <span className="text-xs text-slate-500">{[pjt.sales_year && `${pjt.sales_year}년`, pjt.customer && `고객사 ${pjt.customer}`, pjt.line && `라인 ${pjt.line}`, pjt.product && `제품 ${pjt.product}`, pjt.site && `사이트 ${pjt.site}`].filter(Boolean).join(' · ')}</span>}
-          </label>
-          <label className="block">
-            <span className="text-slate-600">심의건 (ADB 심의)</span>
-            <select className={`${input} w-full mt-1`} value={form.case_id} onChange={(e) => { set('case_id', e.target.value); set('review_project_id', ''); }}>
-              <option value="">— 고르세요 —</option>
-              {cases.map((c) => <option key={c.id} value={c.id}>#{c.id} {c.title}</option>)}
-            </select>
-            <span className="text-xs text-slate-500">심의 자료는 이 심의건의 최신 구매 사양으로 만듭니다.</span>
-          </label>
+          <div>
+            <div className="flex items-end justify-between gap-2">
+              <span className="text-slate-600">PJT 코드 <b className="text-red-500">*</b> <span className="text-xs text-slate-400">진행 중인 심의건에 정해 둔 PJT 코드에서 고릅니다</span></span>
+              {choices && <span className="text-xs text-slate-400 shrink-0">심의건 {caseCount}건 · PJT {choices.length}개</span>}
+            </div>
+            <input className={`${input} w-full mt-1`} value={q} onChange={(e) => setQ(e.target.value)} placeholder="PJT 코드·심의 업무명·고객사로 좁히기" aria-label="PJT 좁히기" />
+            <div className="mt-1.5 max-h-64 overflow-auto border border-slate-200 rounded-lg divide-y divide-slate-100" role="listbox" aria-label="심의건 PJT">
+              {!choices ? <div className="p-4 text-center text-slate-400"><Loader2 size={16} className="animate-spin inline" /></div>
+                : choices.length === 0 ? <div className="p-4 text-slate-500 text-xs leading-relaxed">진행 중인 심의건 중 PJT 코드가 정해진 건이 없습니다.<br />ADB 심의 › H/W SPEC 산정 › 견적서에서 심의건의 PJT 코드를 먼저 넣어 주세요.</div>
+                : shown.length === 0 ? <div className="p-4 text-center text-slate-400 text-xs">맞는 PJT 가 없습니다.</div>
+                : shown.map((c) => {
+                  const on = picked === c;
+                  return (
+                    <button key={`${c.case_id}-${c.code}`} role="option" aria-selected={on} disabled={c.used} onClick={() => pick(c)}
+                      className={`w-full text-left px-3 py-2 flex items-start gap-3 ${on ? 'bg-blue-50 ring-2 ring-inset ring-blue-500' : c.used ? 'opacity-45 cursor-not-allowed' : 'hover:bg-slate-50'}`}>
+                      <div className="min-w-0 flex-1">
+                        <div className="font-mono font-bold text-slate-800">{c.code}</div>
+                        <div className="text-xs text-slate-500 truncate">
+                          <FileText size={11} className="inline mr-1 -mt-0.5" />심의건 #{c.case_id} {c.case_title}
+                        </div>
+                        <div className="text-[11px] text-slate-400">{[c.sales_year && `${c.sales_year}년`, c.customer && `고객사 ${c.customer}`, c.line && `라인 ${c.line}`, c.product && `제품 ${c.product}`, c.site && `사이트 ${c.site}`].filter(Boolean).join(' · ')}</div>
+                      </div>
+                      <span className={`shrink-0 text-[11px] font-bold px-1.5 py-0.5 rounded border ${c.used ? 'bg-slate-100 text-slate-500 border-slate-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>{c.used ? '이미 프로젝트 있음' : c.case_status_label}</span>
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
           {kase?.projects?.length > 0 && (
             <label className="block">
               <span className="text-slate-600">심의 과제 (심의 하나에 프로젝트가 여럿일 때)</span>
@@ -150,7 +172,7 @@ function NewProject({ onClose, onCreated, showToast }) {
         </div>
         <div className="flex justify-end gap-2 px-5 py-3 border-t bg-slate-50 rounded-b-xl">
           <button className={btnGhost} onClick={onClose}>취소</button>
-          <button className={btnPrimary} onClick={save} disabled={saving || !pjt}>
+          <button className={btnPrimary} onClick={save} disabled={saving || !picked}>
             {saving ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />} 만들기
           </button>
         </div>
