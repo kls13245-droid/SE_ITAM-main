@@ -78,12 +78,19 @@ def _case_items(project):
 
 
 def make_po(project, user=None, doc_no='', vendor=''):
-    """ADB 심의 구매 사양(지금 값)을 떠서 심의 자료를 만든다. 그 시각을 기준 시각으로 남긴다."""
-    items = list(_case_items(project))
-    if not items:
+    """ADB 심의 구매 사양(지금 값)을 떠서 심의 자료를 만든다. 그 시각을 기준 시각으로 남긴다.
+    (2026-12-18 강민수) 비교는 심의에 적힌 '구매하는' 줄 기준: 기존 장비(origin=existing)는 빼고, 뺀 줄은 메모에 남긴다."""
+    all_items = list(_case_items(project))
+    if not all_items:
         raise ValidationError('심의건에 구매 사양 줄이 없습니다.')
+    items = [it for it in all_items if it.origin != 'existing']
+    skipped = [it for it in all_items if it.origin == 'existing']
+    if not items:
+        raise ValidationError('심의건 구매 사양이 모두 기존 장비라 비교할 줄이 없습니다.')
+    note = ('기존 장비라 비교에서 뺀 줄: ' + ', '.join(f"{it.name or it.model} {it.model if it.name else ''}".strip()
+                                                 for it in skipped))[:1000] if skipped else ''
     with transaction.atomic():
-        doc = SourceDoc.objects.create(project=project, kind='PO', doc_no=doc_no, vendor=vendor,
+        doc = SourceDoc.objects.create(project=project, kind='PO', doc_no=doc_no, vendor=vendor, note=note,
                                        review_snapshot_at=timezone.now(), created_by=user)
         SourceItem.objects.bulk_create([
             SourceItem(doc=doc, order=i, block=it.block, name=it.name or '', maker=it.maker, model=it.model or it.name,
@@ -145,12 +152,15 @@ def add_doc(project, kind, items, user=None, **meta):
 # 자동 대조
 # ---------------------------------------------------------------------------
 _MODEL_NOISE = re.compile(r'\b(HPE|HP|PROLIANT|COMPUTE|DELL|EMC|POWEREDGE|LENOVO|THINKSYSTEM|SUPERMICRO|NETAPP|'
-                          r'CISCO|ARUBA|JUNIPER|HUAWEI|IBM|ATEN|INTEL)\b')
+                          r'CISCO|ARUBA|JUNIPER|HUAWEI|IBM|ATEN|INTEL|PURESTORAGE|PURE|FLASHARRAY|FA)\b')
 
 
 def norm_model(v):
-    """모델 비교용: 제조사·시리즈 낱말, 공백·기호를 뺀다 ('HPE ProLiant DL20 Gen11' = 'DL20gen11')"""
-    return re.sub(r'[\s_\-]+', '', _MODEL_NOISE.sub(' ', str(v or '').upper()))
+    """모델 비교용: 제조사·시리즈 낱말, 공백·기호를 뺀다 ('HPE ProLiant DL20 Gen11' = 'DL20gen11')
+    (2026-12-18) 괄호 안 설명·용량 꼬리도 뺀다: 'PureStorage FA//X50R5-63TB (4.5TB*14ea)' = 'FlashArray X50R5' = 'X50R5'"""
+    up = re.sub(r'\([^)]*\)', ' ', str(v or '').upper())
+    up = re.sub(r'-\d+(?:\.\d+)?\s*TB\b', ' ', up)
+    return re.sub(r'[\s_\-/]+', '', _MODEL_NOISE.sub(' ', up))
 
 
 def same_model(a, b):
@@ -161,6 +171,32 @@ def same_model(a, b):
         return False
     short, long_ = sorted((na, nb), key=len)
     return na == nb or (len(short) >= 4 and short in long_)
+
+
+_LICENSE_FAMILIES = [('RHEL', ('RHEL', 'RED HAT', 'REDHAT')), ('WINDOWS', ('WINDOWS',)), ('ROSEHA', ('ROSEHA', 'ROSE HA')),
+                     ('VSPHERE', ('VSPHERE', 'VMWARE', 'ESXI')), ('VCENTER', ('VCENTER',)), ('ORACLE', ('ORACLE',)),
+                     ('MSSQL', ('MSSQL', 'SQL SERVER')), ('VEEAM', ('VEEAM',)), ('ACRONIS', ('ACRONIS',))]
+
+
+def license_family(v):
+    """라이선스 제품군 ('RHEL, 2SKT …' = 'Red Hat Enterprise Linux …' = RHEL). 모르면 ''"""
+    up = str(v or '').upper()
+    hits = [fam for fam, words in _LICENSE_FAMILIES if any(w in up for w in words)]
+    if 'WINDOWS' in hits and 'ROSEHA' in hits:   # 'RoseHA for (windows) Server Edition' 은 RoseHA
+        hits.remove('WINDOWS')
+    return hits[0] if hits else ''
+
+
+def same_product(b, t):
+    """같은 제품인지: 품번 같음 / 모델 같음 / (라이선스) 제품군 같음"""
+    if b.part_no and t.part_no and b.part_no.upper() == t.part_no.upper():
+        return True
+    if same_model(b.model, t.model):
+        return True
+    if 'license' in (b.block, t.block):
+        fam = license_family(b.model) or license_family(b.name)
+        return bool(fam) and fam == (license_family(t.model) or license_family(t.name))
+    return False
 
 
 def norm_name(v):
@@ -186,7 +222,8 @@ def pair_items(base, target):
         t = (take(lambda t: norm_name(b.name) and norm_name(b.name) == norm_name(t.name)
                   and same_model(b.model, t.model))
              or take(lambda t: b.part_no and t.part_no and b.part_no.upper() == t.part_no.upper())
-             or take(lambda t: same_model(b.model, t.model)))
+             or take(lambda t: same_model(b.model, t.model))
+             or take(lambda t: same_product(b, t)))
         if t:
             pairs.append((b, t))
         else:
@@ -203,9 +240,7 @@ def product_result(b, t):
         return 'missing'
     if b is None:
         return 'added'
-    same_product = (b.part_no and t.part_no and b.part_no.upper() == t.part_no.upper()) \
-        or same_model(b.model, t.model)
-    if not same_product:
+    if not same_product(b, t):
         return 'product'
     if (b.qty or 0) != (t.qty or 0):
         return 'qty'
@@ -234,14 +269,43 @@ def compare(project, base_doc, target_doc, user=None):
             # 기준(심의 자료)에 있는 항목만 대조한다 (심의에 없는 전원 등으로 사유가 쏟아지지 않게)
             keys = [k for k in FIELD_ORDER if k in bs] + sorted(set(bs) - set(FIELD_ORDER))
             for k in keys:
-                # 비교 자료에 사양이 아예 없거나, 납품확인서에 적히지 않는 OS가 없으면 대조하지 않는다
-                if not ts or (k == 'OS' and k not in ts):
+                if k == 'OS' and k not in ts:   # OS 는 납품확인서에 거의 안 적혀 대조하지 않는다
                     continue
+                if k == 'Spec' and not ts.get('Spec'):
+                    # NW·ETC Spec 글: 납품확인서 모델·요약·부품 글에 심의 Spec 의 숫자(포트 수·속도 등)가 다 있는지 (2026-12-18)
+                    tv = _item_text(t)
+                    CheckLine.objects.create(round=rnd, parent=parent, order=order, level='ITEM', field=k,
+                                             base_item=b, target_item=t, base_value=bs[k], target_value=tv[:300],
+                                             result=spec_numbers_result(bs[k], tv))
+                    order += 1
+                    continue
+                if not ts:
+                    # 심의에는 있는데 납품확인서에서 사양을 못 찾음 → 건너뛰지 않고 '확인 필요' (2026-12-18 심의 기준)
+                    res = 'unsure'
+                else:
+                    res = same_by_key(k, bs.get(k, ''), ts.get(k, ''))
                 CheckLine.objects.create(round=rnd, parent=parent, order=order, level='ITEM', field=k,
                                          base_item=b, target_item=t, base_value=bs.get(k, ''),
-                                         target_value=ts.get(k, ''), result=same_by_key(k, bs.get(k, ''), ts.get(k, '')))
+                                         target_value=ts.get(k, ''), result=res)
                 order += 1
     return rnd
+
+
+def _item_text(it):
+    parts = ' '.join(str(p.get('name') or '') for p in (it.parts or []) if isinstance(p, dict))
+    return re.sub(r'\s+', ' ', ' '.join(x for x in (it.model, it.summary, parts) if x)).strip()
+
+
+_SPEC_NUM = re.compile(r'(\d+(?:\.\d+)?)')
+
+
+def spec_numbers_result(spec, text):
+    """심의 Spec 글의 숫자(2글자 이상 또는 단위 붙은 수)가 납품 글에 모두 있으면 일치, 하나라도 없으면 확인 필요"""
+    nums = {n for n in _SPEC_NUM.findall(str(spec or '')) if len(n) >= 2 or re.search(rf'\b{n}\s*(G|P|U|T)', spec, re.I)}
+    if not nums:
+        return 'unsure'
+    have = set(_SPEC_NUM.findall(str(text or '')))
+    return 'same' if nums <= have else 'unsure'
 
 
 def _product_text(it):

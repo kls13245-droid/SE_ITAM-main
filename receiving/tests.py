@@ -772,7 +772,7 @@ class DeliveryXlsxTest(SimpleTestCase):
         g = parsed['groups']
         self.assertEqual([(x['block'], x['name'], x['model'], x['qty']) for x in g], [
             ('server', 'DM', 'PowerEdge R660', 1), ('server', 'DAQ [GPU]', 'PowerEdge R760', 2),
-            ('etc', 'OS', 'Red Hat Enterprise Linux Server, Standard', 11)])
+            ('license', 'OS', 'Red Hat Enterprise Linux Server, Standard', 11)])   # 2026-12-18: License 구역
         self.assertEqual(g[1]['serials'], ['CS8QCF4', '298QCF4'])
         self.assertEqual(g[2]['serials'], [])
         s = g[0]['specs']
@@ -781,7 +781,7 @@ class DeliveryXlsxTest(SimpleTestCase):
         self.assertEqual(s['HBA'], '32G 2P × 2')
         self.assertEqual(s['NIC'], '25G 2P × 2')      # LOM 은 빼고
         self.assertEqual(s['디스크'], '480GB M.2 × 2')
-        self.assertEqual(s['전원'], '800W × 1')
+        self.assertEqual(s['전원'], '800W × 2')   # 2026-12-18: Redundant (1+1) = 전원 2개
         self.assertEqual(g[1]['specs']['NIC'], '1G 4P × 2')
         items = delivery_forms.to_items(parsed)
         self.assertEqual((items[0]['maker'], items[1]['serial_number']), ('Dell', 'CS8QCF4, 298QCF4'))
@@ -799,7 +799,7 @@ class DeliveryXlsxTest(SimpleTestCase):
         s = g[0]['specs']
         self.assertEqual((s['CPU'], s['메모리'], s['디스크'], s['NIC'], s['전원']),
                          ('Xeon 6515P × 2', '64GB × 8', '3.84TB NVMe × 2', '25G 2P × 1', '1800W × 2'))
-        self.assertEqual(s['GPU'], 'NVIDIA RTX PRO 6000 96G PCIe × 2')
+        self.assertEqual(s['GPU'], 'NVIDIA RTX PRO 6000 × 2')   # 2026-12-18: GPU 는 모델 이름만
         self.assertEqual([(x['block'], x['model'], x['qty']) for x in g[1:]],
                          [('etc', 'Red Hat Enterprise Linux Server 2 Socket 3yr', 1)])
         self.assertEqual(delivery_forms.to_items(parsed)[0]['maker'], 'HPE')
@@ -872,7 +872,7 @@ class DeliveryDellPdfTest(SimpleTestCase):
             ('server', 'Marster', 'PowerEdge R660', 2, ['BZLJHG4', 'CZLJHG4']),
             ('storage', 'Unity 380', 'Unity XT 380', 1, ['BFJZKG4']),
             ('nw', 'Aruba JL814A 48포트 스위칭허브', 'Aruba JL814A 48포트 스위칭허브', 1, ['VN56KYF01T']),
-            ('etc', 'OS', 'RHEL, 2SKT,1 Physical', 4, [])])
+            ('license', 'OS', 'RHEL, 2SKT,1 Physical', 4, [])])   # 2026-12-18: OS·SW 는 License 구역
         self.assertEqual(g[0]['specs'], {'CPU': 'Xeon 4509Y × 2', '메모리': '32GB × 4', '전원': '800W × 1'})
         self.assertEqual(g[1]['specs'], {'디스크': '6TB NLSAS × 7'})
 
@@ -975,3 +975,159 @@ class PjtFromReviewTest(ApiTest):
         other = ReviewCase.objects.create(title='다른 심의', status='DONE')
         r = self.call('post', '/api/receiving/projects/', {'project_code': 'P-1', 'case_id': other.id})
         self.assertEqual(r.status_code, 400)
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-18 강민수: 티엔아이(Dell)·투비던아이티(스캔본) 납품확인서 정확도 + 심의 기준 비교
+# (실제 납품확인서에는 고객·S/N 이 있어 저장소에 넣지 않고, 같은 모양의 가짜 줄로 시험)
+# ---------------------------------------------------------------------------
+class DeliveryAccuracyTest(SimpleTestCase):
+    def test_part_classify(self):
+        from .delivery_pdf import _classify, gpu_name, specs_from_parts
+        self.assertEqual(_classify('Intel Xeon 6 Performance 6333P 3.1G, 6C/12T, 18M Cache, Turbo, (65W) DDR5-4800'), ('CPU', 'Xeon 6333P'))
+        self.assertEqual(_classify('Intel Xeon 6505P 2.2GHz 12-core 150W Processor for HPE'), ('CPU', 'Xeon 6505P'))
+        self.assertEqual(_classify('Samsung 32GB 2Rx8 PCS-6400B-R Kit HPE'), ('메모리', '32GB'))   # OCR 이 PC5 를 PCS 로
+        self.assertEqual(_classify('듀얼, 핫플러그, 중복 전원 공급 장치 (1+1), 600W'), ('전원', '600W'))
+        self.assertEqual(gpu_name('NVIDIA RTX PRO 6000 Blackwell Server Edition 96GB PCIe Accelerator for HPE'), 'NVIDIA RTX PRO 6000')
+        self.assertEqual(gpu_name('NVIDIA L40S, PCIe, 350W, 48GB Passive, Double Wide, Full Height GPU'), 'NVIDIA L40S')
+        s = specs_from_parts([{'name': 'Dual, Hot-plug, Power Supply Redundant (1+1), 800W, Mixed Mode, NAF', 'qty': 1},
+                              {'name': 'HPE 25Gb SFP28 SR 100m Transceiver', 'qty': 1}])
+        self.assertEqual(s, {'전원': '800W × 2'})   # (1+1) = 2개, 트랜시버는 사양 아님
+
+    def test_dell_head_and_storage(self):
+        from .delivery_forms import _dell_group, _drive_specs, _full_storage_model, _split_dell_head
+        self.assertEqual(_split_dell_head('PowerEdge R660 Server [T1-DAQ25-M]'), ('T1-DAQ25-M', 'PowerEdge R660'))
+        self.assertEqual(_split_dell_head('PowerEdge R660 Server - DM'), ('DM', 'PowerEdge R660'))
+        g = _dell_group('PowerEdge R660xs Server', 'PowerEdge R660 Server [X-CLIP]', 2, [], [])
+        self.assertEqual((g['name'], g['model']), ('X-CLIP', 'PowerEdge R660xs'))   # 품명 칸이 더 자세하면 그 모델
+        parts = [{'name': 'Unity 380 Hybrid DPE - APJ', 'qty': 1}, {'name': 'Unity XT 380 DPE 25x2.5 Customer Supplied Rack', 'qty': 1},
+                 {'name': 'D4 SYSPACK 4X400GB FLASH SSD 25X2.5', 'qty': 1}, {'name': 'Unity 400GB FAST CACHE 25X2.5 SSD', 'qty': 3},
+                 {'name': 'D4 4TB NLSAS 15X3.5 DRIVE', 'qty': 27}]
+        self.assertEqual(_full_storage_model('Unity 380 * 1ea', parts), 'Unity XT 380')
+        self.assertEqual(_drive_specs(parts), {'디스크': '400GB SSD × 7, 4TB NLSAS × 27'})
+        self.assertEqual(_drive_specs([{'name': '디스크 4.5TB NVMe SSD', 'qty': 14}]), {'디스크': '4.5TB NVMe × 14'})
+        self.assertEqual(_dell_group('OS', 'RHEL, 2SKT', 8, [], [])['block'], 'license')
+        self.assertEqual(_dell_group('T1-DAQ25-SAN', 'MDS-9148T', 2, [], [])['block'], 'nw')
+        self.assertEqual(_dell_group('T1-DAQ25-SAN', 'MDS-9148T', 2, [], [])['name'], 'T1-DAQ25-SAN')
+
+    def test_scanned_lines_groups(self):
+        """스캔본을 글자로 읽은 줄 모양 (호스트명 요약 머리 + CTO 줄, 한글 묶음 머리, '-' 설명 줄, 액세서리)"""
+        from .delivery_pdf import parse_lines, to_items
+        lines = """PRODUCT ID MODEL NAME Q'TY REMARK
+H-TEST-MST-A, S DL340gen12 12core 2.2Ghz 1CPU, 256GB RAM, 300GB HDD*2
+P71452-B21 HPE ProLiant Compute DL340 Gen12 SFF Configure-to-order Server 2
+P74503-B21 Intel Xeon 6505P 2.2GHz 12-core 150W Processor for HPE 1
+P80762-B21 Samsung 32GB 2Rx8 PC5-6400B-R Kit HPE 8
+P40430-B21 HPE 300GB SAS 10K SFF BC HDD 2
+P10115-B21 Broadcom BCM57414 Ethernet 10/25Gb 2-port SFP28 OCP3 Adapter for HPE 1
+845398-B21 HPE 25Gb SFP28 SR 100m Transceiver 1
+R2E09A HPE SN1610Q 32Gb 2-port Fibre Channel Host Bus Adapter 1
+512485-B21 HPE iLO Advanced 1-server License with 1yr Support on iLO Licensed Features 1
+기존 장비 GPU추가
+S6A73C NVIDIA RTX PRO 6000 Blackwell Server Edition 96GB PCIe Accelerator for HPE 2
+P56072-B21 HPE ProLiant DL380/DL560 Gen11 2U GPU Power Cable Kit 2
+넷앱스토리지
+NetApp EF300 1
+- 32G FC x 8port
+- NVMe 1.92TBx20EA(Usable 24TB)
+HA 소프트웨어
+RoseHA for (Linux) Server Edition 1
+OS
+Red Hat Enterprise Linux Server 2 Sockets or 2 Guests 5 Year Subscription 2
+25G Switch
+Dell EMC S5224F-ON 24x 25GbE SFP28, 4x 100GbE QSFP28, 2x PSU 1
+DELL 25GbE SFP28 12""".splitlines()
+        items = to_items(parse_lines(lines))
+        got = [(i['block'], i['name'], i['model'], i['qty']) for i in items]
+        self.assertEqual(got, [
+            ('server', 'H-TEST-MST-A, S', 'DL340 Gen12', 2),
+            ('etc', '기존 장비 GPU추가', 'NVIDIA RTX PRO 6000 Blackwell Server Edition 96GB PCIe Accelerator for HPE', 2),
+            ('storage', '넷앱스토리지', 'NetApp EF300', 1),
+            ('license', 'HA 소프트웨어', 'RoseHA for (Linux) Server Edition', 1),
+            ('license', 'OS', 'Red Hat Enterprise Linux Server 2 Sockets or 2 Guests 5 Year Subscription', 2),
+            ('nw', '25G Switch', 'Dell EMC S5224F-ON 24x 25GbE SFP28, 4x 100GbE QSFP28, 2x PSU', 1)])
+        self.assertEqual(items[0]['specs'], {'CPU': 'Xeon 6505P × 1', '메모리': '32GB × 8', '디스크': '300GB HDD × 2',
+                                             'NIC': '25G 2P × 1', 'HBA': '32G 2P × 1'})
+        self.assertEqual(items[2]['specs'], {'디스크': '1.92TB NVMe × 20'})
+        self.assertEqual(len(items[1]['parts']), 2)   # GPU 전원 케이블은 GPU 의 부품으로
+        self.assertEqual(len(items[5]['parts']), 2)   # SFP28 12개는 스위치의 부품으로
+
+    def test_ocr_fix_and_meta(self):
+        from .delivery_forms import _ocr_meta
+        from .delivery_ocr import _fix
+        self.assertEqual(_fix('PS0400-B21 HPE Gen11 2U Bezel Kit'), 'P50400-B21 HPE Gen11 2U Bezel Kit')
+        self.assertEqual(_fix('$12485-B21 HPE iLO Advanced'), '512485-B21 HPE iLO Advanced')
+        self.assertEqual(_fix('7 P76451-B21 HPE ProLiant'), 'P76451-B21 HPE ProLiant')
+        self.assertEqual(_fix('— 32G FC x 8port'), '- 32G FC x 8port')
+        self.assertEqual(_fix('256 Switch'), '25G Switch')
+        self.assertEqual(_fix('05'), 'OS')
+        m = _ocr_meta(['투비던아이티 서울시', '납 = 일: 20264 052 06일( 수요일 )', '건명: 화성 TEST'])
+        self.assertEqual(m, {'vendor': '투비던아이티', 'received_on': '2026-05-06', 'title': '화성 TEST'})
+
+    def test_keys(self):
+        self.assertEqual(spec_keys.same_by_key('GPU', 'RTX PRO 6000 × 3', 'NVIDIA RTX PRO 6000 × 3'), 'same')
+        self.assertEqual(spec_keys.same_by_key('디스크', '300GB SAS × 2', '300GB HDD × 2'), 'same')
+        self.assertEqual(spec_keys.same_by_key('디스크', '480GB M.2 × 2', '480GB SSD × 2'), 'same')
+        self.assertEqual(spec_keys.same_by_key('디스크', '480GB SSD × 2', '480GB HDD × 2'), 'changed')
+        self.assertEqual(services.license_family('RHEL, 2SKT,1 Physical OR 2Guest'), services.license_family('Red Hat Enterprise Linux'))
+        self.assertEqual(services.license_family('RoseHA for (windows) Server Edition'), 'ROSEHA')
+        self.assertEqual(services.spec_numbers_result('24Port 32G FC', 'MDS 9148T / 24Ports / 32Gbps'), 'same')
+        self.assertTrue(services.same_model('FlashArray X50R5', 'PureStorage FA//X50R5-63TB (4.5TB*14ea)'))
+        self.assertFalse(services.same_model('FlashArray X50R5', 'PureStorage FA//X70R4'))
+        self.assertEqual(services.spec_numbers_result('48Port 32G FC', 'MDS 9148T / 24Ports / 32Gbps'), 'unsure')
+
+
+class ReviewBasedCompareTest(TestCase):
+    """심의 기준 비교 (2026-12-18): 기존 장비 제외, 라이선스 제품군 짝, 사양 못 찾으면 확인 필요, 심의에 없는 품목은 참고"""
+
+    def setUp(self):
+        self.user = User.objects.create_user('kms3', password='pw')
+        self.case = ReviewCase.objects.create(title='T-PJT', status='DONE')
+        mk = lambda **k: SpecItem.objects.create(case=self.case, **k)
+        mk(block='server', order=0, name='M', maker='Dell', model='PowerEdge R660', qty=2,
+           data={'cpu': 'Xeon Silver 4509Y', 'cpu_qty': 2, 'mem': 'DDR5 32', 'mem_qty': 4,
+                 'disks': [{'type': 'M.2', 'size': 480, 'unit': 'GB', 'qty': 2}], 'nics': [{'model': '10/25G 2p', 'qty': 2}]})
+        mk(block='server', order=1, name='OLD', maker='Dell', model='PowerEdge R650', qty=3, origin='existing', data={})
+        mk(block='nw', order=2, name='SAN', maker='Cisco', model='MDS 9148T', qty=2, data={'spec': '24Port 32G FC'})
+        mk(block='license', order=3, model='RHEL Server 2Socket 5Y', qty=8, data={})
+        self.project = Project.objects.create(project_code='TPJT', case=self.case)
+        self.po = services.make_po(self.project, self.user)
+
+    def test_flow(self):
+        self.assertEqual([i.name or i.model for i in self.po.items.all()], ['M', 'SAN', 'RHEL Server 2Socket 5Y'])
+        self.assertIn('OLD', self.po.note)   # 기존 장비는 빼고 메모에
+        dl = services.add_doc(self.project, 'DELIVERY', [
+            {'block': 'server', 'name': 'T1-M', 'model': 'PowerEdge R660', 'qty': 2,
+             'specs': {'CPU': 'Xeon 4509Y × 2', '메모리': '32GB × 4', '디스크': '480GB M.2 × 2', 'NIC': '25G 2P × 2'}},
+            {'block': 'nw', 'name': 'T1-SAN', 'model': 'MDS-9148T', 'qty': 2, 'summary': '- MDS 9148T / 24Ports / 32Gbps'},
+            {'block': 'license', 'name': 'OS', 'model': 'RHEL, 2SKT,1 Physical OR 2Guest,5Yr PREMIUM SUB', 'qty': 8},
+            {'block': 'etc', 'name': 'KVM', 'model': 'ATEN CL5716M', 'qty': 1},
+        ], self.user)
+        rnd = services.compare(self.project, self.po, dl, self.user)
+        prod = {(ln.base_item or ln.target_item).model: ln.result for ln in rnd.lines.filter(level='PRODUCT')}
+        self.assertEqual(prod, {'PowerEdge R660': 'same', 'MDS 9148T': 'same', 'RHEL Server 2Socket 5Y': 'same', 'ATEN CL5716M': 'added'})
+        items = {(ln.base_item.model, ln.field): ln.result for ln in rnd.lines.filter(level='ITEM')}
+        self.assertEqual(items[('PowerEdge R660', 'CPU')], 'same')
+        self.assertEqual(items[('PowerEdge R660', '디스크')], 'same')
+        self.assertEqual(items[('MDS 9148T', 'Spec')], 'same')   # 24·32 가 요약 글에 있음
+        # 심의에 없는 KVM(추가)은 사유 없이 확정
+        self.assertEqual(services.missing_reasons(rnd), [])
+
+    def test_no_specs_is_unsure(self):
+        dl = services.add_doc(self.project, 'DELIVERY', [
+            {'block': 'server', 'name': 'T1-M', 'model': 'PowerEdge R660', 'qty': 2}], self.user)
+        rnd = services.compare(self.project, self.po, dl, self.user)
+        res = {ln.field: ln.result for ln in rnd.lines.filter(level='ITEM')}
+        self.assertEqual(res, {'CPU': 'unsure', '메모리': 'unsure', '디스크': 'unsure', 'NIC': 'unsure'})
+        self.assertTrue(services.missing_reasons(rnd))   # 확인 필요는 사유를 받아야 확정
+
+
+class OcrUnavailableTest(SimpleTestCase):
+    def test_message_when_tesseract_missing(self):
+        from unittest import mock
+        from . import delivery_ocr
+        with mock.patch('shutil.which', return_value=None):
+            self.assertEqual(delivery_ocr.available(), (False, False))
+            with self.assertRaises(delivery_ocr.OcrUnavailable) as e:
+                delivery_ocr.pdf_lines(b'%PDF-1.4')
+        self.assertIn('tesseract', str(e.exception))

@@ -199,6 +199,11 @@ export default function ReceivingDelivery({ project, po, deliveries, onSaved, sh
             읽은 결과 · 공급사 <b>{parsed.meta?.vendor || '—'}</b> · 납품일 <b>{parsed.meta?.received_on || '—'}</b> · 건명 {parsed.meta?.title || '—'}
             <span className="block text-xs text-amber-700 mt-0.5">저장 전에 확인하세요. 칸을 고치거나 줄을 뺄 수 있습니다. 서버 S/N은 스캔본을 보고 2단계에서 넣어도 됩니다.</span>
           </div>
+          {parsed.warnings?.length > 0 && (
+            <ul className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 space-y-0.5">
+              {parsed.warnings.map((w) => <li key={w}>⚠ {w}</li>)}
+            </ul>
+          )}
           <Preview parsed={parsed} setParsed={setParsed} />
           <div className="flex justify-end gap-2">
             <button className={btnGhost} onClick={() => setParsed(null)}>취소</button>

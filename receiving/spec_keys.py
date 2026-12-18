@@ -53,7 +53,15 @@ def _disk(name):
     if not m:
         return None
     size = float(m.group(1)) * (1000 if m.group(2) == 'TB' else 1)
-    kind = next((t for t in _DISK_TYPES if t in up), '')
+    # 종류는 SSD·NVMe·HDD 세 가지로 맞춘다: SAS·NL-SAS·SATA 하드는 HDD, M.2(BOSS)·FLASH 는 SSD (2026-12-18)
+    if 'NVME' in up:
+        kind = 'NVME'
+    elif any(w in up for w in ('SSD', 'FLASH', 'M.2')):
+        kind = 'SSD'
+    elif any(w in up for w in ('HDD', 'SAS', 'SATA', 'NLSAS', 'NL-SAS', 'RPM', '10K', '7.2K', '15K')):
+        kind = 'HDD'
+    else:
+        kind = ''
     return f'{_num(size)}GB {kind}'.strip()
 
 
@@ -72,9 +80,16 @@ def _psu(name):
     return f'{m.group(1)}W' if m else None
 
 
-def _gpu(name):
+def _gpu_old(name):
     m = re.search(r'\b([A-Z]{1,2}\d{2,4}[A-Z]?)\b', name.upper())
     return m.group(1) if m else None
+
+
+def _gpu(name):
+    """GPU: 'NVIDIA RTX PRO 6000 Blackwell …' = 'RTX PRO 6000' → RTXPRO6000, 'NVIDIA L40S 48GB' → L40S"""
+    up = name.upper().split('NVIDIA', 1)[-1]
+    m = re.search(r'\b((?:RTX\s+)?(?:PRO\s+)?[A-Z]{0,3}\d{1,4}[A-Z]{0,2}(?:\s+ADA)?)\b(?!\s*(?:GB|W\b))', up)
+    return re.sub(r'\s+', '', m.group(1)) if m else _gpu_old(name)
 
 
 _PARSERS = {'CPU': _cpu, '메모리': _memory, '디스크': _disk, 'NIC': _port_speed, 'HBA': _port_speed,

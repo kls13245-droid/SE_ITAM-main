@@ -156,7 +156,8 @@ class CheckLine(models.Model):
 
     @property
     def needs_reason(self):
-        return self.result != 'same' and not self.reason.strip()
+        # 심의에 없는 품목(추가)은 참고로만 보여 주고 사유를 받지 않는다 (2026-12-18 강민수: 심의 기준으로 비교)
+        return self.result not in ('same', 'added') and not self.reason.strip()
 
 
 class ReceivingUnit(models.Model):

@@ -9,3 +9,4 @@ python-pptx>=1.0
 psycopg[binary]>=3.1  # PostgreSQL을 쓸 때 (2026-12-08). SQLite만 쓰면 없어도 됨
 pdfplumber>=0.10
 cryptography>=42  # 라이선스 키 암호화 (2026-12-09, lifecycle 앱)
+opencv-python-headless>=4.8  # 스캔본 납품확인서 글자 읽기(OCR) 전처리 (2026-12-18). 서버에 tesseract·tesseract-langpack-kor 도 필요. 없으면 스캔본만 못 읽음
