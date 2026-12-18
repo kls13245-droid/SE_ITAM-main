@@ -63,18 +63,20 @@ def unit_dict(u):
             'spec_item_id': u.spec_item_id, 'server_asset_id': u.server_asset_id, 'field_asset_id': u.field_asset_id}
 
 
-CLOSED_CASE = ('RECEIVED', 'DONE', 'REJECTED')   # 고를 수 없는 심의건 (입고완료·완료·반려)
+# 발주로 넘어갈 수 있는 심의건 = 심의가 끝난 건 (2026-12-18 강민수): 완료 + 예전 상태값 승인·구매중·입고완료
+# 작성중·심의중·반려는 고를 수 없음
+ORDERABLE_CASE = ('DONE', 'APPROVED', 'PURCHASE', 'RECEIVED')
 
 
 @api('GET')
 def pjt_choices(request):
-    """새 프로젝트에서 고를 PJT: 진행 중인 심의건에 정해 둔 PJT 코드 (2026-12-18 강민수)
+    """새 프로젝트에서 고를 PJT: 심의가 완료된 심의건에 정해 둔 PJT 코드 (2026-12-18 강민수)
     이미 프로젝트로 만든 코드는 used=프로젝트 코드로 표시 (화면에서 고르지 못하게)"""
     from core.views import site_map
     from reviews.models import ReviewCasePjt
     sites = site_map()
     used = {c.lower() for c in Project.objects.values_list('project_code', flat=True)}
-    rows = (ReviewCasePjt.objects.exclude(case__status__in=CLOSED_CASE)
+    rows = (ReviewCasePjt.objects.filter(case__status__in=ORDERABLE_CASE)
             .select_related('case', 'pjt').order_by('-case__updated_at', 'case_id', 'order', 'id'))
     projects_of = {}
     items = []
@@ -98,16 +100,16 @@ def projects(request):
         return JsonResponse({'projects': [project_dict(p) for p in Project.objects.select_related('case')]})
     data = body(request)
     code = str(data.get('project_code') or '').strip()
-    # 프로젝트 코드는 진행 중인 심의건에 정해 둔 PJT 코드에서 고른다 (2026-12-18 강민수:
+    # 프로젝트 코드는 심의가 완료된 심의건에 정해 둔 PJT 코드에서 고른다 (2026-12-18 강민수:
     # 심의에서 PJT 를 정하고 그 최종 심의 자료가 발주로 넘어감 → 검색 대신 심의건 PJT 목록에서 선택)
     if not code or not data.get('case_id'):
-        raise ValidationError('진행 중인 심의건의 PJT 코드를 골라 주세요.')
+        raise ValidationError('심의가 완료된 심의건의 PJT 코드를 골라 주세요.')
     try:
         case = ReviewCase.objects.get(id=int(data['case_id']))
     except (ReviewCase.DoesNotExist, TypeError, ValueError):
         raise ValidationError('심의건을 찾을 수 없습니다. 화면을 새로 고쳐 주세요.')
-    if case.status in CLOSED_CASE:
-        raise ValidationError(f"심의건 '{case.title}'은(는) {case.get_status_display()} 상태라 고를 수 없습니다. 진행 중인 심의건만 고를 수 있습니다.")
+    if case.status not in ORDERABLE_CASE:
+        raise ValidationError(f"심의건 '{case.title}'은(는) 아직 {case.get_status_display()} 상태입니다. 심의가 완료된 심의건만 고를 수 있습니다.")
     cp = case.pjts.filter(code__iexact=code).first()
     if not cp:
         raise ValidationError(f"심의건 '{case.title}'에 PJT 코드 {code}가 없습니다. "
