@@ -122,3 +122,147 @@ class IncidentApiTest(TestCase):
         self.assertEqual((row['total'], row['waiting']), (35, 7))
         bad = self.j('put', '/api/incidents/baseline/', {'year': 2026, 'values': {'FAULT': {'in_progress': -1}}})
         self.assertEqual(bad.status_code, 400)
+
+
+class HwLinkTest(TestCase):
+    """장애·유지보수 ↔ H/W 현황 연동 (2026-12-17 강민수)"""
+    def setUp(self):
+        from django.core.cache import cache
+        from assets.models import FieldAsset
+        cache.clear()
+        User.objects.create_user('se', password='pw')
+        self.c = Client(enforce_csrf_checks=True)
+        self.token = self.c.get('/api/csrf/').json()['csrf_token']
+        r = self.c.post('/api/login/', json.dumps({'username': 'se', 'password': 'pw'}),
+                        content_type='application/json', HTTP_X_CSRFTOKEN=self.token)
+        self.token = r.json()['csrf_token']
+        Incident.objects.all().delete()
+        ok = {p: '정상' for p in FieldAsset.HEALTH_PARTS}
+        self.a = FieldAsset.objects.create(hostname='P1-DB01', status='가동', health=dict(ok))
+        self.b = FieldAsset.objects.create(hostname='P1-DB02', status='가동', health=dict(ok))
+        self.d = FieldAsset.objects.create(hostname='P1-DB03', status='유휴 서버 전환', health=dict(ok))
+
+    def j(self, method, url, data=None):
+        return getattr(self.c, method)(url, json.dumps(data or {}), content_type='application/json',
+                                       HTTP_X_CSRFTOKEN=self.token)
+
+    def fresh(self, a):
+        a.refresh_from_db()
+        return a
+
+    # 건 → 장비
+    def test_hw_incident_marks_asset_and_restores_on_done(self):
+        r = self.j('post', '/api/incidents/', {'kind': 'FAULT', 'title': 'DB01 디스크', 'occurred_on': '2026-12-17',
+                                              'field_asset_id': self.a.id, 'cause': 'HW', 'parts': ['disk']})
+        self.assertEqual(r.status_code, 201, r.content)
+        inc = r.json()
+        a = self.fresh(self.a)
+        self.assertEqual(a.status, 'Parts 교체 필요')
+        self.assertEqual(a.health['disk'], 'Fault')
+        self.assertTrue(any('H/W 현황 자동 반영' in l['text'] for l in inc['logs']))
+        self.assertEqual(inc['asset_status'], 'Parts 교체 필요')
+        self.j('put', f"/api/incidents/{inc['id']}/", {'status': 'DONE'})
+        a = self.fresh(self.a)
+        self.assertEqual(a.status, '가동')
+        self.assertEqual(a.health['disk'], '정상')
+
+    def test_os_incident_check_needed_and_restores_previous_status(self):
+        r = self.j('post', '/api/incidents/', {'kind': 'FAULT', 'title': 'OS 부팅 불가', 'occurred_on': '2026-12-17',
+                                              'field_asset_id': self.d.id, 'cause': 'OS', 'parts': ['disk']})
+        inc = r.json()
+        self.assertEqual(inc['parts'], [])   # H/W 아니면 부품 비움
+        self.assertEqual(self.fresh(self.d).status, '확인 필요')
+        self.j('put', f"/api/incidents/{inc['id']}/", {'status': 'DONE'})
+        self.assertEqual(self.fresh(self.d).status, '유휴 서버 전환')   # 원래 상태로
+
+    def test_other_open_incident_keeps_problem(self):
+        i1 = self.j('post', '/api/incidents/', {'kind': 'FAULT', 'title': '디스크', 'occurred_on': '2026-12-17',
+                                               'field_asset_id': self.a.id, 'cause': 'HW', 'parts': ['disk']}).json()
+        self.j('post', '/api/incidents/', {'kind': 'FAULT', 'title': '팬', 'occurred_on': '2026-12-17',
+                                          'field_asset_id': self.a.id, 'cause': 'HW', 'parts': ['fans']})
+        self.j('put', f"/api/incidents/{i1['id']}/", {'status': 'DONE'})
+        a = self.fresh(self.a)
+        self.assertEqual(a.status, 'Parts 교체 필요')
+        self.assertEqual(a.health['disk'], '정상')
+        self.assertEqual(a.health['fans'], 'Fault')
+
+    def test_incident_without_cause_changes_nothing(self):
+        self.j('post', '/api/incidents/', {'kind': 'MAINT', 'title': '정기 작업', 'occurred_on': '2026-12-17',
+                                          'field_asset_id': self.a.id})
+        self.assertEqual(self.fresh(self.a).status, '가동')
+
+    def test_bad_cause_or_part(self):
+        r = self.j('post', '/api/incidents/', {'kind': 'FAULT', 'title': 'x', 'occurred_on': '2026-12-17', 'cause': 'ZZ'})
+        self.assertEqual(r.status_code, 400)
+        r = self.j('post', '/api/incidents/', {'kind': 'FAULT', 'title': 'x', 'occurred_on': '2026-12-17', 'cause': 'HW', 'parts': ['gpu']})
+        self.assertEqual(r.status_code, 400)
+
+    # 장비 → 건
+    def test_asset_edit_creates_incident_then_auto_closes(self):
+        r = self.j('put', f'/api/field-assets/update/{self.a.id}/', {'health': {**self.a.health, 'memory': 'Fault'}})
+        self.assertEqual(r.status_code, 200, r.content)
+        new = r.json()['incident_sync']['created']
+        inc = Incident.objects.get(id=new)
+        self.assertEqual((inc.kind, inc.cause, inc.parts, inc.status, inc.auto_created), ('FAULT', 'HW', ['memory'], 'IN_PROGRESS', True))
+        self.assertIn('Memory', inc.title)
+        # 같은 장비에 또 고장 → 새 건 대신 기록 추가
+        r = self.j('put', f'/api/field-assets/update/{self.a.id}/', {'status': 'Parts 교체 필요', 'health': {**self.fresh(self.a).health, 'disk': 'Fault'}})
+        self.assertEqual(r.json()['incident_sync']['logged'], new)
+        self.assertEqual(Incident.objects.count(), 1)
+        self.assertEqual(Incident.objects.get(id=new).parts, ['memory', 'disk'])
+        # 다시 정상 → 자동 완료
+        ok = {p: '정상' for p in self.a.health}
+        r = self.j('put', f'/api/field-assets/update/{self.a.id}/', {'status': '가동', 'health': ok})
+        self.assertEqual(r.json()['incident_sync']['closed'], [new])
+        self.assertEqual(Incident.objects.get(id=new).status, 'DONE')
+
+    def test_pm_record_creates_pm_kind(self):
+        r = self.j('post', f'/api/field-assets/{self.a.id}/pm/',
+                   {'pm_date': '2026-12-17', 'pm_status': '완료', 'health': {**self.a.health, 'cache_battery': 'Fault'}})
+        self.assertEqual(r.status_code, 200, r.content)
+        inc = Incident.objects.get(field_asset=self.a)
+        self.assertEqual((inc.kind, inc.parts), ('PM', ['cache_battery']))
+
+    def test_no_change_no_incident(self):
+        self.j('put', f'/api/field-assets/update/{self.a.id}/', {'note': '메모만'})
+        self.assertEqual(Incident.objects.count(), 0)
+
+    # 한꺼번에 바꾸기 — 장비마다 다른 상태
+    def test_bulk_per_asset(self):
+        r = self.j('post', '/api/field-assets/bulk/', {
+            'ids': [self.a.id, self.b.id, self.d.id],
+            'fields': {'note': '12월 점검'},
+            'per_asset': {str(self.a.id): {'status': 'Parts 교체 필요', 'health': {'disk': 'Fault'}},
+                          str(self.b.id): {'status': '가동'},
+                          str(self.d.id): {'ipmi_status': '접속 불가'}},
+        })
+        self.assertEqual(r.status_code, 200, r.content)
+        a, b, d = self.fresh(self.a), self.fresh(self.b), self.fresh(self.d)
+        self.assertEqual((a.status, a.health['disk'], a.note), ('Parts 교체 필요', 'Fault', '12월 점검'))
+        self.assertEqual((b.status, b.health['disk']), ('가동', '정상'))
+        self.assertEqual((d.status, d.ipmi_status), ('유휴 서버 전환', '접속 불가'))
+        self.assertEqual(len(r.json()['incident_sync']['created']), 1)
+        self.assertEqual(Incident.objects.get().field_asset_id, self.a.id)
+
+    def test_bulk_per_asset_with_pm(self):
+        r = self.j('post', '/api/field-assets/bulk/', {
+            'ids': [self.a.id, self.b.id],
+            'per_asset': {str(self.b.id): {'health': {'fans': 'Fault'}}},
+            'pm': {'pm_date': '2026-12-17', 'pm_status': '완료', 'health': {'cpu': '정상'}},
+        })
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(self.fresh(self.b).health['fans'], 'Fault')
+        self.assertEqual(self.fresh(self.a).health['fans'], '정상')
+        inc = Incident.objects.get()
+        self.assertEqual((inc.field_asset_id, inc.kind), (self.b.id, 'PM'))
+
+    def test_bulk_per_asset_rejects_other_fields(self):
+        r = self.j('post', '/api/field-assets/bulk/', {'ids': [self.a.id], 'per_asset': {str(self.a.id): {'hostname': 'x'}}})
+        self.assertEqual(r.status_code, 400)
+
+    def test_filter_by_field_asset(self):
+        self.j('put', f'/api/field-assets/update/{self.a.id}/', {'health': {**self.a.health, 'memory': 'Fault'}})
+        r = self.c.get(f'/api/incidents/?field_asset={self.a.id}&year=2026')
+        self.assertEqual(len(r.json()['items']), 1)
+        r = self.c.get(f'/api/incidents/?field_asset={self.b.id}&year=2026')
+        self.assertEqual(len(r.json()['items']), 0)

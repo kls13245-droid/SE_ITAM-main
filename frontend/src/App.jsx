@@ -1180,6 +1180,7 @@ export default function App() {
               {...(searchFocus?.view === 'master' ? { initialTab: searchFocus.tab, initialSub: searchFocus.sub || 'pjt', initialQ: searchFocus.q } : {})} />
           ) : view === 'field' || view === 'storage' ? (
             <FieldAssets hwType={view === 'storage' ? 'storage' : 'server'} onHwType={(t) => setView(t === 'storage' ? 'storage' : 'field')} siteData={siteData}
+              onOpenIncident={(id) => { setSearchFocus((f) => ({ view: 'incidents', id, n: (f?.n || 0) + 1 })); setView('incidents'); setSearchTerm(''); }}
               showToast={showToast} focusId={fieldFocusId} onFocusHandled={() => setFieldFocusId(null)} askDelete={askDelete}
               onPlaced={() => fetchSiteData(true)} onOpenRack={openRackFromField} />
           ) : view === 'dashboard' ? (

@@ -9,6 +9,8 @@ class Incident(models.Model):
     # 주간보고 줄 앞에 붙는 꼬리표
     KIND_TAG = {'FAULT': '장애', 'PM': 'PM', 'MAINT': '유지보수'}
     STATUS_CHOICES = [('IN_PROGRESS', '진행 중'), ('WAIT', '대기'), ('HOLD', '보류'), ('DONE', '완료')]
+    # 원인 (2026-12-17 강민수: H/W 현황과 연동). H/W 현황 장비와 연결된 건이면 진행 중 동안 장비 상태를 바꿈 (incidents/sync.py)
+    CAUSE_CHOICES = [('HW', 'H/W Parts 불량'), ('OS', 'OS 문제'), ('SW', '제품·SW'), ('NET', '네트워크'), ('ETC', '기타')]
 
     kind = models.CharField(max_length=10, choices=KIND_CHOICES, default='FAULT', verbose_name="유형")
     title = models.CharField(max_length=200, verbose_name="제목")
@@ -19,6 +21,10 @@ class Incident(models.Model):
     field_asset = models.ForeignKey('assets.FieldAsset', null=True, blank=True, on_delete=models.SET_NULL,
                                     related_name='incidents', verbose_name="연결된 현장 장비")
     hide_in_report = models.BooleanField(default=False, verbose_name="주간보고에서 빼기")
+    cause = models.CharField(max_length=10, choices=CAUSE_CHOICES, blank=True, default='', verbose_name="원인")
+    parts = models.JSONField(default=list, blank=True, verbose_name="불량 부품")  # FieldAsset.HEALTH_PARTS 중 (원인 HW)
+    asset_status_before = models.CharField(max_length=50, blank=True, verbose_name="장애 전 장비 상태")  # 완료 때 되돌릴 값
+    auto_created = models.BooleanField(default=False, verbose_name="H/W 현황에서 자동 등록")
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name='+', verbose_name="작성자")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="작성 시각")

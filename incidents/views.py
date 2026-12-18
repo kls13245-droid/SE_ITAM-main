@@ -8,6 +8,7 @@ from assets.services import ValidationError, _parse_date
 from assets.views import api, body, error, require_admin_confirm
 from . import report
 from .models import Incident, IncidentLog, ReportBaseline
+from .sync import apply_incident
 
 KINDS = dict(Incident.KIND_CHOICES)
 STATUSES = dict(Incident.STATUS_CHOICES)
@@ -34,6 +35,9 @@ def incident_dict(inc, logs=True):
         'field_asset': ({'id': inc.field_asset.id, 'hostname': inc.field_asset.hostname,
                          'site_group': inc.field_asset.site_group} if inc.field_asset_id else None),
         'hide_in_report': inc.hide_in_report,
+        'cause': inc.cause, 'cause_label': dict(Incident.CAUSE_CHOICES).get(inc.cause, ''), 'parts': inc.parts or [],
+        'auto_created': inc.auto_created,
+        'asset_status': inc.field_asset.status if inc.field_asset_id else '',
         'created_by': inc.created_by.username if inc.created_by else '',
         'created_at': _dt(inc.created_at), 'updated_at': _dt(inc.updated_at),
     }
@@ -78,6 +82,19 @@ def clean_incident(data, partial=False, current=None):
         out['asset_name'] = str(data.get('asset_name') or '').strip()[:200]
     if 'hide_in_report' in data:
         out['hide_in_report'] = bool(data.get('hide_in_report'))
+    if 'cause' in data:
+        cause = str(data.get('cause') or '').strip().upper()
+        if cause and cause not in dict(Incident.CAUSE_CHOICES):
+            raise ValidationError('원인은 H/W Parts 불량·OS 문제·제품·SW·네트워크·기타 중에서 골라 주세요.')
+        out['cause'] = cause
+    if 'parts' in data:
+        parts = data.get('parts') or []
+        if not isinstance(parts, list) or any(p not in FieldAsset.HEALTH_PARTS for p in parts):
+            raise ValidationError('불량 부품 값이 올바르지 않습니다.')
+        out['parts'] = [p for p in FieldAsset.HEALTH_PARTS if p in parts]
+    cause = out.get('cause', current.cause if current else '')
+    if cause != 'HW' and ('cause' in out):   # H/W 가 아니면 부품은 비움
+        out['parts'] = []
     if 'field_asset_id' in data:
         fid = data.get('field_asset_id')
         if fid in (None, ''):
@@ -135,6 +152,7 @@ def incidents(request):
             if first:
                 IncidentLog.objects.create(incident=inc, date=inc.occurred_on, text=first, level=1, order=1,
                                            created_by=request.user)
+            apply_incident(inc, request.user)   # 연결된 장비 상태를 H/W 현황에 반영 (2026-12-17)
         return JsonResponse(incident_dict(inc), status=201)
 
     year = request.GET.get('year') or str(timezone.localdate().year)
@@ -150,6 +168,8 @@ def incidents(request):
         v = request.GET.get(key)
         if v:
             qs = qs.filter(**{f'{key}__in': v.split(',')})
+    if request.GET.get('field_asset'):   # H/W 현황 상세에서 그 장비의 건만
+        qs = qs.filter(field_asset_id=request.GET['field_asset'])
     q = (request.GET.get('q') or '').strip()
     if q:
         qs = qs.filter(Q(title__icontains=q) | Q(asset_name__icontains=q) | Q(logs__text__icontains=q)).distinct()
@@ -164,12 +184,24 @@ def incidents(request):
 def incident_detail(request, incident_id):
     inc = Incident.objects.select_related('field_asset', 'created_by').get(id=incident_id)
     if request.method == 'PUT':
-        for k, v in clean_incident(body(request), partial=True, current=inc).items():
-            setattr(inc, k, v)
-        inc.save()
+        old_parts, old_asset = list(inc.parts or []), inc.field_asset
+        with transaction.atomic():
+            for k, v in clean_incident(body(request), partial=True, current=inc).items():
+                setattr(inc, k, v)
+            inc.save()
+            if old_asset and old_asset != inc.field_asset:   # 연결 장비를 바꾸면 예전 장비는 완료로 보고 되돌림
+                status, inc.field_asset, inc.status = inc.status, old_asset, 'DONE'
+                apply_incident(inc, request.user, old_parts)
+                inc.field_asset, inc.status = Incident.objects.get(id=inc.id).field_asset, status
+                old_parts = []
+            apply_incident(inc, request.user, old_parts)
     elif request.method == 'DELETE':
         admin = require_admin_confirm(request)
-        inc.delete()
+        with transaction.atomic():
+            if inc.status != 'DONE' and inc.field_asset_id and inc.cause:   # 진행 중 건을 지우면 장비 상태도 되돌림
+                inc.status = 'DONE'
+                apply_incident(inc, request.user)
+            inc.delete()
         return JsonResponse({'message': 'Deleted', 'approved_by': admin.username})
     return JsonResponse(incident_dict(inc))
 
