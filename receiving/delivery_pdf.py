@@ -33,12 +33,16 @@ def _classify(name):
     if any(w in up for w in _SKIP):
         return None
     if 'PROCESSOR' in up or 'XEON' in up or 'EPYC' in up:
+        fam = 'EPYC' if 'EPYC' in up else 'Xeon'
+        m = re.search(r'\b(\d{4}[A-Z]{0,2}\+?)(?![\w.])', up)   # 6333P, 4509Y, 6767P, 9354P (2026-12-18)
+        if m:
+            return 'CPU', f'{fam} {m.group(1)}'
         m = re.search(r'(XEON|EPYC)\s+(?:(?:GOLD|SILVER|PLATINUM|BRONZE)\s+)?(\w[\w-]*\+?)', up)
         if m:
             fam = 'Xeon' if m.group(1) == 'XEON' else 'EPYC'
             return 'CPU', f'{fam} {m.group(2)}'
         return 'CPU', name
-    if 'POWER SUPPLY' in up:
+    if 'POWER SUPPLY' in up or '전원 공급' in name:
         m = re.search(r'(\d+)\s*W\b', up)
         return '전원', f'{m.group(1)}W' if m else name
     if 'HBA' in up or re.search(r'\bFC\b', up) or 'FIBRE CHANNEL' in up:
@@ -55,16 +59,25 @@ def _classify(name):
         if speeds and ports:
             return 'NIC', f'{max(speeds)}G {ports}P'
         return 'NIC', name
-    if re.search(r'\d+\s*GB', up) and any(w in up for w in ('DDR', 'PC5', 'PC4', 'RDIMM', 'MEMORY', 'DIMM')):
+    if re.search(r'\d+\s*GB', up) and (any(w in up for w in ('DDR', 'PC5', 'PC4', 'PCS-', 'RDIMM', 'UDIMM', 'MEMORY', 'DIMM'))
+                                       or re.search(r'\b\dRX\d', up)):   # 'Samsung 32GB 2Rx8 PC5-6400B-R Kit'
         m = re.search(r'(\d+)\s*GB', up)
         return '메모리', f'{m.group(1)}GB'
     disk = re.search(r'(\d+(?:\.\d+)?)\s*(TB|GB)\b', up)
     if disk and any(w in up for w in ('SSD', 'HDD', 'NVME', 'M.2')):
         kind = 'NVMe' if 'NVME' in up else ('SSD' if 'SSD' in up else ('M.2' if 'M.2' in up else 'HDD'))
         return '디스크', f'{disk.group(1)}{disk.group(2)} {kind}'
-    if 'GPU' in up or 'NVIDIA' in up:
-        return 'GPU', name
+    if 'GPU' in up or 'NVIDIA' in up or 'ACCELERATOR' in up:
+        return 'GPU', gpu_name(name)
     return None
+
+
+def gpu_name(name):
+    """'NVIDIA RTX PRO 6000 Blackwell Server Edition 96GB PCIe …' → 'NVIDIA RTX PRO 6000', 'NVIDIA L40S, PCIe …' → 'NVIDIA L40S'"""
+    up = name.upper()
+    m = re.search(r'\b((?:RTX\s+)?(?:PRO\s+)?[A-Z]{0,3}\d{1,4}[A-Z]{0,2}(?:\s+ADA)?)\b(?!\s*(?:GB|W\b))',
+                  up.split('NVIDIA', 1)[-1])
+    return f"NVIDIA {m.group(1).strip()}" if m else name
 
 
 def specs_from_parts(parts):
@@ -75,8 +88,11 @@ def specs_from_parts(parts):
         if not c:
             continue
         field, label = c
+        qty = float(p.get('qty') or 0)
+        if field == '전원' and qty <= 1 and re.search(r'\(\s*1\s*\+\s*1\s*\)', str(p.get('name') or '')):
+            qty = 2   # 'Redundant (1+1)' = 전원 2개 (Dell 은 수량 1 로 적음)
         bucket = found.setdefault(field, {})
-        bucket[label] = bucket.get(label, 0) + float(p.get('qty') or 0)
+        bucket[label] = bucket.get(label, 0) + qty
     order = ('CPU', '메모리', '디스크', 'NIC', 'HBA', 'GPU', '전원')
     return {f: ', '.join(f'{label} × {_n(q)}' for label, q in found[f].items()) for f in order if f in found}
 
@@ -112,6 +128,23 @@ _SN = re.compile(r'\s*S/N\s*:\s*(?P<sn>\S*)\s*$')
 _PARTNO = re.compile(r'^(?=.*\d)(?=.*[A-Za-z])[A-Za-z0-9]{3,}(?:-[A-Za-z0-9]{2,4})?$')
 _SERVER_HEAD = re.compile(r'^(?P<name>\S+\s*서버)\s*(?P<summary>.*)$')
 _MAKERS = ('HPE', 'Dell', 'NetApp', 'Cisco', 'Aruba', 'Aten', 'Lenovo', 'Supermicro', 'Intel', 'Samsung')
+
+
+LICENSE_WORDS = ('ROSEHA', 'RED HAT', 'REDHAT', 'RHEL', 'WINDOWS', 'VMWARE', 'VSPHERE', 'ORACLE', 'MSSQL', 'SQL SERVER',
+                 'LICENSE', '라이선스', '라이센스', 'SUBSCRIPTION')
+ACCESSORY = re.compile(r'TRANSCEIVER|\bSFP28\s*$|\bSFP\+?\s*$|POWER CABLE|CABLE KIT|\bCORD|\bRAIL\b', re.I)
+
+
+def item_block(model, head_block):
+    """서버 아닌 묶음의 품목 → 구역 (2026-12-18: 묶음 머리 글자가 OCR 로 깨져도 품목 이름으로 정한다)"""
+    up = model.upper()
+    if any(w in up for w in LICENSE_WORDS) and 'SWITCH' not in up:
+        return 'license'
+    if ('SWITCH' in up or '스위치' in model) and 'KVM' not in up:   # KVM 스위치는 그대로 (ETC)
+        return 'nw'
+    if any(w in up for w in ('NETAPP', 'EF300', 'EF600', 'UNITY', 'POWERSTORE', 'PURESTORAGE', 'PURE STORAGE', 'MSA ')):
+        return 'storage'
+    return head_block
 
 
 def _block_of(name):
@@ -189,6 +222,12 @@ def parse_lines(lines):
         part_no = first if _PARTNO.match(first) and len(text.split()) > 1 else ''
         name = text[len(part_no):].strip() if part_no else re.sub(r'^\d+포트\s+', '', text)
         row = {'part_no': part_no, 'name': name, 'qty': qty, 'serial': sn}
+        if head['block'] != 'server' and 'CONFIGURE-TO-ORDER' in name.upper():
+            # 묶음 머리가 '호스트명  DL340gen12 12core …' 요약 줄이면 서버 묶음 (2026-12-18 투비던아이티 스캔본)
+            hm = re.match(r'^([A-Za-z0-9][\w\-]*(?:\s*,\s*[A-Za-z0-9]{1,2}\b)?)\s*(.*)$', head['name'])
+            head = {'name': hm.group(1) if hm else head['name'], 'block': 'server',
+                    'summary': (hm.group(2) if hm else '').strip(), 'model': '', 'qty': 0, 'parts': [], 'serials': []}
+            groups.append(head)
         if head['block'] == 'server':
             head['parts'].append(row)
             if 'CONFIGURE-TO-ORDER' in name.upper():
@@ -196,11 +235,16 @@ def parse_lines(lines):
             if sn:
                 head['serials'].append(sn)
         else:
-            item = {'name': head['name'], 'block': head['block'], 'summary': '', 'model': name, 'qty': int(qty),
-                    'part_no': part_no, 'parts': [row], 'serials': [sn] if sn else []}
+            if last is not None and last.get('_head') is head and ACCESSORY.search(name) \
+                    and not item_block(name, '') == 'nw':
+                last['parts'].append(row)   # 같은 묶음 안의 트랜시버·케이블은 앞 품목의 부품으로
+                continue
+            item = {'name': head['name'], 'block': item_block(name, head['block']), 'summary': '', 'model': name,
+                    'qty': int(qty), 'part_no': part_no, 'parts': [row], 'serials': [sn] if sn else [], '_head': head}
             groups.append(item)
             last = item
     for g in groups:
+        g.pop('_head', None)
         if g['block'] == 'server':
             g['specs'] = specs_from_parts(g['parts'])
             g.setdefault('part_no', next((p['part_no'] for p in g['parts']

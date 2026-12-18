@@ -81,19 +81,27 @@ def _drive_specs(parts):
     disks = {}
     for p in parts:
         up = p['name'].upper()
-        m = re.search(r'\b(\d+(?:\.\d+)?)\s*(TB|GB)\b', up)
-        if not m or not any(w in up for w in ('DRIVE', 'SSD', 'HDD')) or 'CACHE' in up or 'SYSPACK' in up:
+        # 'D4 SYSPACK 4X400GB FLASH SSD' = 400GB SSD 4개, 'Unity 400GB FAST CACHE SSD' × 3 도 디스크 (2026-12-18)
+        m = re.search(r'\b(\d+)\s*X\s*(\d+(?:\.\d+)?)\s*(TB|GB)\b', up)
+        per = int(m.group(1)) if m else 1
+        m = (re.search(r'(\d+(?:\.\d+)?)\s*(TB|GB)\b', up[m.start(2) - 0:]) if m else
+             re.search(r'\b(\d+(?:\.\d+)?)\s*(TB|GB)\b', up))
+        if not m or not any(w in up for w in ('DRIVE', 'SSD', 'HDD', 'FLASH')):
             continue
-        kind = 'SSD' if ('SSD' in up or 'FLASH' in up) and 'NLSAS' not in up else \
-            next((k for k in ('NLSAS', 'NVME', 'SAS', 'SATA', 'HDD') if k in up), '')
+        kind = 'NVME' if 'NVME' in up else ('SSD' if ('SSD' in up or 'FLASH' in up) and 'NLSAS' not in up else
+                                            next((k for k in ('NLSAS', 'SAS', 'SATA', 'HDD') if k in up), ''))
         label = f'{m.group(1)}{m.group(2)} {"NVMe" if kind == "NVME" else kind}'.strip()
-        disks[label] = disks.get(label, 0) + float(p.get('qty') or 1)
+        disks[label] = disks.get(label, 0) + float(p.get('qty') or 1) * per
     return {'디스크': ', '.join(f'{k} × {int(v) if v.is_integer() else v}' for k, v in disks.items())} if disks else {}
 
 
 def _split_dell_head(text):
-    """'PowerEdge R660 Server - DM' → (이름 'DM', 모델 'PowerEdge R660')"""
+    """'PowerEdge R660 Server - DM' → (이름 'DM', 모델 'PowerEdge R660')
+    'PowerEdge R660 Server [T1-DAQ25-M]' → (이름 'T1-DAQ25-M', 모델 'PowerEdge R660') (2026-12-18 티엔아이)"""
     text = re.sub(r'\s+', ' ', text).strip()
+    br = re.search(r'\[([^\]]+)\]\s*$', text)
+    if br and ' - ' not in text:
+        return br.group(1).strip(), re.sub(r'\s+Server\b', '', text[:br.start()], flags=re.I).strip()
     head, _, role = text.partition(' - ')
     model = re.sub(r'\s+Server\b', '', head, flags=re.I).strip()
     return (role.strip() or text), model or text
@@ -183,14 +191,32 @@ def _dell_xlsx(rows, hi, cols):
     return [_dell_group(g['label'], g['head'], g['qty'], g['parts'], g['serials']) for g in groups]
 
 
+MAKER_LABELS = ('ARUBA', 'CISCO', 'DELL', 'HPE', 'HP', 'NETAPP', 'ARISTA', 'ATEN', 'POWEREDGE', 'POWERVAULT', 'UNITY',
+                'JUNIPER', 'HUAWEI', 'LENOVO', 'EMC')
+GENERIC_LABELS = ('STORAGE', '스토리지', 'SAN', 'NW', 'SWITCH', '스위치', 'NETWORK')
+NW_WORDS = ('MDS', 'DCS-', 'ARISTA', 'NEXUS', 'CATALYST', 'S5224', 'S5248', 'S4148', 'Z9264', 'N3248', 'SWITCH')
+
+
 def _dell_group(label, head, qty, parts, serials):
     block = _block(f'{label} {head}')
-    if label.upper() in ('OS', 'SW', 'S/W'):
-        block = 'etc'
+    lab_up = label.upper()
+    if lab_up in ('OS', 'SW', 'S/W') or any(w in head.upper() for w in ('ROSEHA', 'WINDOWS', 'RHEL', 'VMWARE')):
+        block = 'license'   # 심의 License 구역과 맞춤 (2026-12-18)
+    elif block != 'server' and (any(w in head.upper() for w in NW_WORDS) or re.search(r'-(L2|L3|SAN|SW)\b', lab_up)):
+        block = 'nw'
     if block == 'server':
         name, model = _split_dell_head(head)
-    elif label.upper() in ('OS', 'SW', 'S/W', 'RACK'):
-        name, model = label, re.sub(r'\s+', ' ', head).strip()
+        # 품명 칸 모델이 더 자세하면 그걸로 ('PowerEdge R660xs Server' 칸 + 'PowerEdge R660 Server [..-CLIP]' 머리)
+        lm = re.search(r'\b([RTXC]\d{3,4}[A-Za-z]{0,3})\b', label)
+        hm = re.search(r'\b([RTXC]\d{3,4}[A-Za-z]{0,3})\b', model)
+        if lm and hm and lm.group(1).upper() != hm.group(1).upper() and lm.group(1).upper().startswith(hm.group(1).upper()):
+            model = model.replace(hm.group(1), lm.group(1))
+    elif label.upper() in ('OS', 'SW', 'S/W', 'RACK', 'KVM') or \
+            (label and block in ('nw', 'storage', 'license') and label.upper() not in GENERIC_LABELS
+             and label.split()[0].upper() not in MAKER_LABELS):
+        name, model = label, re.sub(r'\s+', ' ', head).strip()   # 품명 칸 이름(T1-DAQ25-SAN 등)을 장비명으로
+        if block == 'storage':
+            model = _full_storage_model(model, parts)
     else:
         name = model = re.sub(r'\s+', ' ', head).strip()
         if block == 'storage':
@@ -200,15 +226,19 @@ def _dell_group(label, head, qty, parts, serials):
 
 def _full_storage_model(model, parts):
     """머리 'Unity 380' + 첫 부품 'Unity XT 380 DPE 25x2.5 …' → 'Unity XT 380' (부품 줄의 온전한 이름)"""
+    model = re.sub(r'\s*\*\s*\d+\s*ea\s*$', '', model, flags=re.I).strip()   # 'Unity 380 * 1ea' → 'Unity 380'
     toks = model.split()
+    best = model
     for p in parts[:3]:
         words = p['name'].split()
         if not toks or not words or words[0].upper() != toks[0].upper():
             continue
         up = [w.upper() for w in words]
         if all(t.upper() in up for t in toks):
-            return ' '.join(words[:up.index(toks[-1].upper()) + 1])
-    return model
+            cand = ' '.join(words[:up.index(toks[-1].upper()) + 1])
+            if len(cand) > len(best):   # 'Unity XT 380 DPE …' 처럼 더 온전한 이름
+                best = cand
+    return best
 
 
 def _quote_xlsx(rows, hi, cols):
@@ -372,6 +402,15 @@ def parse_dell_words(pages):
         qty_ws = [w for w in ln if x_qty - 2 <= w['x0'] < x_tag - 5]
         tag_ws = [w for w in ln if x_tag - 5 <= w['x0'] < x_note - 15]   # 비고 칸 글자(예: 'SCS DAQ25')는 빼고
         det = ' '.join(w['text'] for w in det_ws).strip()
+        if det and det.startswith('-') and cur is not None and not cur['parts']:
+            # 묶음 머리 아래 '- 4TB NL-SAS * 27ea …' 요약 줄은 새 묶음이 아니라 요약 (2026-12-18 티엔아이 스토리지·SAN)
+            cur['summary'] = f"{cur.get('summary', '')} {det}".strip()
+            cur['label'] += [w['text'] for w in name_ws]
+            for w in qty_ws:
+                q = _num(w['text'])
+                if q is not None and cur['qty'] is None:
+                    cur['qty'] = q
+            continue
         if det and not det.startswith('▶') and abs(det_ws[0]['x0'] - x_det) <= 3:
             cur = {'label': [], 'head': det, 'qty': None, 'parts': [], 'serials': []}
             groups.append(cur)
@@ -401,9 +440,11 @@ def parse_dell_words(pages):
             if p['qty'] is None:
                 p['qty'] = 1
         g['parts'] = [p for p in g['parts'] if p['name']]
-        label = ' '.join(g['label']).strip()
+        label = ' '.join(dict.fromkeys(' '.join(g['label']).split())).strip()   # 쪽이 넘어가 같은 품명이 두 번 → 한 번
         label = label.split()[0] if label.split() and label.split()[0].upper() in ('OS', 'SW', 'RACK', 'STORAGE') else label
-        out.append(_dell_group(label, g['head'], g['qty'], g['parts'], g['serials']))
+        grp = _dell_group(label, g['head'], g['qty'], g['parts'], g['serials'])
+        grp['summary'] = g.get('summary', '')
+        out.append(grp)
     if not out:
         raise UnknownFormat()
     return {'meta': meta, 'groups': out, 'format': 'Dell 장비 납품 및 설치 확인서 (PDF)'}
@@ -425,4 +466,42 @@ def read_pdf(fileobj):
             pages = [p.extract_words(x_tolerance=1.5) for p in pdf.pages]
     except Exception:
         raise UnknownFormat()
+    if not any(pages):   # 글자가 없는 스캔본 → 글자 읽기(OCR) (2026-12-18)
+        return read_scanned_pdf(data)
     return parse_dell_words(pages)
+
+
+def read_scanned_pdf(data):
+    """스캔본 납품확인서 (투비던아이티 「물품납품(설치) 인수 확인서」 표) → parse_lines 결과 + 경고"""
+    from . import delivery_ocr, delivery_pdf
+    lines, top, kor = delivery_ocr.pdf_lines(data)
+    try:
+        parsed = delivery_pdf.parse_lines(lines)
+    except UnknownFormat:
+        raise UnknownFormat('스캔본 PDF 의 글자를 읽었지만 아는 양식(PRODUCT ID · MODEL NAME · Q\'TY 표)이 아닙니다. '
+                            'PDF 내용을 「붙여넣기」로 넣어 주세요.')
+    parsed['meta'] = _ocr_meta(top) or parsed['meta']
+    parsed['format'] = '물품납품 인수 확인서 (투비던아이티형 스캔본 · 글자 읽기)'
+    parsed['warnings'] = ['스캔본이라 글자를 읽어(OCR) 넣었습니다. 모델·수량을 원본과 한 번 대조해 주세요.',
+                          'S/N 은 손글씨라 읽지 않았습니다. 확정 뒤 입고 장비에서 넣어 주세요.']
+    if not kor:
+        parsed['warnings'].append('서버에 한글 글자 읽기(tesseract-langpack-kor)가 없어 묶음 이름(한글)이 깨질 수 있습니다.')
+    for g in parsed['groups']:   # 손글씨 S/N 은 쓰지 않는다
+        g['serials'] = []
+    return parsed
+
+
+def _ocr_meta(top):
+    """스캔본 머리 글 → 납품업체·납품일·건명 ('납 품 일 : 2026년 05월 06일' 이 '20264 052 06일' 로 읽혀도)"""
+    meta = {'vendor': '', 'received_on': '', 'title': ''}
+    text = '\n'.join(top)
+    if '투비던' in text or 'be done' in text.lower() or 'tobedone' in text.lower():
+        meta['vendor'] = '투비던아이티'
+    m = (re.search(r'(20\d{2})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일', text)
+         or re.search(r'(20\d{2})[\d년]?\s*(\d{1,2})[\d월]?\s*(\d{1,2})\s*일', text))   # '년'·'월' 을 숫자로 읽은 경우
+    if m and 1 <= int(m.group(2)) <= 12 and 1 <= int(m.group(3)) <= 31:
+        meta['received_on'] = f'{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}'
+    m = re.search(r'건\s*명\s*[:：]\s*(.+)', text)
+    if m:
+        meta['title'] = m.group(1).strip()
+    return meta if any(meta.values()) else None

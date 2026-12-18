@@ -17,6 +17,7 @@ function ReasonCell({ line, locked, onSaved, showToast }) {
   const [val, setVal] = useState(line.reason || '');
   const [saving, setSaving] = useState(false);
   if (line.result === 'same') return null;
+  if (line.result === 'added') return <span className="text-xs text-slate-400">심의에 없는 품목 — 참고만, 사유 없이 확정</span>;
   const save = (v) => {
     if ((v || '') === (line.reason || '')) return;
     setSaving(true);
@@ -152,7 +153,7 @@ export default function ReceivingCompare({ roundId, po, onChanged, showToast, on
                   <tr key={l.id} className="border-t border-slate-100">
                     <td className="px-3 py-1.5 pl-9 text-slate-600">{l.field}</td>
                     <td className="px-3 py-1.5 min-w-[150px]">{l.base_value || <span className="text-slate-400">—</span>}</td>
-                    <td className="px-3 py-1.5 min-w-[200px]">{l.target_value || <span className="text-slate-400">—</span>}</td>
+                    <td className="px-3 py-1.5 min-w-[200px]">{l.target_value || <span className={l.result === 'unsure' ? 'text-amber-700' : 'text-slate-400'}>{l.result === 'unsure' ? '납품확인서에서 못 찾음' : '—'}</span>}</td>
                     <td className="px-3 py-1.5"><Badge result={l.result} /></td>
                     <td className="px-3 py-1.5"><ReasonCell key={`${l.id}:${l.reason}`} line={l} locked={locked} onSaved={replaceLine} showToast={showToast} /></td>
                   </tr>

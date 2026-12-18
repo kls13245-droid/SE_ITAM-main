@@ -26,7 +26,7 @@ def doc_dict(d):
     out = {'id': d.id, 'kind': d.kind, 'kind_label': d.get_kind_display(), 'doc_no': d.doc_no, 'vendor': d.vendor,
            'received_on': d.received_on.isoformat() if d.received_on else None,
            'review_snapshot_at': d.review_snapshot_at.isoformat() if d.review_snapshot_at else None,
-           'file_name': d.file_name, 'has_file': bool(d.file),
+           'file_name': d.file_name, 'has_file': bool(d.file), 'note': d.note,
            'items': [{'id': i.id, 'block': i.block, 'name': i.name, 'maker': i.maker, 'model': i.model,
                       'part_no': i.part_no, 'qty': i.qty, 'specs': i.specs, 'summary': i.summary, 'parts': i.parts,
                       'serial_number': i.serial_number, 'spec_item_id': i.spec_item_id}
@@ -251,7 +251,8 @@ def parse_delivery(request, code):
         parsed['format'] = '붙여넣은 글자 (투비던아이티형)'
     else:
         raise ValidationError('납품확인서 PDF·엑셀을 고르거나 내용을 붙여넣어 주세요.')
-    return JsonResponse({'meta': parsed['meta'], 'items': delivery_forms.to_items(parsed), 'format': parsed.get('format', '')})
+    return JsonResponse({'meta': parsed['meta'], 'items': delivery_forms.to_items(parsed), 'format': parsed.get('format', ''),
+                         'warnings': parsed.get('warnings', [])})
 
 
 @api('POST')

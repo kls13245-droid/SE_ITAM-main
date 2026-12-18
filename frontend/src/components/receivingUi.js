@@ -12,7 +12,7 @@ export const RESULTS = {
   product: { label: '다른 제품', cls: 'bg-red-50 text-red-700 border-red-200' },
   qty: { label: '수량 차이', cls: 'bg-red-50 text-red-700 border-red-200' },
   missing: { label: '누락', cls: 'bg-red-50 text-red-700 border-red-200' },
-  added: { label: '추가', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
+  added: { label: '심의에 없음 · 참고', cls: 'bg-slate-50 text-slate-500 border-slate-200' },   // 2026-12-18: 사유 안 받음
   unsure: { label: '확인 필요', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
 };
 export const RESULT_ORDER = ['changed', 'product', 'qty', 'missing', 'added', 'unsure', 'same'];

@@ -197,7 +197,10 @@ function PoCard({ project, po, onChanged, showToast, onDelete }) {
           <div className="text-xs font-semibold text-slate-500">① 기준</div>
           <h3 className="font-bold text-slate-800">심의 자료 <span className="font-normal text-slate-500 text-sm">(= ADB 심의 최종본)</span></h3>
           {po ? (
-            <p className="text-sm text-slate-600 mt-1">심의 사양 기준 {fmtDate(po.review_snapshot_at)} · {po.items.length}줄</p>
+            <>
+              <p className="text-sm text-slate-600 mt-1">심의 사양 기준 {fmtDate(po.review_snapshot_at)} · {po.items.length}줄</p>
+              {po.note && <p className="text-xs text-slate-500 mt-0.5">{po.note}</p>}
+            </>
           ) : (
             <p className="text-sm text-slate-500 mt-1">{project.case_id ? '아직 없습니다. 심의 최신 구매 사양으로 만듭니다.' : '심의건이 연결되지 않아 만들 수 없습니다.'}</p>
           )}
