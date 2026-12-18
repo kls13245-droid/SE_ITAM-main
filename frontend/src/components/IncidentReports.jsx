@@ -138,10 +138,20 @@ function IncidentForm({ initial, fieldAssets, onClose, onSaved, showToast }) {
   const isNew = !initial.id;
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
 
+  // 관련 장비: 서버는 서버끼리, 스토리지는 스토리지끼리 (2026-12-18 강민수)
+  const [assetType, setAssetType] = useState(() => fieldAssets.find((a) => a.id === Number(initial.field_asset_id))?.hw_type || 'server');
+  const typeCount = (t) => fieldAssets.filter((a) => (a.hw_type || 'server') === t).length;
+  const typedAssets = fieldAssets.filter((a) => (a.hw_type || 'server') === assetType);
   const pickAsset = (e) => {
     const name = e.target.value;
-    const hit = fieldAssets.find((a) => a.hostname === name);
+    const hit = typedAssets.find((a) => a.hostname === name);
     setForm((f) => ({ ...f, asset_name: name, field_asset_id: hit ? hit.id : '' }));
+  };
+  const switchType = (t) => {
+    if (t === assetType) return;
+    setAssetType(t);
+    // 고른 장비가 다른 종류면 연결을 풀고 다시 고르게
+    setForm((f) => (fieldAssets.find((a) => a.id === Number(f.field_asset_id) && (a.hw_type || 'server') !== t) ? { ...f, asset_name: '', field_asset_id: '' } : f));
   };
 
   const togglePart = (k) => setForm((f) => ({ ...f, parts: (f.parts || []).includes(k) ? f.parts.filter((p) => p !== k) : [...(f.parts || []), k] }));
@@ -181,13 +191,24 @@ function IncidentForm({ initial, fieldAssets, onClose, onSaved, showToast }) {
         <label className="text-sm text-slate-600 col-span-2 md:col-span-4">제목 <span className="text-slate-400">(주간보고에 '[장애] 제목 | 상태'로 나갑니다)</span>
           <input className={input} value={form.title} onChange={set('title')} placeholder="예: 7F 서버 PSU 불량" autoFocus />
         </label>
-        <label className="text-sm text-slate-600 col-span-2 md:col-span-4">관련 장비 <span className="text-slate-400">(H/W 현황의 호스트명을 고르면 연결됩니다)</span>
-          <input className={input} list="incident-field-assets" value={form.asset_name || ''} onChange={pickAsset} placeholder="호스트명 또는 자유 입력" />
+        <div className="text-sm text-slate-600 col-span-2 md:col-span-4">관련 장비 <span className="text-slate-400">(종류를 고르고 H/W 현황의 호스트명을 고르면 연결됩니다)</span>
+          <div className="flex gap-2 mt-1">
+            <div className="flex shrink-0 rounded-lg border border-slate-200 bg-slate-100 p-0.5" role="radiogroup" aria-label="장비 종류">
+              {[['server', '서버'], ['storage', '스토리지']].map(([t, l]) => (
+                <button type="button" key={t} role="radio" aria-checked={assetType === t} onClick={() => switchType(t)}
+                  className={`px-3 rounded-md text-sm ${assetType === t ? 'bg-white shadow-sm font-bold text-slate-800' : 'text-slate-500 hover:text-slate-700'}`}>
+                  {l} <span className="text-xs text-slate-400">{typeCount(t)}</span>
+                </button>
+              ))}
+            </div>
+            <input aria-label="관련 장비 호스트명" className={input} list="incident-field-assets" value={form.asset_name || ''} onChange={pickAsset}
+              placeholder={assetType === 'storage' ? '스토리지 호스트명 또는 자유 입력' : '서버 호스트명 또는 자유 입력'} />
+          </div>
           <datalist id="incident-field-assets">
-            {fieldAssets.map((a) => <option key={a.id} value={a.hostname}>{a.site_group}</option>)}
+            {typedAssets.map((a) => <option key={a.id} value={a.hostname}>{[a.site_group, a.model_name].filter(Boolean).join(' · ')}</option>)}
           </datalist>
           {form.field_asset_id ? <span className="text-xs text-emerald-600">H/W 현황과 연결됨{linked ? ` · 지금 상태: ${linked.status || '-'}` : ''}</span> : null}
-        </label>
+        </div>
         <div className="col-span-2 md:col-span-4 border border-slate-200 rounded-lg p-3 bg-slate-50/60">
           <div className="text-sm text-slate-600 mb-1.5">원인</div>
           <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="원인">
