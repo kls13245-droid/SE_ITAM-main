@@ -2,7 +2,7 @@
 
 1) 건 → 장비 (apply_incident)
    H/W 현황 장비와 연결되고 원인이 있는 건이
-   - 진행 중·대기·보류: 장비 상태를 문제 상태로 (H/W Parts 불량 → 'Parts 교체 필요', 그 밖 → '확인 필요'),
+   - 진행 중·대기·보류: 장비 상태를 문제 상태로 (H/W Parts 불량 → 'Parts 교체 필요', F/W(펌웨어)·그 밖 → '확인 필요'),
      불량 부품은 부품 상태 Fault. 처음 바꿀 때 장비의 원래 상태를 건에 적어 둠(asset_status_before)
    - 완료: 같은 장비에 진행 중인 다른 건이 없으면 상태를 원래 값(없으면 '가동')으로, 이 건의 부품은 정상으로
      (다른 진행 중 건이 같은 부품을 잡고 있으면 그대로)
@@ -14,8 +14,14 @@
    - 없으면 새 건 (PM 기록에서 → 'PM (후속 조치)', 그 밖 → '장애'), auto_created
    장비가 다시 '가동' + 부품 모두 정상이 되면 자동으로 만든 진행 중 건을 완료로 (진행 기록 남김).
 
+3) 원인이 빈 건 (2026-12-18 강민수, A+B)
+   유지보수(MAINT)가 아닌 건을 장비에 연결하면 원인이 비어 있어도 '기타'로 채우고 '확인 필요'로 반영.
+   기존 건은 manage.py sync_incident_assets 로 한 번에 맞춤 (확인만 → --apply).
+
 서로 다시 부르지 않음: 건 → 장비 변경은 asset_changed 를 부르지 않고, 장비 → 건 변경은 apply_incident 를 부르지 않는다.
 """
+import re
+
 from django.utils import timezone
 
 from assets.models import FieldAsset
@@ -50,12 +56,33 @@ def _save_asset(asset, reason):
 
 
 def _open_others(asset, inc):
-    return asset.incidents.filter(status__in=OPEN).exclude(id=inc.id).exclude(cause='')
+    from django.db.models import Q
+    return (asset.incidents.filter(status__in=OPEN).exclude(id=inc.id)
+            .exclude(Q(cause='') & Q(kind='MAINT')))
+
+
+FW_RE = re.compile(r'F\s*/\s*W|펌웨어|firmware', re.I)
+
+
+def guess_cause(inc):
+    """빈 원인을 채울 값: 제목에 F/W·펌웨어가 있으면 FW, 아니면 기타"""
+    return 'FW' if FW_RE.search(inc.title or '') else 'ETC'
+
+
+def fill_cause(inc):
+    """장비와 연결된, 유지보수가 아닌 건의 빈 원인을 채움 (제목에 F/W·펌웨어 → F/W, 그 밖 → 기타). 채웠으면 True"""
+    if inc.field_asset_id and not inc.cause and inc.kind != 'MAINT':
+        inc.cause = guess_cause(inc)
+        inc.save(update_fields=['cause'])
+        return True
+    return False
 
 
 def apply_incident(inc, user=None, old_parts=None):
     """건을 저장한 뒤 부름. 연결된 장비의 상태·부품을 건에 맞춤. 돌려주는 값: 바꾼 내용 글 (없으면 '')"""
     asset = inc.field_asset
+    if asset and inc.status in OPEN:
+        fill_cause(inc)
     if not asset or not inc.cause:
         return ''
     health = dict(asset.health or {})

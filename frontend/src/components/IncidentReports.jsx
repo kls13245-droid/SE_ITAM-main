@@ -38,7 +38,7 @@ const today = () => {
 const md = (v) => (v ? `${v.slice(5, 7)}/${v.slice(8, 10)}` : '');
 const EMPTY = { kind: 'FAULT', title: '', status: 'IN_PROGRESS', occurred_on: today(), asset_name: '', field_asset_id: '', hide_in_report: false, first_log: '', cause: '', parts: [] };
 // 원인 (2026-12-17): H/W 현황 장비와 연결되면 진행 중 동안 장비 상태를 바꾼다 (서버 incidents/sync.py)
-const CAUSES = [['HW', 'H/W Parts 불량'], ['OS', 'OS 문제'], ['SW', '제품·SW'], ['NET', '네트워크'], ['ETC', '기타']];
+const CAUSES = [['HW', 'H/W Parts 불량'], ['FW', 'F/W(펌웨어)'], ['OS', 'OS 문제'], ['SW', '제품·SW'], ['NET', '네트워크'], ['ETC', '기타']];
 const CAUSE_LABEL = Object.fromEntries(CAUSES);
 const HW_PARTS = [['cpu', 'CPU'], ['memory', 'Memory'], ['network', 'Network'], ['disk', 'Disk'], ['fans', 'Fan'], ['cache_battery', 'Cache Battery']];
 const willStatus = (cause) => (cause === 'HW' ? 'Parts 교체 필요' : '확인 필요');
@@ -146,9 +146,10 @@ function IncidentForm({ initial, fieldAssets, onClose, onSaved, showToast }) {
 
   const togglePart = (k) => setForm((f) => ({ ...f, parts: (f.parts || []).includes(k) ? f.parts.filter((p) => p !== k) : [...(f.parts || []), k] }));
   const linked = fieldAssets.find((a) => a.id === Number(form.field_asset_id));
-  const syncNote = !form.field_asset_id ? '' : !form.cause ? '원인을 고르면 H/W 현황 상태가 같이 바뀝니다'
+  const noCause = !form.cause && form.kind === 'MAINT';
+  const syncNote = !form.field_asset_id ? '' : noCause ? '유지보수 건은 원인을 고를 때만 H/W 현황 상태가 바뀝니다'
     : form.status === 'DONE' ? `저장하면 ${linked?.hostname || '장비'} 상태를 원래대로(가동) 되돌립니다 (다른 진행 중 건이 없을 때)`
-    : `저장하면 ${linked?.hostname || '장비'} 상태 → ${willStatus(form.cause)}${form.cause === 'HW' && form.parts?.length ? `, ${form.parts.map((p) => HW_PARTS.find(([k]) => k === p)?.[1]).join('·')} → Fault` : ''}`;
+    : `저장하면 ${linked?.hostname || '장비'} 상태 → ${willStatus(form.cause)}${!form.cause ? ` (원인이 비어 있어 ${/F\s*\/\s*W|펌웨어|firmware/i.test(form.title) ? 'F/W(펌웨어)' : '기타'}로 저장)` : ''}${form.cause === 'HW' && form.parts?.length ? `, ${form.parts.map((p) => HW_PARTS.find(([k]) => k === p)?.[1]).join('·')} → Fault` : ''}`;
 
   const save = () => {
     setSaving(true);

@@ -266,3 +266,61 @@ class HwLinkTest(TestCase):
         self.assertEqual(len(r.json()['items']), 1)
         r = self.c.get(f'/api/incidents/?field_asset={self.b.id}&year=2026')
         self.assertEqual(len(r.json()['items']), 0)
+
+
+class CauseFwTest(HwLinkTest):
+    """F/W(펌웨어) 원인 (2026-12-18 강민수: 스토리지 F/W 장애)"""
+    def test_fw_cause_marks_check_needed(self):
+        r = self.j('post', '/api/incidents/', {'kind': 'FAULT', 'title': 'PureStorage F/W 장애', 'occurred_on': '2026-12-18',
+                                              'field_asset_id': self.a.id, 'cause': 'FW', 'parts': ['disk']})
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual((r.json()['cause'], r.json()['cause_label'], r.json()['parts']), ('FW', 'F/W(펌웨어)', []))
+        self.assertEqual(self.fresh(self.a).status, '확인 필요')
+        self.j('put', f"/api/incidents/{r.json()['id']}/", {'status': 'DONE'})
+        self.assertEqual(self.fresh(self.a).status, '가동')
+
+
+class NoCauseLinkTest(HwLinkTest):
+    """원인이 빈 건 (2026-12-18 강민수, A+B)"""
+    def test_link_without_cause_marks_check_needed(self):
+        inc = Incident.objects.create(kind='FAULT', title='PureStorage F/W 장애', status='WAIT', occurred_on='2026-08-07')
+        r = self.j('put', f'/api/incidents/{inc.id}/', {'field_asset_id': self.a.id})
+        self.assertEqual(r.json()['cause'], 'FW')   # 제목에 F/W
+        inc2 = Incident.objects.create(kind='FAULT', title='응답 없음', status='WAIT', occurred_on='2026-08-07')
+        self.assertEqual(self.j('put', f'/api/incidents/{inc2.id}/', {'field_asset_id': self.b.id}).json()['cause'], 'ETC')
+        self.assertEqual(self.fresh(self.a).status, '확인 필요')
+        self.j('put', f'/api/incidents/{inc.id}/', {'status': 'DONE'})
+        self.assertEqual(self.fresh(self.a).status, '가동')
+
+    def test_maint_without_cause_untouched(self):
+        inc = Incident.objects.create(kind='MAINT', title='정기 작업', status='IN_PROGRESS', occurred_on='2026-12-18')
+        r = self.j('put', f'/api/incidents/{inc.id}/', {'field_asset_id': self.a.id})
+        self.assertEqual(r.json()['cause'], '')
+        self.assertEqual(self.fresh(self.a).status, '가동')
+
+    def test_done_incident_link_untouched(self):
+        inc = Incident.objects.create(kind='FAULT', title='예전 장애', status='DONE', occurred_on='2026-01-01', done_on='2026-01-02')
+        self.j('put', f'/api/incidents/{inc.id}/', {'field_asset_id': self.a.id})
+        self.assertEqual(self.fresh(self.a).status, '가동')
+        self.assertEqual(Incident.objects.get(id=inc.id).cause, '')
+
+    def test_command_dry_run_then_apply(self):
+        from io import StringIO
+        from django.core.management import call_command
+        Incident.objects.create(kind='FAULT', title='F/W 장애', status='WAIT', occurred_on='2026-08-07', field_asset=self.a)
+        Incident.objects.create(kind='FAULT', title='팬 불량', status='HOLD', occurred_on='2026-09-01', field_asset=self.b, cause='HW', parts=['fans'])
+        Incident.objects.create(kind='MAINT', title='정기 작업', status='IN_PROGRESS', occurred_on='2026-12-01', field_asset=self.d)
+        Incident.objects.create(kind='FAULT', title='끝난 장애', status='DONE', occurred_on='2026-01-01', field_asset=self.d)
+        out = StringIO()
+        call_command('sync_incident_assets', stdout=out)
+        self.assertIn('바뀔 장비 2건', out.getvalue())
+        self.assertIn('원인 없는 유지보수 건 1건', out.getvalue())
+        self.assertEqual((self.fresh(self.a).status, self.fresh(self.b).status), ('가동', '가동'))   # 확인만
+        self.assertEqual(Incident.objects.filter(cause='FW').count(), 0)
+        call_command('sync_incident_assets', '--apply', stdout=StringIO())
+        a, b, d = self.fresh(self.a), self.fresh(self.b), self.fresh(self.d)
+        self.assertEqual((a.status, b.status, b.health['fans'], d.status), ('확인 필요', 'Parts 교체 필요', 'Fault', '유휴 서버 전환'))
+        self.assertEqual(Incident.objects.get(title='F/W 장애').cause, 'FW')
+        out = StringIO()
+        call_command('sync_incident_assets', stdout=out)   # 다시 돌려도 0건
+        self.assertIn('바뀔 장비 0건', out.getvalue())
