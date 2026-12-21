@@ -747,18 +747,18 @@ export default function App() {
     const serverToMove = selectedRack.servers.find(s => s.id === serverId);
     if (!serverToMove || serverToMove.start_u === targetU) return;
     
-    // ⭐️ 물리적 겹침 방지 (드래그 앤 드롭 이동 시 검증)
-    const validation = validateServerPlacement(serverId, targetU, serverToMove.size_u);
-    if (!validation.valid) {
-      showToast(validation.error, "error");
-      return; 
+    // 랙 높이만 화면에서 막고, 다른 장비가 있는 자리면 서버가 자동으로 자리를 바꾼다 (2026-12-21 강민수)
+    const size = serverToMove.size_u || 1;
+    const total = selectedRack.total_u_space || 42;
+    if (targetU < 1 || targetU + size - 1 > total) {
+      showToast(`랙 높이(${total}U)를 벗어납니다.`, "error");
+      return;
     }
-    
-    const updatedServer = { ...serverToMove, start_u: targetU };
-    apiJson(`/api/server/update/${serverToMove.id}/`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(updatedServer) })
-    .then(() => {
-      updateLocalState(updatedServer, false); showToast("장비 위치가 이동되었습니다.", "success");
-    }).catch(err => showToast(err.message, 'error'));
+    apiJson(`/api/server/${serverToMove.id}/move/`, jsonBody('POST', { rack_id: selectedRack.id, start_u: targetU }))
+      .then((r) => {
+        showToast(r.swapped?.length ? `자리를 바꿨습니다: ${serverToMove.hostname} → ${targetU}U, ${r.swapped.map((x) => `${x.hostname} → ${x.to_u}U`).join(', ')}` : "장비 위치가 이동되었습니다.", "success");
+        fetchSiteData(true);
+      }).catch(err => showToast(err.message, 'error'));
   };
 
   const updateLocalState = (savedData, isNew) => {

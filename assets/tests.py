@@ -750,12 +750,63 @@ class MoveServerTest(BaseTest):
         self.assertEqual(r.json()['from'], '기흥 › S1 › R01 · 24U')
         self.assertEqual(r.json()['to'], '기흥 › S1 › R02 · 12U')
 
-    def test_overlap_and_height_refused(self):
-        self.assertEqual(self.move(self.r2, 11).status_code, 400)       # APP01 10~11U와 겹침
-        self.assertIn('겹칩니다', self.move(self.r2, 11).json()['error'])
+    def test_height_refused(self):
         self.assertEqual(self.move(self.r2, 42).status_code, 400)       # 42~43U → 높이 초과
+        self.assertIn('랙 높이', self.move(self.r2, 42).json()['error'])
         self.svc.refresh_from_db()
         self.assertEqual((self.svc.rack_id, self.svc.start_u), (self.rack.id, 24))
+
+    # ---- 자리 바꾸기 (2026-12-21 강민수: 겹치면 막지 말고 자동으로 맞바꿈) ----
+    def pos(self, name):
+        s = ServerAsset.objects.get(hostname=name)
+        return (s.rack.name, s.start_u)
+
+    def test_swap_same_size_other_rack(self):
+        d = self.move(self.r2, 10, dry_run=True).json()                 # APP01(R02 10~11U) 자리로
+        self.assertEqual(d['problems'], [])
+        self.assertEqual([(x['hostname'], x['from_u'], x['to_u'], x['to_rack']) for x in d['swap']], [('APP01', 10, 24, 'R01')])
+        self.assertNotIn('_plan', d)
+        self.assertEqual(self.pos('APP01'), ('R02', 10))                # 확인만 하면 안 바뀜
+        r = self.move(self.r2, 10)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual((self.pos('SVC01'), self.pos('APP01')), (('R02', 10), ('R01', 24)))
+        self.assertIn('자리 바꾸기: APP01 → 24U', r.json()['message'])
+        hist = ServerAsset.objects.get(hostname='APP01').history.first()
+        self.assertIn('SVC01와 맞바꿈', hist.history_change_reason)
+
+    def test_swap_partial_overlap_same_rack(self):
+        self.assertEqual(self.move(self.rack, 29).status_code, 200)      # SVC01(24~25) → 29 : DB01(30~31)과 일부 겹침
+        self.assertEqual((self.pos('SVC01'), self.pos('DB01')), (('R01', 29), ('R01', 24)))
+
+    def test_swap_bigger_goes_to_nearest_fit(self):
+        one = ServerAsset.objects.create(rack=self.rack, hostname='ONE01', start_u=5, size_u=1)
+        r = self.post(f'/api/server/{one.id}/move/', {'rack_id': self.rack.id, 'start_u': 24})   # 1U를 2U SVC01 자리로
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual((self.pos('ONE01'), self.pos('SVC01')), (('R01', 24), ('R01', 5)))  # SVC01 5~6U
+        ServerAsset.objects.create(rack=self.rack, hostname='BLK', start_u=6, size_u=1)
+        r = self.post(f'/api/server/{one.id}/move/', {'rack_id': self.rack.id, 'start_u': 5})    # 다시 맞바꾸기: 24~25 비움
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual((self.pos('ONE01'), self.pos('SVC01')), (('R01', 5), ('R01', 24)))
+
+    def test_swap_neighbor_shift(self):
+        a = ServerAsset.objects.create(rack=self.r2, hostname='A1', start_u=20, size_u=1)
+        ServerAsset.objects.create(rack=self.r2, hostname='B2', start_u=21, size_u=2)       # 21~22
+        r = self.post(f'/api/server/{a.id}/move/', {'rack_id': self.r2.id, 'start_u': 22})  # 한 칸 위로 끌기
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual((self.pos('A1'), self.pos('B2')), (('R02', 22), ('R02', 20)))     # B2 20~21, A1 22
+
+    def test_swap_refused_when_no_room_or_other_building(self):
+        ServerAsset.objects.create(rack=self.rack, hostname='T23', start_u=23, size_u=1)
+        ServerAsset.objects.create(rack=self.rack, hostname='T26', start_u=26, size_u=1)
+        ServerAsset.objects.create(rack=self.r2, hostname='BIG', start_u=1, size_u=4)
+        r = self.move(self.r2, 1)                                        # 4U를 SVC01 2U 자리(23·26 막힘)에 못 넣음
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('바꿔 넣을 공간이 없습니다', r.json()['error'])
+        ServerAsset.objects.create(rack=self.r3, hostname='FAR', start_u=10, size_u=2)
+        r = self.move(self.r3, 10)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('다른 건물의 장비와는 자리를 바꿀 수 없', r.json()['error'])
+        self.assertEqual((self.pos('SVC01'), self.pos('BIG'), self.pos('FAR')), (('R01', 24), ('R02', 1), ('R07', 10)))
 
     def test_other_building_hostname_clash(self):
         ServerAsset.objects.create(rack=self.r3, hostname='svc01', start_u=1, size_u=1)
@@ -809,7 +860,7 @@ class MoveServerTest(BaseTest):
         self.assertTrue(r['cross_building'])
         self.assertEqual(r['field_asset'], {'id': fa.id, 'complex': '기흥', 'site_group': 'S1 MMS',
                                             'new_complex': '평택', 'new_site_group': 'P2 F동 MMS'})
-        self.assertEqual(self.move(self.r2, 11, dry_run=True).json()['problems'][0][:6], '[APP01')
+        self.assertEqual(self.move(self.r2, 11, dry_run=True).json()['swap'][0]['hostname'], 'APP01')  # 겹치면 자리 바꾸기 계획 (2026-12-21)
         self.assertIsNone(self.move(self.r2, 12, dry_run=True).json()['field_asset']['new_complex'])  # 같은 건물: 안 바뀜
         self.svc.refresh_from_db()
         self.assertEqual(self.svc.rack_id, self.rack.id)                 # dry_run은 저장 안 함
