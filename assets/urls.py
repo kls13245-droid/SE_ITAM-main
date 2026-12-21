@@ -6,6 +6,8 @@ from . import rack_face_views
 
 urlpatterns = [
     path('api/rear/<str:scope>/<int:dev_id>/', rear_views.device_rear, name='device_rear'),
+    path('api/rear-face/', rear_views.rear_face, name='rear_face'),
+    path('api/rear-face/img/', rear_views.rear_face_image, name='rear_face_image'),
     path('api/rack-faces/resolve/', rack_face_views.resolve, name='rack_faces_resolve'),
     path('api/rack-faces/img/<path:path>', rack_face_views.image, name='rack_faces_image'),
     # ⭐️ 프론트엔드 로그인 인증 API
