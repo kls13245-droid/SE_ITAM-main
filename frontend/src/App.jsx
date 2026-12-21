@@ -29,6 +29,7 @@ import IncidentReports from './components/IncidentReports';
 import Receiving from './components/Receiving';
 import Intake from './components/Intake';
 import SetupDocs from './components/SetupDocs';
+import CorpIT from './components/CorpIT';
 import RearPanel from './components/RearPanel';
 import WorkBoard from './components/WorkBoard';
 import Lifecycle from './components/Lifecycle';
@@ -1154,6 +1155,8 @@ export default function App() {
             <SetupDocs showToast={showToast} user={currentUser} />
           ) : view === 'intake' ? (
             <Intake showToast={showToast} onSiteChanged={() => fetchSiteData(true)} onOpenReview={(id) => { setReviewPick(null); setSearchFocus((f) => ({ view: 'reviews', id, n: (f?.n || 0) + 1 })); setView('reviews'); setSearchTerm(''); }} />
+          ) : ['corp_stock', 'corp_ops', 'corp_rack', 'corp_pm', 'stock'].includes(view) ? (
+            <CorpIT key={view === 'stock' ? 'corp_stock' : view} view={view} showToast={showToast} askDelete={askDelete} />
           ) : COMING_SOON[view] ? (
             <ComingSoon {...COMING_SOON[view]} />
           ) : view === 'workboard' ? (
