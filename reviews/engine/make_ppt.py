@@ -3721,11 +3721,56 @@ def fill_lanip(prs, wb, log, task=""):
                f" → 슬라이드 {idx}" + (" (새 쪽)" if new else ""))
 
 
+def _stencil_png(d):
+    """유지보수 랙 실장도와 같은 Visio 스텐실 그림 (assets.rack_faces, 서버 데이터 폴더) → PNG 바이트 또는 None.
+    MiSM 밖에서 엔진만 돌리면(장고 없음) 그림 없이 도형으로"""
+    try:
+        from assets import rack_faces
+    except Exception:
+        return None
+    face = rack_faces.for_rack_device(d.get("model"), d.get("maker"), d.get("size"), d.get("kind", "server"))
+    return rack_faces.png_bytes(face["file"]) if face else None
+
+
+def _alpha(shape, pct):
+    """도형 채우기 투명도 (pct = 불투명 %)"""
+    from lxml import etree
+    clr = shape.fill._xPr.find(qn("a:solidFill"))
+    if clr is not None and len(clr):
+        etree.SubElement(clr[0], qn("a:alpha"), val=str(int(pct * 1000)))
+
+
 def _rack_face(shapes, d, x, y, w, h):
-    """장비 앞면 (2026-12-21): 몸체(벤더 몸체 색) + 양쪽 귀(벤더 색) + 왼쪽 벤더 이름 + 가운데 HOST + 오른쪽 베이·포트 무늬.
+    """장비 앞면 (2026-12-21)
+    1) 스텐실 그림이 있으면 그 그림 + 왼쪽에 HOST 이름표 (유지보수 랙 실장도와 같은 모양)
+    2) 없으면 도형: 몸체(벤더 몸체 색) + 양쪽 귀(벤더 색) + 왼쪽 벤더 이름 + 가운데 HOST + 오른쪽 베이·포트 무늬
     도형 하나하나는 그룹 안에 넣어 랙 그림째 옮길 수 있게"""
+    import io
     from pptx.util import Pt
     from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
+    png = _stencil_png(d)
+    if png:
+        pic = shapes.add_picture(io.BytesIO(png), int(x), int(y), int(w), int(h))
+        pic.name = f"RACK {d.get('host', '')}"
+        host = d.get("host", "").replace("P4M-", "") + (" (기존)" if d.get("existing") else "")
+        tag_w = min(w * 0.62, w * 0.05 + len(host) * Pt(5.5) * 0.62)
+        tag_h = min(h * 0.8, Pt(8))
+        tag = shapes.add_shape(1, int(x + w * 0.02), int(y + (h - tag_h) / 2), int(tag_w), int(tag_h))
+        tag.fill.solid(); tag.fill.fore_color.rgb = _rgb("000000")
+        _alpha(tag, 72)
+        tag.line.fill.background()
+        _no_style(tag)
+        tf = tag.text_frame
+        tf.margin_left = tf.margin_right = Pt(1.5)
+        tf.margin_top = tf.margin_bottom = 0
+        tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+        tf.word_wrap = False
+        tf.text = host
+        p = tf.paragraphs[0]
+        p.alignment = PP_ALIGN.LEFT
+        r = p.runs[0]
+        r.font.size = Pt(5); r.font.bold = True; r.font.color.rgb = _rgb("FFFFFF")
+        return pic
     label, accent, body, _ = VENDORS.get(vendor_of(d.get("maker"), d.get("model")), VENDORS[""])
     if d.get("existing"):
         body = "6B7080"   # 기존 장비는 옅게 (신규와 구분)
@@ -3808,12 +3853,14 @@ def fill_rack(prs, wb, log, task=""):
         rw, tw, sw0 = int(W * 0.115), int(W * 0.27), int(W * 0.43)
         rx = (W - (rw + tw + sw0 + int(W * 0.027))) // 2   # 그림·표·요약을 한 덩어리로 가운데 정렬
         rack_grp = slide.shapes.add_group_shape()   # 랙 그림은 한 그룹으로 (옮기기 쉽게)
+        faced = 0
         frame = rack_grp.shapes.add_shape(1, rx - Emu(30000), int(top + row_h) - Emu(30000), rw + Emu(60000), int(row_h * n) + Emu(60000))
         frame.fill.solid(); frame.fill.fore_color.rgb = _rgb("F4F5F8")
         frame.line.color.rgb = _rgb("3B3F4A"); frame.line.width = Pt(2)
         for d in rk["devs"]:
             y = top + row_h * (1 + n - d["top"])
-            _rack_face(rack_grp.shapes, d, rx, int(y) + Emu(6000), rw, int(row_h * d["size"]) - Emu(12000))
+            sh = _rack_face(rack_grp.shapes, d, rx, int(y) + Emu(6000), rw, int(row_h * d["size"]) - Emu(12000))
+            faced += sh.shape_type == 13   # 그림 (스텐실)
         # 2) 실장 표 (No·Product·HOST·전기·LAN·P.IP·V.IP·Private)
         tx = rx + rw + int(W * 0.012)
         tbl = _table(slide, n + 2, 8, tx, top, tw, bottom - top, [3, 6, 9, 5, 4, 4, 4, 5])
@@ -3889,7 +3936,8 @@ def fill_rack(prs, wb, log, task=""):
             _cell(spec.cell(i, 1), v, size=fz)
         _grid(spec, 1)
         idx = list(prs.slides).index(slide) + 1
-        log.append(f"[완료] 랙 실장도: 랙 {rk['no']} 장비 {len(rk['devs'])}대 → 슬라이드 {idx}" + (" (새 쪽)" if new else ""))
+        log.append(f"[완료] 랙 실장도: 랙 {rk['no']} 장비 {len(rk['devs'])}대 → 슬라이드 {idx}" + (" (새 쪽)" if new else "")
+                   + f" · 스텐실 그림 {faced}대, 도형 {len(rk['devs']) - faced}대")
 
 
 # ---------------------------------------------------------------------------

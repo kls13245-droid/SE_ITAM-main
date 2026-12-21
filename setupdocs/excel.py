@@ -11,6 +11,7 @@ import io
 import re
 
 from openpyxl import Workbook
+from openpyxl.drawing.image import Image as XLImage
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter  # noqa: F401
 from openpyxl.worksheet.page import PageMargins
@@ -182,6 +183,15 @@ PRODUCT_FILL = PatternFill('solid', fgColor='EEF2FF')
 FRAME = Side(style='medium', color='3B3F4A')
 
 
+FACE_PX_W = 212   # 랙 칸 폭 30자 ≈ 215px
+ROW_PX = 20       # 줄 높이 15pt = 20px
+
+
+def _face_png(d):
+    from assets import rack_faces
+    return rack_faces.png_bytes(d['face']['file'], max_w=600) if d.get('face') else None
+
+
 def _face_text(d):
     from openpyxl.cell.rich_text import CellRichText, TextBlock
     from openpyxl.cell.text import InlineFont
@@ -259,8 +269,15 @@ def rack_sheet(wb, doc):
             for col in [C_FACE, *vals]:
                 if r1 > r0:
                     ws.merge_cells(start_row=r0, start_column=col, end_row=r1, end_column=col)
-            fc = ws.cell(r0, C_FACE, _face_text(d))
-            fc.alignment = CENTER
+            png = _face_png(d)
+            if png:   # 스텐실 그림 (유지보수 랙 실장도와 같은 그림) — 칸 크기에 맞춰 얹고, 칸 글은 비움
+                img = XLImage(io.BytesIO(png))
+                img.width, img.height = FACE_PX_W, round(ROW_PX * d['size']) - 2
+                img.anchor = f'{get_column_letter(C_FACE)}{r0}'
+                ws.add_image(img)
+            else:
+                fc = ws.cell(r0, C_FACE, _face_text(d))
+                fc.alignment = CENTER
             for col, v in vals.items():
                 c = ws.cell(r0, col, v)
                 c.alignment = CENTER

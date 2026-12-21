@@ -193,3 +193,49 @@ def image_path(rel):
     if base not in p.parents or p.suffix.lower() not in ('.webp', '.png', '.jpg'):
         return None
     return p if p.is_file() else None
+
+
+# ---------------------------------------------------------------------------
+# 심의 PPT·셋업 문서 랙 실장도도 같은 그림을 쓴다 (2026-12-21: 심의 파트도 유지보수 쪽을 따라감)
+#   그림이 없는 모델만 벤더 도형(reviews.engine.make_ppt VENDORS)으로 그린다
+# ---------------------------------------------------------------------------
+RACK_KIND_TYPE = {'server': 'server', 'gpu': 'server', 'ctr': 'server', 'storage': 'storage', 'switch': 'switch',
+                  'kvm': 'kvm'}   # 디스크 선반(shelf)은 본체 그림과 달라 그림 없이 도형으로
+
+
+def for_rack_device(model, maker='', size_u=None, kind='server'):
+    """심의 랙 장비(종류 server·gpu·ctr·storage·shelf·switch·kvm) → 그림 dict 또는 None"""
+    t = RACK_KIND_TYPE.get(kind)
+    if not t or not model:
+        return None
+    try:
+        return match(model, maker, size_u, t)
+    except Exception:   # 그림 목록이 깨져도 PPT·셋업 문서는 만든다
+        return None
+
+
+_png_cache = {}
+
+
+def png_bytes(rel, max_w=900):
+    """그림 파일 → PNG 바이트 (PPT·엑셀은 webp를 못 넣음). 실패하면 None. 파일·수정 시각별로 기억"""
+    p = image_path(rel) if rel else None
+    if not p:
+        return None
+    key = (rel, p.stat().st_mtime, max_w)
+    if key not in _png_cache:
+        try:
+            import io
+            from PIL import Image
+            with Image.open(p) as im:
+                im = im.convert('RGBA')
+                if im.width > max_w:
+                    im = im.resize((max_w, max(1, round(im.height * max_w / im.width))))
+                buf = io.BytesIO()
+                im.save(buf, 'PNG')
+                _png_cache[key] = buf.getvalue()
+        except Exception:
+            _png_cache[key] = None
+        if len(_png_cache) > 300:
+            _png_cache.pop(next(iter(_png_cache)))
+    return _png_cache[key]

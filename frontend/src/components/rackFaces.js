@@ -64,3 +64,20 @@ export function useRackFaces(servers, enabled) {
 
   return enabled && state.sig === sig ? state.faces : {};
 }
+
+// 서버가 이미 고른 그림(file)들 → { [file]: objectURL } (심의 셋업 문서 랙 실장도, 2026-12-21)
+export function useFaceUrls(files, enabled) {
+  const [state, setState] = useState({ sig: '', urls: {} });
+  const list = [...new Set((files || []).filter(Boolean))].sort();
+  const sig = list.join('\n');
+  useEffect(() => {
+    if (!enabled || !list.length) return undefined;
+    let alive = true;
+    Promise.all(list.map(async (f) => [f, await loadImage(f)])).then((pairs) => {
+      if (alive) setState({ sig, urls: Object.fromEntries(pairs.filter(([, u]) => u)) });
+    });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig, enabled]);
+  return enabled && state.sig === sig ? state.urls : {};
+}

@@ -8,6 +8,7 @@ import { PjtPicker } from './Receiving';
 import { btnGhost, input, fmtDate } from './receivingUi';
 import MenuIcon from './MenuIcon';
 import DeleteConfirmModal from './DeleteConfirmModal';
+import { readFacePref, useFaceUrls, writeFacePref } from './rackFaces';
 
 /*
  * 설계 › 셋업 문서 (2026-12-16 강재규 요청, 시안 https://claude.ai/artifact/2npTYU2hvUHX2vBZYx4SXh)
@@ -611,14 +612,23 @@ function Editor({ docId, onBack, onListChange, showToast, user }) {
 
 /* 랙 실장도 (2026-12-21 요청) — 심의 PPT '[별첨] Rack 실장도'의 랙 그림 + 실장 표(No·Product·HOST·전기·LAN·P.IP·V.IP·Private·합계).
  *  그 오른쪽 요약표·SPEC 표는 넣지 않음. 배치는 심의 '구성도 편집 › 랙 실장도'에 저장한 값 그대로, HOST는 셋업 문서 hostname.
- *  장비 앞면은 벤더 모양 (PPT 엔진 VENDORS와 같은 색): 몸체 색 + 양쪽 귀 = 벤더 색 + 벤더 이름 + 베이·포트 무늬 */
+ *  장비 앞면: 유지보수 랙 실장도와 같은 Visio 스텐실 그림이 있으면 그 그림(켜고 끄기는 유지보수 화면과 같은 설정),
+ *  없으면 벤더 모양 (PPT 엔진 VENDORS와 같은 색): 몸체 색 + 양쪽 귀 = 벤더 색 + 벤더 이름 + 베이·포트 무늬 */
 const U_PX = 18;
 const PATTERN = {
   bays: 'repeating-linear-gradient(90deg, #9AA0A8 0 9px, transparent 9px 11px)',
   ports: 'repeating-linear-gradient(90deg, #C9CDD3 0 4px, transparent 4px 6px)',
 };
 
-function RackFace({ d }) {
+function RackFace({ d, url }) {
+  if (url) {
+    return (
+      <div className="absolute inset-0 bg-slate-900 overflow-hidden" style={{ filter: d.existing ? 'grayscale(0.7) brightness(0.85)' : undefined }}>
+        <img src={url} alt="" draggable={false} className="absolute inset-0 w-full h-full object-fill select-none" />
+        {d.existing && <span className="absolute right-1 top-1/2 -translate-y-1/2 text-[9px] font-bold text-white bg-black/70 rounded px-1">기존</span>}
+      </div>
+    );
+  }
   const bay = ['server', 'gpu', 'ctr', 'storage', 'shelf'].includes(d.kind) ? 'bays' : d.kind === 'switch' ? 'ports' : null;
   const body = d.existing ? '#8A8F9C' : `#${d.vendor_body}`;
   const accent = d.existing ? '#B8BEC6' : `#${d.vendor_color}`;
@@ -632,7 +642,7 @@ function RackFace({ d }) {
   );
 }
 
-function RackTable({ rk, hover, setHover }) {
+function RackTable({ rk, hover, setHover, urls }) {
   const n = rk.u;
   const at = {};   // U → 장비
   rk.devs.forEach((d) => { for (let u = d.u; u <= d.top; u += 1) at[u] = d; });
@@ -661,8 +671,8 @@ function RackTable({ rk, hover, setHover }) {
         <td className={`${cell} text-slate-400 w-8`}>{u}</td>
         {(!d || start) && (
           <td rowSpan={start ? d.size : 1} className="relative p-0 border-x-[3px] border-slate-700" style={{ width: 230, background: '#F4F5F8', borderTop: '1px solid #E2E5EA', outline: on ? '2px solid #2563EB' : undefined, outlineOffset: -2 }} {...ev}
-            title={d ? `${d.host} · ${d.vendor_label || '제조사 모름'} ${d.model} · Rack ${d.rack} ${d.position}${d.sn ? ` · S/N ${d.sn}` : ''}` : undefined}>
-            {d && <RackFace d={d} />}
+            title={d ? `${d.host} · ${d.vendor_label || '제조사 모름'} ${d.model} · Rack ${d.rack} ${d.position}${d.sn ? ` · S/N ${d.sn}` : ''}${d.face && urls[d.face.file] ? `\n그림: ${d.face.name}${d.face.generic ? ' (같은 제조사 기본 베젤)' : ''}` : ''}` : undefined}>
+            {d && <RackFace d={d} url={d.face ? urls[d.face.file] : null} />}
           </td>
         )}
         {prod[u] === undefined ? <td className={cell} /> : prod[u] > 0 ? <td rowSpan={prod[u]} className={`${cell} bg-[#EEF2FF]`}>{at[u].product}</td> : null}
@@ -698,6 +708,9 @@ function RackTable({ rk, hover, setHover }) {
 function RackSection({ docId, stamp, showToast }) {
   const [rack, setRack] = useState(null);
   const [hover, setHover] = useState(null);
+  const [showFaces, setShowFaces] = useState(readFacePref);
+  const urls = useFaceUrls(rack?.available ? rack.rows.map((d) => d.face?.file) : [], showFaces);
+  const nFaces = rack?.available ? rack.rows.filter((d) => d.face).length : 0;
   useEffect(() => {
     apiJson(`/api/setup-docs/${docId}/rack/`).then((r) => setRack(r.rack)).catch((e) => showToast(e.message, 'error'));
   }, [docId, stamp, showToast]);
@@ -707,8 +720,14 @@ function RackSection({ docId, stamp, showToast }) {
       <div className="px-4 py-2.5 flex flex-wrap items-center gap-3 border-b border-slate-200">
         <h3 className="font-bold text-sm text-slate-800">랙 실장도</h3>
         {rack?.available && <span className="text-[11px] text-slate-500">심의 「{rack.case_title}」 구성도 편집 › 랙 실장도 배치 기준 · HOST는 이 문서 hostname · 회색 = 이 문서 밖 장비(기존·다른 과제)</span>}
+        {rack?.available && (
+          <label className="ml-auto flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer" title="유지보수 랙 실장도와 같은 Visio 스텐실 그림. 그림이 없는 모델은 벤더 색·이름으로 그립니다">
+            <input type="checkbox" checked={showFaces} onChange={() => { writeFacePref(!showFaces); setShowFaces(!showFaces); }} />
+            장비 앞면 그림 ({nFaces}/{rack.rows.length}대)
+          </label>
+        )}
         {vendors.length > 0 && (
-          <span className="flex flex-wrap gap-2 ml-auto">
+          <span className="flex flex-wrap gap-2">
             {vendors.map((d) => <span key={d.vendor} className="text-[10px] font-black px-1.5 py-0.5 rounded" style={{ background: `#${d.vendor_body}`, color: `#${d.vendor_color}`, borderLeft: `4px solid #${d.vendor_color}` }}>{d.vendor_label}</span>)}
           </span>
         )}
@@ -717,7 +736,7 @@ function RackSection({ docId, stamp, showToast }) {
         : !rack.available ? <p className="text-sm text-slate-400 p-4">{rack.reason}</p> : (
           <div className="p-4 space-y-3">
             <div className="flex gap-8 overflow-x-auto pb-1">
-              {rack.racks.map((rk) => <RackTable key={rk.no} rk={rk} hover={hover} setHover={setHover} />)}
+              {rack.racks.map((rk) => <RackTable key={rk.no} rk={rk} hover={hover} setHover={setHover} urls={urls} />)}
             </div>
             {rack.unplaced.length > 0 && (
               <p className="text-xs text-orange-700 flex items-start gap-1"><CircleAlert size={13} className="shrink-0 mt-px" />
