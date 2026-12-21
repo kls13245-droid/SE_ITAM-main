@@ -237,7 +237,7 @@ class IntakeTest(TestCase):
         # 저장: Storage는 직접 고름
         import json
         d = self.parts_post(rack['id'], apply='1', mapping=json.dumps({'2': st}))
-        self.assertEqual(d['result'], {'servers': 3, 'parts': 5})
+        self.assertEqual(d['result'], {'servers': 3, 'parts': 5, 'rear_cards': 0})   # NIC·HBA 없음 → 후면 그대로
         srv = {s['id']: s for s in d['rack']['servers']}
         self.assertEqual(srv[a]['serial_number'], 'SGHTEST01')   # 빈 S/N은 파일 값으로
         self.assertEqual(srv[a]['maker'], 'HPE')

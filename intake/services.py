@@ -420,9 +420,9 @@ def apply_parts(rack, f, mapping, fill_blank=True, user=None):
         if not ids:
             raise ValidationError('짝지을 장비를 하나 이상 골라 주세요.')
         obj.matched_servers.set(ids)
-        return {'file': obj, 'servers': len(ids), 'parts': 0, 'warnings': warnings}
+        return {'file': obj, 'servers': len(ids), 'parts': 0, 'rear_cards': 0, 'warnings': warnings}
     mapping = mapping if isinstance(mapping, dict) else {}
-    used, n_parts = set(), 0
+    used, n_parts, n_rear, rear_kept = set(), 0, 0, []
     for d in preview['devices']:
         sid = mapping.get(str(d['idx']), d['server_id'])
         if not sid:
@@ -456,9 +456,20 @@ def apply_parts(rack, f, mapping, fill_blank=True, user=None):
                 s.model_name, changed = d['model'][:150], True
             if changed:
                 s.save()
+        # 2026-12-21: NIC·HBA 부품 → 후면 카드 (후면이 비어 있을 때만). 위 저장보다 뒤에 (후면을 덮어쓰지 않게)
+        from assets import rear_parts
+        rp = rear_parts.fill_intake_server(s, d['parts'])
+        n_rear += rp['made']
+        if rp['left']:
+            warnings.append(f"'{s}' 후면 슬롯이 모자라 카드 {len(rp['left'])}장을 넣지 못했습니다: {', '.join(rp['left'])}")
+        if rp['skipped'] == 'already':
+            rear_kept.append(str(s))
     if not used:
         raise ValidationError('짝지은 장비가 없습니다. 파일 장비마다 랙 장비를 골라 주세요.')
-    return {'file': obj, 'servers': len(used), 'parts': n_parts, 'warnings': warnings}
+    if rear_kept:
+        warnings.append(f"후면 구성이 이미 있는 장비는 그대로 두었습니다: {', '.join(rear_kept[:5])}{' 외' if len(rear_kept) > 5 else ''} "
+                        "(후면 포트 칸의 「Parts에서 카드 넣기」로 다시 넣을 수 있습니다)")
+    return {'file': obj, 'servers': len(used), 'parts': n_parts, 'rear_cards': n_rear, 'warnings': warnings}
 
 
 # ---------- 엑셀 미리 보기 (팝업, 2026-12-15) ----------

@@ -6,6 +6,7 @@ from . import rack_face_views
 
 urlpatterns = [
     path('api/rear/<str:scope>/<int:dev_id>/', rear_views.device_rear, name='device_rear'),
+    path('api/rear/intake/<int:dev_id>/from-parts/', rear_views.rear_from_parts, name='rear_from_parts'),
     path('api/rear-face/', rear_views.rear_face, name='rear_face'),
     path('api/rear-face/img/', rear_views.rear_face_image, name='rear_face_image'),
     path('api/rack-faces/resolve/', rack_face_views.resolve, name='rack_faces_resolve'),

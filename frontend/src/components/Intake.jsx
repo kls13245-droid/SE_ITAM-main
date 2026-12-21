@@ -282,7 +282,7 @@ function PartsImport({ rack, file, onClose, onDone, showToast }) {
     const mapping = p.kind === 'table' ? Object.fromEntries(Object.entries(map).map(([k, v]) => [k, v ? Number(v) : null]))
       : Object.keys(map).filter((k) => map[k]).map(Number);
     post({ apply: '1', mapping: JSON.stringify(mapping), fill: fill ? '1' : '0' })
-      .then((d) => { showToast(`장비 ${d.result.servers}대에 Parts 정보를 넣었습니다.${d.result.parts ? ` (부품 ${d.result.parts}줄)` : ''}`); onDone(d); })
+      .then((d) => { showToast(`장비 ${d.result.servers}대에 Parts 정보를 넣었습니다.${d.result.parts ? ` (부품 ${d.result.parts}줄)` : ''}${d.result.rear_cards ? ` · 후면에 NIC·HBA 카드 ${d.result.rear_cards}장을 넣었습니다.` : ''}`); onDone(d); })
       .catch((e) => showToast(e.message, 'error')).finally(() => setBusy(false));
   };
   const picked = p?.kind === 'table' ? Object.values(map).filter(Boolean) : [];

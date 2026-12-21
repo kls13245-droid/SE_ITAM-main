@@ -24,6 +24,12 @@ CARDS = {
     'nic25g2': {'label': '25G NIC 2포트', 'ports': 2, 'kind': 'sfp', 'speed': '25G'},
     'hba1': {'label': 'HBA 1포트', 'ports': 1, 'kind': 'fc', 'speed': 'FC'},
     'hba2': {'label': 'HBA 2포트', 'ports': 2, 'kind': 'fc', 'speed': 'FC'},
+    # 2026-12-21: Parts 정보에서 자주 나오는 카드 (Parts → 후면 자동 넣기)
+    'nic10g4': {'label': '10G NIC 4포트', 'ports': 4, 'kind': 'sfp', 'speed': '10G'},
+    'nic25g1': {'label': '25G NIC 1포트', 'ports': 1, 'kind': 'sfp', 'speed': '25G'},
+    'nic25g4': {'label': '25G NIC 4포트', 'ports': 4, 'kind': 'sfp', 'speed': '25G'},
+    'nic100g2': {'label': '100G NIC 2포트', 'ports': 2, 'kind': 'sfp', 'speed': '100G'},
+    'hba4': {'label': 'HBA 4포트', 'ports': 4, 'kind': 'fc', 'speed': 'FC'},
 }
 RISERS = {
     'riser2': {'label': 'Riser 2슬롯', 'slots': 2},
@@ -252,6 +258,11 @@ def save(dev, data):
         if 'layout' in data:
             new_layout = clean_layout(dev.type, data['layout'])
             keep = {p['id'] for p in ports(dev.type, new_layout)}
+            # 같은 슬롯이라도 카드가 바뀌면 (예: 10G NIC → HBA) 그 슬롯 포트의 연결은 끊음 (2026-12-21)
+            old_cards = {(r['id'], i): c for r in rear['layout'].get('risers', []) for i, c in enumerate(r.get('cards', []))}
+            new_cards = {(r['id'], i): c for r in new_layout.get('risers', []) for i, c in enumerate(r.get('cards', []))}
+            changed = {f'{rid}s{i + 1}p' for (rid, i), c in new_cards.items() if c and old_cards.get((rid, i)) not in (None, c)}
+            keep = {pid for pid in keep if not any(pid.startswith(x) for x in changed)}
             for pid in [p for p in list(rear['links']) if p not in keep]:   # 없어진 포트의 연결은 양쪽 다 끊음
                 _unlink(devs, touched, dev, pid)
             rear['layout'] = new_layout

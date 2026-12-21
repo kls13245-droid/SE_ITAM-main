@@ -10,12 +10,37 @@ from . import rear
 from .views import api, body, error
 
 
+def _parts_hint(dev, data):
+    """사내 입고 서버: Parts 부품 중 후면 카드로 바꿀 수 있는 NIC·HBA (2026-12-21)"""
+    if dev.scope == 'intake' and dev.type == 'server':
+        from . import rear_parts
+        parts = [{'category': p.category, 'model': p.model, 'part_no': p.part_no, 'qty': p.qty} for p in dev.obj.parts.all()]
+        data['parts_cards'] = [{'key': k, 'label': rear.CARDS[k]['label'], 'model': m, 'onboard': ob}
+                               for k, ob, m in rear_parts.cards_from_parts(parts)]
+    return data
+
+
 @api('GET', 'PUT')
 def device_rear(request, scope, dev_id):
     dev = rear.load(scope, dev_id)
     if request.method == 'GET':
-        return JsonResponse(rear.response(dev))
-    return JsonResponse(rear.save(dev, body(request)))
+        return JsonResponse(_parts_hint(dev, rear.response(dev)))
+    return JsonResponse(_parts_hint(dev, rear.save(dev, body(request))))
+
+
+@api('POST')
+def rear_from_parts(request, dev_id):
+    """사내 입고 서버 후면을 Parts의 NIC·HBA로 다시 채움 (지금 구성은 바꿈 — 화면에서 확인 후 부름)"""
+    from . import rear_parts
+    dev = rear.load('intake', dev_id)
+    parts = [{'category': p.category, 'model': p.model, 'part_no': p.part_no, 'qty': p.qty} for p in dev.obj.parts.all()]
+    cards = rear_parts.cards_from_parts(parts)
+    if not cards:
+        return error('이 장비의 Parts 정보에 NIC·HBA 부품이 없습니다.', 400)
+    layout, left = rear_parts.plan_layout(cards)
+    data = _parts_hint(dev, rear.save(dev, {'layout': layout}))
+    data['result'] = {'made': len(cards) - len(left), 'left': left}
+    return JsonResponse(data)
 
 
 @api('GET', 'POST')
