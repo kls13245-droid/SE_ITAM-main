@@ -2689,6 +2689,48 @@ RACK_COLORS = {"server": "6B7080", "ctr": "7A8296", "gpu": "4B5163", "switch": "
                "storage": "2B2E36", "shelf": "3A3E48", "etc": "8A8F9C"}
 
 
+# 벤더별 장비 앞면 모양 (2026-12-21 요청): 예전 스텐실 그림 대신 도형으로 그리되 벤더를 알아볼 수 있게
+#   (몸체 색, 양쪽 귀(손잡이) 색 = 벤더 색, 왼쪽 벤더 이름). 로고 그림은 쓰지 않고 이름 글자만.
+#   제조사 칸(maker)을 먼저 보고, 비어 있으면 모델 이름으로 추정. 화면(셋업 문서)·엑셀도 이 표를 같이 씀
+VENDORS = {   # 키: (표시 이름, 벤더 색, 몸체 색, 엑셀·화면용 옅은 색)
+    "hpe": ("HPE", "01A982", "3A3F47", "DDF5EE"),
+    "dell": ("DELL", "0076CE", "2E3440", "DCEBFA"),
+    "pure": ("PURE", "FE5000", "26282B", "FFE6D9"),
+    "lenovo": ("Lenovo", "E2231A", "2F3237", "FCE0DE"),
+    "cisco": ("CISCO", "049FD9", "2B3038", "DAF1FA"),
+    "arista": ("ARISTA", "2D6CB5", "25282E", "DFE8F5"),
+    "brocade": ("BROCADE", "B52A2A", "2B2D31", "F5DEDE"),
+    "netapp": ("NetApp", "0067C5", "2E3440", "DCE9F7"),
+    "supermicro": ("SMC", "2E8B57", "33373D", "DFF0E6"),
+    "nvidia": ("NVIDIA", "76B900", "26282B", "EAF5D6"),
+    "aten": ("ATEN", "3B8FE0", "33373D", "DCE6F3"),
+    "": ("", "8A8F9C", "4A4F59", "EEF0F3"),
+}
+VENDOR_MAKER = [(re.compile(p, re.I), k) for p, k in (
+    (r"\bHPE?\b|HEWLETT|ARUBA", "hpe"), (r"\bDELL\b|\bEMC\b", "dell"), (r"PURE", "pure"), (r"LENOVO", "lenovo"),
+    (r"CISCO", "cisco"), (r"ARISTA", "arista"), (r"BROCADE|BROADCOM", "brocade"), (r"NETAPP", "netapp"),
+    (r"SUPERMICRO|SUPER\s*MICRO", "supermicro"), (r"NVIDIA|MELLANOX", "nvidia"), (r"\bATEN\b", "aten"))]
+VENDOR_MODEL = [(re.compile(p, re.I), k) for p, k in (
+    (r"\b(DL|ML|SY)\d{2,3}|PROLIANT|APOLLO|SYNERGY|\bMSA\b|ALLETRA|NIMBLE|\bSN\d{4}[A-Z]?\b.*HPE", "hpe"),
+    (r"FLASHARRAY|FLASHBLADE|^\s*//?[XC]\d{2}|^\s*[XC]\d{2}R?\d?\b", "pure"),
+    (r"\bDCS-?7\d{3}|^\s*7\d{3}[A-Z]", "arista"),
+    (r"POWEREDGE|\bR\d{3,4}\b|\bXE\d{4}|UNITY|POWERSTORE|POWERVAULT|\bME[45]\d{3}|POWERSWITCH|\bS\d{4}-?ON|\bN\d{4}", "dell"),
+    (r"THINKSYSTEM|\bSR\d{3}\b", "lenovo"), (r"NEXUS|CATALYST|\bN9K|\bUCS", "cisco"),
+    (r"\bSN\d{4}B\b|\bG\d{3}\b|\bDS-\d{4}B", "brocade"), (r"\bAFF\b|\bFAS\d", "netapp"),
+    (r"\bCL\d{4}\b|\bKN\d{4}|\bCS\d{4}", "aten"))]
+
+
+def vendor_of(maker="", model=""):
+    """제조사·모델 → VENDORS 키 ('' = 모름)"""
+    for rx, k in VENDOR_MAKER:
+        if maker and rx.search(str(maker)):
+            return k
+    for rx, k in VENDOR_MODEL:
+        if model and rx.search(str(model)):
+            return k
+    return ""
+
+
 def read_rack(wb):
     """'랙 실장' 시트 → [{no, u, size_text, pdu_text, devs: [{top, size, product, host, w, lan, pip, vip, priv, kind}]}], 요약표"""
     if RACK_SHEET not in wb.sheetnames:
@@ -2709,7 +2751,8 @@ def read_rack(wb):
                                 "model": str(row[11] or "") if len(row) > 11 else "",
                                 "vms": [v for v in str(row[12] or "").split("\n") if v.strip()] if len(row) > 12 else [],
                                 "ord": int(row[13]) if len(row) > 13 and row[13] is not None else 0,
-                                "existing": len(row) > 14 and str(row[14] or "").strip() == "기존"})
+                                "existing": len(row) > 14 and str(row[14] or "").strip() == "기존",
+                                "maker": str(row[15] or "") if len(row) > 15 else ""})
         elif tag in ("SUMROW", "SUMTOTAL"):
             sums.setdefault(str(row[1]), {"rows": [], "total": None, "unit": str(row[6] or "")})
             if tag == "SUMROW":
@@ -3678,6 +3721,68 @@ def fill_lanip(prs, wb, log, task=""):
                f" → 슬라이드 {idx}" + (" (새 쪽)" if new else ""))
 
 
+def _rack_face(shapes, d, x, y, w, h):
+    """장비 앞면 (2026-12-21): 몸체(벤더 몸체 색) + 양쪽 귀(벤더 색) + 왼쪽 벤더 이름 + 가운데 HOST + 오른쪽 베이·포트 무늬.
+    도형 하나하나는 그룹 안에 넣어 랙 그림째 옮길 수 있게"""
+    from pptx.util import Pt
+    from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
+    label, accent, body, _ = VENDORS.get(vendor_of(d.get("maker"), d.get("model")), VENDORS[""])
+    if d.get("existing"):
+        body = "6B7080"   # 기존 장비는 옅게 (신규와 구분)
+
+    def rect(rx_, ry, rw_, rh, fill, name=None):
+        sh = shapes.add_shape(1, int(rx_), int(ry), max(1, int(rw_)), max(1, int(rh)))
+        sh.fill.solid(); sh.fill.fore_color.rgb = _rgb(fill)
+        sh.line.fill.background()
+        _no_style(sh)
+        if name:
+            sh.name = name
+        return sh
+
+    box = rect(x, y, w, h, body, name=f"RACK {d.get('host', '')}")
+    ear = w * 0.035
+    rect(x, y, ear, h, accent)
+    rect(x + w - ear, y, ear, h, accent)
+    # 오른쪽 무늬: 서버·스토리지·선반 = 디스크 베이, 스위치 = 포트 두 줄, KVM = 얇은 판
+    kind = d.get("kind", "server")
+    px, pw = x + w * 0.70, w * 0.26
+    if kind in ("server", "gpu", "ctr", "storage", "shelf"):
+        cols = 6 if kind in ("storage", "shelf") else 4
+        rows = max(1, min(3, int(d.get("size", 1))))
+        gap = pw * 0.04
+        bw, bh = (pw - gap * (cols - 1)) / cols, (h * 0.8 - gap * (rows - 1)) / rows
+        for r_ in range(rows):
+            for c_ in range(cols):
+                rect(px + c_ * (bw + gap), y + h * 0.1 + r_ * (bh + gap), bw, bh, "9AA0A8" if kind != "gpu" else "B8BEC6")
+        if kind == "storage" and accent != VENDORS[""][1]:
+            rect(px - w * 0.03, y + h * 0.15, w * 0.012, h * 0.7, accent)   # 상태 표시 띠
+    elif kind == "switch":
+        cols, gap = 12, pw * 0.02
+        bw = (pw - gap * (cols - 1)) / cols
+        for r_ in range(2):
+            for c_ in range(cols):
+                rect(px + c_ * (bw + gap), y + h * (0.18 + r_ * 0.36), bw, h * 0.28, "C9CDD3")
+    elif kind == "kvm":
+        rect(px, y + h * 0.35, pw, h * 0.3, "6B7080")
+    # 벤더 이름 (왼쪽) + HOST (가운데)
+    for tx, tw_, text, color, size, align in (
+            (x + ear * 1.4, w * 0.16, label, accent if label else "FFFFFF", 4.5, PP_ALIGN.LEFT),
+            (x + w * 0.19, w * 0.50, d.get("host", "").replace("P4M-", ""), "FFFFFF", 5.5, PP_ALIGN.CENTER)):
+        if not text:
+            continue
+        tb = shapes.add_textbox(int(tx), int(y), int(tw_), int(h))
+        tf = tb.text_frame
+        tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
+        tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+        tf.word_wrap = False
+        tf.text = text
+        p = tf.paragraphs[0]
+        p.alignment = align
+        r = p.runs[0]
+        r.font.size = Pt(size); r.font.bold = True; r.font.color.rgb = _rgb(color)
+    return box
+
+
 def fill_rack(prs, wb, log, task=""):
     from pptx.util import Pt, Emu
     racks, sums = read_rack(wb)
@@ -3708,14 +3813,7 @@ def fill_rack(prs, wb, log, task=""):
         frame.line.color.rgb = _rgb("3B3F4A"); frame.line.width = Pt(2)
         for d in rk["devs"]:
             y = top + row_h * (1 + n - d["top"])
-            box = rack_grp.shapes.add_shape(1, rx, int(y) + Emu(6000), rw, int(row_h * d["size"]) - Emu(12000))
-            box.fill.solid(); box.fill.fore_color.rgb = _rgb(RACK_COLORS.get(d["kind"], "6B7080"))
-            box.line.fill.background()
-            tf = box.text_frame
-            tf.margin_top = tf.margin_bottom = 0
-            tf.text = d["host"].replace("P4M-", "")
-            r = tf.paragraphs[0].runs[0]
-            r.font.size = Pt(5.5); r.font.bold = True; r.font.color.rgb = _rgb("FFFFFF")
+            _rack_face(rack_grp.shapes, d, rx, int(y) + Emu(6000), rw, int(row_h * d["size"]) - Emu(12000))
         # 2) 실장 표 (No·Product·HOST·전기·LAN·P.IP·V.IP·Private)
         tx = rx + rw + int(W * 0.012)
         tbl = _table(slide, n + 2, 8, tx, top, tw, bottom - top, [3, 6, 9, 5, 4, 4, 4, 5])

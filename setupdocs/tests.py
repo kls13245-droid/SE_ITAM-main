@@ -326,3 +326,91 @@ class SetupVmSourceTest(TestCase):
         self.assertEqual([[g['hostname'] for g in u['guests']] for u in r['doc']['unit_rows']],
                          [['WEB'], [], ['손으로 넣은 VM']])   # VM 줄이 있는 서버는 그대로
         self.assertEqual(r['doc']['unit_rows'][0]['guests'][0]['core'], '8')
+
+
+class SetupDocRackTest(TestCase):
+    """셋업 문서 랙 실장도 (2026-12-21): 심의 '[별첨] Rack 실장도' 배치 + 셋업 hostname·S/N, 요약표 없음"""
+    setUp, j, make = SetupDocTest.setUp, SetupDocTest.j, SetupDocTest.make
+
+    def test_rack_view_uses_review_layout_and_setup_names(self):
+        from reviews import rack as rk
+        from reviews.services import diagram_data
+        d = self.make()
+        db_a = d['unit_rows'][0]
+        # 심의 랙 편집에서 DB-A를 U30으로 옮겨 둔 값이 셋업 문서에도 그대로
+        ReviewDiagram.objects.create(case=self.case, kind='rack', data={'units': {f'{self.db.id}#0': {'u': 30, 'rack': 1}}})
+        # 셋업에서 hostname을 바꾸면 랙 그림 이름도 바뀜 (심의 이름은 review_host로)
+        self.j('put', f"/api/setup-docs/units/{db_a['id']}/", {'hostname': 'T1-DM25-DBA', 'reason': '고객 요청'})
+        rack = self.j('get', f"/api/setup-docs/{d['id']}/rack/")['rack']
+        self.assertTrue(rack['available'], rack['reason'])
+        self.assertEqual(len(rack['racks']), 1)
+        rows = {r['review_host']: r for r in rack['rows']}
+        a = rows['T1-DM25-DB-A']
+        self.assertEqual((a['host'], a['u'], a['rack'], a['unit'], a['mine']), ('T1-DM25-DBA', 30, 1, db_a['id'], True))
+        self.assertEqual(a['position'], 'U30~U31')   # R760 = 2U
+        # 기존 장비(OLD-DB)는 같은 랙에 있지만 이 문서 장비가 아님
+        self.assertFalse(rows['OLD-DB']['mine'])
+        self.assertTrue(rows['OLD-DB']['existing'])
+        # 배치는 심의 랙 계산과 같음 (U 위치·크기)
+        lay = rk.layout(sv._review_items(self.case), diagram_data(self.case, 'rack'))
+        self.assertEqual(sorted((x['key'], x['u'], x['size']) for x in lay['devices'] if x['u'] is not None),
+                         sorted((x['key'], x['u'], x['size']) for x in rack['rows']))
+        # 요약표·전기·LAN 값은 넘기지 않음 (장착 위치만)
+        self.assertNotIn('summary', rack)
+        # 실장 표 값 (심의 PPT와 같은 계산) + 벤더 (Dell R760)
+        self.assertEqual((a['w'], a['priv'], a['vendor'], a['vendor_label']), (660, 2, 'dell', 'DELL'))
+        self.assertEqual(rack['racks'][0]['total']['w'], sum(x['w'] for x in rack['rows']))
+        # 모든 장비 줄이 랙에 있음
+        self.assertEqual(rack['unplaced'], [])
+
+    def test_rack_shows_sn_and_unplaced(self):
+        d = self.make()
+        self.j('post', f"/api/setup-docs/{d['id']}/hand-over/")
+        self.j('post', f"/api/setup-docs/units/{d['unit_rows'][2]['id']}/sn/", {'serial_number': 'SN-RACK-1'})
+        rack = self.j('get', f"/api/setup-docs/{d['id']}/rack/")['rack']
+        svr = next(r for r in rack['rows'] if r['host'] == 'T1-DM25-SVR-01')
+        self.assertEqual(svr['sn'], 'SN-RACK-1')
+        SetupUnit.objects.create(doc_id=d['id'], kind='server', hostname='EXTRA-01', order=99)   # 심의에 없는 줄
+        rack = self.j('get', f"/api/setup-docs/{d['id']}/rack/")['rack']
+        self.assertEqual([x['host'] for x in rack['unplaced']], ['EXTRA-01'])
+
+    def test_excel_has_rack_sheet_without_summary(self):
+        d = self.make()
+        r = self.c.get(f"/api/setup-docs/{d['id']}/excel/")
+        wb = load_workbook(io.BytesIO(r.content))
+        self.assertEqual(wb.sheetnames[1], 'Rack 실장도')
+        ws = wb['Rack 실장도']
+        texts = [str(c.value) for row in ws.iter_rows() for c in row if c.value is not None]
+        self.assertTrue(any(t.startswith('Rack 1') for t in texts))
+        self.assertTrue(any('T1-DM25-DB-A' in t for t in texts))
+        self.assertTrue(any('(기존)' in t for t in texts))
+        self.assertIn('OLD-DB', texts)
+        for word in ('PDU', 'Rack Size', '총 합계', '서버수', 'Public LAN'):   # 오른쪽 요약표·SPEC 표 없음
+            self.assertFalse(any(word in t for t in texts), word)
+        # 실장 표 머리글과 합계 줄은 있음 (심의 PPT 실장도와 같은 칸)
+        self.assertEqual([ws.cell(5, c).value for c in range(2, 11)],
+                         ['No', None, 'Product', 'HOST', '전기', 'LAN', 'P.IP', 'V.IP', 'Private'])
+        self.assertIn('합계', texts)
+        # U 번호 42 → 1
+        self.assertEqual(ws.cell(6, 2).value, 42)
+        self.assertEqual(ws.cell(47, 2).value, 1)
+        # 벤더 모양: Dell R760 → 'DELL' 글자 + Dell 색 귀(왼쪽 굵은 선)
+        dell = next(row for row in range(6, 48) if 'DELL' in str(ws.cell(row, 3).value or ''))
+        self.assertEqual(ws.cell(dell, 3).border.left.color.rgb[-6:], '0076CE')
+        # 사내 입고의 셋업 자료 읽기는 첫 시트만 읽으므로 그대로
+        from intake.setup_read import read_setup_xlsx
+        got = read_setup_xlsx(r.content)
+        self.assertEqual(got['sheet'], wb.sheetnames[0])
+        self.assertIn('T1-DM25-DB-A', [x.get('hostname') for x in got['devices']])
+
+    def test_no_review_doc_has_reason(self):
+        d = self.j('post', '/api/setup-docs/', {'source': 'none', 'title': '기타 사이트', 'counts': {'server': 1}})['doc']
+        rack = self.j('get', f"/api/setup-docs/{d['id']}/rack/")['rack']
+        self.assertFalse(rack['available'])
+        from reviews.engine.make_ppt import vendor_of
+        self.assertEqual([vendor_of(m, mo) for m, mo in (('HPE', 'DL360 Gen11'), ('', 'DL380 Gen11'), ('', 'FlashArray//X20'),
+                          ('Pure', 'X20'), ('', 'DCS-7050SX3'), ('', 'Unity XT 380'), ('', 'SN3600B'), ('Dell', 'R360'), ('', '???'))],
+                         ['hpe', 'hpe', 'pure', 'pure', 'arista', 'dell', 'brocade', 'dell', ''])
+        self.assertIn('심의 없는', rack['reason'])
+        r = self.c.get(f"/api/setup-docs/{d['id']}/excel/")
+        self.assertIn('Rack 실장도', load_workbook(io.BytesIO(r.content)).sheetnames)

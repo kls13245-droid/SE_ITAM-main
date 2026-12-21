@@ -531,7 +531,7 @@ def write_sheet(ws, lay, product_of=None, vms_of=None):
             v = d['val']
             row = ('DEV', d['u'] + d['size'] - 1, d['size'], product_of(d), d['host'], v['w'], v['lan'], v['pip'],
                    v['ha'] + v['vm'], v['priv'], d['kind'], d['model'], '\n'.join(vms_of(d)) or None, order[d['key']],
-                   '기존' if d.get('existing') else None)
+                   '기존' if d.get('existing') else None, d.get('maker') or None)   # P열 제조사: 벤더 모양 (2026-12-21)
             for c, val in enumerate(row, 1):
                 ws.cell(r, c, val)
             r += 1
