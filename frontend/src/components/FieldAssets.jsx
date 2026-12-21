@@ -465,7 +465,9 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
                       {a.status && <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${STATUS_STYLE[a.status] || 'bg-slate-100 text-slate-600 border-slate-200'}`}>{a.status}</span>}
                       {a.open_incidents?.length > 0 && <span className="ml-1 px-1 py-0.5 rounded text-[10px] font-bold text-red-700 bg-red-50 border border-red-200" title={a.open_incidents.map(i => `#${i.id} ${i.title}`).join('\n')}>장애 {a.open_incidents.length}</span>}
                     </td>
-                    <td className="px-2 py-1.5 whitespace-nowrap">{a.model_name}</td>
+                    <td className="px-2 py-1.5 whitespace-nowrap">{a.model_name}
+                      {a.model_check && <span className="ml-1 px-1 py-0.5 rounded text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-300" title={`${a.model_check}\n모델명을 확인한 뒤 '장비 정보 수정'에서 고쳐 주세요.`}>확인 필요</span>}
+                    </td>
                     <td className="px-2 py-1.5 font-mono whitespace-nowrap">{a.serial_number}</td>
                     <td className="px-2 py-1.5 font-mono whitespace-nowrap">{a.ipmi_ip}</td>
                     <td className="px-2 py-1.5 font-mono whitespace-nowrap">{a.public_ip}</td>

@@ -1,5 +1,11 @@
 from django.db import models
 from simple_history.models import HistoricalRecords
+
+
+def std_model_name(name, kind='server'):
+    """모델명을 표준 표기로 (2026-12-21 Spec 통일, catalog.spec_norm). monday CSV·화면·사내 입고 어디서 저장해도 같게"""
+    from catalog.spec_norm import norm_model
+    return norm_model(name, kind)[0] if name else name
 class Campus(models.Model):
     """Level 1: 사업장 (예: 기흥, 화성, 평택)"""
     # 지역 (2026-12-17 강민수): 사이트 기준표(화성·평택 …)에 없는 캠퍼스를 추가할 때 고름 → 사이트 현황에서 그 지역 아래에 보임.
@@ -132,6 +138,7 @@ class ServerAsset(models.Model):
     def save(self, *args, **kwargs):
         self.sync_spec_columns()
         self.mark_setup_done()
+        self.model_name = std_model_name(self.model_name, (self.specs or {}).get('asset_type') or 'server')
         if kwargs.get('update_fields') is not None and 'status' in kwargs['update_fields']:
             kwargs['update_fields'] = set(kwargs['update_fields']) | {'setup_done_on'}
         super().save(*args, **kwargs)
@@ -178,6 +185,10 @@ class FieldAsset(models.Model):
     class Meta:
         ordering = ['complex', 'site_group', 'hostname']
         verbose_name = verbose_name_plural = "현장 장비 (PM)"
+
+    def save(self, *args, **kwargs):
+        self.model_name = std_model_name(self.model_name, self.hw_type)
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.hostname} ({self.site_group})"

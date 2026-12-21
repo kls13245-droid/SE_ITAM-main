@@ -13,6 +13,7 @@ DELL_DC = 'https://www.dell.com/en-ca/shop/cty/sf/networking-data-center-switche
 DELL_10G = 'https://www.dell.com/en-us/shop/povw/networking-s-series-10gbe'
 DELL_1G = 'https://www.dell.com/en-us/shop/ipovw/networking-s3248t-on'
 CHECKED = '2026-12-07'
+ARUBA_1830 = 'https://www.hpe.com/no/en/instant-on/switches/1830-series.html'
 
 
 def L(group, maker, model, spec, source, note=''):
@@ -41,17 +42,27 @@ SPECS = [
     L('스위치', 'DELL', 'S3248T-ON', 'RJ45(1G)*48 & SFP(10G)*4 & QSFP(100G)*2', DELL_1G,
       'QSFP28 100GbE 2포트는 뒷면 업링크.'),
     # ------------------------------------------------------------------ CISCO SAN (ETC 'SAN'도 '스위치' 목록을 씀)
-    L('스위치', 'CISCO', 'MDS 9148T', 'FC(8/16/32)*48 (24Active)',
+    # SAN 활성 포트 수는 라이선스라 Spec에 넣지 않고 구매 사양의 'Active' 칸에 적는다 (2026-12-21 강재규)
+    L('스위치', 'CISCO', 'MDS 9148T', 'FC(8/16/32)*48',
       'https://www.cisco.com/c/en/us/products/collateral/storage-networking/mds-9100-series-multilayer-fabric-switches/data-sheet-c78-740623.html',
-      '48포트 중 기본 24포트 활성, 8포트 단위 라이선스로 48포트까지. 구매한 활성 포트 수에 맞춰 고칠 것.'),
-    L('스위치', 'CISCO', 'MDS 9132T', 'FC(8/16/32)*32 (8Active)',
+      '48포트 중 기본 24포트 활성, 8포트 단위 라이선스로 48포트까지. 활성 포트 수는 구매 사양 Active 칸.'),
+    L('스위치', 'CISCO', 'MDS 9132T', 'FC(8/16/32)*32',
       'https://www.cisco.com/c/en/us/products/collateral/storage-networking/mds-9100-series-multilayer-fabric-switches/datasheet-c78-739613.html',
-      '기본 8포트 활성 → 라이선스로 16포트, 16포트 확장 모듈로 32포트. 24포트 묶음 모델도 있음. 구매 구성에 맞춰 고칠 것.'),
+      '기본 8포트 활성 → 라이선스로 16포트, 16포트 확장 모듈로 32포트. 활성 포트 수는 구매 사양 Active 칸.'),
     # ------------------------------------------------------------------ ARISTA
-    L('스위치', 'ARISTA', '7010TX-48', 'RJ45(1G)*48 & SFP(1/10/25G)*4',
+    L('스위치', 'ARISTA', 'DCS 7010TX', 'RJ45(1G)*48 & SFP(1/10/25G)*4',
       'https://www.arista.com/en/products/7010x-series'),
-    # ------------------------------------------------------------------ HPE (Aruba Instant On)
-    L('스위치', 'HPE', 'JL814A', 'RJ45(1G)*48 & SFP(1G)*4',
-      'https://www.hpe.com/no/en/instant-on/switches/1830-series.html',
-      'Instant On 1830 48G 4SFP (스마트 관리형 L2).'),
+    # ------------------------------------------------------------------ 2026-12-21 Spec 통일 (운영 DB에 쓰는 모델)
+    #   기준정보 목록의 제조사 이름(ARUBA)과 모델 이름에 맞춤
+    L('스위치', 'ARUBA', 'JL814A InstantON 1830', 'RJ45(1G)*48 & SFP(1G)*4', ARUBA_1830, 'Instant On 1830 48G 4SFP. SFP는 1G.'),
+    L('스위치', 'ARUBA', 'JL815A InstantOn 1830', 'RJ45(1G)*48 & SFP(1G)*4', ARUBA_1830,
+      'Instant On 1830 48G 24p Class4 PoE 4SFP 370W. SFP는 1G.'),
+    L('스위치', 'ARISTA', 'DCS 7050SX3', 'SFP(1/10/25G)*48 & QSFP(100G)*8',
+      'https://www.arista.com/en/products/7050x3-series', '7050SX3-48YC8 (강재규 확인 2026-12-21).'),
+    L('KVM', 'ATEN', 'CL5716M', '17인치 16PORT 모니터 일체형', 'https://www.aten.com/global/en/products/kvm/lcd-kvm-switches/cl5716m/'),
+    L('Rack', 'HPE', 'Adv G2 Kit Pllt Rack', '42U/600mm x 1075mm/32A PDU * 4ea', '',
+      '모델명 42U 600x1075mm. PDU 수는 구매 구성에 따라 다름.'),
+    L('Rack', 'DELL', 'Netshelter SX AR3300', '42U/600 x 1200 x 1991(W x D x H)/32A PDU * 4ea',
+      'https://www.apc.com/shop/us/en/products/APC-NetShelter-SX-42U-600mm-Wide-x-1200mm-Deep-Enclosure-with-Sides-Black/P-AR3300',
+      'PDU 수·용량은 구매 구성에 따라 다름.'),
 ]

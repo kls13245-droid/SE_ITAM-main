@@ -61,7 +61,8 @@ def spec_fields(block, data):
     elif block == 'storage':
         out = {'디스크': _parts(d.get('disks'), 'disk')}
     elif block in ('etc', 'nw'):
-        out = {'Spec': str(d.get('spec') or '').strip()}
+        from catalog.spec_norm import join_active
+        out = {'Spec': join_active(d.get('spec'), d.get('active'))}   # 납품확인서 비교는 라이선스까지 포함한 글자
     return {k: v for k, v in out.items() if v}
 
 

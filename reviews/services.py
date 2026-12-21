@@ -538,7 +538,9 @@ def _clean_data(block, data):
                                 **({'dae': True} if d.get('dae') is True else {})}
                                for d in disks[:20] if isinstance(d, dict)]}, **use)
     if block in ('etc', 'nw'):
-        return dict({'spec': val(data.get('spec'))}, **use)
+        # active: SAN 스위치 활성 포트 라이선스 수 (Spec과 따로, 문서에는 'Spec (24Active)'로 이어 씀, 2026-12-21)
+        active = spec.num(data.get('active'))
+        return dict({'spec': val(data.get('spec'))}, **({'active': int(active)} if active and active > 0 else {}), **use)
     basis = val(data.get('basis'))
     return {'version': val(data.get('version')), 'edition': val(data.get('edition')),
             'basis': basis if basis in spec.SW_BY_KEY else ''}
