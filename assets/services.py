@@ -977,6 +977,50 @@ def field_location_after(asset, rack):
     return rack.building.campus.name, f"{rack.building.name} {product}".strip()
 
 
+def swap_plan(server, rack, start_u):
+    """옮길 자리에 다른 장비가 있으면 자리 바꾸기 계획을 세운다 (2026-12-21 강민수: 겹친다고 막지 말고 자동으로 맞바꿈).
+
+    옮길 자리와 겹치는 장비들(묶음)을 끌어 온 장비가 비운 자리로 보낸다. 묶음 안의 간격은 그대로,
+    크기가 다르면 비운 자리 근처에서 맞는 곳(원래 시작 U에 가까운 순)을 찾는다.
+    반환: (계획 [(장비, 새 시작 U)], 문제 문구). 겹치는 장비가 없으면 ([], None).
+    같은 건물 안(같은 랙·다른 랙)에서만 바꾼다 — 다른 건물은 호스트명·H/W 현황 현장이 함께 바뀌어야 해서 막는다.
+    """
+    size = server.size_u or 1
+    end = start_u + size - 1
+    if start_u < 1 or end > (rack.total_u_space or 42):
+        return [], None  # 랙 높이 문제는 placement_error 가 알린다
+    occ = [o for o in rack.servers.exclude(id=server.id)
+           if o.start_u is not None and start_u <= o.start_u + (o.size_u or 1) - 1 and end >= o.start_u]
+    if not occ:
+        return [], None
+    names = ", ".join(o.hostname or o.model_name or "이름 없음" for o in occ)
+    if server.rack_id is None or server.start_u is None:
+        return [], f"[{names}] 장비가 그 자리에 있습니다."
+    home = server.rack
+    if home.building_id != rack.building_id:
+        return [], f"[{names}] 장비가 그 자리에 있습니다. 다른 건물의 장비와는 자리를 바꿀 수 없으니 빈 자리로 옮겨 주세요."
+    s1 = server.start_u
+    omin = min(o.start_u for o in occ)
+    omax = max(o.start_u + (o.size_u or 1) - 1 for o in occ)
+    span = omax - omin + 1
+    total = home.total_u_space or 42
+    skip = {o.id for o in occ} | {server.id}
+    taken = [(x.start_u, x.start_u + (x.size_u or 1) - 1)
+             for x in home.servers.exclude(id__in=skip) if x.start_u is not None]
+    if home.id == rack.id:
+        taken.append((start_u, end))  # 끌어 온 장비의 새 자리
+    lo, hi = sorted((s1, s1 + size - span))
+    for c in sorted(range(lo, hi + 1), key=lambda c: (abs(c - s1), c)):
+        if c < 1 or c + span - 1 > total:
+            continue
+        moved = [(o, o.start_u - omin + c) for o in occ]
+        if any(n <= te and n + (o.size_u or 1) - 1 >= ts for o, n in moved for ts, te in taken):
+            continue
+        return moved, None
+    return [], (f"[{names}] 장비({span}U)를 {server.hostname or '옮기는 장비'}의 원래 자리(U{s1}~U{s1 + size - 1}) 쪽으로 "
+                f"바꿔 넣을 공간이 없습니다.")
+
+
 def move_check(server, rack, start_u, new_hostname=None):
     """옮기기 전 검사. 문제 문구 목록, 건물이 바뀌는지, 호스트명 중복인지(→ 화면이 「새 호스트명」 칸을 띄움),
     연결된 서버 현황 기록의 지금·바뀔 단지·현장. new_hostname을 주면 그 이름으로 검사한다.
@@ -990,9 +1034,12 @@ def move_check(server, rack, start_u, new_hostname=None):
             problems.append("새 호스트명을 입력해 주세요.")
         else:
             problems += text_problems(ServerAsset, {"hostname": name})
-    err = placement_error(rack, start_u, server.size_u or 1, exclude_id=server.id)
+    plan, swap_err = swap_plan(server, rack, start_u)
+    err = swap_err or (None if plan else placement_error(rack, start_u, server.size_u or 1, exclude_id=server.id))
     if err:
         problems.append(err)
+    swap = [{"id": o.id, "hostname": o.hostname, "size_u": o.size_u or 1,
+             "from_u": o.start_u, "to_u": n, "to_rack": server.rack.name} for o, n in plan]
     cross = rack.building_id != server.rack.building_id
     if name and (cross or renaming) and hostname_taken(name, exclude_id=server.id, building=rack.building):
         clash = True
@@ -1014,7 +1061,7 @@ def move_check(server, rack, start_u, new_hostname=None):
         fa = {"id": f.id, "complex": f.complex, "site_group": f.site_group,
               "new_complex": new_complex, "new_site_group": new_site}
     return {"problems": problems, "cross_building": cross, "hostname_clash": clash, "hostname": name,
-            "field_asset": fa}
+            "field_asset": fa, "swap": swap, "_plan": plan}
 
 
 def move_server(server, rack, start_u, new_hostname=None):
@@ -1031,6 +1078,13 @@ def move_server(server, rack, start_u, new_hostname=None):
         old_name, name = server.hostname, check["hostname"]
         renamed = f"{old_name} → {name}" if name != old_name else ""
         before = f"{rack_label(server.rack)} · {server.start_u}U"
+        home = server.rack
+        for other, new_u in check["_plan"]:  # 자리 바꾸기: 그 자리에 있던 장비를 비울 자리로 먼저
+            o_before = f"{rack_label(other.rack)} · {other.start_u}U"
+            other.rack, other.start_u = home, new_u
+            other._change_reason = (f"자리 바꾸기: {o_before} → {rack_label(home)} · {new_u}U "
+                                    f"({server.hostname}와 맞바꿈)")
+            other.save()
         server.rack, server.start_u, server.hostname = rack, start_u, name
         after = f"{rack_label(rack)} · {start_u}U"
         server._change_reason = f"이동: {before} → {after}" + (f" · 이름 {renamed}" if renamed else "")
@@ -1051,6 +1105,7 @@ def move_server(server, rack, start_u, new_hostname=None):
                 asset.hostname = name
             asset._change_reason = "랙 이동에 따라 위치 변경: " + " · ".join(notes)
             asset.save()
+    server._swapped = check["swap"]
     return server, before, after, changed, renamed
 
 

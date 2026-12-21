@@ -10,7 +10,8 @@ import { findBuilding, rackPlace } from './rackShared';
 
 /*
  * 랙 현황판 (2026-12-09): 랙 U 그림을 나란히. (2026-12-16) 사이드바에서 체크한 랙을 건물과 상관없이 모두, 건물별로 묶어 보여 준다. 서버를 다른 랙(또는 같은 랙)의 빈 U로 끌어 놓으면
- * 확인 창 → POST /api/server/<id>/move/. 다른 건물이면 H/W 현황 단지·현장도 바뀜(FieldChange로 미리 보여 줌). 놓을 자리는 파란 점선, 겹치거나 랙 밖이면 빨간 점선(놓아도 안 옮김).
+ * 확인 창 → POST /api/server/<id>/move/. 다른 건물이면 H/W 현황 단지·현장도 바뀜(FieldChange로 미리 보여 줌). 놓을 자리는 파란 점선, 랙 밖이면 빨간 점선(놓아도 안 옮김).
+ * (2026-12-21) 다른 장비가 있는 자리면 주황 점선 — 그 장비를 끌어 온 장비가 비운 자리로 자동으로 맞바꾼다 (서버가 자리 계산·검사).
  * 놓은 자리의 U가 새 시작 U(아래 끝)가 되도록, 커서가 장비 가운데에 오게 계산한다.
  */
 // 1U 높이: 화면 높이에 맞춰 가장 높은 랙이 스크롤 없이 다 보이게 (1920×1080 모니터에서 약 15~17px).
@@ -40,12 +41,13 @@ function useFitPx(maxTotal, shown) {
   return [ref, px];
 }
 
-const busy = (rack, start, size, exceptId) => {
+// 놓을 자리 검사: 랙 밖이면 error, 다른 장비가 있으면 swap(그 장비들과 자리 바꾸기)
+const spot = (rack, start, size, exceptId) => {
   const total = rack.total_u_space || 42;
-  if (start < 1 || start + size - 1 > total) return `랙 높이(${total}U)를 벗어납니다.`;
-  const hit = (rack.servers || []).find((s) => s.id !== exceptId && s.start_u != null
+  if (start < 1 || start + size - 1 > total) return { error: `랙 높이(${total}U)를 벗어납니다.`, swap: [] };
+  const swap = (rack.servers || []).filter((s) => s.id !== exceptId && s.start_u != null
     && start <= s.start_u + (s.size_u || 1) - 1 && start + size - 1 >= s.start_u);
-  return hit ? `[${hit.hostname}] 장비와 겹칩니다.` : null;
+  return { error: null, swap };
 };
 
 // 다른 건물로 옮기면 연결된 H/W 현황 기록의 단지·현장도 함께 바뀐다 (현장의 제품 부분은 유지)
@@ -74,17 +76,18 @@ export function MoveDialog({ move, onClose, onMoved, showToast, onOpenFieldAsset
   const go = () => {
     setSaving(true);
     apiJson(`/api/server/${server.id}/move/`, jsonBody('POST', { rack_id: toRack.id, start_u: start }))
-      .then((r) => { showToast(`${server.hostname}: ${r.from} → ${r.to}${r.field_asset_changed ? ` (H/W 현황: ${r.field_asset_changed})` : ''}`); onMoved(r); })
+      .then((r) => { showToast(`${server.hostname}: ${r.from} → ${r.to}${r.swapped?.length ? ` · 자리 바꾸기: ${r.swapped.map((x) => `${x.hostname} → ${x.to_u}U`).join(', ')}` : ''}${r.field_asset_changed ? ` (H/W 현황: ${r.field_asset_changed})` : ''}`); onMoved(r); })
       .catch((e) => showToast(e.message, 'error'))
       .finally(() => setSaving(false));
   };
   const ok = check && check.problems.length === 0;
+  const swap = (ok && check.swap) || [];
   // 본문(main)은 z-0 쌓임 맥락이라 그 안의 창은 상단 바 아래에 깔린다 → body에 직접 그린다
   return createPortal(
     <div className="fixed inset-0 bg-slate-900/45 z-[70] flex items-center justify-center p-4" onMouseDown={onClose}>
       <div role="dialog" aria-label="서버 옮기기 확인" className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden" onMouseDown={(e) => e.stopPropagation()}>
         <div className="p-5">
-          <h3 className="text-lg font-bold text-slate-800">서버를 옮길까요?</h3>
+          <h3 className="text-lg font-bold text-slate-800">{swap.length ? '자리를 바꿀까요?' : '서버를 옮길까요?'}</h3>
           <p className="mt-2"><b className="font-mono">{server.hostname}</b> <span className="text-sm text-slate-500">({server.model_name || '모델 미상'}, {size}U)</span></p>
           <div className="mt-3 grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-sm">
             <div className="bg-slate-100 rounded-lg p-2.5">{fromLabel || fromRack.name}<br /><span className="text-slate-500">{server.start_u}–{server.start_u + size - 1}U</span></div>
@@ -93,6 +96,15 @@ export function MoveDialog({ move, onClose, onMoved, showToast, onOpenFieldAsset
           </div>
           <div className="mt-3 text-sm min-h-[24px]">
             {!check ? <span className="text-slate-400 inline-flex items-center gap-1"><Loader2 size={14} className="animate-spin" /> 확인 중…</span>
+              : ok && swap.length ? (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-amber-900">
+                  <b>그 자리의 장비는 비는 자리로 옮깁니다.</b>
+                  {swap.map((x) => (
+                    <div key={x.id} className="mt-1 flex items-center gap-1.5"><span className="font-mono font-semibold">{x.hostname}</span>
+                      <span className="text-amber-700">{toRack.name} {x.from_u}–{x.from_u + x.size_u - 1}U → {x.to_rack} {x.to_u}–{x.to_u + x.size_u - 1}U</span></div>
+                  ))}
+                </div>
+              )
               : ok ? <span className="text-emerald-700 inline-flex items-center gap-1"><CheckCircle2 size={15} /> 빈 자리, 랙 높이 안{check.cross_building ? ', 옮길 건물에 같은 호스트명 없음' : ''}</span>
                 : check.problems.map((p, i) => <div key={i} className="text-red-600 flex items-start gap-1"><AlertTriangle size={14} className="mt-0.5 shrink-0" />{p}</div>)}
           </div>
@@ -102,7 +114,7 @@ export function MoveDialog({ move, onClose, onMoved, showToast, onOpenFieldAsset
         <div className="flex justify-end gap-2 px-5 py-3 bg-slate-50 border-t">
           <button onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium">취소</button>
           <button onClick={go} disabled={!ok || saving} className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-bold disabled:opacity-50 inline-flex items-center gap-1.5">
-            {saving && <Loader2 size={14} className="animate-spin" />} 옮기기
+            {saving && <Loader2 size={14} className="animate-spin" />} {swap.length ? '자리 바꾸기' : '옮기기'}
           </button>
         </div>
       </div>
@@ -155,14 +167,14 @@ export default function RackBoard({ building, siteData = [], shown = [], onShowR
     e.preventDefault();
     const start = startAt(e, rack);
     if (hover?.rackId === rack.id && hover.start === start) return;
-    setHover({ rackId: rack.id, start, error: busy(rack, start, drag.server.size_u || 1, drag.server.id) });
+    setHover({ rackId: rack.id, start, ...spot(rack, start, drag.server.size_u || 1, drag.server.id) });
   };
   const drop = (e, x) => {
     e.preventDefault();
     if (!drag) return;
     const rack = x.rack;
     const start = startAt(e, rack);
-    const err = busy(rack, start, drag.server.size_u || 1, drag.server.id);
+    const { error: err } = spot(rack, start, drag.server.size_u || 1, drag.server.id);
     const same = rack.id === drag.rack.id && start === drag.server.start_u;
     if (err) showToast(err, 'error');
     else if (!same) setMove({ server: drag.server, fromRack: drag.rack, toRack: rack, start,
@@ -233,7 +245,7 @@ export default function RackBoard({ building, siteData = [], shown = [], onShowR
             const used = (rack.servers || []).reduce((n, s) => n + (s.size_u || 1), 0);
             const target = hover?.rackId === rack.id;
             return (
-              <div key={rack.id} className={`shrink-0 w-[240px] bg-white rounded-xl p-3 border ${target ? (hover.error ? 'border-red-400' : 'border-blue-500 ring-4 ring-blue-500/10') : 'border-slate-200'}`}>
+              <div key={rack.id} className={`shrink-0 w-[240px] bg-white rounded-xl p-3 border ${target ? (hover.error ? 'border-red-400' : hover.swap?.length ? 'border-amber-500 ring-4 ring-amber-500/10' : 'border-blue-500 ring-4 ring-blue-500/10') : 'border-slate-200'}`}>
                 <div className="flex items-baseline justify-between gap-1">
                   <button onClick={() => onOpenRack(rack, x.b, x.c)} className="text-base font-bold text-blue-700 hover:underline truncate" title="랙 하나 크게 보기">{rack.name}</button>
                   <span className="flex gap-1 shrink-0">
@@ -280,9 +292,9 @@ export default function RackBoard({ building, siteData = [], shown = [], onShowR
                     );
                   })}
                   {target && drag && (
-                    <div className={`absolute left-1 right-1 rounded-[3px] border-2 border-dashed pointer-events-none text-xs font-bold px-2 overflow-hidden whitespace-nowrap ${hover.error ? 'border-red-400 text-red-300 bg-red-500/10' : 'border-blue-400 text-blue-200 bg-blue-500/10'}`}
+                    <div className={`absolute left-1 right-1 rounded-[3px] border-2 border-dashed pointer-events-none text-xs font-bold px-2 overflow-hidden whitespace-nowrap ${hover.error ? 'border-red-400 text-red-300 bg-red-500/10' : hover.swap?.length ? 'border-amber-400 text-amber-900 bg-amber-300/60' : 'border-blue-400 text-blue-200 bg-blue-500/10'}`}
                       style={{ top: Math.max(0, (total - (hover.start + (drag.server.size_u || 1) - 1)) * PX + 1), height: (drag.server.size_u || 1) * PX - 2 }}>
-                      {drag.server.hostname} · {hover.start}U
+                      {hover.swap?.length ? `⇄ ${hover.swap.map((x) => x.hostname).join(', ')}와 바꾸기` : `${drag.server.hostname} · ${hover.start}U`}
                     </div>
                   )}
                 </div>

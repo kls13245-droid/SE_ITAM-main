@@ -435,10 +435,16 @@ def move_server(request, server_id):
     new_hostname = data.get('new_hostname')   # 중복이면 화면에서 새 이름을 받아 옮긴다 (랙 장비·서버 현황 이름 함께)
     new_hostname = None if new_hostname is None else str(new_hostname)
     if data.get('dry_run'):
-        return JsonResponse(move_check(server, rack, start_u, new_hostname))
+        check = move_check(server, rack, start_u, new_hostname)
+        check.pop('_plan', None)
+        return JsonResponse(check)
     server, before, after, changed, renamed = move_server_to(server, rack, start_u, new_hostname)
+    swapped = getattr(server, '_swapped', [])
+    msg = f'{server.hostname}을(를) 옮겼습니다.'
+    if swapped:
+        msg += ' 자리 바꾸기: ' + ', '.join(f"{o['hostname']} → {o['to_u']}U" for o in swapped)
     return JsonResponse({'server': server_dict(server), 'from': before, 'to': after, 'renamed': renamed,
-                         'field_asset_changed': changed, 'message': f'{server.hostname}을(를) 옮겼습니다.'})
+                         'field_asset_changed': changed, 'swapped': swapped, 'message': msg})
 
 
 @api('POST')
