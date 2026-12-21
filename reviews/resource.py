@@ -77,6 +77,9 @@ def rows(items, data=None, master=None, project_name=None):
             score_text = score_note(None if score.get('no_data') else score)
         else:
             score_text = ''
+        # GPU Spec (2026-12-21): 신규 GPU FP32·MEM = 모델 사양 × 장수 (catalog.gpu_spec). 비우면 이 값, 직접 넣으면 그 값
+        from catalog import gpu_spec
+        g = gpu_spec.total(gpus[0].get('model'), gpus[0].get('qty')) if gpus else None
         out.append({
             'key': key, 'host': spec._host_name(it), 'qty': clean_num(num(it.get('qty'))) or 1, 'vm': bool(c.get('vm')),
             'existing': c.get('origin') == 'existing',   # 기존 VM 호스트: VM 이름만 (엑셀 리소스 시트에는 안 들어감)
@@ -84,7 +87,9 @@ def rows(items, data=None, master=None, project_name=None):
             'auto': {'O': f'{cpu} * {cpu_qty}' if cpu and cpu_qty else cpu, 'P': clean_num(core),
                      'Q': clean_num(core * 2) if core else None, 'Z': c.get('mem_total'),
                      'AJ': text(gpus[0].get('model')) if gpus else '', 'AK': clean_num(num(gpus[0].get('qty'))) if gpus else None,
-                     'R': (score or {}).get('score'), 'R_note': score_text},
+                     'R': (score or {}).get('score'), 'R_note': score_text,
+                     'AL': g['fp32'] if g else None, 'AM': g['mem'] if g else None,
+                     'G_note': g['note'] if g else ('GPU 사양 표에 없는 모델이라 직접 입력이 필요합니다.' if gpus else '')},
             'guest_auto': n, 'host_vals': s.get('host') or {}, 'guests': guests,
         })
     return out

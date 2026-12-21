@@ -1508,6 +1508,7 @@ def _save_diagram(case, kind, data, user):
 
 # 리소스 산정 탭: 엑셀 '리소스 산정' 시트 서버 리소스 표의 노란 칸·VM 이름 (2026-12-08)
 def res_payload(case, data=None):
+    from catalog import gpu_spec
     from . import resource
     if data is None:
         data = diagram_data(case, 'res')
@@ -1516,6 +1517,7 @@ def res_payload(case, data=None):
     names = {p['id']: p['name'] for p in ppt_projects(case)}
     return {'data': data, 'rows': resource.rows(case_items(case), data, spec.Master.from_db(), names),
             'host_fields': resource.HOST_FIELDS, 'guest_fields': resource.GUEST_FIELDS,
+            'gpu_specs': gpu_spec.table(),   # 기준 GPU 모델 → FP32·MEM (2026-12-21)
             'versions': diagram_versions(case, 'res', resource.filled_count)}
 
 

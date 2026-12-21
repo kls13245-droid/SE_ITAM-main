@@ -5701,6 +5701,30 @@ class DbmsPageTest(TestCase):
         self.assertEqual(ws[f'AN{r}'].value, f'=IFERROR(AG{r}*AH{r}/AM{r},"")')
         self.assertEqual(ws[f'AJ{r}'].value, 'L40')
 
+    def test_gpu_spec_auto(self):
+        """GPU Spec (2026-12-21): 신규 GPU FP32·MEM = 사양 × 장수, 기준 GPU는 넣은 모델·수량으로. 직접 넣으면 그 값"""
+        from catalog import gpu_spec
+        from . import resource
+        self.assertEqual({k: gpu_spec.find(k)['name'] for k in ('L4', 'NVIDIA L40S 48GB', 'L40', 'RTX PRO6000', 'NVIDIA RTX PRO 6000 Blackwell',
+                                                                 'A100 40GB', 'A100 PCIe 80GB', 'H100 NVL', 'A10')},
+                         {'L4': 'L4', 'NVIDIA L40S 48GB': 'L40S', 'L40': 'L40', 'RTX PRO6000': 'RTX PRO 6000 Blackwell Server Edition',
+                          'NVIDIA RTX PRO 6000 Blackwell': 'RTX PRO 6000 Blackwell Server Edition', 'A100 40GB': 'A100 40GB PCIe',
+                          'A100 PCIe 80GB': 'A100 80GB PCIe', 'H100 NVL': 'H100 NVL', 'A10': 'A10'})
+        self.assertIsNone(gpu_spec.find('MI300X'))
+        self.assertEqual({k: v for k, v in gpu_spec.total('RTX PRO6000', 2).items() if k != 'note'}, {'fp32': 240, 'mem': 192})
+        a = dict(server('VectorDB', gpus=[{'model': 'L4', 'qty': 1}]), id=1)
+        b = dict(server('LLM', gpus=[{'model': 'RTX PRO6000', 'qty': 2}]), id=2)
+        c = dict(server('X', gpus=[{'model': 'MI300X', 'qty': 1}]), id=3)
+        rows = {r['host']: r['auto'] for r in resource.rows([a, b, c])}
+        self.assertEqual([(rows[h]['AL'], rows[h]['AM']) for h in ('VectorDB', 'LLM', 'X')], [(30.3, 24), (240, 192), (None, None)])
+        self.assertIn('직접 입력', rows['X']['G_note'])
+        res = {'rows': {'1': {'host': {'AD': 'T4', 'AE': 2}}, '2': {'host': {'AD': 'L40S', 'AE': 1, 'AM': 150}}}}
+        ws = spec.build_workbook('T', [a, b, c], spec.Master(), res_data=res)[spec.RESOURCE_SHEET]
+        got = {ws[f'D{r}'].value: tuple(ws[f'{col}{r}'].value for col in ('AF', 'AG', 'AL', 'AM'))
+               for r in range(spec.RES_FIRST_ROW, spec.RES_FIRST_ROW + 3)}
+        self.assertEqual(got, {'VectorDB': (16.2, 32, 30.3, 24), 'LLM': (91.6, 48, 240, 150), 'X': (None, None, None, None)})
+        self.assertEqual(len(gpu_spec.table()), len(gpu_spec.GPUS))
+
 
 class DbmsApiTest(ReviewBase):
     def test_get_save_and_preview_draft(self):

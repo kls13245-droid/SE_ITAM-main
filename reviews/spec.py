@@ -1596,6 +1596,16 @@ def _resource_sheet(ws, case_title, servers, storages, res_data=None, master=Non
             vals['R'] = score.get('score')
             if score.get('score') is None:
                 remarks.append('CPU Spec 직접 입력 (SPEC 점수 없음)')
+        # GPU Spec (2026-12-21): 비어 있으면 모델 사양 × 장수 (catalog.gpu_spec). 신규 = 구매 사양 GPU,
+        # 기준서버 = 화면에서 넣은 기준 GPU 모델·수량. 직접 넣은 값은 아래 put_values가 덮어씀
+        from catalog import gpu_spec
+        g = gpu_spec.total(gpus[0].get('model'), gpus[0].get('qty')) if gpus else None
+        if g:
+            vals['AL'], vals['AM'] = g['fp32'], g['mem']
+        sh = (saved_rows.get(str(it.get('id'))) or {}).get('host') or {}
+        b = gpu_spec.total(sh.get('AD'), sh.get('AE')) if sh.get('AD') else None
+        if b:
+            vals['AF'], vals['AG'] = b['fp32'], b['mem']
         if remarks:
             vals['AP'] = ' / '.join(remarks)
         for col, v in vals.items():

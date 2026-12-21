@@ -14,6 +14,25 @@ import { clone } from './diagramUtil';
 const LIMIT = 70;   // 사용율 관리 기준 (%)
 const n = (v) => (v === '' || v == null || Number.isNaN(Number(v)) ? null : Number(v));
 const pct = (a, b, c) => { const x = n(a), y = n(b), z = n(c); return x != null && y != null && z ? (x * y) / z : null; };
+// GPU 사양 (2026-12-21, catalog/gpu_spec.py와 같은 맞춤 규칙): 모델 × 장수 → FP32·MEM 합계
+const gnorm = (s) => { const t = String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); return t.startsWith('NVIDIA') ? t.slice(6) : t; };
+const round2 = (v) => Math.round(v * 100) / 100;
+function gpuTotal(specs, model, qty) {
+  const s = gnorm(model);
+  if (!s || !specs?.length) return null;
+  const keys = specs.flatMap(g => g.keys.map(k => [k, g])).sort((a, b) => b[0].length - a[0].length);
+  for (const [k, g] of keys) {
+    for (let i = s.indexOf(k); i >= 0; i = s.indexOf(k, i + 1)) {
+      const j = i + k.length;
+      if ((j >= s.length || !/\d/.test(s[j]) || /^\d+GB/.test(s.slice(j))) && (i === 0 || !/\d/.test(s[i - 1]))) {
+        const q = n(qty) > 0 ? n(qty) : 1;
+        return { fp32: round2(g.fp32 * q), mem: round2(g.mem * q),
+          note: `${g.name} 1장 FP32 ${g.fp32} TFLOPS · ${g.mem}GB × ${q}장 (NVIDIA 공식 사양)` };
+      }
+    }
+  }
+  return null;
+}
 
 export default function ResourcePane({ c, showToast, onDirty, onSaved, onDraft, bindRef }) {
   const [rows, setRows] = useState([]);
@@ -21,6 +40,7 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved, onDraft, 
   const [cells, setCells] = useState({});   // 아래 표(디스크·스토리지·DB) 노란 칸 — 엑셀 미리 보기에서 입력 (2026-12-15)
   const [saved, setSaved] = useState('{}');
   const [versions, setVersions] = useState([]);
+  const [gpuSpecs, setGpuSpecs] = useState([]);
   const [busy, setBusy] = useState('load');
   const [error, setError] = useState('');
   const url = `/api/reviews/${c.id}/diagrams/res/`;
@@ -29,7 +49,7 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved, onDraft, 
     const v = {};
     d.rows.forEach(r => { v[r.key] = { host: { ...r.host_vals }, guests: clone(r.guests) }; });
     const cl = clone(d.data?.cells);
-    setRows(d.rows); setVals(v); setCells(cl); setSaved(JSON.stringify([v, cl])); setVersions(d.versions || []);
+    setRows(d.rows); setVals(v); setCells(cl); setSaved(JSON.stringify([v, cl])); setVersions(d.versions || []); setGpuSpecs(d.gpu_specs || []);
   }, []);
   useEffect(() => {
     (async () => {
@@ -228,25 +248,33 @@ export default function ResourcePane({ c, showToast, onDirty, onSaved, onDraft, 
               <tbody>
                 {rows.filter(r => r.auto.AJ && vals[r.key]).map(r => {
                   const h = vals[r.key].host;
+                  // 비운 칸 = GPU 사양 × 장수 (보라 글자), 직접 넣으면 그 값 (2026-12-21)
+                  const b = h.AD ? gpuTotal(gpuSpecs, h.AD, h.AE) : null;
+                  const AG = n(h.AG) ?? b?.mem, AM = n(h.AM) ?? r.auto.AM;
+                  const noNew = r.auto.AM == null && n(h.AM) == null;
                   return (
                     <tr key={r.key} className="border-t border-slate-100">
                       <td className="px-2 py-1 font-bold text-slate-800 whitespace-nowrap">{r.host}</td>
-                      <Cell v={h.AD} on={x => setVal(r.key, null, 'AD', x)} w={90} text />
+                      <Cell v={h.AD} on={x => setVal(r.key, null, 'AD', x)} w={110} text placeholder="예: L40S" />
                       <Cell v={h.AE} on={x => setVal(r.key, null, 'AE', x)} w={44} />
-                      <Cell v={h.AF} on={x => setVal(r.key, null, 'AF', x)} />
-                      <Cell v={h.AG} on={x => setVal(r.key, null, 'AG', x)} />
+                      <Cell v={h.AF} on={x => setVal(r.key, null, 'AF', x)} placeholder={b?.fp32 ?? ''} title={b?.note || ''}
+                        warn={!!h.AD && !b && n(h.AF) == null} />
+                      <Cell v={h.AG} on={x => setVal(r.key, null, 'AG', x)} placeholder={b?.mem ?? ''} title={b?.note || (h.AD ? 'GPU 사양 표에 없는 모델이라 직접 입력이 필요합니다.' : '')}
+                        warn={!!h.AD && !b && n(h.AG) == null} />
                       <Cell v={h.AH} on={x => setVal(r.key, null, 'AH', x)} />
                       <Cell v={h.AI} on={x => setVal(r.key, null, 'AI', x)} />
                       <Auto>{r.auto.AJ}{r.auto.AK ? ` × ${r.auto.AK}` : ''}</Auto>
-                      <Cell v={h.AL} on={x => setVal(r.key, null, 'AL', x)} />
-                      <Cell v={h.AM} on={x => setVal(r.key, null, 'AM', x)} />
-                      <Use v={[pct(h.AG, h.AH, h.AM), pct(h.AG, h.AI, h.AM)]} />
+                      <Cell v={h.AL} on={x => setVal(r.key, null, 'AL', x)} placeholder={r.auto.AL ?? ''} title={r.auto.G_note || ''}
+                        warn={r.auto.AL == null && n(h.AL) == null} />
+                      <Cell v={h.AM} on={x => setVal(r.key, null, 'AM', x)} placeholder={r.auto.AM ?? ''} title={r.auto.G_note || ''} warn={noNew} />
+                      <Use v={[pct(AG, h.AH, AM), pct(AG, h.AI, AM)]} />
                     </tr>
                   );
                 })}
               </tbody>
             </table>
-            <p className="px-3 py-2 text-xs text-slate-500">GPU 예상 사용율 = 기준 GPU MEM × 사용율 ÷ 신규 GPU MEM (매크로 엑셀 V2.1-GPU 예시와 같은 식). 신규 GPU가 하나도 없으면 엑셀 GPU 칸은 숨깁니다.</p>
+            <p className="px-3 py-2 text-xs text-slate-500">GPU 예상 사용율 = 기준 GPU MEM × 사용율 ÷ 신규 GPU MEM (매크로 엑셀 V2.1-GPU 예시와 같은 식). 신규 GPU가 하나도 없으면 엑셀 GPU 칸은 숨깁니다.
+              <span className="block mt-0.5">FP32·MEM은 비워 두면 <b className="text-indigo-600">GPU 사양 × 장수</b>(NVIDIA 공식 사양, 서버 전체 합계)가 들어갑니다. 기준서버는 모델·수량을 넣으면 채워집니다. 칸에 마우스를 올리면 근거가 보이고, 노란 칸은 사양 표에 없는 모델이라 직접 입력이 필요합니다.</span></p>
           </div>
         )}
         <p className="text-xs text-slate-500">예상 사용율 = 기준 CPU Spec × 사용율 ÷ 신규 CPU Spec (VM은 vCore Spec = 호스트 CPU Spec ÷ 호스트 Thread × vCore). 메모리도 같은 방식. 관리 기준 {LIMIT}%를 넘으면 빨간색.</p>
