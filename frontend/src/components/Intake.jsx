@@ -11,9 +11,10 @@ import RearPanel from './RearPanel';
 import { btnGhost, btnPrimary, input, fmtDate } from './receivingUi';
 import MenuIcon from './MenuIcon';
 import IntakeTransfer from './IntakeTransfer';
+import { ToCorpStockModal } from './CorpIT';
 
 /*
- * 유지보수 › 5 사내 입고 (2026-12-15 박동인, 12-16 셋업 문서 추가로 4 → 5)
+ * 유지보수 › 사내 입고 (2026-12-15 박동인)
  *  회사 셋업실의 '사내 입고 전용 랙'(사이트 현황과 따로)에 장비를 올려 셋업하는 동안의 기록.
  *  랙마다 용도·프로젝트(PJT, 기준정보에서 고름).
  *  첨부: 표준 셋업 구성(프로젝트마다) · 랙 셋업 정보(랙마다) · Parts 정보(장비마다) · 납품확인서(프로젝트마다,
@@ -496,7 +497,7 @@ function SetupInfo({ setup }) {
   );
 }
 
-function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs, showToast }) {
+function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs, onToStock, showToast }) {
   const [draft, setDraft] = useState(() => ({ ...server }));   // 부모가 key로 새로 그림
   return <>
     <div className="flex items-start justify-between gap-2">
@@ -506,7 +507,11 @@ function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs, showToast }) 
         {!ready(server) && <p className="text-xs text-amber-700 mt-0.5">{missing(server).join(' · ')} 없음</p>}
         {server.receiving_unit && <p className="text-[11px] text-blue-700 mt-0.5 inline-flex items-center gap-1"><PackageCheck size={12} /> 발주·납품 비교 확정에서 자동 등록</p>}
       </div>
-      <button className={`${btnGhost} text-red-600`} onClick={onDelete}><Trash2 size={14} /> 지우기</button>
+      <div className="flex gap-1.5">
+        {/* 납품되지 않은 장비 → 사내 전산 재고 (2026-12-21 박정식) */}
+        <button className={btnGhost} onClick={onToStock} title="납품하지 않는 장비를 사내 전산 › 입출고·재고로 돌립니다">사내 전산 재고로</button>
+        <button className={`${btnGhost} text-red-600`} onClick={onDelete}><Trash2 size={14} /> 지우기</button>
+      </div>
     </div>
     <section className="border border-slate-200 rounded-xl p-3">
       <ServerFields value={draft} onChange={setDraft} />
@@ -536,6 +541,7 @@ export default function Intake({ showToast, onOpenReview, onSiteChanged }) {
   const [setupFile, setSetupFile] = useState(null);   // 셋업 자료로 랙 채우기
   const [busy, setBusy] = useState('');
   const [transferring, setTransferring] = useState(false);   // 사이트 현황으로 넘기기 창
+  const [toStock, setToStock] = useState(null);   // 사내 전산 재고로 돌리기 창 (2026-12-21)
   const dragRef = useRef(null);
 
   const take = useCallback((d) => {
@@ -733,7 +739,7 @@ export default function Intake({ showToast, onOpenReview, onSiteChanged }) {
                     )}
                     {rack.transferred.length > 0 && (
                       <section className="border border-slate-200 rounded-xl p-3">
-                        <h4 className="text-sm font-bold text-slate-800 flex items-center gap-1.5"><History size={15} className="text-emerald-600" /> 사이트 현황으로 넘긴 장비 <span className="font-normal text-slate-500">{rack.transferred.length}대</span></h4>
+                        <h4 className="text-sm font-bold text-slate-800 flex items-center gap-1.5"><History size={15} className="text-emerald-600" /> 넘긴 장비 (사이트 현황·사내 전산) <span className="font-normal text-slate-500">{rack.transferred.length}대</span></h4>
                         <ul className="mt-1 divide-y divide-slate-100 text-sm">
                           {rack.transferred.map((t) => (
                             <li key={t.id} className="py-1.5 flex items-center gap-2">
@@ -792,7 +798,7 @@ export default function Intake({ showToast, onOpenReview, onSiteChanged }) {
                   </>)}
 
                   {tab === 'server' && server && <ServerPanel key={JSON.stringify(server)} server={server} busy={busy}
-                    onSave={saveServer} onDelete={deleteServer} onSaveMacs={saveMacs} showToast={showToast} />}
+                    onSave={saveServer} onDelete={deleteServer} onSaveMacs={saveMacs} onToStock={() => setToStock(server)} showToast={showToast} />}
                 </div>
               </div>
             </>
@@ -820,6 +826,8 @@ export default function Intake({ showToast, onOpenReview, onSiteChanged }) {
       {transferring && rack && <IntakeTransfer rack={rack} showToast={showToast} onClose={() => setTransferring(false)}
         onDone={(d) => { take(d); setTransferring(false); setSelId(null); onSiteChanged?.();
           const c = d.plan.counts; showToast(`${d.plan.rows.length}대를 넘겼습니다 → ${d.plan.where} · ${d.plan.target.name} (서버 H/W ${c.server} · 스토리지 H/W ${c.storage} · 랙에만 ${c.rack_only})`); }} />}
+      {toStock && rack && <ToCorpStockModal server={toStock} showToast={showToast} onClose={() => setToStock(null)}
+        onDone={() => { setToStock(null); setSelId(null); apiJson(`/api/intake/racks/${rack.id}/`).then(take).catch(() => {}); }} />}
       {paste && rack && <PasteMacs rack={rack} showToast={showToast} onClose={() => setPaste(false)} onDone={(d) => { take(d); setPaste(false); }} />}
     </div>
   );

@@ -10,10 +10,10 @@ import MenuIcon from './MenuIcon';
 import DeleteConfirmModal from './DeleteConfirmModal';
 
 /*
- * 설계 › 3 셋업 문서 (2026-12-16 강재규 요청, 시안 https://claude.ai/artifact/2npTYU2hvUHX2vBZYx4SXh)
+ * 설계 › 셋업 문서 (2026-12-16 강재규 요청, 시안 https://claude.ai/artifact/2npTYU2hvUHX2vBZYx4SXh)
  *  - 심의 기반: 완료된 ADB 심의의 구매 사양·리소스 산정(VM)으로 장비 줄을 만든다 (묶음 hostname A/S·01~03은 대별로 펼침)
  *  - 심의 없음(기타 사이트): 대수만 넣거나 이전 셋업 문서를 복사
- *  - (12/16 수정) 넘기면 심의 기반·심의 없음 모두 → 유지보수 › 5 사내 입고 (발주를 거치지 않음)
+ *  - (12/16 수정) 넘기면 심의 기반·심의 없음 모두 → 유지보수 › 사내 입고 (발주를 거치지 않음)
  *  - (12/16 수정) 템플릿은 하나(테일러 Setup 문서 · DM 양식). 제품은 심의에서 추측해 IP 대역 확인에만 씀
  *  - (12/16 수정) 장비 줄 더하기·지우기·문서 지우기 = 관리자 아이디·비밀번호 확인 (추가 구매 막기). VM 줄은 자유
  *  - (12/16 수정) 볼륨은 한 줄에 하나 (볼륨 편집 창: Linux 마운트 경로 / Windows 드라이브), 같은 스토리지는 같은 바탕색
@@ -28,7 +28,7 @@ const btnBlue = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm
 const label = 'block text-xs font-semibold text-slate-600 mb-1';
 const STATUS_CLS = { DRAFT: 'text-blue-700', HANDED: 'text-violet-700', RECEIVING: 'text-cyan-700', DONE: 'text-emerald-700' };
 const KIND_ICON = { server: Server, storage: Database };
-const NEXT_LABEL = { po: '설계 › 4 발주', intake: '유지보수 › 5 사내 입고' };
+const NEXT_LABEL = { po: '설계 › 발주', intake: '유지보수 › 사내 입고' };
 const FIELD_LABEL = { hostname: 'Hostname', core: 'Core', mem: 'MEM', os: 'OS', usable: 'Usable 용량', used_by: '사용 제품' };
 // 같은 스토리지 색 (setupdocs/services.py STORAGE_COLORS와 같은 순서 — 엑셀도 같은 색)
 const SG_BG = ['#DBEAFE', '#DCFCE7', '#FEF3C7', '#FCE7F3', '#EDE9FE', '#CFFAFE'];
@@ -108,11 +108,11 @@ function NewDoc({ onClose, onCreated, showToast }) {
             <div className="grid grid-cols-2 gap-3">
               <button type="button" className={card(f.source === 'review')} onClick={() => set('source', 'review')}>
                 <b className="text-sm">심의에서 가져오기</b>
-                <p className="text-xs text-slate-500 mt-1">완료된 ADB 심의의 구매 사양·리소스 산정(VM)으로 채웁니다. 묶음 hostname(A/S·01~03)은 대별로 펼칩니다. 넘기면 → 5 사내 입고</p>
+                <p className="text-xs text-slate-500 mt-1">완료된 ADB 심의의 구매 사양·리소스 산정(VM)으로 채웁니다. 묶음 hostname(A/S·01~03)은 대별로 펼칩니다. 넘기면 → 사내 입고</p>
               </button>
               <button type="button" className={card(f.source === 'none')} onClick={() => set('source', 'none')}>
                 <b className="text-sm">심의 없이 만들기 · 기타 사이트</b>
-                <p className="text-xs text-slate-500 mt-1">고객 직접 구매·DEMO·교체 등. 넘기면 → 5 사내 입고 (발주는 구매부서)</p>
+                <p className="text-xs text-slate-500 mt-1">고객 직접 구매·DEMO·교체 등. 넘기면 → 사내 입고 (발주는 구매부서)</p>
               </button>
             </div>
             {f.source === 'review' ? (
@@ -400,8 +400,8 @@ function Editor({ docId, onBack, onListChange, showToast, user }) {
       )}
 
       <div className="grid grid-cols-4 gap-2">
-        {[['설계 › 3 셋업 문서', '키 = PJT코드 + HOSTNAME', draft], ['넘기기', 'HOSTNAME 잠금', doc.status === 'HANDED'],
-          ['유지보수 › 5 사내 입고', 'S/N 채움 → 키 교체', doc.status === 'RECEIVING'], ['재고 ~ 운영', '키 = S/N', done]].map(([a, b, on]) => (
+        {[['설계 › 셋업 문서', '키 = PJT코드 + HOSTNAME', draft], ['넘기기', 'HOSTNAME 잠금', doc.status === 'HANDED'],
+          ['유지보수 › 사내 입고', 'S/N 채움 → 키 교체', doc.status === 'RECEIVING'], ['재고 ~ 운영', '키 = S/N', done]].map(([a, b, on]) => (
           <div key={a} className={`rounded-xl px-3 py-2 bg-white ${on ? 'border-2 border-blue-600' : 'border border-slate-200'}`}>
             <div className={`text-[11px] font-bold ${on ? 'text-blue-700' : 'text-slate-500'}`}>{on ? '지금 · ' : ''}{a}</div>
             <div className="text-sm font-bold text-slate-800">{b}</div>

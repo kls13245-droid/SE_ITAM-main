@@ -1,15 +1,16 @@
 import {
   ServerCog, Gavel, FileCheck2, ShoppingCart, PackagePlus, Warehouse, Truck, Wrench, Tags, Hourglass, KeyRound,
   Receipt, GitCompareArrows, Server, HardDrive, Building2, TriangleAlert,
-  House, SquareKanban, PencilRuler, HardHat, Database,
+  House, SquareKanban, PencilRuler, HardHat, Database, Building, ArrowLeftRight, Laptop, CalendarCheck,
 } from 'lucide-react';
 
 /*
  * 상단 메뉴 구조 (2026-12-11, MiSM 메뉴 개편 · 박정식)
- *  1단: 홈 · 작업 보드 · 설계 · 유지보수 · 기준정보
- *  2단(하위 메뉴): H/W 사이클 순서 번호(1~8) — 설계 1~4, 유지보수 5~8
- *    (2026-12-16 강재규) 설계 › 3 셋업 문서 추가 — 발주 3→4, 유지보수 4~7 → 5~8 (하나씩 밀림)
- *    (2026-12-16) 화면에는 번호 대신 메뉴별 아이콘(icon·색 tone)을 보인다. no 는 순서 정보로만 남김
+ *  1단: 홈 · 작업 보드 · 설계 · 유지보수 · 사내 전산 · 기준정보
+ *  2단(하위 메뉴): H/W 사이클 순서대로 둔다 — 설계(Spec 산정·심의·셋업 문서·발주), 유지보수(사내 입고·사내 재고·납품·유지보수)
+ *    (2026-12-21 박정식) 메뉴 번호 표기를 없앰. 화면에는 메뉴별 아이콘(icon·색 tone)만 보인다
+ *    (2026-12-21 박정식) 상단 메뉴 '사내 전산' 추가: 입출고·재고 · 사내 운영 · 랙 레이아웃 · PM (corpit 앱)
+ *      유지보수 › 사내 재고(stock)는 남겨 두고 사내 전산 › 입출고·재고와 같은 화면을 보인다
  *    1단 메뉴와 3단 탭도 icon 을 가진다 (탭 색은 속한 하위 메뉴의 tone)
  *    하위 메뉴는 상단 메뉴에 마우스를 올리면 펼쳐지는 패널로 보인다 (desc = 패널의 한 줄 설명)
  *  3단(탭): 하위 메뉴 안의 업무 영역. label 이 있는 탭만 탭 줄로 보인다.
@@ -30,23 +31,31 @@ export const NAV = [
   { key: 'workboard', icon: SquareKanban, label: '작업 보드', subs: [{ key: 'workboard', tabs: [{ view: 'workboard' }] }] },
   {
     key: 'design', icon: PencilRuler, label: '설계', subs: [
-      { key: 'spec', no: 1, icon: ServerCog, tone: 'blue', label: 'H/W Spec 산정', desc: '견적서 올리기·공급사 비교', tabs: [{ view: 'quotes', label: '견적서', icon: Receipt }] },
-      { key: 'review', no: 2, icon: Gavel, tone: 'green', label: '심의', desc: 'ADB 심의건·구매 사양·PPT', tabs: [{ view: 'reviews' }] },
-      { key: 'setup', no: 3, icon: FileCheck2, tone: 'cyan', label: '셋업 문서', desc: 'hostname·IP·VM·스토리지 계획', tabs: [{ view: 'setupdocs' }] },
-      { key: 'po', no: 4, icon: ShoppingCart, tone: 'violet', label: '발주', desc: '준비 중', tabs: [{ view: 'po' }] },
+      { key: 'spec', icon: ServerCog, tone: 'blue', label: 'H/W Spec 산정', desc: '견적서 올리기·공급사 비교', tabs: [{ view: 'quotes', label: '견적서', icon: Receipt }] },
+      { key: 'review', icon: Gavel, tone: 'green', label: '심의', desc: 'ADB 심의건·구매 사양·PPT', tabs: [{ view: 'reviews' }] },
+      { key: 'setup', icon: FileCheck2, tone: 'cyan', label: '셋업 문서', desc: 'hostname·IP·VM·스토리지 계획', tabs: [{ view: 'setupdocs' }] },
+      { key: 'po', icon: ShoppingCart, tone: 'violet', label: '발주', desc: '준비 중', tabs: [{ view: 'po' }] },
     ],
   },
   {
     key: 'ops', icon: HardHat, label: '유지보수', subs: [
-      { key: 'intake', no: 5, icon: PackagePlus, tone: 'teal', label: '사내 입고', desc: '셋업 랙에 올려 셋업·MAC 기록', tabs: [{ view: 'intake' }] },
-      { key: 'stock', no: 6, icon: Warehouse, tone: 'orange', label: '사내 재고', desc: '준비 중', tabs: [{ view: 'stock' }] },
-      { key: 'deliv', no: 7, icon: Truck, tone: 'sky', label: '납품', desc: '발주·납품 비교', tabs: [{ view: 'receiving', label: '발주·납품 비교', icon: GitCompareArrows }] },
+      { key: 'intake', icon: PackagePlus, tone: 'teal', label: '사내 입고', desc: '셋업 랙에 올려 셋업·MAC 기록', tabs: [{ view: 'intake' }] },
+      { key: 'stock', icon: Warehouse, tone: 'orange', label: '사내 재고', desc: '사내 전산 › 입출고·재고와 같은 화면', tabs: [{ view: 'stock' }] },
+      { key: 'deliv', icon: Truck, tone: 'sky', label: '납품', desc: '발주·납품 비교', tabs: [{ view: 'receiving', label: '발주·납품 비교', icon: GitCompareArrows }] },
       {
-        key: 'maint', no: 8, icon: Wrench, tone: 'amber', label: '유지보수', desc: 'H/W·사이트 현황, 장애·유지보수 보고', tabs: [
+        key: 'maint', icon: Wrench, tone: 'amber', label: '유지보수', desc: 'H/W·사이트 현황, 장애·유지보수 보고', tabs: [
           ...HW_TABS, { view: 'topology', label: '사이트 현황', icon: Building2 },
           { view: 'incidents', label: '장애·유지보수 보고', icon: TriangleAlert },
         ],
       },
+    ],
+  },
+  {
+    key: 'corpit', icon: Building, label: '사내 전산', subs: [
+      { key: 'corpstock', icon: ArrowLeftRight, tone: 'orange', label: '입출고·재고', desc: '창고 재고·입고·출고(지급·투입·공급·폐기)', tabs: [{ view: 'corpstock' }] },
+      { key: 'corpops', icon: Laptop, tone: 'blue', label: '사내 운영', desc: '개인 지급 PC·사내 서버', tabs: [{ view: 'corpops' }] },
+      { key: 'corprack', icon: Server, tone: 'violet', label: '랙 레이아웃', desc: '사내 전산실·외부 IDC 랙', tabs: [{ view: 'corprack' }] },
+      { key: 'corppm', icon: CalendarCheck, tone: 'green', label: 'PM', desc: '정기 점검 예정·기록', tabs: [{ view: 'corppm' }] },
     ],
   },
   {
@@ -68,7 +77,6 @@ export const TONES = {
 // 아직 화면이 없는 메뉴 ('준비 중')
 export const COMING_SOON = {
   po: { title: '발주', desc: '심의에서 통과된 구매 사양으로 발주를 관리하는 화면입니다.' },
-  stock: { title: '사내 재고', desc: '입고·셋업이 끝나 회사에 보관 중인 장비를 보고 납품·DEMO·테스트에 배정하는 화면입니다.' },
 };
 
 // 화면 키 → { top, sub, tab } (메뉴 위치)
