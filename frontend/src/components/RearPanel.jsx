@@ -160,6 +160,19 @@ export default function RearPanel({ scope, deviceId, showToast, onChanged }) {
   const dragData = (e) => { try { return JSON.parse(e.dataTransfer.getData('text/plain')); } catch { return null; } };
   const allow = (key) => (e) => { e.preventDefault(); if (over !== key) setOver(key); };
 
+  // Parts 정보의 NIC·HBA로 후면 채우기 (사내 입고 서버, 2026-12-21)
+  const partsCards = d.parts_cards || [];
+  const sortKeys = (xs) => xs.slice().sort().join(',');
+  const partsDone = partsCards.length > 0 && sortKeys(partsCards.map((c) => c.key)) === sortKeys(risers.flatMap((r) => r.cards.filter(Boolean)));
+  const fromParts = () => {
+    const nLinks = Object.keys(links).filter((k) => k !== 'mgmt').length;
+    const hasCards = risers.some((r) => r.cards.some(Boolean));
+    if (hasCards && !window.confirm(`지금 후면 카드 구성을 Parts 정보 기준으로 바꿉니다.${nLinks ? ` 카드가 바뀌거나 없어지는 슬롯의 연결은 양쪽 다 끊깁니다 (지금 연결 ${nLinks}개).` : ''} 바꿀까요?`)) return;
+    setBusy(true);
+    apiJson(`/api/rear/intake/${deviceId}/from-parts/`, jsonBody('POST', {}))
+      .then((x) => { setD(x); showToast?.(`Parts 정보대로 카드 ${x.result.made}장을 넣었습니다.${x.result.left.length ? ` (슬롯이 모자라 ${x.result.left.length}장은 못 넣음)` : ''}`); onChanged?.(); })
+      .catch((e) => showToast?.(e.message, 'error')).finally(() => setBusy(false));
+  };
   const port = pick ? byId[pick] : null;
   const savePort = (val) => save({ links: { [pick]: val } }, val ? '연결을 저장했습니다.' : '연결을 끊었습니다.').then(() => setPick(null)).catch(() => {});
   const slotNo = (ri, si) => risers.slice(0, ri).reduce((a, r) => a + r.cards.length, 0) + si + 1;
@@ -178,6 +191,18 @@ export default function RearPanel({ scope, deviceId, showToast, onChanged }) {
           <span className={`px-3 py-1 rounded-full text-sm font-bold ${dev.free ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'}`}>여유 {dev.free} / {dev.total}</span>
         </div>
       </div>
+
+      {dev.type === 'server' && partsCards.length > 0 && (
+        <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 flex items-center justify-between gap-3 text-xs">
+          <div className="min-w-0">
+            <span className="font-semibold text-emerald-800">Parts 정보에 NIC·HBA {partsCards.length}장</span>
+            <span className="text-emerald-900/80"> — {partsCards.map((c) => `${c.label}${c.onboard ? '(보드)' : ''}`).join(' · ')}</span>
+          </div>
+          {partsDone ? <span className="shrink-0 whitespace-nowrap text-emerald-700 font-semibold">✓ 후면에 들어가 있음</span>
+            : <button type="button" disabled={busy} onClick={fromParts}
+              className="shrink-0 whitespace-nowrap px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold disabled:opacity-50">Parts에서 카드 넣기</button>}
+        </div>
+      )}
 
       {dev.type === 'server' && face?.url && (
         <div className="mt-3 flex flex-col gap-2">

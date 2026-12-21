@@ -132,7 +132,8 @@ def parts(request, rack_id):
         return JsonResponse(sv.preview_parts(rack, f) if f else sv.check_upload(None))
     mapping = json.loads(request.POST.get('mapping') or '{}')
     res = sv.apply_parts(rack, f, mapping, fill_blank=request.POST.get('fill', '1') == '1', user=request.user)
-    return _rack_response(rack, result={'servers': res['servers'], 'parts': res['parts']}, warnings=res['warnings'])
+    return _rack_response(rack, result={'servers': res['servers'], 'parts': res['parts'], 'rear_cards': res['rear_cards']},
+                          warnings=res['warnings'])
 
 
 @api('POST')
