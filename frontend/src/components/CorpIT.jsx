@@ -41,6 +41,11 @@ const Badge = ({ a }) => <span className={`px-2 py-0.5 rounded-full border text-
 const toBody = (node) => createPortal(node, document.body);
 
 function Modal({ title, onClose, children, wide }) {
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
   return toBody(
     <div className="fixed inset-0 z-[70] bg-slate-900/40 flex items-center justify-center p-4" onMouseDown={onClose}>
       <div className={`bg-white rounded-2xl shadow-xl w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} max-h-[90vh] flex flex-col`} onMouseDown={(e) => e.stopPropagation()}>
