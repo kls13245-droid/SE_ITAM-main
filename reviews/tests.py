@@ -4782,6 +4782,83 @@ class RevisionTest(ReviewBase):
         self.assertEqual(SpecItem.objects.get(id=db.id).data['mem_qty'], 8)
         self.assertEqual(ReviewCase.objects.get(id=cid).source_ppt_name, name)
 
+    def test_disk_added_in_ppt_and_excel_is_one_pick(self):
+        """2026-12-21: ITAM엔 Disk 1종, 문서(PPT·엑셀)에서 Disk를 더해 함께 올림 → 한 줄로 합쳐 기본 선택, 반영하면 2종.
+        (엑셀 빈 Disk2 칸에 적은 3.2를 GB로 읽어 PPT 3.2TB와 '다르게 고친 칸'이 되고 체크가 빠져, 만들기 때 1종으로 돌아가던 문제)"""
+        import copy as _copy
+        cid = self.make_case()
+        db = SpecItem.objects.get(case_id=cid, name='DMS-DB-A')
+        db.data['disks'] = db.data['disks'][:1]
+        db.save()
+        o1 = self.generate(cid)
+        prs = Presentation(io.BytesIO(_dl(self.c, o1['id'], 'pptx')))
+        done = False
+        for s in prs.slides:
+            for sh in s.shapes:
+                if not sh.has_table or done:
+                    continue
+                for i, row in enumerate(sh.table.rows):
+                    if len(row.cells) > 5 and row.cells[3].text == 'R660 - Disk':
+                        row._tr.addnext(_copy.deepcopy(row._tr))
+                        new = sh.table.rows[i + 1]
+                        new.cells[4].text, new.cells[5].text = 'NVME 3.2TB', '4'
+                        done = True
+                        break
+        self.assertTrue(done)
+        wb = openpyxl.load_workbook(io.BytesIO(_dl(self.c, o1['id'], 'xlsx')))
+        ws = wb[spec.SRC_SHEET]
+        r = next(r for r in range(1, 20) if ws[f'C{r}'].value == 'DMS-DB-A')
+        ws[f'V{r}'], ws[f'W{r}'], ws[f'X{r}'] = 'NVME', 3.2, 4   # 사람이 빈 칸에 적음 (단위 형식 없음)
+        r = self.c.post(f'/api/reviews/{cid}/revision/', {'file': [SimpleUploadedFile('X_DMS_v0.2_20261221.pptx', _ppt_bytes(prs)),
+                                                                   SimpleUploadedFile('X_DMS_v0.2_20261221.xlsx', _wb_bytes(wb))]},
+                        HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 200, r.content)
+        ch = r.json()['report']['changes']
+        self.assertEqual([(c['src'], c['path'], c['after'], c['pick']) for c in ch],
+                         [('PPT·엑셀', 'data.disks', 'SSD 960GB×2, NVME 3.2TB×4', True)])
+        # 반영 전: 만들기 전 확인·화면 알림에 남아 있음
+        self.assertEqual(self.c.get(f'/api/reviews/{cid}/revision/pending/').json()['pending'][0]['count'], 1)
+        r = self.json('post', f"/api/reviews/{cid}/revision/{r.json()['output']['id']}/apply/", {'keys': [ch[0]['key']]})
+        self.assertEqual(r.json()['applied'], 1)
+        disks = SpecItem.objects.get(id=db.id).data['disks']
+        self.assertEqual([(d['type'], d['size'], d['unit'], d['qty']) for d in disks], [('SSD', 960, 'GB', 2), ('NVME', 3.2, 'TB', 4)])
+        self.assertEqual(self.c.get(f'/api/reviews/{cid}/revision/pending/').json()['pending'], [])
+
+    def test_ppt_and_excel_same_edits_merge(self):
+        """2026-12-21: PPT·엑셀을 함께 고쳐 올렸을 때 같은 변경은 한 줄로 합쳐 기본 선택
+        - CPU: PPT의 '(-Core -Ghz)' 꼬리를 떼어 엑셀 값과 같게
+        - 스토리지 디스크 개수: PPT 가용율은 Usable 글자에서 거꾸로 셈한 값 → Usable 그대로면 ITAM 가용율 유지
+        - 서버 대수: PPT HW 자원 현황 표의 구매 수량을 읽음"""
+        cid = self.make_case()
+        o1 = self.generate(cid)
+        prs = Presentation(io.BytesIO(_dl(self.c, o1['id'], 'pptx')))
+        for s in prs.slides:
+            for sh in s.shapes:
+                if not sh.has_table:
+                    continue
+                for row in sh.table.rows:
+                    t = [c.text for c in row.cells]
+                    if len(t) == 12 and t[3] == 'R660 - CPU':
+                        row.cells[4].text = 'Xeon_Gold_6526Y (-Core -Ghz)'
+                    elif len(t) == 12 and t[3] == 'Disk' and t[4] == 'SSD 7.68TB':
+                        row.cells[5].text = '12'
+                    elif len(t) == 12 and t[3] == 'DMS-DB-A':   # HW 자원 현황 TO-BE 구매·최종 수량
+                        row.cells[10].text = row.cells[11].text = '2'
+        wb = openpyxl.load_workbook(io.BytesIO(_dl(self.c, o1['id'], 'xlsx')))
+        ws = wb[spec.SRC_SHEET]
+        row = lambda name: next(r for r in range(1, 30) if ws[f'C{r}'].value == name)
+        ws[f"J{row('DMS-DB-A')}"], ws[f"G{row('DMS-DB-A')}"], ws[f"K{row('DMS-UNITY')}"] = 'Xeon_Gold_6526Y', 2, 12
+        r = self.c.post(f'/api/reviews/{cid}/revision/check/', {'file': [SimpleUploadedFile('X_DMS_v0.2_1.pptx', _ppt_bytes(prs)),
+                                                                         SimpleUploadedFile('X_DMS_v0.2_1.xlsx', _wb_bytes(wb))]},
+                        HTTP_X_CSRFTOKEN=self.token)
+        self.assertEqual(r.status_code, 200, r.content)
+        got = sorted((c['target'], c['path'], c['after'], c['src'], c['pick']) for c in r.json()['report']['changes'])
+        self.assertEqual(got, [('DMS-DB-A', 'data.cpu', 'Xeon_Gold_6526Y', 'PPT·엑셀', True),
+                               ('DMS-DB-A', 'qty', '2', 'PPT·엑셀', True),
+                               ('DMS-UNITY', 'data.disks', 'SSD 7.68TB×12', 'PPT·엑셀', True)])
+        disk = next(c for c in r.json()['report']['changes'] if c['path'] == 'data.disks')
+        self.assertEqual(disk['value'][0]['ratio'], 0.701)   # 가용율은 ITAM 값 그대로
+
     def test_license_rename_and_texts(self):
         """라이선스 줄: '제조사 · 제품명', 수정본 칸 '기존 · 19C Enterprise · 수량 1', 제품명만 바뀐 줄 (2026-12-15)"""
         from . import revision
@@ -5194,6 +5271,18 @@ def revision_mark(wb):
 
 
 class RevisionUnitTest(TestCase):
+    def test_disk_size_unit(self):
+        """디스크 크기 단위 (2026-12-21): 표시 형식 → '3.2TB' 글자 → 크기(100 미만 TB, 이상 GB)"""
+        ws = openpyxl.Workbook().active
+        c = ws['A1']
+        self.assertEqual(spec._size_unit(c, 3.2), (3.2, 'TB'))
+        self.assertEqual(spec._size_unit(c, 960), (960, 'GB'))
+        self.assertEqual(spec._size_unit(c, '1.92 TB'), (1.92, 'TB'))
+        self.assertEqual(spec._size_unit(c, '480GB'), (480, 'GB'))
+        self.assertEqual(spec._size_unit(c, None), (None, ''))
+        c.number_format = '0"GB"'
+        self.assertEqual(spec._size_unit(c, 3.2), (3.2, 'GB'))   # 형식이 있으면 형식대로
+
     def test_diff_items_add_remove_and_keys(self):
         from .revision import _diff_items
         a = dict(server('A'), id=None)

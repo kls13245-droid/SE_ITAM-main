@@ -39,7 +39,13 @@ export default function RevisionDiff({ caseId, output = {}, initialReport = null
 
   const toggle = (k) => setPicked(s => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
   // 올리기 전 확인: 올리기만 / 올리고 고른 것 반영
+  // 2026-12-21: 체크하지 않은 값은 ITAM 화면에 들어가지 않아 다음 만들기 때 ITAM 값으로 덮임 → 올리기 전에 한 번 묻는다
   const commit = async (withKeys) => {
+    const left = (report?.changes || []).filter(c => c.can_apply && !(withKeys && picked.has(c.key)));
+    if (left.length && !window.confirm(
+      `${withKeys ? '체크하지 않은' : '바뀐 값'} ${left.length}건은 ITAM에 반영되지 않습니다.\n`
+      + `구매 사양 화면은 그대로이고, 이대로 'PPT·엑셀 만들기'를 누르면 이 값들은 지금 ITAM 값으로 다시 덮입니다.\n`
+      + `(${left.slice(0, 5).map(c => `${c.target} ${c.label}`).join(', ')}${left.length > 5 ? ` 외 ${left.length - 5}건` : ''})\n\n그래도 올릴까요?`)) return;
     setBusy(true);
     try {
       if (beforeApply) await beforeApply();

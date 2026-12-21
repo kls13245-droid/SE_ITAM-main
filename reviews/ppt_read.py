@@ -254,7 +254,8 @@ def summary_counts(rows):
 # ---------------------------------------------------------------------------
 # 장비 묶음 → 구매 사양 줄
 # ---------------------------------------------------------------------------
-_CPU_SPEC = re.compile(r'^(?P<name>.*?)\s*\((?P<core>\d+)\s*Core\s*(?P<clock>[\d.]+)\s*Ghz\)\s*$', re.I)
+# 코어·클럭을 모르면 '(-Core -Ghz)'로 나감 → 그것도 떼어 낸다 (2026-12-21: 수정본 비교에서 CPU 이름에 붙어 엑셀 값과 달라지던 것)
+_CPU_SPEC = re.compile(r'^(?P<name>.*?)\s*\((?P<core>\d+|-)\s*Core\s*(?P<clock>[\d.]+|-)\s*Ghz\)\s*$', re.I)
 # 종류에 '.숫자'는 뒤에 공백이 올 때만 ('M.2 480GB' → M.2, 'SSD3.84TB'는 SSD 3.84TB 그대로, 2026-12-14)
 _DISK = re.compile(r'^(?P<type>[A-Za-z][\w-]*(?:\.\d+(?=\s))?)?\s*(?P<size>\d+(?:\.\d+)?)\s*(?P<unit>TB|GB)\b', re.I)
 
@@ -492,7 +493,7 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
                     m = _CPU_SPEC.match(r['spec'])
                     name = (m.group('name') if m else r['spec']).strip()
                     d['cpu'], ok = lists.match(name, f'List_{_us(model)}', extra=lists.cpus, cis=r['cis'])
-                    hint = f" (PPT: {m.group('core')}Core {m.group('clock')}GHz)" if m else ''
+                    hint = f" (PPT: {m.group('core')}Core {m.group('clock')}GHz)" if m and m.group('core') != '-' else ''
                     check(ok, where, 'CPU', d['cpu'] + hint)
                     d['cpu_qty'] = r['qty'] if r['qty'] is not None else ''
                 elif p in ('MEMORY', 'RAM', 'MEM'):
@@ -512,8 +513,10 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
                     key = 'nics' if p == 'NIC' else 'hbas'
                     d[key].append({'model': matched(r['spec'], where, p, p, cis=r['cis']), 'qty': r['qty'] or ''})
             hwr = hw_by_host.get(squash(eq))
+            # 대수: HW 자원 현황 표의 구매 수량 (호스트가 한 줄에 그대로 적힌 경우만. 'A/B' 묶음은 1, 2026-12-21)
+            qty = hwr['qty'] if hwr and squash(hwr['host']) == squash(eq) and isinstance(hwr.get('qty'), (int, float)) and hwr['qty'] >= 1 else 1
             items.append({'block': 'server', 'kind': '서버', 'name': eq, 'usage': '', 'maker': maker, 'model': model,
-                          'qty': 1, 'note': hwr['use'] if hwr else '', 'data': d})
+                          'qty': qty, 'note': hwr['use'] if hwr else '', 'data': d})
         elif g['cat'] in ('HW', 'H/W') and 'CONTROLLER' in prods:
             ctrl = g['rows'][prods.index('CONTROLLER')]
             maker = matched(maker, where, '제조사', '제조사_스토리지')

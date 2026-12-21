@@ -431,6 +431,16 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
     } finally { setBusy(''); }
   };
   const closeRevision = useCallback(() => setRevision(null), []);
+  // 반영하지 않은 수정본 값 (2026-12-21): 수정본을 올렸어도 고른 값만 ITAM에 들어가므로, 화면과 문서가 다르면 구매 사양 위에 계속 알림
+  const [pendingRev, setPendingRev] = useState([]);
+  const outSig = (c.outputs || []).map(o => o.id).join(',');
+  useEffect(() => {
+    let alive = true;
+    const req = formMode && outSig ? apiJson(`/api/reviews/${c.id}/revision/pending/`).then(d => d.pending || []) : Promise.resolve([]);
+    req.then(p => { if (alive) setPendingRev(p); }).catch(() => {});
+    return () => { alive = false; };
+  }, [c.id, c.updated_at, outSig, formMode, specKey, revision]);
+  const pendingCount = pendingRev.reduce((n, p) => n + p.count, 0);
   const afterApply = useCallback((d) => { onChanged(d); setSpecKey(k => k + 1); }, [onChanged]);
   const dropBaseExcel = () => {
     if (!window.confirm('기준 엑셀을 해제할까요? 다음 만들기부터 배포용 엑셀을 처음부터 새로 만듭니다 (이 파일에서 사람이 더한 시트·노란 칸 값은 이어지지 않음).')) return;
@@ -585,6 +595,22 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
             ))}
           </div>
         </div>
+        {formMode && pendingRev.length > 0 && (
+          <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3" role="status">
+            <AlertTriangle size={18} className="text-amber-600 shrink-0" />
+            <div className="flex-1 min-w-0 text-sm text-amber-900">
+              <b>{pendingCount > 0 ? `올린 수정본에 아직 ITAM에 반영하지 않은 값이 ${pendingCount}건 있습니다.` : '아직 비교하지 못한 수정본이 있습니다.'}</b>
+              <span className="block text-xs text-amber-800/90 mt-0.5">
+                아래 구매 사양은 수정본 내용과 다릅니다{pendingRev[0]?.changes?.length ? ` (${pendingRev[0].changes.slice(0, 3).map(x => `${x.target} ${x.label}`).join(', ')}${pendingCount > 3 ? ' 등' : ''})` : ''}.
+                이대로 'PPT·엑셀 만들기'를 누르면 지금 ITAM 값으로 다시 만들어집니다.
+              </span>
+            </div>
+            <button onClick={() => setRevision({ output: { id: pendingRev[0].output_id, version: pendingRev[0].version }, report: null })}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-400 bg-white text-amber-800 text-sm font-medium hover:bg-amber-100 shrink-0">
+              <GitCompare size={14} /> 바뀐 값 보기·반영
+            </button>
+          </div>
+        )}
         {formMode ? (
           <SpecEditor key={specKey} ref={editorRef} c={c} showToast={showToast} onCaseChanged={onChanged} initialWarnings={initialWarnings} />
         ) : (

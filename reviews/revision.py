@@ -806,6 +806,33 @@ def _diff_res(orig_wb, edit_wb, sent_res, cur_res, cur_items, has_sent):
     return out
 
 
+def _usable(dk):
+    try:
+        return float(dk['size']) * (float(dk['count']) - 2) * float(dk['ratio'])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _keep_ppt_ratio(o_items, e_items, cur):
+    """PPT의 스토리지 가용율은 'Usable 32.3TB' 글자에서 거꾸로 셈한 근삿값이다. 사람이 디스크 개수·크기만 고치고
+    Usable 글자는 그대로 두면 가용율이 엉뚱하게 바뀌어 보인다(0.701 → 0.42). Usable이 그대로면 가용율은 지금 ITAM 값으로 둔다
+    (2026-12-21: PPT·엑셀을 함께 올리면 엑셀 값과 달라 둘 다 체크가 풀리던 것)"""
+    O, C = _keyed(o_items), _keyed(cur)
+    for k, e in _keyed(e_items).items():
+        o = O.get(k)
+        if e.get('block') != 'storage' or o is None:
+            continue
+        ed, od = (e.get('data') or {}).get('disks') or [], (o.get('data') or {}).get('disks') or []
+        if len(ed) != 1 or len(od) != 1:
+            continue
+        ue, uo = _usable(ed[0]), _usable(od[0])
+        if ue is None or uo is None or abs(ue - uo) > 0.05 + 0.002 * abs(uo):
+            continue   # Usable 글자를 고침 → 사람이 바꾼 가용율
+        cd = ((C.get(k) or {}).get('data') or {}).get('disks') or []
+        r = cd[0].get('ratio') if len(cd) == 1 and cd[0].get('ratio') not in (None, '') else od[0].get('ratio')
+        ed[0]['ratio'] = od[0]['ratio'] = r
+
+
 def _upload_name(edit, kind):
     """올릴 때 파일 이름 (저장 이름은 '…_수정본'으로 바뀜) — 실행 기록에서"""
     for m in UPLOAD_LOG.finditer(edit.log or ''):
@@ -872,6 +899,8 @@ def compare(case, edit, kinds=None, base=None):
         with getattr(orig, kind).open('rb') as f:
             odata = f.read()
         o_items, e_items = _read_items(odata, kind), _read_items(data, kind)
+        if kind == 'pptx' and o_items is not None and e_items is not None:
+            _keep_ppt_ratio(o_items, e_items, cur)
         rows = []
         if o_items is None or e_items is None:
             report['notes'].append(f'{label}: 표를 읽지 못해 구매 사양 비교를 건너뛰었습니다.')

@@ -2306,8 +2306,10 @@ def _server_cols(v, ws, r, off, legacy=None):
         gm = text(_cell_value(ws.cell(r, g[0]).value)) if g else ''
         d['gpus'] = [{'model': gm, 'qty': clean_num(num(ws.cell(r, g[1]).value)) if g[1] and num(ws.cell(r, g[1]).value) is not None else ''}] \
             if gm and gm != '-' else []
-    d['disk1_unit'] = _unit_of(ws.cell(r, column_index_from_string('S') + off), 'TB')
-    d['disk2_unit'] = _unit_of(ws.cell(r, column_index_from_string('W') + off), 'GB')
+    # 단위: 칸 표시 형식 → 값에 붙은 글자('3.2TB') → 크기로 판단 (2026-12-21: 사람이 빈 Disk2 칸에 3.2를 적으면
+    # 형식이 없어 GB로 읽혀 PPT의 3.2TB와 달라지고, 수정본 비교에서 반영이 빠지던 문제)
+    for key, col in (('disk1', 'S'), ('disk2', 'W')):
+        d[key], d[f'{key}_unit'] = _size_unit(ws.cell(r, column_index_from_string(col) + off), d.get(key))
     # 글자 칸에 숫자가 온 경우(2024 양식 메모리 '32' 등)는 글자로 (기준정보 코드 찾기·용량 계산이 글자를 기대, 2026-12-14)
     for key in ('os', 'cpu', 'mem', 'hba', 'nic', 'gpu', 'disk1_type', 'disk2_type'):
         if isinstance(d.get(key), (int, float)) and not isinstance(d.get(key), bool):
@@ -2336,8 +2338,29 @@ def _unit_of(cell, default=''):
     return default
 
 
+DISK_TB_BELOW = 100   # 단위를 모를 때: 100 미만은 TB(3.2·7.68), 이상은 GB(480·960·1920)
+_SIZE_TEXT = re.compile(r'^\s*([0-9]+(?:\.[0-9]+)?)\s*(TB|GB|T|G)\s*$', re.I)
+
+
+def _size_unit(cell, size):
+    """디스크 크기 칸 → (크기, 단위). 표시 형식에 단위가 있으면 그것, '3.2TB'처럼 글자로 적었으면 숫자와 단위를 나누고,
+    둘 다 없으면 크기로 정한다 (사람이 새로 적은 칸은 형식이 없음, 2026-12-21)"""
+    u = _unit_of(cell, '')
+    m = _SIZE_TEXT.match(size) if isinstance(size, str) else None
+    if m:
+        size = clean_num(float(m.group(1)))
+        u = u or ('TB' if m.group(2).upper().startswith('T') else 'GB')
+    if u:
+        return size, u
+    n = num(size)
+    if n is None:
+        return size, ''
+    return size, 'TB' if n < DISK_TB_BELOW else 'GB'
+
+
 def _storage_disk(v, r, size_cell, usable_cell=None):
-    d = {'type': text(v(r, 'H')), 'size': v(r, 'J'), 'unit': _unit_of(size_cell, 'TB'), 'count': v(r, 'K'),
+    size, unit = _size_unit(size_cell, v(r, 'J'))
+    d = {'type': text(v(r, 'H')), 'size': size, 'unit': unit or 'TB', 'count': v(r, 'K'),
          'ratio': v(r, 'L')}
     # usable(N)을 직접 넣은 줄 (2026-12-11): 가용율이 비었거나, 크기 × (개수 - 2) × 가용율과 다르면 usable을 입력값으로 읽음
     #   (같은 종류 묶음이면 가용율은 묶음 개수 합으로 계산되어 이 줄만으로는 맞지 않음) → 가용율은 거꾸로 계산
