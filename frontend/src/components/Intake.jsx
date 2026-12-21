@@ -4,6 +4,7 @@ import {
   AlertTriangle, ExternalLink, Save, Eye, Wand2, Cpu, Monitor, Send, PackageCheck, History,
 } from 'lucide-react';
 import { apiJson, apiFetch, jsonBody, API_BASE_URL } from '../api/client';
+import ModelPicker from './ModelPicker';
 import RackDiagram from './RackDiagram';
 import { PjtPicker } from './Receiving';
 import RearPanel from './RearPanel';
@@ -131,7 +132,7 @@ function ServerFields({ value, onChange }) {
         <div className="col-span-2"><label className={label}>호스트명</label><input className={`${input} w-full font-mono`} value={value.hostname} onChange={(e) => set('hostname', e.target.value)} placeholder="예: T1-ADC-DB-A" /></div>
         <div className="col-span-2"><label className={label}>제조사 S/N (겹치면 저장 안 됨)</label><input className={`${input} w-full font-mono`} value={value.serial_number} onChange={(e) => set('serial_number', e.target.value)} /></div>
         <div><label className={label}>제조사</label><input className={`${input} w-full`} value={value.maker} onChange={(e) => set('maker', e.target.value)} /></div>
-        <div><label className={label}>모델</label><input className={`${input} w-full`} value={value.model_name} onChange={(e) => set('model_name', e.target.value)} /></div>
+        <div><label className={label}>모델</label><ModelPicker className={`${input} w-full`} value={value.model_name} onChange={(v) => set('model_name', v)} type={value.asset_type || 'server'} /></div>
         <div><label className={label}>시작 U</label><input className={`${input} w-full`} type="number" min="1" value={value.start_u} onChange={(e) => set('start_u', e.target.value)} /></div>
         <div><label className={label}>크기 (U)</label><input className={`${input} w-full`} type="number" min="1" value={value.size_u} onChange={(e) => set('size_u', e.target.value)} /></div>
         <div className="col-span-2"><label className={label}>메모</label><textarea className={`${input} w-full`} rows={2} value={value.note} onChange={(e) => set('note', e.target.value)} /></div>
