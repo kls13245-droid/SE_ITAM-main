@@ -32,6 +32,7 @@ from openpyxl.cell.cell import MergedCell
 from openpyxl.utils import column_index_from_string
 
 from assets.services import ValidationError
+from .xlstyle import copy_cell_style
 from . import ppt_embed, resource, spec
 from .models import ReviewCase, ReviewOutput
 
@@ -118,10 +119,8 @@ def copy_sheet(src, dst):
             d = dst.cell(c.row, c.column)
             if not isinstance(c, MergedCell) and not isinstance(d, MergedCell):
                 d.value = c.value
-            if c.has_style:
-                d.font, d.fill, d.border = copy(c.font), copy(c.fill), copy(c.border)
-                d.alignment, d.protection = copy(c.alignment), copy(c.protection)
-                d.number_format = c.number_format
+            if c.has_style:   # 같은 서식 묶음은 번호를 기억해 다시 씀 (xlstyle, 결과 같음 — 2026-12-21 최적화)
+                copy_cell_style(c, d)
     for k, cd in src.column_dimensions.items():
         nd = dst.column_dimensions[k]
         nd.width, nd.hidden, nd.outlineLevel, nd.min, nd.max = cd.width, cd.hidden, cd.outlineLevel, cd.min, cd.max
