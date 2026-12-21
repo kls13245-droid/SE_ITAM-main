@@ -90,3 +90,47 @@ class RearTest(TestCase):
         self.assertEqual(r.status_code, 200, r.content.decode())
         sv.refresh_from_db()
         self.assertIn('mgmt', sv.specs['rear']['links'])
+
+
+class RearFacePhotoTest(TestCase):
+    """2026-12-21: 서버 후면 사진 — 서버 데이터 폴더에만 저장, 로그인한 사람만 받음, PNG·JPG·WEBP만"""
+
+    PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 64
+
+    def setUp(self):
+        import tempfile
+        from django.contrib.auth.models import User
+        from django.test import override_settings
+        User.objects.create_user('rf', password='pw')
+        self.c = Client()
+        self.c.login(username='rf', password='pw')
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ov = override_settings(DATA_DIR=__import__('pathlib').Path(self.tmp.name))
+        self.ov.enable()
+
+    def tearDown(self):
+        self.ov.disable()
+        self.tmp.cleanup()
+
+    def test_upload_and_get(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        m = self.c.get('/api/rear-face/').json()
+        self.assertFalse(m['photo'])
+        self.assertEqual([r['id'] for r in m['layout']['risers']], ['r1', 'r2', 'r3'])
+        self.assertEqual([len(r['slots']) for r in m['layout']['risers']], [3, 3, 2])
+        self.assertEqual(self.c.get('/api/rear-face/img/').status_code, 404)
+        r = self.c.post('/api/rear-face/', {'photo': SimpleUploadedFile('x.txt', b'hello')})
+        self.assertEqual(r.status_code, 400)
+        r = self.c.post('/api/rear-face/', {'photo': SimpleUploadedFile('rear.png', self.PNG)})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.json()['photo'])
+        img = self.c.get('/api/rear-face/img/')
+        self.assertEqual((img.status_code, img['Content-Type']), (200, 'image/png'))
+        self.assertEqual(b''.join(img.streaming_content), self.PNG)
+        # 다시 올리면 바뀜 (JPG)
+        jpg = b'\xff\xd8\xff\xe0' + b'\x00' * 32
+        self.c.post('/api/rear-face/', {'photo': SimpleUploadedFile('rear.jpg', jpg)})
+        img = self.c.get('/api/rear-face/img/')
+        self.assertEqual(img['Content-Type'], 'image/jpeg')
+        # 로그인 안 하면 못 받음
+        self.assertEqual(Client().get('/api/rear-face/img/').status_code, 401)

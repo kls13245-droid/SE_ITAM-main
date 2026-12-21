@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Loader2, X, Link2, Unlink, GripVertical, Plus } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
+import RearPhoto, { RearPhotoUpload } from './RearPhoto';
+import { fitRisers, useRearFace } from './rearFace';
 
 /*
  * 장비 후면 포트 (2026-12-15 박동인) — 사이트 현황(scope=site)·사내 입고(scope=intake) 공통
@@ -92,6 +94,8 @@ export default function RearPanel({ scope, deviceId, showToast, onChanged }) {
   const [pick, setPick] = useState(null);
   const [busy, setBusy] = useState(false);
   const [over, setOver] = useState(null);   // 끌어 놓는 자리 표시
+  const [face, uploadFace] = useRearFace();  // 서버 후면 사진 (있으면 사진 위에서 편집, 2026-12-21)
+  const [upBusy, setUpBusy] = useState(false);
   const url = `/api/rear/${scope}/${deviceId}/`;
   useEffect(() => {
     let live = true;
@@ -140,6 +144,19 @@ export default function RearPanel({ scope, deviceId, showToast, onChanged }) {
     if (r.cards.some(Boolean) && !window.confirm(`Riser와 꽂힌 카드를 함께 뺍니다.${n ? ` 연결 ${n}개도 끊깁니다.` : ''} 뺄까요?`)) return;
     setRisers(risers.filter((_, k) => k !== ri), 'Riser를 뺐습니다.');
   };
+  const dropOnPhoto = (ri, si, card) => {
+    const next = fitRisers(risers, face.layout).map((r, k) => (k === ri ? { ...r, cards: r.cards.map((c, j) => (j === si ? card : c)) } : r));
+    setRisers(next, `${cat.cards.find((c) => c.key === card)?.label}를 넣었습니다.`);
+  };
+  const doUpload = (f) => {
+    setUpBusy(true);
+    uploadFace(f).then(() => showToast?.('후면 사진을 올렸습니다. 모든 서버가 이 사진으로 보입니다.'))
+      .catch((e) => showToast?.(e.message, 'error')).finally(() => setUpBusy(false));
+  };
+  const cardPalette = cat.cards.map((c) => (
+    <div key={c.key} draggable onDragStart={(e) => e.dataTransfer.setData('text/plain', JSON.stringify({ t: 'card', key: c.key }))}
+      className={`cursor-grab active:cursor-grabbing select-none text-xs px-2 py-1.5 rounded-lg bg-white border-2 ${KIND_STYLE[c.kind]} flex items-center gap-1`}><GripVertical size={12} className="text-slate-400" />{c.label}</div>
+  ));
   const dragData = (e) => { try { return JSON.parse(e.dataTransfer.getData('text/plain')); } catch { return null; } };
   const allow = (key) => (e) => { e.preventDefault(); if (over !== key) setOver(key); };
 
@@ -162,7 +179,18 @@ export default function RearPanel({ scope, deviceId, showToast, onChanged }) {
         </div>
       </div>
 
-      {dev.type === 'server' && (
+      {dev.type === 'server' && face?.url && (
+        <div className="mt-3 flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="text-[11px] font-semibold text-slate-500 mr-1">카드 끌어서 넣기</div>
+            {cardPalette}
+          </div>
+          <RearPhoto face={face} risers={risers} cat={cat} ports={dev.ports} links={links} pick={pick} setPick={setPick} busy={busy || upBusy}
+            onDropCard={dropOnPhoto} onRemoveCard={removeCard} onUpload={doUpload} />
+        </div>
+      )}
+
+      {dev.type === 'server' && face && !face.url && (
         <div className="mt-3 flex flex-col lg:flex-row gap-3">
           {/* 부품 상자 */}
           <div className="lg:w-40 shrink-0 flex lg:flex-col flex-wrap gap-1.5">
@@ -224,6 +252,8 @@ export default function RearPanel({ scope, deviceId, showToast, onChanged }) {
           </div>
         </div>
       )}
+
+      {dev.type === 'server' && face && !face.url && <div className="mt-1 text-right"><RearPhotoUpload onUpload={doUpload} busy={upBusy} /></div>}
 
       {dev.type === 'switch' && (
         <div className="mt-3">

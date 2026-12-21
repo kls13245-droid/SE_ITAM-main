@@ -1,0 +1,139 @@
+import { useRef, useState } from 'react';
+import { ImagePlus, Loader2, X } from 'lucide-react';
+
+/*
+ * 서버 후면 사진 (2026-12-21 박동인) — 모든 서버 공통 2U 후면 사진 위에 카드·포트를 얹는다.
+ *  사진은 제조사 저작물이라 Git에 넣지 않고 서버 데이터 폴더에 둔다 (assets/rear_face.py). 없으면 RearPanel이 그림으로 그림.
+ *  슬롯 자리: layout.risers 의 순서 = 사진 위치 (1번째 = 왼쪽 Riser 3슬롯, 2번째 = 가운데 Riser 3슬롯, 3번째 = 아래 슬롯 2개).
+ *  포트 모양(RJ45·SFP·FC)과 꽂힌 케이블은 사진에 어울리게 직접 그린 SVG (외부 그림 안 씀).
+ */
+
+const CABLE = (c) => (
+  /UTP/.test(c) ? '#2563eb' : /DAC/.test(c) ? '#1f2937' : /AOC/.test(c) ? '#f97316' : /MM/.test(c) ? '#06b6d4'
+    : /SM/.test(c) ? '#eab308' : /FC/.test(c) ? '#0ea5e9' : /SAS/.test(c) ? '#ef4444' : '#64748b'
+);
+
+// RJ45 — 짙은 구멍·금색 핀·위쪽 LED 2개
+function Rj45({ link }) {
+  return (
+    <svg viewBox="0 0 26 22" className="h-full w-auto block">
+      <defs><linearGradient id="rjb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#4b5563" /><stop offset="1" stopColor="#1f2937" /></linearGradient></defs>
+      <rect x="0.5" y="0.5" width="25" height="21" rx="1.6" fill="url(#rjb)" stroke="#111827" />
+      <rect x="1.8" y="1.6" width="5" height="2.2" rx="0.6" fill={link ? '#22c55e' : '#374151'} />
+      <rect x="19.2" y="1.6" width="5" height="2.2" rx="0.6" fill={link ? '#f59e0b' : '#374151'} />
+      <path d="M3.5 5h19v11.5h-5v3h-9v-3h-5z" fill="#05070a" />
+      {[0, 1, 2, 3, 4, 5, 6, 7].map((k) => <rect key={k} x={5.6 + k * 2} y="5.6" width="1" height="3" fill="#d4a72c" />)}
+      {link && <g><rect x="4.5" y="6.5" width="17" height="13.5" rx="1" fill={CABLE(link.cable || 'UTP')} /><rect x="9" y="9" width="8" height="2" rx="1" fill="#ffffff55" /></g>}
+    </svg>
+  );
+}
+
+// SFP 케이지 — 은색 철판·까만 입구 (FC는 주황 테두리)
+function Sfp({ link, fc }) {
+  const c = link ? CABLE(link.cable || (fc ? 'FC' : 'DAC')) : null;
+  const lc = link && /광|FC|AOC/.test(link.cable || '');
+  return (
+    <svg viewBox="0 0 34 18" className="h-full w-auto block">
+      <defs><linearGradient id="sfpm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#f1f5f9" /><stop offset="0.5" stopColor="#cbd5e1" /><stop offset="1" stopColor="#94a3b8" /></linearGradient></defs>
+      <rect x="0.5" y="0.5" width="33" height="17" rx="1.2" fill="url(#sfpm)" stroke={fc ? '#ea580c' : '#64748b'} strokeWidth={fc ? 1.4 : 1} />
+      <rect x="3" y="3.2" width="28" height="11.6" rx="0.8" fill="#0b0f14" />
+      <path d="M3 2.2h28" stroke="#ffffffaa" strokeWidth="0.7" />
+      {[6, 12, 18, 24].map((x) => <rect key={x} x={x} y="15.4" width="3" height="1.2" fill="#64748b" />)}
+      {link && (lc
+        ? <g><rect x="4" y="4.2" width="26" height="9.6" rx="1" fill="#e5e7eb" /><rect x="6" y="5.5" width="9" height="7" rx="1" fill={c} /><rect x="19" y="5.5" width="9" height="7" rx="1" fill={c} /></g>
+        : <g><rect x="4" y="4.2" width="26" height="9.6" rx="1" fill={c} /><rect x="6" y="6" width="22" height="2" rx="1" fill="#ffffff44" /><circle cx="27" cy="11" r="1.3" fill="#9ca3af" /></g>)}
+    </svg>
+  );
+}
+
+function PortArt({ p, link }) {
+  if (p.kind === 'rj45' || p.kind === 'mgmt') return <Rj45 link={link} />;
+  return <Sfp link={link} fc={p.kind === 'fc'} />;
+}
+
+const pos = ([x, y, w, h]) => ({ left: `${x}%`, top: `${y}%`, width: `${w}%`, height: `${h}%` });
+
+export default function RearPhoto({ face, risers, cat, ports, links, pick, setPick, busy, onDropCard, onRemoveCard, onUpload }) {
+  const [over, setOver] = useState(null);
+  const fileRef = useRef(null);
+  const byId = Object.fromEntries(ports.map((p) => [p.id, p]));
+  const L = face.layout;
+  const dragData = (e) => { try { return JSON.parse(e.dataTransfer.getData('text/plain')); } catch { return null; } };
+  return (
+    <div className="flex-1 min-w-0">
+      <div className="relative w-full select-none rounded-lg overflow-hidden border border-slate-300 bg-slate-200 shadow-inner">
+        <img src={face.url} alt="서버 후면" className="w-full h-auto block pointer-events-none" draggable={false} />
+        {L.risers.map((t, ri) => t.slots.map((rect, si) => {
+          const r = risers[ri];
+          const c = r?.cards?.[si];
+          const card = c && cat.cards.find((x) => x.key === c);
+          const key = `${ri}-${si}`;
+          const slotNo = L.risers.slice(0, ri).reduce((a, x, k) => a + Math.max(x.slots.length, risers[k]?.cards.length || 0), 0) + si + 1;
+          if (card && r) {
+            return (
+              <div key={key} style={pos(rect)} className="absolute group rounded-[3px] border border-slate-500/70 shadow-[inset_0_1px_0_#fff,0_1px_2px_#0004] flex items-center pl-[2.5%] pr-[1.5%]"
+                title={`S${slotNo} · ${card.label}`}>
+                <div className="absolute inset-0 rounded-[3px] -z-0" style={{ background: 'linear-gradient(180deg,#eef1f4,#c9d0d8 55%,#aab3bd)' }} />
+                <div className="absolute left-[1%] top-[18%] bottom-[18%] w-[1.6%] -z-0" style={{ background: 'repeating-linear-gradient(180deg,#64748b 0 2px,transparent 2px 4px)' }} />
+                <div className="relative flex items-center gap-[3%] h-[70%] flex-1 min-w-0 pl-[3%] pt-[2%]">
+                  {Array.from({ length: card.ports }, (_, pi) => {
+                    const pid = `${r.id}s${si + 1}p${pi + 1}`;
+                    const p = byId[pid];
+                    if (!p) return null;
+                    return (
+                      <button key={pid} type="button" onClick={() => setPick(pid)} title={`${p.label}${p.speed ? ` · ${p.speed}` : ''}${links[pid] ? ` → ${links[pid].peer}${links[pid].cable ? ` (${links[pid].cable})` : ''}` : ' · 비어 있음'}`}
+                        className={`h-full relative rounded-[2px] ${pick === pid ? 'ring-2 ring-blue-500 ring-offset-1' : 'hover:ring-2 hover:ring-blue-300'}`}>
+                        <PortArt p={p} link={links[pid]} />
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="absolute left-[3%] -top-[1px] text-[8px] leading-none font-bold text-slate-700 bg-white/85 px-0.5 rounded-b">{(byId[`${r.id}s${si + 1}p1`]?.label || `S${slotNo}`).split('-')[0]}</span>
+                <span className="absolute right-[2%] bottom-[4%] text-[8px] leading-none font-semibold text-slate-600 whitespace-nowrap opacity-0 group-hover:opacity-100 bg-white/90 px-1 rounded">{card.label}</span>
+                <button type="button" onClick={() => onRemoveCard(ri, si)} disabled={busy} aria-label="카드 빼기"
+                  className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-slate-800 text-white items-center justify-center hidden group-hover:flex z-10"><X size={10} /></button>
+              </div>
+            );
+          }
+          return (
+            <div key={key} style={pos(rect)} title={`S${slotNo} 빈 슬롯 — 카드를 끌어 놓기`}
+              onDragOver={(e) => { e.preventDefault(); if (over !== key) setOver(key); }} onDragLeave={() => setOver(null)}
+              onDrop={(e) => { e.preventDefault(); setOver(null); const x = dragData(e); if (x?.t === 'card') onDropCard(ri, si, x.key); }}
+              className={`absolute rounded-[3px] transition flex items-center justify-center ${over === key ? 'bg-blue-500/30 ring-2 ring-blue-500' : 'hover:bg-blue-400/10 hover:ring-1 hover:ring-blue-400/60 ring-dashed'}`}>
+              {over === key && <span className="text-[10px] font-bold text-blue-900 bg-white/80 px-1.5 rounded">S{slotNo}에 넣기</span>}
+            </div>
+          );
+        }))}
+        {byId.mgmt && (
+          <button type="button" style={pos(L.mgmt)} onClick={() => setPick('mgmt')}
+            title={`MGMT (iDRAC·iLO)${links.mgmt ? ` → ${links.mgmt.peer}${links.mgmt.cable ? ` (${links.mgmt.cable})` : ''}` : ' · 비어 있음'}`}
+            className={`absolute rounded-[3px] ${pick === 'mgmt' ? 'ring-2 ring-blue-500 ring-offset-1' : 'ring-2 ring-violet-500/70 hover:ring-blue-400'}`}>
+            {links.mgmt && <span className="absolute inset-[12%] rounded-[2px] opacity-90" style={{ background: CABLE(links.mgmt.cable || 'UTP') }} />}
+            <span className="absolute -top-4 left-1/2 -translate-x-1/2 text-[9px] font-bold text-violet-700 bg-white/90 px-1 rounded whitespace-nowrap">MGMT</span>
+          </button>
+        )}
+      </div>
+      <div className="flex justify-between items-center mt-1 text-[11px] text-slate-500">
+        <span>막힌 슬롯 덮개 자리에 카드를 끌어 놓으세요 · 포트를 누르면 연결 대상을 고릅니다</span>
+        <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden"
+          onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onUpload(f); }} />
+        <button type="button" className="hover:text-slate-800 underline" onClick={() => fileRef.current?.click()}>후면 사진 바꾸기</button>
+      </div>
+    </div>
+  );
+}
+
+// 사진이 없을 때: 올리기 버튼
+export function RearPhotoUpload({ onUpload, busy }) {
+  const ref = useRef(null);
+  return (
+    <>
+      <input ref={ref} type="file" accept="image/png,image/jpeg,image/webp" className="hidden"
+        onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onUpload(f); }} />
+      <button type="button" disabled={busy} onClick={() => ref.current?.click()} title="서버 후면 사진을 올리면 모든 서버가 그 사진 위에서 포트를 편집합니다 (사진은 서버에만 저장)"
+        className="text-[11px] text-slate-500 hover:text-slate-800 inline-flex items-center gap-1 underline">
+        {busy ? <Loader2 size={11} className="animate-spin" /> : <ImagePlus size={11} />} 후면 사진 올리기
+      </button>
+    </>
+  );
+}
