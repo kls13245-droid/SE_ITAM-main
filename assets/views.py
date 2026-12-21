@@ -11,6 +11,7 @@ from django.http import HttpResponse, JsonResponse
 from django.middleware.csrf import get_token
 from django.views.decorators.csrf import ensure_csrf_cookie
 
+from catalog.spec_norm import check_note
 from .models import Building, Campus, FieldAsset, PMRecord, Rack, ServerAsset, UserSetting
 from .services import (
     ValidationError, clean_field_asset, clean_health, field_template_csv, import_field_assets, parse_csv,
@@ -557,6 +558,7 @@ def field_assets(request):
         i['rack'] = rack_link(placed.get(i['id']))
         i['open_incidents'] = open_incs.get(i['id'], [])
         i['size_u_guess'] = guess_size_u(i['model_name'])   # 직접 배치 창에서 차지할 높이 (2026-12-16)
+        i['model_check'] = check_note(i['model_name'], i['hw_type'])   # 표준으로 못 맞춘 모델명 (2026-12-21)
     last = max((i['imported_at'] for i in items if i['imported_at']), default=None)
     unplaced = sum(1 for i in items if not i['rack'])
     return JsonResponse({'items': items, 'last_imported_at': last, 'unplaced': unplaced})
@@ -567,6 +569,7 @@ def field_asset_dict(asset):
     d['rack'] = rack_link(rack_servers_by_field_asset({asset.id}).get(asset.id))
     d['open_incidents'] = _open_incidents({asset.id}).get(asset.id, [])
     d['size_u_guess'] = guess_size_u(asset.model_name)   # 직접 배치 창에서 차지할 높이 (2026-12-16)
+    d['model_check'] = check_note(asset.model_name, asset.hw_type)
     return d
 
 

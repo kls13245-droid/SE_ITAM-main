@@ -1403,8 +1403,9 @@ class ModelChoicesTest(BaseTest):
         ServerAsset.objects.create(rack=self.rack, hostname='sw1', model_name='S5248F-ON', start_u=40, specs={'asset_type': 'switch'})
         ServerAsset.objects.create(rack=self.rack, hostname='s9', model_name='PowerEdge R650', start_u=30)
         d = self.c.get('/api/models/', {'type': 'server'}).json()['models']
-        self.assertEqual([(m['name'], m['count']) for m in d], [('DL360 Gen10', 3), ('PowerEdge R650', 2)])
-        self.assertEqual([m['name'] for m in self.c.get('/api/models/', {'type': 'storage'}).json()['models']], ['Unity 380'])
+        # 저장할 때 표준 표기로 바뀜 (2026-12-21 Spec 통일): PowerEdge R650 → R650, Unity 380 → Unity380H
+        self.assertEqual([(m['name'], m['count']) for m in d], [('DL360 Gen10', 3), ('R650', 2)])
+        self.assertEqual([m['name'] for m in self.c.get('/api/models/', {'type': 'storage'}).json()['models']], ['Unity380H'])
         self.assertEqual([m['name'] for m in self.c.get('/api/models/', {'type': 'switch'}).json()['models']], ['S5248F-ON'])
         self.assertEqual(len(self.c.get('/api/models/').json()['models']), 4)
         self.assertEqual(Client().get('/api/models/').status_code, 401)

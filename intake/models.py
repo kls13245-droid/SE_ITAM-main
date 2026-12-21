@@ -74,7 +74,9 @@ class IntakeServer(models.Model):
         verbose_name = verbose_name_plural = "사내 입고 장비"
 
     def save(self, *args, **kwargs):
+        from assets.models import std_model_name
         self.serial_number = (self.serial_number or '').strip() or None
+        self.model_name = std_model_name(self.model_name, self.asset_type or 'server')
         super().save(*args, **kwargs)
 
     def __str__(self):

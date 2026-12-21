@@ -16,6 +16,8 @@ read_ppt(data, master_lists=None, cpu_names=None) → {'info': {...}, 'items': [
 import io
 import re
 
+from catalog.spec_norm import split_active
+
 from pptx import Presentation
 from pptx.util import Emu
 
@@ -547,10 +549,11 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
             maker_lists = [f'제조사_{kind}'] if block == 'etc' else ['제조사_10G스위치', '제조사_25G스위치', '제조사_1G스위치']
             maker = matched(maker, where, '제조사', *maker_lists)
             model = matched(r['prod'], where, '모델', f'모델_{group}_{maker}', cis=r['cis'])
-            spec_v = matched(r['spec'], where, 'Spec', f'Spec_{group}_{maker}') if r['spec'] else ''
+            spec_t, active = split_active(r['spec'])   # SAN '(24Active)' = 라이선스 → 칸을 나눔 (2026-12-21)
+            spec_v = matched(spec_t, where, 'Spec', f'Spec_{group}_{maker}') if spec_t else ''
             items.append({'block': block, 'kind': kind, 'name': eq, 'usage': hwr['use'] if hwr else '',
                           'maker': maker, 'model': model, 'qty': r['qty'] if r['qty'] is not None else 1,
-                          'note': '', 'data': {'spec': spec_v}})
+                          'note': '', 'data': {'spec': spec_v, **({'active': active} if active else {})}})
             extra = [x['prod'] for x in g['rows'][1:] if _part(x['prod']) not in ('WARRANTY', 'SERVICE')
                      and 'WARRANTY' not in x['spec'].upper()]
             if extra:
@@ -683,7 +686,8 @@ def _hw_item(r):
           'origin': r.get('origin', 'new'), 'data': {}}
     if block == 'etc':
         it['kind'] = _etc_kind(r['host'], r['model'])
-        it['data'] = {'spec': r['spec']}
+        spec_t, active = split_active(r['spec'])
+        it['data'] = {'spec': spec_t, **({'active': active} if active else {})}
     elif block == 'nw':
         it['kind'] = _nw_kind(r['host'], r['spec'])
         it['data'] = {'spec': r['spec']}

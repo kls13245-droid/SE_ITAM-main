@@ -1104,6 +1104,11 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                         <button type="button" onClick={() => setData(k, 'spec', link.spec)} title={`모델 기준: ${link.spec}`}
                           className="block mt-0.5 text-[10px] text-amber-700 hover:underline">모델 기준과 다름 · 기준 값으로</button>
                       )}
+                      {/SAN/i.test(it.kind || '') && (
+                        <span className="flex items-center gap-1 mt-0.5 text-[10px] text-slate-500" title="활성 포트 라이선스 수. 문서에는 'Spec (24Active)'로 이어서 씁니다.">
+                          라이선스 <Inp v={(it.data || {}).active} on={v => setData(k, 'active', v)} w="w-12" ph="24" /> Active
+                        </span>
+                      )}
                     </td>
                     <td className={td}><Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-12" /></td>
                     <td className={td}><Inp v={(it.data || {}).ppt_use} on={v => setData(k, 'ppt_use', v)} w="w-40" ph="HW 자원 현황 용도" /></td>
