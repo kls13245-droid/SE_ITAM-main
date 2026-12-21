@@ -19,4 +19,5 @@ urlpatterns = [
     path('', include('lifecycle.urls')),
     path('', include('intake.urls')),
     path('', include('setupdocs.urls')),
+    path('', include('corpit.urls')),
 ]
