@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { X, Save, Trash2 } from 'lucide-react';
+import ModelPicker from './ModelPicker';
+import { refreshModelChoices } from './modelChoices';
 import { FIELD_STATUSES, HEALTH_VALUES, IPMI_STATUSES, PARTS, PM_STATUSES } from './fieldAssetConstants';
 
 const inputCls = 'w-full border border-slate-300 rounded-lg px-2.5 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500';
@@ -37,6 +39,7 @@ export default function FieldAssetForm({ asset, options, onCancel, onSave }) {
       Object.entries(form).filter(([k, v]) => k === 'id' || (asset[k] ?? '') !== v));
     // 바뀐 게 없으면 저장하지 않는다 (불필요하게 'ITAM에서 수정됨'이 되지 않도록)
     if (!isNew && Object.keys(payload).length === 1) { setSaving(false); onCancel(); return; }
+    refreshModelChoices(); // 새 모델이 다음에 목록에 보이도록
     Promise.resolve(onSave(payload)).finally(() => setSaving(false));
   };
 
@@ -80,7 +83,11 @@ export default function FieldAssetForm({ asset, options, onCancel, onSave }) {
             {text('complex', '단지', { list: 'fa-complex', placeholder: '예: Memory' })}
             {text('site_group', '현장 / 그룹', { list: 'fa-site', placeholder: '예: P1D DM' })}
             {text('product', '제품', { list: 'fa-product', placeholder: '예: DM' })}
-            {text('model_name', 'Model', { placeholder: '예: DL360 Gen10' })}
+            <div>
+              <label className={labelCls}>Model</label>
+              <ModelPicker value={form.model_name} onChange={(v) => setForm(prev => ({ ...prev, model_name: v }))}
+                type={form.hw_type} className={inputCls} placeholder="검색 또는 입력 (예: DL360 Gen10)" />
+            </div>
             {text('serial_number', 'S/N', { className: `${inputCls} font-mono` })}
             {text('warranty_end', '워런티 종료', { type: 'date' })}
           </div>

@@ -1341,3 +1341,19 @@ class RackFacesTest(BaseTest):
             self.assertIsNone(self.name(m), m)
         e = self.rf.match('PowerEdge R360 Server', '', 1, 'server')
         self.assertEqual((e['name'], e['generic']), ('1U 16G Bezel', True))
+
+
+class ModelChoicesTest(BaseTest):
+    """모델 고르기 목록 (2026-12-18): 등록된 모델 많이 쓴 순, 표기만 다른 것 묶기, 종류별"""
+    def test_list(self):
+        for i, (m, t) in enumerate([('DL360 Gen10', 'server'), ('DL360 Gen10', 'server'), ('dl360  gen10', 'server'),
+                                    ('PowerEdge R650', 'server'), ('Unity 380', 'storage'), ('', 'server')]):
+            FieldAsset.objects.create(hostname=f'h{i}', model_name=m, hw_type=t)
+        ServerAsset.objects.create(rack=self.rack, hostname='sw1', model_name='S5248F-ON', start_u=40, specs={'asset_type': 'switch'})
+        ServerAsset.objects.create(rack=self.rack, hostname='s9', model_name='PowerEdge R650', start_u=30)
+        d = self.c.get('/api/models/', {'type': 'server'}).json()['models']
+        self.assertEqual([(m['name'], m['count']) for m in d], [('DL360 Gen10', 3), ('PowerEdge R650', 2)])
+        self.assertEqual([m['name'] for m in self.c.get('/api/models/', {'type': 'storage'}).json()['models']], ['Unity 380'])
+        self.assertEqual([m['name'] for m in self.c.get('/api/models/', {'type': 'switch'}).json()['models']], ['S5248F-ON'])
+        self.assertEqual(len(self.c.get('/api/models/').json()['models']), 4)
+        self.assertEqual(Client().get('/api/models/').status_code, 401)
