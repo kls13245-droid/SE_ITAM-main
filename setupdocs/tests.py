@@ -414,3 +414,59 @@ class SetupDocRackTest(TestCase):
         self.assertIn('심의 없는', rack['reason'])
         r = self.c.get(f"/api/setup-docs/{d['id']}/excel/")
         self.assertIn('Rack 실장도', load_workbook(io.BytesIO(r.content)).sheetnames)
+
+
+class SetupDocRackFaceTest(TestCase):
+    """랙 장비 앞면 그림 (2026-12-21): 심의 PPT·셋업 문서도 유지보수 랙 실장도와 같은 스텐실 그림을 먼저 쓰고, 없으면 벤더 도형"""
+    setUp0, j, make = SetupDocTest.setUp, SetupDocTest.j, SetupDocTest.make
+
+    def setUp(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from django.test import override_settings
+        from PIL import Image
+        from assets import rack_faces
+        self.setUp0()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        o = override_settings(DATA_DIR=Path(tmp.name))
+        o.enable()
+        self.addCleanup(o.disable)
+        rack_faces._cache.update(mtime=None, faces=[])
+        self.addCleanup(rack_faces._cache.update, mtime=None, faces=[])
+        root = rack_faces.root()
+        (root / 'Dell').mkdir(parents=True)
+        Image.new('RGB', (480, 88), (40, 60, 90)).save(root / 'Dell' / 'r760.webp', 'WEBP')
+        (root / 'index.json').write_text(json.dumps([
+            {'vendor': 'Dell', 'name': 'R760 8D 2.5 Front', 'kind': 'front', 'u': 2, 'ratio': 5.5, 'file': 'Dell/r760.webp',
+             'group': 'server', 'family': ''}]), encoding='utf-8')
+
+    def test_setup_rack_uses_stencil_then_vendor_shape(self):
+        d = self.make()
+        rack = self.j('get', f"/api/setup-docs/{d['id']}/rack/")['rack']
+        rows = {r['review_host']: r for r in rack['rows']}
+        self.assertEqual(rows['T1-DM25-DB-A']['face']['file'], 'Dell/r760.webp')   # Dell R760 → 스텐실
+        self.assertIsNone(rows['DM25-PURESTORAGE']['face'])                         # 그림 없음 → 벤더 도형
+        r = self.c.get(f"/api/setup-docs/{d['id']}/excel/")
+        ws = load_workbook(io.BytesIO(r.content))['Rack 실장도']
+        self.assertEqual(len(ws._images), 4)   # R760 4대(DB-A/S, SVR-01·02)에 그림
+        texts = [str(c.value) for row in ws.iter_rows() for c in row if c.value is not None]
+        self.assertFalse(any('R760' in t for t in texts))   # 그림을 얹은 칸은 글 없음 (HOST 칸에 이름)
+
+    def test_ppt_rack_uses_stencil(self):
+        from openpyxl import Workbook
+        from pptx import Presentation
+        from reviews import rack
+        from reviews.engine import make_ppt
+        from reviews.services import diagram_data
+        lay = rack.layout(sv._review_items(self.case), diagram_data(self.case, 'rack'))
+        wb = Workbook()
+        rack.write_sheet(wb.create_sheet(rack.SHEET), lay)
+        prs, log = Presentation(), []
+        make_ppt.fill_rack(prs, wb, log, 'DM25')
+        grp = next(sh for sh in prs.slides[0].shapes if sh.shape_type == 6)
+        pics = [sh for sh in grp.shapes if sh.shape_type == 13]
+        self.assertEqual(len(pics), 4)   # R760 4대만 (기존 OLD-DB는 모델이 없어 도형)
+        self.assertIn('스텐실 그림 4대', log[0])
+        self.assertRegex(log[0], r'^\[완료\] 랙 실장도: 랙 1 .*슬라이드 1')   # 바탕 PPT 합치기가 읽는 문구 그대로

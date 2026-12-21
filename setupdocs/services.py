@@ -645,7 +645,8 @@ def fill_sn(unit, sn):
 #   - 배치(랙 번호·U 위치·크기)는 심의 '구성도 편집 › 랙 실장도'에 저장한 값 그대로 (reviews.services.rack_layout)
 #   - 랙 그림 + 실장 표(No·Product·HOST·전기·LAN·P.IP·V.IP·Private·합계)까지 넣고, 그 오른쪽 요약표·SPEC 표는 넣지 않음
 #     (12/21 수정: 처음엔 실장 표도 뺐으나 그림과 실장 표가 필요한 부분)
-#   - 장비 앞면은 벤더 모양 (PPT 엔진 VENDORS: 몸체 색·벤더 색 귀·벤더 이름)
+#   - 장비 앞면: 유지보수 랙 실장도와 같은 Visio 스텐실 그림(assets.rack_faces)이 있으면 그 그림,
+#     없으면 벤더 모양 (PPT 엔진 VENDORS: 몸체 색·벤더 색 귀·벤더 이름) — 심의 PPT도 같은 순서 (12/21)
 #   - 장비 이름은 셋업 문서 hostname(바꿨으면 바뀐 이름)과 S/N으로 보여 주고, 이 문서 밖 장비(기존·다른 과제)는 회색
 # ---------------------------------------------------------------------------
 RACK_KIND_LABEL = {'server': '서버', 'gpu': 'GPU 서버', 'ctr': '엔트리급 서버', 'switch': '스위치', 'kvm': 'KVM',
@@ -677,6 +678,7 @@ def rack_view(doc):
     empty = {'available': False, 'racks': [], 'rows': [], 'unplaced': [], 'warnings': []}
     if doc.source != 'review' or not doc.case_id:
         return {**empty, 'reason': '심의 없는 문서는 심의 랙 실장도가 없습니다.'}
+    from assets import rack_faces
     from reviews import rack as rk
     from reviews.engine.make_ppt import VENDORS, vendor_of
     from reviews.services import diagram_data, ppt_projects, rack_product
@@ -716,7 +718,8 @@ def rack_view(doc):
                'product': (names.get(d.get('project')) or rack_product(case)) if d['kind'] in ('server', 'gpu') else '',
                'w': v['w'], 'lan': v['lan'], 'pip': v['pip'], 'vip': v['ha'] + v['vm'], 'priv': v['priv'],
                'vendor': vk, 'vendor_label': VENDORS[vk][0], 'vendor_color': VENDORS[vk][1],
-               'vendor_body': VENDORS[vk][2], 'vendor_tint': VENDORS[vk][3]}
+               'vendor_body': VENDORS[vk][2], 'vendor_tint': VENDORS[vk][3],
+               'face': rack_faces.public(rack_faces.for_rack_device(d.get('model'), d.get('maker'), d['size'], d['kind']))}
         racks[d['rack'] - 1]['devs'].append(dev)
         rows.append(dev)
     for r in racks:
