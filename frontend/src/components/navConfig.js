@@ -52,10 +52,10 @@ export const NAV = [
   },
   {
     key: 'corpit', icon: Building, label: '사내 전산', subs: [
-      { key: 'corp_stock', icon: ArrowLeftRight, tone: 'orange', label: '입출고·재고', desc: '창고 재고·입고·출고(지급·투입·공급·폐기)', tabs: [{ view: 'corp_stock' }] },
-      { key: 'corp_ops', icon: Laptop, tone: 'blue', label: '사내 운영', desc: '개인 지급 PC·사내 서버', tabs: [{ view: 'corp_ops' }] },
-      { key: 'corp_rack', icon: Server, tone: 'violet', label: '랙 레이아웃', desc: '사내 전산실·외부 IDC 랙', tabs: [{ view: 'corp_rack' }] },
-      { key: 'corp_pm', icon: CalendarCheck, tone: 'green', label: 'PM', desc: '정기 점검 예정·기록', tabs: [{ view: 'corp_pm' }] },
+      { key: 'corpstock', icon: ArrowLeftRight, tone: 'orange', label: '입출고·재고', desc: '창고 재고·입고·출고(지급·투입·공급·폐기)', tabs: [{ view: 'corpstock' }] },
+      { key: 'corpops', icon: Laptop, tone: 'blue', label: '사내 운영', desc: '개인 지급 PC·사내 서버', tabs: [{ view: 'corpops' }] },
+      { key: 'corprack', icon: Server, tone: 'violet', label: '랙 레이아웃', desc: '사내 전산실·외부 IDC 랙', tabs: [{ view: 'corprack' }] },
+      { key: 'corppm', icon: CalendarCheck, tone: 'green', label: 'PM', desc: '정기 점검 예정·기록', tabs: [{ view: 'corppm' }] },
     ],
   },
   {

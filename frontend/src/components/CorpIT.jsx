@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Plus, Upload, Download, MapPin, X, ArrowRightLeft, Undo2, UserRoundCog, Wrench, Trash2, Pencil, Search,
 } from 'lucide-react';
@@ -9,7 +10,7 @@ import RackDiagram from './RackDiagram';
 
 /*
  * 사내 전산 (2026-12-21 박정식 요청) — 설계 docs/superpowers/specs/2026-12-21-corpit-design.md
- *  화면 키: corp_stock(입출고·재고, 유지보수 › 사내 재고 'stock' 도 같은 화면) · corp_ops(사내 운영) · corp_rack(랙 레이아웃) · corp_pm(PM)
+ *  화면 키: corpstock(입출고·재고, 유지보수 › 사내 재고 'stock' 도 같은 화면) · corpops(사내 운영) · corprack(랙 레이아웃) · corppm(PM)
  *  장비 키 = 관리코드 + H/W S/N (PJT 코드 없음). 운영 팀 · 관리 담당 정/부 · 운영 위치(사무실·창고·사내 전산실·외부 IDC)
  *  상태: 재고(창고) → 개인 지급(사무실) / 사내 서버 운영(전산실·IDC·랙) → 회수(창고) …, 고객사 공급·폐기는 끝
  */
@@ -36,9 +37,12 @@ const today = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10)
 
 const Badge = ({ a }) => <span className={`px-2 py-0.5 rounded-full border text-xs whitespace-nowrap ${STATUS_CLS[a.status]}`}>{a.status_label}</span>;
 
+// 창·옆 창은 body 에 그린다: 본문(main)이 z-0 쌓임 맥락이라 그 안에서는 상단 메뉴(z-40) 위로 올라갈 수 없음
+const toBody = (node) => createPortal(node, document.body);
+
 function Modal({ title, onClose, children, wide }) {
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4" onMouseDown={onClose}>
+  return toBody(
+    <div className="fixed inset-0 z-[70] bg-slate-900/40 flex items-center justify-center p-4" onMouseDown={onClose}>
       <div className={`bg-white rounded-2xl shadow-xl w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} max-h-[90vh] flex flex-col`} onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between px-5 py-3 border-b border-slate-200">
           <h3 className="font-bold text-slate-800">{title}</h3>
@@ -132,7 +136,7 @@ function EventModal({ meta, asset, kind: kind0, preset = {}, onDone, onClose, sh
   return (
     <Modal title={`${titles[kind]} · ${asset.mgmt_no}`} onClose={onClose}>
       <p className="text-xs text-slate-500 mb-3">{asset.kind_label} · {asset.model_name || '-'} · S/N {asset.serial_number} · 지금: {asset.status_label}{asset.where ? ` (${asset.where})` : ''}</p>
-      {asset.status === 'STOCK' && kind0 !== 'MOVE' && (
+      {asset.status === 'STOCK' && kind0 !== 'MOVE' && !preset.rack && (
         <div className="flex gap-1 mb-4">
           {OUT_KINDS.map(([k, l]) => (
             <button key={k} onClick={() => setKind(k)} className={`px-3 py-1.5 rounded-lg text-sm border ${kind === k ? 'bg-slate-800 text-white border-slate-800' : 'bg-white border-slate-300 text-slate-600'}`}>{l}</button>
@@ -217,8 +221,8 @@ function AssetDrawer({ id, meta, onClose, onChanged, showToast, askDelete }) {
   if (!a) return null;
   const row = (k, v) => <div className="flex text-sm py-1 border-b border-slate-100"><span className="w-28 shrink-0 text-slate-500">{k}</span><span className="text-slate-800 break-all">{v || '-'}</span></div>;
   const ended = a.status === 'SUPPLIED' || a.status === 'DISPOSED';
-  return (
-    <div className="fixed inset-y-0 right-0 z-40 w-full max-w-md bg-white shadow-2xl border-l border-slate-200 flex flex-col">
+  return toBody(
+    <div className="fixed inset-y-0 right-0 z-[60] w-full max-w-md bg-white shadow-2xl border-l border-slate-200 flex flex-col">
       <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between">
         <div>
           <div className="font-mono font-bold text-slate-800">{a.mgmt_no}</div>
@@ -501,7 +505,7 @@ function OpsView({ meta, tick, open, refresh, showToast }) {
 }
 
 function RackView({ meta, tick, open, refresh, showToast }) {
-  const places = meta.locations.filter((l) => l.kind === 'ROOM' || l.kind === 'IDC');
+  const places = meta.locations.filter((l) => l.kind === 'ROOM' || l.kind === 'IDC').sort((x, y) => (x.kind === y.kind ? 0 : x.kind === 'ROOM' ? -1 : 1));
   const [locId, setLocId] = useState(null);
   const [rackId, setRackId] = useState(null);
   const [racks, setRacks] = useState([]);
@@ -561,7 +565,7 @@ function RackView({ meta, tick, open, refresh, showToast }) {
           {!loose.length && <p className="text-sm text-slate-500">넣을 수 있는 서버가 없습니다. 재고 서버를 입고하거나, 운영 서버의 위치를 이곳으로 옮겨 주세요.</p>}
           {loose.map((a) => (
             <button key={a.id} className="w-full text-left border border-slate-200 rounded-lg px-3 py-2 mb-1.5 hover:bg-violet-50"
-              onClick={() => setModal({ t: 'event', a, kind: a.status === 'STOCK' ? 'OUT_SERVER' : 'MOVE' })}>
+              onClick={() => setModal({ t: 'event', a, u: modal.u, kind: a.status === 'STOCK' ? 'OUT_SERVER' : 'MOVE' })}>
               <span className="font-mono font-bold">{a.mgmt_no}</span> <span className="text-sm text-slate-600">{a.model_name}</span> <Badge a={a} />
             </button>
           ))}
@@ -635,7 +639,7 @@ export function ToCorpStockModal({ server, onClose, onDone, showToast: rawToast 
 }
 
 // ---------------------------------------------------------------------------
-const TITLES = { corp_stock: '입출고·재고', stock: '사내 재고 (입출고·재고)', corp_ops: '사내 운영', corp_rack: '랙 레이아웃', corp_pm: 'PM' };
+const TITLES = { corpstock: '입출고·재고', stock: '사내 재고 (입출고·재고)', corpops: '사내 운영', corprack: '랙 레이아웃', corppm: 'PM' };
 const EMPTY_META = { locations: [], racks: [], teams: [], people: [], counts: {} };
 
 export default function CorpIT({ view, showToast: rawToast, askDelete }) {
@@ -648,7 +652,7 @@ export default function CorpIT({ view, showToast: rawToast, askDelete }) {
   useEffect(() => { loadMeta(); }, [loadMeta, tick]);
   const refresh = () => setTick((t) => t + 1);
   const props = { meta, tick, open: setOpenId, refresh, showToast };
-  const kind = view === 'stock' ? 'corp_stock' : view;
+  const kind = view === 'stock' ? 'corpstock' : view;
   const summary = useMemo(() => [['STOCK', '재고'], ['ASSIGNED', '개인 지급'], ['INSERVICE', '사내 서버']].map(([k, l]) => `${l} ${meta.counts[k] ?? 0}`).join(' · '), [meta]);
   return (
     <div className="flex-1 flex flex-col min-h-0 p-4 gap-3">
@@ -664,10 +668,10 @@ export default function CorpIT({ view, showToast: rawToast, askDelete }) {
           창고 위치가 없습니다. [위치 관리]에서 창고·사무실·사내 전산실·외부 IDC를 먼저 추가해 주세요.
         </div>
       )}
-      {kind === 'corp_stock' && <StockView {...props} />}
-      {kind === 'corp_ops' && <OpsView {...props} />}
-      {kind === 'corp_rack' && <RackView {...props} />}
-      {kind === 'corp_pm' && <PMView {...props} />}
+      {kind === 'corpstock' && <StockView {...props} />}
+      {kind === 'corpops' && <OpsView {...props} />}
+      {kind === 'corprack' && <RackView {...props} />}
+      {kind === 'corppm' && <PMView {...props} />}
       {openId && <AssetDrawer id={openId} meta={meta} onClose={() => setOpenId(null)} onChanged={refresh} showToast={showToast} askDelete={askDelete} />}
       {locModal && <LocationModal meta={meta} onClose={() => setLocModal(false)} reload={loadMeta} showToast={showToast} />}
     </div>

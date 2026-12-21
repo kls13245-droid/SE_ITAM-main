@@ -1155,8 +1155,8 @@ export default function App() {
             <SetupDocs showToast={showToast} user={currentUser} />
           ) : view === 'intake' ? (
             <Intake showToast={showToast} onSiteChanged={() => fetchSiteData(true)} onOpenReview={(id) => { setReviewPick(null); setSearchFocus((f) => ({ view: 'reviews', id, n: (f?.n || 0) + 1 })); setView('reviews'); setSearchTerm(''); }} />
-          ) : ['corp_stock', 'corp_ops', 'corp_rack', 'corp_pm', 'stock'].includes(view) ? (
-            <CorpIT key={view === 'stock' ? 'corp_stock' : view} view={view} showToast={showToast} askDelete={askDelete} />
+          ) : ['corpstock', 'corpops', 'corprack', 'corppm', 'stock'].includes(view) ? (
+            <CorpIT key={view === 'stock' ? 'corpstock' : view} view={view} showToast={showToast} askDelete={askDelete} />
           ) : COMING_SOON[view] ? (
             <ComingSoon {...COMING_SOON[view]} />
           ) : view === 'workboard' ? (
