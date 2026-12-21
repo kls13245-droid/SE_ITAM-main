@@ -1593,18 +1593,14 @@ def sw_base(case, items=None):
 
 def base_vm_names(case, items=None):
     """원본(바탕 엑셀·올린 엑셀의 리소스 산정 시트 → 원본 PPT SW 구성도) VM 이름 {줄 id: [이름]} (2026-12-16)"""
-    from . import resource, swarch
+    from . import swarch
     from .ppt_read import squash
     items = case_items(case) if items is None else items
     out = {}
     for f in (case.base_excel, case.source_excel):
         if not f:
             continue
-        try:
-            with f.open('rb') as fh:
-                names = resource.read_excel_vm_names(fh.read())
-        except Exception:
-            names = {}
+        names = _excel_vm_names(f)
         if names:
             by = {squash(h): v for h, v in names.items()}
             for it in items:
@@ -1618,6 +1614,26 @@ def base_vm_names(case, items=None):
 
 
 _RES_XL_CACHE = {}
+_VM_XL_CACHE = {}
+
+
+def _excel_vm_names(f):
+    """올린 엑셀의 리소스 산정 VM 이름 (같은 파일이면 다시 읽지 않음, _excel_res_values와 같은 방식 — 2026-12-21 최적화)
+    한 번 'PPT·엑셀 만들기'에 rack_args·user_args가 각각 불러 같은 파일을 두 번 열던 것"""
+    from . import resource
+    try:
+        key = (getattr(f, 'path', '') or f.name, f.size)
+    except Exception:
+        return {}
+    if key not in _VM_XL_CACHE:
+        try:
+            with f.open('rb') as fh:
+                _VM_XL_CACHE[key] = resource.read_excel_vm_names(fh.read())
+        except Exception:
+            _VM_XL_CACHE[key] = {}
+        if len(_VM_XL_CACHE) > 32:
+            _VM_XL_CACHE.pop(next(iter(_VM_XL_CACHE)))
+    return {h: list(v) for h, v in _VM_XL_CACHE[key].items()}
 
 
 def _excel_res_values(f):

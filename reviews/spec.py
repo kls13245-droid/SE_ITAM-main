@@ -16,6 +16,8 @@ from openpyxl.formatting.rule import FormulaRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import column_index_from_string, get_column_letter
 
+from .xlstyle import set_style
+
 SRC_SHEET = '구매 사양'
 SW_SHEET = 'SW-수량산정'
 CPU_SHEET = 'CPU 호환 모델'
@@ -870,13 +872,10 @@ def unit_format(value, unit, whole=False):
 
 
 def _style_row(ws, r, last_col, fill=None, bold=False, wrap=False):
+    # 서식 번호를 기억해 다시 씀 (xlstyle, 결과 같음 — 2026-12-21 최적화)
+    font, align = FONT_BOLD if bold else FONT, CENTER_WRAP if wrap else CENTER
     for c in range(1, last_col + 1):
-        cell = ws.cell(r, c)
-        cell.border = BORDER
-        cell.alignment = CENTER_WRAP if wrap else CENTER
-        cell.font = FONT_BOLD if bold else FONT
-        if fill:
-            cell.fill = fill
+        set_style(ws.cell(r, c), border=BORDER, alignment=align, font=font, fill=fill or None)
 
 
 def _text_width(v, fmt=''):
@@ -1470,13 +1469,9 @@ def _memo(ws, rng, text_):
 
 def _box(ws, r, c1, c2, fill=None, bold=False):
     """r행 c1~c2열에 테두리·가운데 정렬 (fill이 있으면 바탕색)"""
+    font = FONT_BOLD if bold else FONT
     for c in range(column_index_from_string(c1), column_index_from_string(c2) + 1):
-        cell = ws.cell(r, c)
-        cell.border = BORDER
-        cell.alignment = CENTER_WRAP
-        cell.font = FONT_BOLD if bold else FONT
-        if fill:
-            cell.fill = fill
+        set_style(ws.cell(r, c), border=BORDER, alignment=CENTER_WRAP, font=font, fill=fill or None)
 
 
 def _inputs(ws, r, cols):
