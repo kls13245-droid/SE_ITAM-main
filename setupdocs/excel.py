@@ -167,9 +167,96 @@ def build(doc):
         color='C00000' if not doc.pjt_code else '000000')
     if colors:
         ws.cell(r + 2, 2, '같은 바탕색 = 같은 스토리지의 볼륨 (Storage Group · volume · Storage Volume 칸)').font = Font(color='555555')
+    rack_sheet(wb, doc)
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
+
+
+# 랙 실장도 시트 (2026-12-21): 심의 PPT '[별첨] Rack 실장도'의 랙 그림만 — 장착 위치(랙·U)와 hostname·S/N.
+#   전기·LAN·IP 실장 표, 오른쪽 요약표·SPEC 표는 넣지 않음 (셋업 인원에게 필요한 것은 장착 위치)
+RACK_FILL = {'server': 'DBEAFE', 'gpu': 'C7D2FE', 'ctr': 'E0E7FF', 'switch': 'E5E7EB', 'kvm': 'FEF3C7',
+             'storage': 'DCFCE7', 'shelf': 'ECFDF5', 'etc': 'F3F4F6'}
+OTHER_FILL = 'F3F4F6'
+RACK_SIDE = Side(style='medium', color='3B3F4A')
+
+
+def _dev_text(d):
+    head = d['host'] + ('  (기존)' if d['existing'] and not d['mine'] else '')
+    tail = [x for x in (d['model'] if d['size'] > 1 else '', f"S/N {d['sn']}" if d['sn'] else '') if x]
+    if d['size'] > 1:
+        return '\n'.join([head] + tail)
+    return '  ·  '.join([head] + tail)
+
+
+def rack_sheet(wb, doc):
+    from .services import rack_view
+    view = rack_view(doc)
+    ws = wb.create_sheet('Rack 실장도')
+    ws.page_setup.orientation = 'portrait'
+    ws.page_setup.paperSize = ws.PAPERSIZE_A3
+    ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 1
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_margins = PageMargins(left=0.3, right=0.3, top=0.4, bottom=0.4)
+    ws.print_options.horizontalCentered = True
+    ws.column_dimensions['A'].width = 2
+    ws['B1'] = f'{doc.title}  ·  Rack 실장도 (장착 위치)'
+    ws['B1'].font = Font(bold=True, size=12)
+    if not view['available']:
+        ws['B3'] = view['reason']
+        ws['B3'].font = Font(color='C00000')
+        return ws
+    ws['B2'] = (f"심의 '{view['case_title']}' 구성도 편집 › 랙 실장도 배치 기준 · 이름은 셋업 문서 hostname · "
+                f"회색 = 이 문서 밖 장비(기존·다른 과제)")
+    ws['B2'].font = Font(color='555555', size=9)
+    top_row = 4
+    max_u = 0
+    for i, rk in enumerate(view['racks']):
+        cu = 2 + i * 3            # U 번호 칸
+        cd = cu + 1               # 장비 칸
+        ws.column_dimensions[get_column_letter(cu)].width = 5
+        ws.column_dimensions[get_column_letter(cd)].width = 38
+        ws.column_dimensions[get_column_letter(cd + 1)].width = 3
+        n = rk['u']
+        max_u = max(max_u, n)
+        ws.merge_cells(start_row=top_row, start_column=cu, end_row=top_row, end_column=cd)
+        h = ws.cell(top_row, cu, f"Rack {rk['no']}  ·  {rk['size_text']}")
+        h.font, h.alignment, h.fill = Font(bold=True, color='FFFFFF'), CENTER, PatternFill('solid', fgColor='1F3F99')
+        for k in range(n):
+            u = n - k
+            r = top_row + 1 + k
+            c = ws.cell(r, cu, u)
+            c.alignment, c.font, c.border = CENTER, Font(size=8, color='7F7F7F'), BOX
+            e = ws.cell(r, cd)
+            e.border = Border(left=RACK_SIDE, right=RACK_SIDE, top=Side(style='hair', color='BFBFBF'),
+                              bottom=Side(style='hair', color='BFBFBF'))
+        for d in rk['devs']:
+            r0 = top_row + 1 + (n - d['top'])
+            r1 = r0 + d['size'] - 1
+            if r1 > r0:
+                ws.merge_cells(start_row=r0, start_column=cd, end_row=r1, end_column=cd)
+            c = ws.cell(r0, cd, _dev_text(d))
+            c.alignment = CENTER
+            c.font = Font(bold=d['mine'], size=9, color='1F2328' if d['mine'] else '7F7F7F')
+            fill = PatternFill('solid', fgColor=RACK_FILL.get(d['kind'], 'F3F4F6') if d['mine'] else OTHER_FILL)
+            for rr in range(r0, r1 + 1):
+                cell = ws.cell(rr, cd)
+                cell.fill = fill
+                cell.border = Border(left=RACK_SIDE, right=RACK_SIDE, top=THIN if rr == r0 else None,
+                                     bottom=THIN if rr == r1 else None)
+        last = ws.cell(top_row + n, cd)
+        last.border = Border(left=RACK_SIDE, right=RACK_SIDE, bottom=RACK_SIDE, top=last.border.top)
+    for k in range(max_u):
+        ws.row_dimensions[top_row + 1 + k].height = 15
+    r = top_row + max_u + 2
+    if view['unplaced']:
+        ws.cell(r, 2, '랙 위치 없음 (심의 랙 실장도에 없는 장비 줄): ' +
+                ', '.join(f"{x['host'] or '(hostname 없음)'}" for x in view['unplaced'])).font = Font(color='C00000')
+        r += 1
+    for w in view['warnings']:
+        ws.cell(r, 2, w).font = Font(color='C00000', size=9)
+        r += 1
+    return ws
 
 
 def filename(doc):

@@ -6,7 +6,8 @@ GET  /api/setup-docs/sources/              새 문서에서 고를 심의건
 GET/PUT/DELETE /api/setup-docs/<id>/       자세히 / 고치기(title·pjt_code·product·site·kind·note) / 지우기(작성 중만, 관리자 확인)
 POST /api/setup-docs/<id>/units/           장비 줄 더하기 {kind, hostname, admin_username, admin_password} — 추가 구매와 같아 관리자 확인
 POST /api/setup-docs/<id>/hand-over/       넘기기 (hostname 잠금 → 유지보수 › 5 사내 입고, 12/16 수정)
-GET  /api/setup-docs/<id>/excel/           템플릿 양식 엑셀 내려받기
+GET  /api/setup-docs/<id>/excel/           템플릿 양식 엑셀 내려받기 (+ 'Rack 실장도' 시트, 심의 기반만)
+GET  /api/setup-docs/<id>/rack/            랙 실장도 (심의 '[별첨] Rack 실장도' 배치 + 셋업 hostname·S/N, 2026-12-21)
 PUT/DELETE /api/setup-docs/units/<id>/     장비 줄 고치기(칸·guests·reason — VM 줄 더하기·빼기는 자유) / 지우기(관리자 확인)
 POST /api/setup-docs/<id>/refill-vms/      심의에서 VM 다시 가져오기 (VM 줄 없는 VM 호스트만)
 POST /api/setup-docs/guests/<id>/move/     VM 줄을 다른 서버로 옮기기 {unit} (관리자 확인 없음)
@@ -78,6 +79,11 @@ def excel(request, doc_id):
     resp = HttpResponse(xl.build(doc), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     resp['Content-Disposition'] = f"attachment; filename*=UTF-8''{quote(xl.filename(doc))}"
     return resp
+
+
+@api('GET')
+def rack(request, doc_id):
+    return JsonResponse({'rack': sv.rack_view(SetupDoc.objects.get(id=doc_id))})
 
 
 @api('PUT', 'DELETE')

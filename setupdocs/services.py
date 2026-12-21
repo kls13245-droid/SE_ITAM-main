@@ -260,6 +260,17 @@ def _storage_usable(calc, item_data):
     return f'{clean_num(round(total, 2))}TB'
 
 
+def _review_items(case):
+    """심의 구매 사양 줄(item_dict). 2024 양식처럼 숫자로 온 칸(메모리 32 등)은 글로 — 계산의 CIS 코드 조회가 글만 받음"""
+    from reviews.services import item_dict
+    items = [item_dict(o) for o in case.spec_items.all().order_by('order', 'id')]
+    for d in items:
+        if d['block'] == 'server':
+            d['data'] = {k: (_t(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and k in ('mem', 'cpu') else v)
+                         for k, v in d['data'].items()}
+    return items
+
+
 def _units_from_review(case, project=None):
     """심의 구매 사양 → 장비 줄 계획 [{kind, spec_item, review_name, hostname, model_name, core, mem, os, usable, guests[]}]
     서버(기존 장비 제외)·스토리지·NW(스위치)·ETC(KVM·SAN, Rack은 넣지 않음). 수량 n줄은 대별로 펼침(A/S·01~03).
@@ -275,11 +286,7 @@ def _units_from_review(case, project=None):
     master = spec.Master.from_db()
     res = ReviewDiagram.objects.filter(case=case, kind='res').first()
     res_rows = ((res.data if res else {}) or {}).get('rows') or {}
-    all_items = [item_dict(o) for o in case.spec_items.all().order_by('order', 'id')]
-    for d in all_items:   # 2024 양식처럼 숫자로 온 칸(메모리 32 등)은 글로 — 계산의 CIS 코드 조회가 글만 받음
-        if d['block'] == 'server':
-            d['data'] = {k: (_t(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and k in ('mem', 'cpu') else v)
-                         for k, v in d['data'].items()}
+    all_items = _review_items(case)
     calc = {d['id']: c for d, c in zip(all_items, spec.compute(all_items, master)['rows'])}
     win_ver = next(iter(v for v in spec.win_choice(all_items).values() if v), '')
     items = case.spec_items.all().order_by('order', 'id')
@@ -631,3 +638,80 @@ def fill_sn(unit, sn):
     doc.status = 'DONE' if filled == units.count() else ('RECEIVING' if filled else 'HANDED')
     doc.save()
     return unit
+
+
+# ---------------------------------------------------------------------------
+# 랙 실장도 (2026-12-21 요청): 심의 PPT '[별첨] Rack 실장도'와 같은 배치를 셋업 문서에 붙인다
+#   - 배치(랙 번호·U 위치·크기)는 심의 '구성도 편집 › 랙 실장도'에 저장한 값 그대로 (reviews.services.rack_layout)
+#   - 셋업 인원에게 필요한 것은 '어느 랙 몇 U에 어느 서버가 들어가는지'뿐이라 전기·LAN·IP 실장 표와 오른쪽 요약표·SPEC 표는 넣지 않음
+#   - 장비 이름은 셋업 문서 hostname(바꿨으면 바뀐 이름)과 S/N으로 보여 주고, 이 문서 밖 장비(기존·다른 과제)는 회색
+# ---------------------------------------------------------------------------
+RACK_KIND_LABEL = {'server': '서버', 'gpu': 'GPU 서버', 'ctr': '엔트리급 서버', 'switch': '스위치', 'kvm': 'KVM',
+                   'storage': '스토리지', 'shelf': '디스크 선반', 'etc': '기타'}
+
+
+def _unit_by_rack_key(doc):
+    """셋업 장비 줄 → 심의 랙 키 '<구매 사양 줄 id>#<대 순번>'. 대 순번은 심의 hostname(묶음 이름 펼침)으로 찾고,
+    못 찾으면 같은 구매 사양 줄 안 순서"""
+    from reviews.rack import unit_names
+    out, pos = {}, {}
+    for u in doc.units.select_related('spec_item').order_by('order', 'id'):
+        it = u.spec_item
+        if not it:
+            continue
+        i = pos.get(it.id, 0)
+        pos[it.id] = i + 1
+        names = [n.upper() for n in unit_names(it.name or it.model or '', max(1, int(round(it.qty or 1))))]
+        rv = _t((u.review_values or {}).get('hostname')).upper()
+        if rv and rv in names:
+            i = names.index(rv)
+        key = f'{it.id}#{i}'
+        out.setdefault(key, u)
+    return out
+
+
+def rack_view(doc):
+    """{'available', 'reason', 'racks': [{no, u, size_text, devs: [...]}], 'rows': [...], 'unplaced': [...], 'warnings'}"""
+    empty = {'available': False, 'racks': [], 'rows': [], 'unplaced': [], 'warnings': []}
+    if doc.source != 'review' or not doc.case_id:
+        return {**empty, 'reason': '심의 없는 문서는 심의 랙 실장도가 없습니다.'}
+    from reviews import rack as rk
+    from reviews.services import diagram_data, rack_product
+    case = doc.case
+    try:
+        lay = rk.layout(_review_items(case), diagram_data(case, 'rack'), rack_product(case))
+    except Exception as e:   # 심의 값이 덜 채워져 계산을 못 해도 셋업 문서는 열려야 함
+        return {**empty, 'reason': f'심의 랙 실장도를 계산하지 못했습니다: {e}'}
+    if not lay['racks']:
+        return {**empty, 'reason': '심의 구매 사양에 랙(ETC 유형 Rack) 줄이 없습니다.'}
+    by_key = _unit_by_rack_key(doc)
+    used = set()
+    racks = [{'no': r['no'], 'u': r['u'], 'size_text': r.get('size_text') or f"{r['u']}U", 'devs': []} for r in lay['racks']]
+    rows = []
+    for d in lay['devices']:
+        if d.get('u') is None:
+            continue
+        parent = by_key.get(d.get('parent')) if d['kind'] == 'shelf' else None
+        u = by_key.get(d['key'])
+        if u:
+            used.add(u.id)
+        host = (u.hostname or d['host']) if u else d['host']
+        if parent and parent.hostname:
+            host = f"{parent.hostname} Disk Shelf #{d['key'].rsplit('s', 1)[-1]}"
+        top = d['u'] + d['size'] - 1
+        dev = {'key': d['key'], 'rack': d['rack'], 'u': d['u'], 'top': top, 'size': d['size'], 'kind': d['kind'],
+               'kind_label': RACK_KIND_LABEL.get(d['kind'], d['kind']), 'host': host, 'review_host': d['host'],
+               'model': ' '.join(x for x in (d.get('maker'), d.get('model')) if x),
+               'unit': u.id if u else (parent.id if parent else None), 'sn': (u.serial_number or '') if u else '',
+               'mine': bool(u or parent), 'existing': bool(d.get('existing')),
+               'position': f"U{d['u']}" if d['size'] == 1 else f"U{d['u']}~U{top}"}
+        racks[d['rack'] - 1]['devs'].append(dev)
+        rows.append(dev)
+    for r in racks:
+        r['devs'].sort(key=lambda x: -x['top'])
+    rows.sort(key=lambda x: (x['rack'], -x['top']))
+    unplaced = [{'unit': u.id, 'host': u.hostname, 'kind': u.get_kind_display()}
+                for u in doc.units.order_by('order', 'id') if u.id not in used and u.kind != 'etc']
+    warnings = list(lay.get('warnings') or [])
+    return {'available': True, 'reason': '', 'racks': racks, 'rows': rows, 'unplaced': unplaced, 'warnings': warnings,
+            'case': case.id, 'case_title': case.title}

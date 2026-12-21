@@ -562,6 +562,8 @@ function Editor({ docId, onBack, onListChange, showToast, user }) {
         )}
       </section>
 
+      <RackSection docId={docId} stamp={doc.updated_at} showToast={showToast} />
+
       <div className="grid md:grid-cols-3 gap-3">
         <section className="bg-white border border-slate-200 rounded-xl p-4">
           <h3 className="font-bold text-sm mb-2">심의와 차이 {doc.diffs.length}건</h3>
@@ -605,6 +607,67 @@ function Editor({ docId, onBack, onListChange, showToast, user }) {
     </div>
   );
 
+}
+
+/* 랙 실장도 (2026-12-21 요청) — 심의 PPT '[별첨] Rack 실장도'와 같은 배치를 셋업 문서에서 봄.
+ *  배치는 심의 '구성도 편집 › 랙 실장도'에 저장한 값 그대로, 이름은 셋업 문서 hostname·S/N.
+ *  셋업 인원에게 필요한 것은 장착 위치(랙·U)라 전기·LAN·IP 실장 표와 오른쪽 요약표·SPEC 표는 넣지 않음 */
+const RACK_BG = { server: '#DBEAFE', gpu: '#C7D2FE', ctr: '#E0E7FF', switch: '#E5E7EB', kvm: '#FEF3C7', storage: '#DCFCE7', shelf: '#ECFDF5', etc: '#F3F4F6' };
+const U_PX = 17;
+
+function RackSection({ docId, stamp, showToast }) {
+  const [rack, setRack] = useState(null);
+  const [hover, setHover] = useState(null);
+  useEffect(() => {
+    apiJson(`/api/setup-docs/${docId}/rack/`).then((r) => setRack(r.rack)).catch((e) => showToast(e.message, 'error'));
+  }, [docId, stamp, showToast]);
+  return (
+    <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div className="px-4 py-2.5 flex flex-wrap items-center gap-3 border-b border-slate-200">
+        <h3 className="font-bold text-sm text-slate-800">랙 실장도 · 장착 위치</h3>
+        {rack?.available && <span className="text-[11px] text-slate-500">심의 「{rack.case_title}」 구성도 편집 › 랙 실장도 배치 기준 · 이름은 이 문서 hostname · 회색 = 이 문서 밖 장비(기존·다른 과제)</span>}
+      </div>
+      {!rack ? <div className="p-6 flex justify-center"><Loader2 className="animate-spin text-slate-400" size={18} /></div>
+        : !rack.available ? <p className="text-sm text-slate-400 p-4">{rack.reason}</p> : (
+          <div className="p-4 space-y-3">
+            <div className="flex gap-8 overflow-x-auto pb-1">
+              {rack.racks.map((rk) => (
+                <div key={rk.no} className="shrink-0">
+                  <div className="text-xs font-bold text-white text-center rounded-t-md py-1" style={{ background: '#1F3F99', width: 330 }}>Rack {rk.no} · {rk.size_text}</div>
+                  <div className="flex" style={{ width: 330 }}>
+                    <div className="w-8 shrink-0">
+                      {Array.from({ length: rk.u }, (_, i) => rk.u - i).map((u) => (
+                        <div key={u} className="text-[10px] text-slate-400 text-right pr-1.5 border-b border-slate-100" style={{ height: U_PX, lineHeight: `${U_PX}px` }}>{u}</div>
+                      ))}
+                    </div>
+                    <div className="relative flex-1 bg-slate-50 border-x-[3px] border-b-[3px] border-slate-700" style={{ height: rk.u * U_PX }}>
+                      {Array.from({ length: rk.u }, (_, i) => <div key={i} className="border-b border-slate-200/70" style={{ height: U_PX }} />)}
+                      {rk.devs.map((d) => (
+                        <div key={d.key} onMouseEnter={() => setHover(d.key)} onMouseLeave={() => setHover(null)}
+                          title={`${d.host} · ${d.kind_label}${d.model ? ` · ${d.model}` : ''} · Rack ${d.rack} ${d.position}${d.sn ? ` · S/N ${d.sn}` : ''}${d.host !== d.review_host ? ` · 심의 이름 ${d.review_host}` : ''}`}
+                          className={`absolute inset-x-0.5 rounded-sm border px-1.5 flex flex-col justify-center overflow-hidden ${hover === d.key ? 'ring-2 ring-blue-500 z-10' : ''}`}
+                          style={{ top: (rk.u - d.top) * U_PX + 1, height: d.size * U_PX - 2, background: d.mine ? RACK_BG[d.kind] || '#F3F4F6' : '#F3F4F6', borderColor: d.mine ? '#94A3B8' : '#E5E7EB' }}>
+                          <div className={`text-[11px] leading-tight truncate ${d.mine ? 'font-bold text-slate-800' : 'text-slate-400'}`}>
+                            {d.host}{d.existing && !d.mine ? ' (기존)' : ''}{d.size === 1 && d.sn ? <span className="font-normal text-slate-500"> · S/N {d.sn}</span> : null}
+                          </div>
+                          {d.size > 1 && <div className="text-[10px] leading-tight text-slate-500 truncate">{[d.model, d.sn && `S/N ${d.sn}`].filter(Boolean).join(' · ')}</div>}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {rack.unplaced.length > 0 && (
+              <p className="text-xs text-orange-700 flex items-start gap-1"><CircleAlert size={13} className="shrink-0 mt-px" />
+                랙 위치 없음 {rack.unplaced.length}대 (심의 랙 실장도에 없는 장비 줄): {rack.unplaced.map((x) => x.host || '(hostname 없음)').join(', ')}</p>
+            )}
+            {rack.warnings.map((w) => <p key={w} className="text-xs text-orange-700">{w}</p>)}
+            <p className="text-[11px] text-slate-400">위치를 바꾸려면 심의 ‘구성도 편집 › 랙 실장도’에서 옮기면 이 그림과 심의 PPT 별첨이 함께 바뀝니다. 인쇄용 엑셀의 ‘Rack 실장도’ 시트에도 같은 그림이 들어갑니다.</p>
+          </div>
+        )}
+    </section>
+  );
 }
 
 function SnCell({ u, onSave }) {
