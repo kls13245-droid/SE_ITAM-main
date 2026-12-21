@@ -51,6 +51,10 @@ function PortArt({ p, link }) {
   return <Sfp link={link} fc={p.kind === 'fc'} />;
 }
 
+// 카드 테두리·이름표 색 (RJ45 회색 · SFP 하늘 · FC 주황) — 사진은 가리지 않고 테두리로만 구분
+const KIND_BORDER = { rj45: 'border-slate-600', sfp: 'border-sky-500', fc: 'border-orange-500' };
+const KIND_TAG = { rj45: 'bg-slate-700', sfp: 'bg-sky-600', fc: 'bg-orange-600' };
+
 const pos = ([x, y, w, h]) => ({ left: `${x}%`, top: `${y}%`, width: `${w}%`, height: `${h}%` });
 
 export default function RearPhoto({ face, risers, cat, ports, links, pick, setPick, busy, onDropCard, onRemoveCard, onUpload }) {
@@ -71,10 +75,8 @@ export default function RearPhoto({ face, risers, cat, ports, links, pick, setPi
           const slotNo = L.risers.slice(0, ri).reduce((a, x, k) => a + Math.max(x.slots.length, risers[k]?.cards.length || 0), 0) + si + 1;
           if (card && r) {
             return (
-              <div key={key} style={pos(rect)} className="absolute group rounded-[3px] border border-slate-500/70 shadow-[inset_0_1px_0_#fff,0_1px_2px_#0004] flex items-center pl-[2.5%] pr-[1.5%]"
+              <div key={key} style={pos(rect)} className={`absolute group rounded-[3px] border-2 flex items-center pl-[2.5%] pr-[1.5%] ${KIND_BORDER[card.kind] || KIND_BORDER.rj45}`}
                 title={`S${slotNo} · ${card.label}`}>
-                <div className="absolute inset-0 rounded-[3px] -z-0" style={{ background: 'linear-gradient(180deg,#eef1f4,#c9d0d8 55%,#aab3bd)' }} />
-                <div className="absolute left-[1%] top-[18%] bottom-[18%] w-[1.6%] -z-0" style={{ background: 'repeating-linear-gradient(180deg,#64748b 0 2px,transparent 2px 4px)' }} />
                 <div className="relative flex items-center gap-[3%] h-[70%] flex-1 min-w-0 pl-[3%] pt-[2%]">
                   {Array.from({ length: card.ports }, (_, pi) => {
                     const pid = `${r.id}s${si + 1}p${pi + 1}`;
@@ -88,8 +90,7 @@ export default function RearPhoto({ face, risers, cat, ports, links, pick, setPi
                     );
                   })}
                 </div>
-                <span className="absolute left-[3%] -top-[1px] text-[8px] leading-none font-bold text-slate-700 bg-white/85 px-0.5 rounded-b">{(byId[`${r.id}s${si + 1}p1`]?.label || `S${slotNo}`).split('-')[0]}</span>
-                <span className="absolute right-[2%] bottom-[4%] text-[8px] leading-none font-semibold text-slate-600 whitespace-nowrap opacity-0 group-hover:opacity-100 bg-white/90 px-1 rounded">{card.label}</span>
+                <span className={`absolute left-[2%] -top-[9px] text-[9px] leading-none font-bold text-white px-1 py-[2px] rounded whitespace-nowrap shadow ${KIND_TAG[card.kind] || KIND_TAG.rj45}`}>{card.label}</span>
                 <button type="button" onClick={() => onRemoveCard(ri, si)} disabled={busy} aria-label="카드 빼기"
                   className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-slate-800 text-white items-center justify-center hidden group-hover:flex z-10"><X size={10} /></button>
               </div>
