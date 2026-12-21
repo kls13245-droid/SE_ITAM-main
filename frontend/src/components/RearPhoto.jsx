@@ -41,7 +41,7 @@ function Sfp({ link, fc }) {
       {[6, 12, 18, 24].map((x) => <rect key={x} x={x} y="15.4" width="3" height="1.2" fill="#64748b" />)}
       {link && (lc
         ? <g><rect x="4" y="4.2" width="26" height="9.6" rx="1" fill="#e5e7eb" /><rect x="6" y="5.5" width="9" height="7" rx="1" fill={c} /><rect x="19" y="5.5" width="9" height="7" rx="1" fill={c} /></g>
-        : <g><rect x="4" y="4.2" width="26" height="9.6" rx="1" fill={c} /><rect x="6" y="6" width="22" height="2" rx="1" fill="#ffffff44" /><circle cx="27" cy="11" r="1.3" fill="#9ca3af" /></g>)}
+        : <g><rect x="3.6" y="3.8" width="26.8" height="10.4" rx="1" fill="#e2e8f0" stroke="#64748b" strokeWidth="0.6" /><rect x="5" y="5.2" width="24" height="1.4" rx="0.7" fill="#ffffff" /><rect x="9" y="8.2" width="16" height="4.2" rx="1.2" fill={c} /><rect x="11" y="9.4" width="12" height="1.2" rx="0.6" fill="#ffffff55" /></g>)}
     </svg>
   );
 }
@@ -84,8 +84,9 @@ export default function RearPhoto({ face, risers, cat, ports, links, pick, setPi
                     if (!p) return null;
                     return (
                       <button key={pid} type="button" onClick={() => setPick(pid)} title={`${p.label}${p.speed ? ` · ${p.speed}` : ''}${links[pid] ? ` → ${links[pid].peer}${links[pid].cable ? ` (${links[pid].cable})` : ''}` : ' · 비어 있음'}`}
-                        className={`h-full relative rounded-[2px] ${pick === pid ? 'ring-2 ring-blue-500 ring-offset-1' : 'hover:ring-2 hover:ring-blue-300'}`}>
+                        className={`h-full relative rounded-[2px] ${pick === pid ? 'ring-2 ring-blue-500 ring-offset-1' : links[pid] ? 'ring-2 ring-emerald-400 shadow-[0_0_6px_#34d399]' : 'hover:ring-2 hover:ring-blue-300'}`}>
                         <PortArt p={p} link={links[pid]} />
+                        <span className={`absolute -top-[5px] left-1/2 -translate-x-1/2 w-[6px] h-[6px] rounded-full border border-white ${links[pid] ? 'bg-emerald-400 shadow-[0_0_4px_#34d399]' : 'bg-slate-400'}`} />
                       </button>
                     );
                   })}
@@ -108,14 +109,19 @@ export default function RearPhoto({ face, risers, cat, ports, links, pick, setPi
         {byId.mgmt && (
           <button type="button" style={pos(L.mgmt)} onClick={() => setPick('mgmt')}
             title={`MGMT (iDRAC·iLO)${links.mgmt ? ` → ${links.mgmt.peer}${links.mgmt.cable ? ` (${links.mgmt.cable})` : ''}` : ' · 비어 있음'}`}
-            className={`absolute rounded-[3px] ${pick === 'mgmt' ? 'ring-2 ring-blue-500 ring-offset-1' : 'ring-2 ring-violet-500/70 hover:ring-blue-400'}`}>
+            className={`absolute rounded-[3px] ${pick === 'mgmt' ? 'ring-2 ring-blue-500 ring-offset-1' : links.mgmt ? 'ring-2 ring-emerald-400 shadow-[0_0_6px_#34d399]' : 'ring-2 ring-violet-500/70 hover:ring-blue-400'}`}>
+            <span className={`absolute -top-[5px] -right-[5px] w-[7px] h-[7px] rounded-full border border-white ${links.mgmt ? 'bg-emerald-400' : 'bg-slate-400'}`} />
             {links.mgmt && <span className="absolute inset-[12%] rounded-[2px] opacity-90" style={{ background: CABLE(links.mgmt.cable || 'UTP') }} />}
             <span className="absolute -top-4 left-1/2 -translate-x-1/2 text-[9px] font-bold text-violet-700 bg-white/90 px-1 rounded whitespace-nowrap">MGMT</span>
           </button>
         )}
       </div>
       <div className="flex justify-between items-center mt-1 text-[11px] text-slate-500">
-        <span>막힌 슬롯 덮개 자리에 카드를 끌어 놓으세요 · 포트를 누르면 연결 대상을 고릅니다</span>
+        <span className="flex items-center gap-3 flex-wrap">
+          <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_4px_#34d399]" />사용 중</span>
+          <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-slate-400" />비어 있음</span>
+          <span>· 빈 슬롯에 카드를 끌어 놓고, 포트를 누르면 연결 대상을 고릅니다</span>
+        </span>
         <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden"
           onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onUpload(f); }} />
         <button type="button" className="hover:text-slate-800 underline" onClick={() => fileRef.current?.click()}>후면 사진 바꾸기</button>
