@@ -609,11 +609,91 @@ function Editor({ docId, onBack, onListChange, showToast, user }) {
 
 }
 
-/* 랙 실장도 (2026-12-21 요청) — 심의 PPT '[별첨] Rack 실장도'와 같은 배치를 셋업 문서에서 봄.
- *  배치는 심의 '구성도 편집 › 랙 실장도'에 저장한 값 그대로, 이름은 셋업 문서 hostname·S/N.
- *  셋업 인원에게 필요한 것은 장착 위치(랙·U)라 전기·LAN·IP 실장 표와 오른쪽 요약표·SPEC 표는 넣지 않음 */
-const RACK_BG = { server: '#DBEAFE', gpu: '#C7D2FE', ctr: '#E0E7FF', switch: '#E5E7EB', kvm: '#FEF3C7', storage: '#DCFCE7', shelf: '#ECFDF5', etc: '#F3F4F6' };
-const U_PX = 17;
+/* 랙 실장도 (2026-12-21 요청) — 심의 PPT '[별첨] Rack 실장도'의 랙 그림 + 실장 표(No·Product·HOST·전기·LAN·P.IP·V.IP·Private·합계).
+ *  그 오른쪽 요약표·SPEC 표는 넣지 않음. 배치는 심의 '구성도 편집 › 랙 실장도'에 저장한 값 그대로, HOST는 셋업 문서 hostname.
+ *  장비 앞면은 벤더 모양 (PPT 엔진 VENDORS와 같은 색): 몸체 색 + 양쪽 귀 = 벤더 색 + 벤더 이름 + 베이·포트 무늬 */
+const U_PX = 18;
+const PATTERN = {
+  bays: 'repeating-linear-gradient(90deg, #9AA0A8 0 9px, transparent 9px 11px)',
+  ports: 'repeating-linear-gradient(90deg, #C9CDD3 0 4px, transparent 4px 6px)',
+};
+
+function RackFace({ d }) {
+  const bay = ['server', 'gpu', 'ctr', 'storage', 'shelf'].includes(d.kind) ? 'bays' : d.kind === 'switch' ? 'ports' : null;
+  const body = d.existing ? '#8A8F9C' : `#${d.vendor_body}`;
+  const accent = d.existing ? '#B8BEC6' : `#${d.vendor_color}`;
+  return (
+    <div className="absolute inset-0 flex items-center gap-1.5 px-1.5 overflow-hidden" style={{ background: body, borderLeft: `5px solid ${accent}`, borderRight: `5px solid ${accent}` }}>
+      {d.vendor_label && <span className="text-[9px] font-black tracking-wide shrink-0" style={{ color: accent }}>{d.vendor_label}</span>}
+      <span className="text-[9.5px] text-white/90 truncate flex-1">{d.face_model || d.kind_label}{d.existing ? ' (기존)' : ''}</span>
+      {bay && <span className="shrink-0 self-stretch my-[3px] w-[30%]" style={{ background: PATTERN[bay], opacity: 0.9,
+        maskImage: bay === 'ports' ? 'repeating-linear-gradient(0deg, #000 0 4px, transparent 4px 6px)' : undefined, WebkitMaskImage: bay === 'ports' ? 'repeating-linear-gradient(0deg, #000 0 4px, transparent 4px 6px)' : undefined }} />}
+    </div>
+  );
+}
+
+function RackTable({ rk, hover, setHover }) {
+  const n = rk.u;
+  const at = {};   // U → 장비
+  rk.devs.forEach((d) => { for (let u = d.u; u <= d.top; u += 1) at[u] = d; });
+  // Product 칸: 같은 글이 이어지는 장비끼리 합침 (PPT와 같은 규칙)
+  const prod = {};   // 시작 U → 줄 수, 합쳐진 U는 0
+  for (let u = n; u >= 1;) {
+    const d = at[u];
+    if (!d || !d.product) { u -= 1; continue; }
+    let end = u;
+    while (end - 1 >= 1 && at[end - 1] && at[end - 1].product === d.product) end -= 1;
+    prod[u] = u - end + 1;
+    for (let x = u - 1; x >= end; x -= 1) prod[x] = 0;
+    u = end - 1;
+  }
+  const cell = 'border border-slate-300 text-center text-[11px] px-1';
+  const th = 'border border-slate-300 text-[11px] font-bold px-1.5 py-1 bg-[#DDEBF7]';
+  const rows = [];
+  for (let u = n; u >= 1; u -= 1) {
+    const d = at[u];
+    const start = d && d.top === u;
+    const on = d && hover === d.key;
+    const ev = d ? { onMouseEnter: () => setHover(d.key), onMouseLeave: () => setHover(null) } : {};
+    const tone = d && !d.mine ? 'text-slate-400' : 'text-slate-800';
+    rows.push(
+      <tr key={u} style={{ height: U_PX }}>
+        <td className={`${cell} text-slate-400 w-8`}>{u}</td>
+        {(!d || start) && (
+          <td rowSpan={start ? d.size : 1} className="relative p-0 border-x-[3px] border-slate-700" style={{ width: 230, background: '#F4F5F8', borderTop: '1px solid #E2E5EA', outline: on ? '2px solid #2563EB' : undefined, outlineOffset: -2 }} {...ev}
+            title={d ? `${d.host} · ${d.vendor_label || '제조사 모름'} ${d.model} · Rack ${d.rack} ${d.position}${d.sn ? ` · S/N ${d.sn}` : ''}` : undefined}>
+            {d && <RackFace d={d} />}
+          </td>
+        )}
+        {prod[u] === undefined ? <td className={cell} /> : prod[u] > 0 ? <td rowSpan={prod[u]} className={`${cell} bg-[#EEF2FF]`}>{at[u].product}</td> : null}
+        {(!d || start) && (
+          [['host', d?.host], ['w', d?.w ? `${d.w}W` : ''], ['lan', d?.lan || ''], ['pip', d?.pip || ''], ['vip', d?.vip || ''], ['priv', d?.priv || '']].map(([k, v]) => (
+            <td key={k} rowSpan={start ? d.size : 1} {...ev} className={`${cell} ${tone} ${k === 'host' ? `font-semibold text-left whitespace-nowrap ${on ? 'bg-blue-50' : ''}` : ''}`}>
+              {v}{k === 'host' && d?.sn ? <span className="font-normal text-slate-500 text-[10px]"> · S/N {d.sn}</span> : null}
+            </td>
+          ))
+        )}
+      </tr>,
+    );
+  }
+  return (
+    <div className="shrink-0">
+      <div className="text-xs font-bold text-white text-center rounded-t-md py-1" style={{ background: '#1F3F99' }}>Rack {rk.no} · {rk.size_text}</div>
+      <table className="border-collapse">
+        <thead><tr>{['No', '', 'Product', 'HOST', '전기', 'LAN', 'P.IP', 'V.IP', 'Private'].map((h, i) => <th key={i} className={`${th} ${i === 1 ? 'border-x-[3px] border-x-slate-700' : ''}`}>{h}</th>)}</tr></thead>
+        <tbody>
+          {rows}
+          <tr className="font-bold text-[11px]">
+            <td /><td className="border-t-[3px] border-slate-700" /><td />
+            <td className="text-center py-1">합계</td>
+            <td className="text-center"><span className="bg-yellow-200 px-1">{rk.total.w}W</span></td>
+            {['lan', 'pip', 'vip', 'priv'].map((k) => <td key={k} className="text-center">{rk.total[k]}</td>)}
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 function RackSection({ docId, stamp, showToast }) {
   const [rack, setRack] = useState(null);
@@ -621,49 +701,30 @@ function RackSection({ docId, stamp, showToast }) {
   useEffect(() => {
     apiJson(`/api/setup-docs/${docId}/rack/`).then((r) => setRack(r.rack)).catch((e) => showToast(e.message, 'error'));
   }, [docId, stamp, showToast]);
+  const vendors = rack?.available ? [...new Map(rack.rows.filter((d) => d.vendor_label && !d.existing).map((d) => [d.vendor, d])).values()] : [];
   return (
     <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
       <div className="px-4 py-2.5 flex flex-wrap items-center gap-3 border-b border-slate-200">
-        <h3 className="font-bold text-sm text-slate-800">랙 실장도 · 장착 위치</h3>
-        {rack?.available && <span className="text-[11px] text-slate-500">심의 「{rack.case_title}」 구성도 편집 › 랙 실장도 배치 기준 · 이름은 이 문서 hostname · 회색 = 이 문서 밖 장비(기존·다른 과제)</span>}
+        <h3 className="font-bold text-sm text-slate-800">랙 실장도</h3>
+        {rack?.available && <span className="text-[11px] text-slate-500">심의 「{rack.case_title}」 구성도 편집 › 랙 실장도 배치 기준 · HOST는 이 문서 hostname · 회색 = 이 문서 밖 장비(기존·다른 과제)</span>}
+        {vendors.length > 0 && (
+          <span className="flex flex-wrap gap-2 ml-auto">
+            {vendors.map((d) => <span key={d.vendor} className="text-[10px] font-black px-1.5 py-0.5 rounded" style={{ background: `#${d.vendor_body}`, color: `#${d.vendor_color}`, borderLeft: `4px solid #${d.vendor_color}` }}>{d.vendor_label}</span>)}
+          </span>
+        )}
       </div>
       {!rack ? <div className="p-6 flex justify-center"><Loader2 className="animate-spin text-slate-400" size={18} /></div>
         : !rack.available ? <p className="text-sm text-slate-400 p-4">{rack.reason}</p> : (
           <div className="p-4 space-y-3">
             <div className="flex gap-8 overflow-x-auto pb-1">
-              {rack.racks.map((rk) => (
-                <div key={rk.no} className="shrink-0">
-                  <div className="text-xs font-bold text-white text-center rounded-t-md py-1" style={{ background: '#1F3F99', width: 330 }}>Rack {rk.no} · {rk.size_text}</div>
-                  <div className="flex" style={{ width: 330 }}>
-                    <div className="w-8 shrink-0">
-                      {Array.from({ length: rk.u }, (_, i) => rk.u - i).map((u) => (
-                        <div key={u} className="text-[10px] text-slate-400 text-right pr-1.5 border-b border-slate-100" style={{ height: U_PX, lineHeight: `${U_PX}px` }}>{u}</div>
-                      ))}
-                    </div>
-                    <div className="relative flex-1 bg-slate-50 border-x-[3px] border-b-[3px] border-slate-700" style={{ height: rk.u * U_PX }}>
-                      {Array.from({ length: rk.u }, (_, i) => <div key={i} className="border-b border-slate-200/70" style={{ height: U_PX }} />)}
-                      {rk.devs.map((d) => (
-                        <div key={d.key} onMouseEnter={() => setHover(d.key)} onMouseLeave={() => setHover(null)}
-                          title={`${d.host} · ${d.kind_label}${d.model ? ` · ${d.model}` : ''} · Rack ${d.rack} ${d.position}${d.sn ? ` · S/N ${d.sn}` : ''}${d.host !== d.review_host ? ` · 심의 이름 ${d.review_host}` : ''}`}
-                          className={`absolute inset-x-0.5 rounded-sm border px-1.5 flex flex-col justify-center overflow-hidden ${hover === d.key ? 'ring-2 ring-blue-500 z-10' : ''}`}
-                          style={{ top: (rk.u - d.top) * U_PX + 1, height: d.size * U_PX - 2, background: d.mine ? RACK_BG[d.kind] || '#F3F4F6' : '#F3F4F6', borderColor: d.mine ? '#94A3B8' : '#E5E7EB' }}>
-                          <div className={`text-[11px] leading-tight truncate ${d.mine ? 'font-bold text-slate-800' : 'text-slate-400'}`}>
-                            {d.host}{d.existing && !d.mine ? ' (기존)' : ''}{d.size === 1 && d.sn ? <span className="font-normal text-slate-500"> · S/N {d.sn}</span> : null}
-                          </div>
-                          {d.size > 1 && <div className="text-[10px] leading-tight text-slate-500 truncate">{[d.model, d.sn && `S/N ${d.sn}`].filter(Boolean).join(' · ')}</div>}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              ))}
+              {rack.racks.map((rk) => <RackTable key={rk.no} rk={rk} hover={hover} setHover={setHover} />)}
             </div>
             {rack.unplaced.length > 0 && (
               <p className="text-xs text-orange-700 flex items-start gap-1"><CircleAlert size={13} className="shrink-0 mt-px" />
                 랙 위치 없음 {rack.unplaced.length}대 (심의 랙 실장도에 없는 장비 줄): {rack.unplaced.map((x) => x.host || '(hostname 없음)').join(', ')}</p>
             )}
             {rack.warnings.map((w) => <p key={w} className="text-xs text-orange-700">{w}</p>)}
-            <p className="text-[11px] text-slate-400">위치를 바꾸려면 심의 ‘구성도 편집 › 랙 실장도’에서 옮기면 이 그림과 심의 PPT 별첨이 함께 바뀝니다. 인쇄용 엑셀의 ‘Rack 실장도’ 시트에도 같은 그림이 들어갑니다.</p>
+            <p className="text-[11px] text-slate-400">위치·전기·LAN·IP 값은 심의 ‘구성도 편집 › 랙 실장도’에서 고치면 이 표와 심의 PPT 별첨이 함께 바뀝니다. 인쇄용 엑셀의 ‘Rack 실장도’ 시트에도 같은 그림·표가 들어갑니다.</p>
           </div>
         )}
     </section>

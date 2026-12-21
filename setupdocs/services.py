@@ -643,7 +643,9 @@ def fill_sn(unit, sn):
 # ---------------------------------------------------------------------------
 # 랙 실장도 (2026-12-21 요청): 심의 PPT '[별첨] Rack 실장도'와 같은 배치를 셋업 문서에 붙인다
 #   - 배치(랙 번호·U 위치·크기)는 심의 '구성도 편집 › 랙 실장도'에 저장한 값 그대로 (reviews.services.rack_layout)
-#   - 셋업 인원에게 필요한 것은 '어느 랙 몇 U에 어느 서버가 들어가는지'뿐이라 전기·LAN·IP 실장 표와 오른쪽 요약표·SPEC 표는 넣지 않음
+#   - 랙 그림 + 실장 표(No·Product·HOST·전기·LAN·P.IP·V.IP·Private·합계)까지 넣고, 그 오른쪽 요약표·SPEC 표는 넣지 않음
+#     (12/21 수정: 처음엔 실장 표도 뺐으나 그림과 실장 표가 필요한 부분)
+#   - 장비 앞면은 벤더 모양 (PPT 엔진 VENDORS: 몸체 색·벤더 색 귀·벤더 이름)
 #   - 장비 이름은 셋업 문서 hostname(바꿨으면 바뀐 이름)과 S/N으로 보여 주고, 이 문서 밖 장비(기존·다른 과제)는 회색
 # ---------------------------------------------------------------------------
 RACK_KIND_LABEL = {'server': '서버', 'gpu': 'GPU 서버', 'ctr': '엔트리급 서버', 'switch': '스위치', 'kvm': 'KVM',
@@ -676,10 +678,12 @@ def rack_view(doc):
     if doc.source != 'review' or not doc.case_id:
         return {**empty, 'reason': '심의 없는 문서는 심의 랙 실장도가 없습니다.'}
     from reviews import rack as rk
-    from reviews.services import diagram_data, rack_product
+    from reviews.engine.make_ppt import VENDORS, vendor_of
+    from reviews.services import diagram_data, ppt_projects, rack_product
     case = doc.case
     try:
         lay = rk.layout(_review_items(case), diagram_data(case, 'rack'), rack_product(case))
+        names = {p['id']: p['name'] for p in ppt_projects(case)}
     except Exception as e:   # 심의 값이 덜 채워져 계산을 못 해도 셋업 문서는 열려야 함
         return {**empty, 'reason': f'심의 랙 실장도를 계산하지 못했습니다: {e}'}
     if not lay['racks']:
@@ -699,16 +703,25 @@ def rack_view(doc):
         if parent and parent.hostname:
             host = f"{parent.hostname} Disk Shelf #{d['key'].rsplit('s', 1)[-1]}"
         top = d['u'] + d['size'] - 1
+        v = d['val']
+        vk = vendor_of(d.get('maker'), d.get('model'))
         dev = {'key': d['key'], 'rack': d['rack'], 'u': d['u'], 'top': top, 'size': d['size'], 'kind': d['kind'],
                'kind_label': RACK_KIND_LABEL.get(d['kind'], d['kind']), 'host': host, 'review_host': d['host'],
                'model': ' '.join(x for x in (d.get('maker'), d.get('model')) if x),
+               'face_model': d.get('model') or d.get('maker') or '',   # 앞면 글: 벤더 이름은 따로 표시하므로 모델만
                'unit': u.id if u else (parent.id if parent else None), 'sn': (u.serial_number or '') if u else '',
                'mine': bool(u or parent), 'existing': bool(d.get('existing')),
-               'position': f"U{d['u']}" if d['size'] == 1 else f"U{d['u']}~U{top}"}
+               'position': f"U{d['u']}" if d['size'] == 1 else f"U{d['u']}~U{top}",
+               # 실장 표 칸 (심의 PPT 실장도와 같은 값 · Product는 서버만)
+               'product': (names.get(d.get('project')) or rack_product(case)) if d['kind'] in ('server', 'gpu') else '',
+               'w': v['w'], 'lan': v['lan'], 'pip': v['pip'], 'vip': v['ha'] + v['vm'], 'priv': v['priv'],
+               'vendor': vk, 'vendor_label': VENDORS[vk][0], 'vendor_color': VENDORS[vk][1],
+               'vendor_body': VENDORS[vk][2], 'vendor_tint': VENDORS[vk][3]}
         racks[d['rack'] - 1]['devs'].append(dev)
         rows.append(dev)
     for r in racks:
         r['devs'].sort(key=lambda x: -x['top'])
+        r['total'] = {k: sum(int(x[k] or 0) for x in r['devs']) for k in ('w', 'lan', 'pip', 'vip', 'priv')}
     rows.sort(key=lambda x: (x['rack'], -x['top']))
     unplaced = [{'unit': u.id, 'host': u.hostname, 'kind': u.get_kind_display()}
                 for u in doc.units.order_by('order', 'id') if u.id not in used and u.kind != 'etc']

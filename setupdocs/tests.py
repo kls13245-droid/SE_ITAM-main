@@ -357,7 +357,9 @@ class SetupDocRackTest(TestCase):
                          sorted((x['key'], x['u'], x['size']) for x in rack['rows']))
         # 요약표·전기·LAN 값은 넘기지 않음 (장착 위치만)
         self.assertNotIn('summary', rack)
-        self.assertNotIn('w', a)
+        # 실장 표 값 (심의 PPT와 같은 계산) + 벤더 (Dell R760)
+        self.assertEqual((a['w'], a['priv'], a['vendor'], a['vendor_label']), (660, 2, 'dell', 'DELL'))
+        self.assertEqual(rack['racks'][0]['total']['w'], sum(x['w'] for x in rack['rows']))
         # 모든 장비 줄이 랙에 있음
         self.assertEqual(rack['unplaced'], [])
 
@@ -381,12 +383,20 @@ class SetupDocRackTest(TestCase):
         texts = [str(c.value) for row in ws.iter_rows() for c in row if c.value is not None]
         self.assertTrue(any(t.startswith('Rack 1') for t in texts))
         self.assertTrue(any('T1-DM25-DB-A' in t for t in texts))
-        self.assertTrue(any('OLD-DB' in t and '(기존)' in t for t in texts))
-        for word in ('전력', '합계', 'PDU', 'Public LAN', 'P.IP'):   # 오른쪽 요약표·실장 표 없음
+        self.assertTrue(any('(기존)' in t for t in texts))
+        self.assertIn('OLD-DB', texts)
+        for word in ('PDU', 'Rack Size', '총 합계', '서버수', 'Public LAN'):   # 오른쪽 요약표·SPEC 표 없음
             self.assertFalse(any(word in t for t in texts), word)
+        # 실장 표 머리글과 합계 줄은 있음 (심의 PPT 실장도와 같은 칸)
+        self.assertEqual([ws.cell(5, c).value for c in range(2, 11)],
+                         ['No', None, 'Product', 'HOST', '전기', 'LAN', 'P.IP', 'V.IP', 'Private'])
+        self.assertIn('합계', texts)
         # U 번호 42 → 1
-        self.assertEqual(ws.cell(5, 2).value, 42)
-        self.assertEqual(ws.cell(46, 2).value, 1)
+        self.assertEqual(ws.cell(6, 2).value, 42)
+        self.assertEqual(ws.cell(47, 2).value, 1)
+        # 벤더 모양: Dell R760 → 'DELL' 글자 + Dell 색 귀(왼쪽 굵은 선)
+        dell = next(row for row in range(6, 48) if 'DELL' in str(ws.cell(row, 3).value or ''))
+        self.assertEqual(ws.cell(dell, 3).border.left.color.rgb[-6:], '0076CE')
         # 사내 입고의 셋업 자료 읽기는 첫 시트만 읽으므로 그대로
         from intake.setup_read import read_setup_xlsx
         got = read_setup_xlsx(r.content)
@@ -397,6 +407,10 @@ class SetupDocRackTest(TestCase):
         d = self.j('post', '/api/setup-docs/', {'source': 'none', 'title': '기타 사이트', 'counts': {'server': 1}})['doc']
         rack = self.j('get', f"/api/setup-docs/{d['id']}/rack/")['rack']
         self.assertFalse(rack['available'])
+        from reviews.engine.make_ppt import vendor_of
+        self.assertEqual([vendor_of(m, mo) for m, mo in (('HPE', 'DL360 Gen11'), ('', 'DL380 Gen11'), ('', 'FlashArray//X20'),
+                          ('Pure', 'X20'), ('', 'DCS-7050SX3'), ('', 'Unity XT 380'), ('', 'SN3600B'), ('Dell', 'R360'), ('', '???'))],
+                         ['hpe', 'hpe', 'pure', 'pure', 'arista', 'dell', 'brocade', 'dell', ''])
         self.assertIn('심의 없는', rack['reason'])
         r = self.c.get(f"/api/setup-docs/{d['id']}/excel/")
         self.assertIn('Rack 실장도', load_workbook(io.BytesIO(r.content)).sheetnames)
