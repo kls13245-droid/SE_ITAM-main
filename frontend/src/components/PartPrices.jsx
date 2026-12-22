@@ -55,7 +55,7 @@ export default function PartPrices({ showToast }) {
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-slate-600 text-xs">
             <tr>
-              <th className="w-8" /><th className="text-left px-2 py-2.5">분류</th><th className="text-left px-3">파츠</th><th className="text-right px-3">최신 단가 (원)</th>
+              <th className="w-8" /><th className="text-left px-2 py-2.5">분류</th><th className="text-left px-3">파츠</th><th className="text-right px-3">최신 단가 (원, VAT 별도)</th>
               <th className="text-left px-3">단가 기준일</th><th className="text-left px-3">공급사</th><th className="text-right px-3">이전 대비 (같은 공급사)</th><th className="text-left px-3">공급사별 최신</th>
             </tr>
           </thead>
@@ -102,7 +102,7 @@ function History({ rows, showToast, onSaved }) {
   return (
     <table className="w-full text-sm bg-white border border-slate-200 rounded-lg">
       <thead className="text-xs text-slate-600"><tr>
-        <th className="text-left px-3 py-2">단가 기준일</th><th className="text-right px-3">단가 (원)</th><th className="text-left px-3">공급사</th>
+        <th className="text-left px-3 py-2">단가 기준일</th><th className="text-right px-3">단가 (원, VAT 별도)</th><th className="text-left px-3">공급사</th>
         <th className="text-left px-3">내역</th><th className="text-left px-3">심의건 · 회차</th><th className="text-left px-3">견적서 파일</th>
       </tr></thead>
       <tbody>{rows.map((h, i) => (

@@ -129,7 +129,7 @@ function Cases({ showToast, askDelete, pick, onPick, focusId }) {
                   <span className="shrink-0">산출물 {c.output_count ?? 0}건</span>
                 </div>
                 {c.quote?.round && <div className="text-xs mt-1 truncate">{c.quote.adopted
-                  ? <span className="text-emerald-700">견적 {c.quote.adopted.round}차 · {c.quote.adopted.vendor} {Math.round(c.quote.adopted.total).toLocaleString('ko-KR')}원 채택</span>
+                  ? <span className="text-emerald-700">견적 {c.quote.adopted.round}차 · {c.quote.adopted.vendor} {Math.round(c.quote.adopted.total).toLocaleString('ko-KR')}원 (VAT 별도)</span>
                   : <span className="text-amber-700">견적 {c.quote.round.no}차 · {c.quote.quotes.length ? `${c.quote.quotes.length}건 · 채택 전` : '견적서 없음'}</span>}</div>}
                 {c.pjts?.length ? <PjtChips codes={c.pjts} small /> : <div className="text-[10px] text-amber-600 mt-1">PJT 코드 없음</div>}
               </button>

@@ -291,6 +291,7 @@ class Quote(models.Model):
     fmt = models.CharField(max_length=20, blank=True, verbose_name="양식 (tobedone·tni)")
     conditions = models.JSONField(default=dict, blank=True, verbose_name="기본 조건 (납기·결제·유효기간·보증)")
     total_supply = models.FloatField(null=True, blank=True, verbose_name="견적서 합계 (공급가)")
+    # total_supply는 견적서에 적힌 그대로 (VAT 포함일 수도 있음 → quote_service.vat_kind로 판단)
     read_total = models.FloatField(null=True, blank=True, verbose_name="읽은 줄 합계 (공급가)")
     # 단가 기준일 (2026-12-22 강재규): 파츠별 최신 단가의 '최신'. 등록일이 아니라 파일 이름의 날짜 → 파일이 만들어진 날짜 (quote_date.py)
     PRICE_DATE_SRC = [('name', '파일 이름'), ('file', '파일 만든 날짜'), ('quote', '견적서 견적일'), ('upload', '등록일'),

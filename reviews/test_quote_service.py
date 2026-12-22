@@ -89,7 +89,7 @@ class QuoteServiceTest(TestCase):
         db = q.groups.get(label='T-ATOMS-DB')
         qs.set_group(db, [self.ids['S2-DB-A'], self.ids['S2-DB-S'], self.ids['S2-MST-A']])
         s = qs.round_summary(self.round)
-        self.assertTrue(any('묶음 수량 2 / 매핑 3' in w for w in s['quotes'][0]['warnings']))
+        self.assertTrue(any('견적은 2대인데 구매 사양 서버는 3대가 짝지어짐' in w for w in s['quotes'][0]['warnings']))
 
     def test_tobedone_storage_lump(self):
         sto = SpecItem.objects.create(case=self.case, block='storage', name='DM Storage', maker='NetApp', model='AFF A30',

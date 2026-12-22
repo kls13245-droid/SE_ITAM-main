@@ -66,7 +66,7 @@ def case_dict(c, outputs=False):
     })
     d['passed'] = c.passed
     # 견적 상태 (2026-12-22 강재규): 회차·받은 업체·채택 업체와 금액. 상세에는 단가가 비는 줄도
-    from .quote_service import missing_prices, quote_brief
+    from .quote_service import missing_prices, quote_brief, unmapped_brief
     d['quote'] = quote_brief(c) if c.pk else {'round': None, 'quotes': [], 'adopted': None}
     if hasattr(c, 'item_count'):
         d['item_count'] = c.item_count
@@ -74,6 +74,7 @@ def case_dict(c, outputs=False):
         d['item_count'] = c.spec_items.count() if c.pk else 0
     if outputs:
         d['quote']['missing'] = missing_prices(c) if c.pk and c.input_mode == 'FORM' else []
+        d['quote']['unmapped'] = unmapped_brief(c) if c.pk and c.input_mode == 'FORM' else []
         d['outputs'] = [output_dict(o) for o in c.outputs.select_related('created_by')[:20]]
         d['next_version'] = next_version(c)   # 다음 'PPT·엑셀 만들기' 버전 (수정본 표시 옆 안내)
         try:   # 추진 구분 자동값 (비워 두면 이 값, 2026-12-17)

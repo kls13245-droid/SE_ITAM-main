@@ -112,7 +112,7 @@ class QuoteSyncTest(TestCase):
         return self.client.get(f'/api/reviews/{self.case.id}/').json()
 
     def test_review_shows_quote(self):
-        self.assertEqual(self.detail()['quote'], {'round': None, 'quotes': [], 'adopted': None, 'missing': []})
+        self.assertEqual(self.detail()['quote'], {'round': None, 'quotes': [], 'adopted': None, 'missing': [], 'unmapped': []})
         self.adopted()
         q = self.detail()['quote']
         self.assertEqual((q['round']['no'], q['quotes'], q['adopted']['vendor'], q['adopted']['round']), (1, ['티앤아이'], '티앤아이', 1))
@@ -172,6 +172,58 @@ class QuoteSyncTest(TestCase):
         ses['quote_unlock'] = {str(cid): 1}
         ses.save()
         self.assertEqual(self.send('post', f'/api/reviews/quotes/{qid}/adopt/', {'adopted': True}).status_code, 403)
+
+    # VAT·차이 설명 --------------------------------------------------------
+    def test_vat_included_total_is_not_a_mismatch(self):
+        s = self.imp()
+        q = Quote.objects.get()
+        read = q.read_total
+        for stated, vat, warned in ((read, 'excl', False), (round(read * 1.1), 'incl', False), (read + 5000, '', True)):
+            Quote.objects.filter(id=q.id).update(total_supply=stated)
+            got = self.client.get(f"/api/reviews/quote-rounds/{s['round']['id']}/").json()['quotes'][0]
+            self.assertEqual(got['stated_vat'], vat)
+            self.assertEqual(any('견적서 합계와 다름' in w for w in got['warnings']), warned, got['warnings'])
+            if not warned:
+                self.assertEqual(got['stated_supply'], read)
+        self.assertIn('차이 +5,000', ' '.join(got['warnings']))
+        self.assertEqual(got['total_vat'], round(got['total'] * 1.1))
+
+    def test_vat_merged_parts_judged_each(self):
+        self.imp()
+        s = self.imp(book(make_tobedone_wb(), name='b.xlsx'))
+        a, b = [x['id'] for x in s['quotes']]
+        qa, qb = Quote.objects.get(id=a), Quote.objects.get(id=b)
+        Quote.objects.filter(id=b).update(total_supply=round(qb.read_total * 1.1))
+        Quote.objects.filter(id=a).update(total_supply=qa.read_total)
+        got = self.send('post', f'/api/reviews/quotes/{a}/merge/', {'quotes': [b]}).json()['quotes'][0]
+        self.assertEqual((got['stated_vat'], got['stated_supply']), ('mixed', qa.read_total + qb.read_total))
+        self.assertFalse(any('견적서 합계와 다름' in w for w in got['warnings']))
+        self.assertEqual([p['stated_vat'] for p in got['parts']], ['excl', 'incl'])
+
+    def test_spec_diff_text(self):
+        d = qs.spec_diff
+        self.assertEqual(d('디스크', 'SSD 3.84TB × 4, M.2 480GB × 2', '3.84TB NVMe × 6, 480GB SSD × 2'),
+                         ['3.84TB 디스크 종류 다름: 요청 SSD × 4 / 견적 NVMe × 6'])
+        self.assertEqual(d('메모리', 'DDR5 64 × 8', '64GB × 4'), ['DDR5 64 수량 다름: 요청 8개 / 견적 4개'])
+        self.assertEqual(d('메모리', 'DDR5 64 × 8', '32GB × 16'), ['부품 다름: 요청 DDR5 64 × 8 / 견적 32GB × 16'])
+        self.assertEqual(d('디스크', 'SSD 960GB × 2, HDD 2.4TB × 2', '960GB SSD × 2'), ['견적에 없음: 요청 HDD 2.4TB × 2'])
+
+    def test_row_diffs_and_unmapped_reason(self):
+        o = SpecItem.objects.get(id=self.ids['S2-DB-A'])
+        o.data = {**o.data, 'disks': [o.data['disks'][0], {'type': 'NVMe', 'size': 960, 'unit': 'GB', 'qty': 2}]}
+        o.save()
+        SpecItem.objects.filter(id=self.ids['sw']).delete()
+        s = self.adopted()
+        s = self.client.get(f"/api/reviews/quote-rounds/{s['round']['id']}/").json()
+        qid = str(s['quotes'][0]['id'])
+        row = next(r for r in s['rows'] if r['spec_item'] == o.id and r['category'] == 'disk')
+        self.assertEqual(row['diffs'][qid]['items'], ['960GB 디스크 종류 다름: 요청 NVMe × 2 / 견적 SSD × 2'])
+        self.assertTrue(any('960GB SSD' in x['name'] and x['row'] for x in row['diffs'][qid]['lines']))
+        um = s['unmapped_lines'][qid]
+        self.assertTrue(um)
+        self.assertEqual({x['reason'] for x in um}, {'구매 사양에서 같은 모델·품목을 찾지 못함'})
+        self.assertEqual(sum(x['amount'] for x in um), next(r for r in s['rows'] if r['category'] == 'unmapped')['amounts'][qid])
+        self.assertEqual(self.detail()['quote']['unmapped'][0]['desc'], um[0]['desc'])
 
     # 파츠별 최신 단가 ------------------------------------------------------
     def parts(self, **kw):

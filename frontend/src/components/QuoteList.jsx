@@ -45,7 +45,7 @@ export default function QuoteList({ showToast }) {
           <thead className="bg-slate-50 text-slate-500 text-xs">
             <tr>
               <th className="text-left px-4 py-2.5">PJT 코드</th><th className="text-left px-3">업무명</th><th className="text-left px-3">라인 · 제품</th>
-              <th className="text-left px-3">심의 상태</th><th className="text-left px-3">회차</th><th className="text-left px-3">견적서</th><th className="text-right px-3">채택</th><th className="text-right px-4">수정일</th>
+              <th className="text-left px-3">심의 상태</th><th className="text-left px-3">회차</th><th className="text-left px-3">견적서</th><th className="text-right px-3">채택 (VAT 별도)</th><th className="text-right px-4">수정일</th>
             </tr>
           </thead>
           <tbody>
