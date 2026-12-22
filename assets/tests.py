@@ -1462,3 +1462,86 @@ class HwRackDeleteTogetherTest(BaseTest):
         self.assertEqual((self.sv.rack_id, self.sv.start_u, self.sv.status), (None, None, 'IDLE'))
         self.assertIn('H/W 현황에서 폐기 → 랙에서 뺌', self.sv.history.first().history_change_reason)
         self.assertFalse(self.rack.servers.filter(id=self.sv.id).exists())   # 랙 목록에 안 보임
+
+
+class RackLocationImportTest(BaseTest):
+    """monday 납품 서버 현황 장소·위치 → 랙 위치 (2026-12-22 강민수) — 실제 값과 같은 모양의 가짜 항목"""
+    ITEMS = [
+        {'name': 'P3R | DAQ', 'place': '8층 D/C', 'pos': 'x13 , y55', 'date': '2023-12-29'},
+        {'name': 'P3R | MIDEWS', 'place': '8층 D/C', 'pos': 'X: 13 , Y 55', 'date': '2023-12-29'},
+        {'name': 'SRD | DAQ', 'place': 'SRD 7층', 'pos': 'H06 기둥', 'date': '2023-10-19'},
+        {'name': 'SRD | DAQ', 'place': 'P3 D/C 4층', 'pos': 'X32,Y12', 'date': '2025-11-25'},
+        {'name': 'SRD (D-ARC) | DM', 'place': '5층 D/C', 'pos': 'x:s23 y:s31', 'date': '2024-07-15'},
+        {'name': 'S1 | MMS', 'place': '16라인 D/C', 'pos': '16L 안쪽 X11, Y11'},
+        {'name': 'S1 | AGEIS', 'place': 'EUV 8층', 'pos': '??'},
+        {'name': 'S1 | IRIS', 'place': 'V2 8층 D/C', 'pos': 'X18 Y46 / X19 Y46'},
+        {'name': 'NOPE | DM', 'place': 'C1 3층', 'pos': 'X5, Y24'},
+        {'name': 'S1 | DAMS', 'place': 'P3 4층', 'pos': 'X12, Y42'},
+        {'name': 'S1 | ADC', 'place': '', 'pos': ''},
+    ]
+
+    def setUp(self):
+        super().setUp()
+        from assets import rack_locations
+        self.rl = rack_locations
+        self.p3r = Building.objects.create(campus=self.campus, name='P3R')
+        self.srd = Building.objects.create(campus=self.campus, name='SRD')
+        self.daq = Rack.objects.create(building=self.p3r, name='DAQ-RACK-01')
+        self.mid = Rack.objects.create(building=self.p3r, name='MiDEWS-RACK-01', x='99')
+        self.sdaq = Rack.objects.create(building=self.srd, name='DAQ-RACK-01')
+        self.sdm = Rack.objects.create(building=self.srd, name='DM-RACK-01')
+        self.mms = Rack.objects.create(building=self.building, name='MMS-RACK-01')     # 건물 S1
+        self.aeg = Rack.objects.create(building=self.building, name='AEGIS-RACK-01')
+        self.iris = Rack.objects.create(building=self.building, name='IRIS-RACK-01')
+
+    def run_plan(self, **kw):
+        changes, misses, notes = self.rl.plan(self.ITEMS, **kw)
+        return {c['rack'].id: c['diff'] for c in changes}, misses, notes
+
+    def test_parse(self):
+        self.assertEqual(self.rl.parse_pos('X: 21 , Y 12')[:2], ('21', '12'))
+        self.assertEqual(self.rl.parse_pos('x:s23 y:s31')[:2], ('s23', 's31'))
+        self.assertEqual(self.rl.parse_pos('H06기둥'), ('', '', 'H06기둥', ''))
+        self.assertIn('오타', self.rl.parse_pos('X20, X60')[3])
+        self.assertEqual(self.rl.parse_floor('P2 2.5층'), '2.5F')
+        self.assertEqual(self.rl.parse_floor('X1L OFFICE 2F'), '2F')
+        self.assertEqual(self.rl.parse_floor('P1L-C'), '')
+
+    def test_plan(self):
+        d, misses, notes = self.run_plan()
+        self.assertEqual({k: v[1] for k, v in d[self.daq.id].items()}, {'floor': '8F', 'room': '8층 D/C', 'x': '13', 'y': '55'})
+        self.assertNotIn('x', d[self.mid.id]); self.assertNotIn('y', d[self.mid.id])         # X·Y는 짝: X가 있으면 둘 다 그대로
+        self.assertEqual((d[self.sdaq.id]['x'][1], d[self.sdaq.id]['room'][1]), ('32', 'P3 D/C 4층'))   # 반입일 늦은 것
+        self.assertEqual((d[self.sdm.id]['x'][1], d[self.sdm.id]['y'][1]), ('s23', 's31'))   # 'SRD (D-ARC)' → SRD
+        self.assertEqual((d[self.mms.id]['x'][1], d[self.mms.id]['location'][1]), ('11', '16L 안쪽 X11, Y11'))
+        self.assertEqual(set(d[self.aeg.id]), {'floor', 'room'})                               # AGEIS→AEGIS, 위치 '??' 는 안 넣음
+        self.assertEqual((d[self.iris.id]['x'][1], d[self.iris.id]['location'][1]), ('18', 'X18 Y46 / X19 Y46'))
+        self.assertTrue(any("'NOPE' 건물이 없음" in m for m in misses))
+        self.assertTrue(any("'DAMS' 랙이 없음" in m for m in misses))
+        self.assertTrue(any('반입일이' in n for n in notes))
+
+    def test_apply_and_overwrite(self):
+        changes, _, _ = self.rl.plan(self.ITEMS)
+        self.assertGreater(self.rl.apply(changes), 0)
+        self.daq.refresh_from_db(); self.mid.refresh_from_db()
+        self.assertEqual((self.daq.floor, self.daq.x, self.daq.y), ('8F', '13', '55'))
+        self.assertEqual((self.mid.x, self.mid.y), ('99', ''))
+        changes, _, _ = self.rl.plan(self.ITEMS, overwrite=True)
+        self.rl.apply(changes)
+        self.mid.refresh_from_db()
+        self.assertEqual((self.mid.x, self.mid.y), ('13', '55'))
+
+    def test_command_dry_run_changes_nothing(self):
+        import tempfile
+        from io import StringIO
+        from django.core.management import call_command
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False, encoding='utf-8') as fh:
+            json.dump(self.ITEMS, fh)
+        out = StringIO()
+        call_command('import_rack_locations', file=fh.name, stdout=out)
+        self.assertIn('확인만 했습니다', out.getvalue())
+        self.daq.refresh_from_db()
+        self.assertEqual(self.daq.x, '')
+        call_command('import_rack_locations', file=fh.name, apply=True, stdout=StringIO())
+        self.daq.refresh_from_db()
+        self.assertEqual(self.daq.x, '13')
