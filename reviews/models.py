@@ -301,7 +301,8 @@ class QuoteRound(models.Model):
 
 class Quote(models.Model):
     """공급사 견적서 한 건 (엑셀 시트 하나)"""
-    round = models.ForeignKey(QuoteRound, on_delete=models.CASCADE, related_name='quotes', verbose_name="회차")
+    # 회차가 없으면 '단가용' 견적서 (2026-12-22 강재규): 심의·유지보수 건 없이 파츠 단가 화면에서 올린 것. 파츠 단가에만 쓴다
+    round = models.ForeignKey(QuoteRound, on_delete=models.CASCADE, null=True, blank=True, related_name='quotes', verbose_name="회차")
     vendor = models.CharField(max_length=100, blank=True, verbose_name="공급사")
     maker = models.CharField(max_length=30, blank=True, verbose_name="서버 제조사 (HPE·DELL)")
     quote_no = models.CharField(max_length=100, blank=True, verbose_name="견적 번호")
@@ -335,7 +336,7 @@ class Quote(models.Model):
         verbose_name = verbose_name_plural = "견적서"
 
     def __str__(self):
-        return f"{self.round} {self.vendor} {self.sheet}".strip()
+        return f"{self.round or '단가용'} {self.vendor} {self.sheet}".strip()
 
     def save(self, *args, **kwargs):
         super().save(*args, **kwargs)
