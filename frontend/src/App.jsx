@@ -727,15 +727,21 @@ export default function App() {
 
   const handleDelete = () => {
     const srv = selectedServer;
-    askDelete({
+    // H/W 현황의 같은 장비도 함께 지워지므로 먼저 확인해 경고에 보여 준다 (2026-12-21)
+    apiJson(`/api/server/${srv.id}/delete-check/`).catch(() => ({})).then((chk) => askDelete({
       title: '장비 삭제', target: `${srv.hostname} (U${srv.start_u}${srv.size_u > 1 ? `~U${srv.start_u + srv.size_u - 1}` : ''})`,
       url: `/api/server/delete/${srv.id}/`,
-      warnings: ['장비 정보와 제원이 삭제됩니다. 변경 이력은 관리자 페이지에 남습니다.'],
-      onDone: () => {
+      warnings: [
+        '장비 정보와 제원이 삭제됩니다. 변경 이력은 관리자 페이지에 남습니다.',
+        chk.field_asset
+          ? `H/W 현황의 같은 장비(${chk.field_asset.hostname}${chk.field_asset.site_group ? ` · ${chk.field_asset.site_group}` : ''})도 함께 삭제됩니다.`
+          : 'H/W 현황에는 연결된 장비가 없습니다.',
+      ],
+      onDone: (r) => {
         setSelectedServer(null); setIsEditing(false); fetchSiteData(true);
-        showToast('장비를 삭제했습니다.', 'success');
+        showToast(r.message || '장비를 삭제했습니다.', 'success');
       },
-    });
+    }));
   };
 
 

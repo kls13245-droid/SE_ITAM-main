@@ -1084,7 +1084,7 @@ class FieldAssetBulkDeleteTest(BaseTest):
 
     def test_dry_run_counts_without_deleting(self):
         d = self.go([self.a.id, self.b.id], admin=None, dry_run=True).json()
-        self.assertEqual(d, {'count': 2, 'pm_records': 2, 'rack_servers': 1, 'incidents': 0})
+        self.assertEqual(d, {'count': 2, 'pm_records': 2, 'rack_servers': 1, 'rack_server_names': ['a01'], 'incidents': 0})
         self.assertEqual(FieldAsset.objects.count(), 3)
 
     def test_deletes_selected_only_with_admin(self):
@@ -1093,8 +1093,8 @@ class FieldAssetBulkDeleteTest(BaseTest):
         self.assertEqual(r.json()['deleted'], 2)
         self.assertEqual(list(FieldAsset.objects.values_list('hostname', flat=True)), ['k01'])
         self.assertEqual(PMRecord.objects.count(), 1)                 # 지운 장비의 PM 기록만 같이 삭제
-        self.sv.refresh_from_db()
-        self.assertIsNone(self.sv.field_asset_id)                      # 랙 장비는 남고 연결만 끊김
+        self.assertFalse(ServerAsset.objects.filter(id=self.sv.id).exists())  # 랙 장비도 함께 삭제 (2026-12-21)
+        self.assertIn('랙의 장비 1대도 함께 삭제', r.json()['message'])
 
     def test_needs_admin_and_wrong_password_deletes_nothing(self):
         self.assertEqual(self.go([self.a.id], admin=None).status_code, 403)
@@ -1409,3 +1409,56 @@ class ModelChoicesTest(BaseTest):
         self.assertEqual([m['name'] for m in self.c.get('/api/models/', {'type': 'switch'}).json()['models']], ['S5248F-ON'])
         self.assertEqual(len(self.c.get('/api/models/').json()['models']), 4)
         self.assertEqual(Client().get('/api/models/').status_code, 401)
+
+
+class HwRackDeleteTogetherTest(BaseTest):
+    """H/W 현황 ↔ 사이트 현황(랙): 한쪽에서 삭제·폐기하면 다른 쪽에도 안 남게 (2026-12-21 강민수)"""
+    def setUp(self):
+        super().setUp()
+        self.fa = FieldAsset.objects.create(hostname='hw01', site_group='S1 MMS', complex='기흥', serial_number='SN-AAA1')
+        self.sv = ServerAsset.objects.create(rack=self.rack, hostname='hw01', start_u=5, field_asset=self.fa)
+
+    def test_delete_in_hw_removes_rack_server(self):
+        other = ServerAsset.objects.create(rack=self.rack, hostname='keep', start_u=9)
+        r = self.delete(f'/api/field-assets/delete/{self.fa.id}/')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['rack_servers_deleted'], 1)
+        self.assertFalse(ServerAsset.objects.filter(id=self.sv.id).exists())
+        self.assertTrue(ServerAsset.objects.filter(id=other.id).exists())
+        reason = ServerAsset.history.filter(id=self.sv.id, history_type='-').first().history_change_reason
+        self.assertIn('H/W 현황에서 hw01 삭제 → 함께 삭제', reason)
+
+    def test_unlinked_matched_by_same_serial_only_when_unique(self):
+        self.sv.field_asset = None
+        self.sv.save()
+        ServerAsset.objects.filter(id=self.sv.id).update(serial_number='sn aaa1')        # 표기만 다른 같은 S/N
+        self.assertEqual(self.post('/api/field-assets/bulk-delete/', {'ids': [self.fa.id], 'dry_run': True}).json()['rack_servers'], 1)
+        ServerAsset.objects.create(rack=self.rack, hostname='twin', start_u=20, serial_number='SNAAA1')
+        self.assertEqual(self.post('/api/field-assets/bulk-delete/', {'ids': [self.fa.id], 'dry_run': True}).json()['rack_servers'], 0)
+
+    def test_delete_in_site_removes_hw_asset(self):
+        d = self.c.get(f'/api/server/{self.sv.id}/delete-check/').json()
+        self.assertEqual(d['field_asset']['hostname'], 'hw01')
+        r = self.delete(f'/api/server/delete/{self.sv.id}/')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertIn('H/W 현황의 hw01도 함께 삭제', r.json()['message'])
+        self.assertFalse(FieldAsset.objects.filter(id=self.fa.id).exists())
+
+    def test_site_delete_keeps_hw_when_another_rack_server_uses_it(self):
+        ServerAsset.objects.create(rack=self.rack, hostname='hw01-b', start_u=30, field_asset=self.fa)
+        self.assertIsNone(self.c.get(f'/api/server/{self.sv.id}/delete-check/').json()['field_asset'])
+        self.assertEqual(self.delete(f'/api/server/delete/{self.sv.id}/').status_code, 200)
+        self.assertTrue(FieldAsset.objects.filter(id=self.fa.id).exists())
+
+    def test_site_delete_needs_admin(self):
+        self.assertEqual(self.delete(f'/api/server/delete/{self.sv.id}/', admin=None).status_code, 403)
+        self.assertTrue(FieldAsset.objects.filter(id=self.fa.id).exists())
+        self.assertTrue(ServerAsset.objects.filter(id=self.sv.id).exists())
+
+    def test_status_dispose_takes_out_of_rack(self):
+        r = self.put(f'/api/field-assets/update/{self.fa.id}/', {'status': '폐기'})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.sv.refresh_from_db()
+        self.assertEqual((self.sv.rack_id, self.sv.start_u, self.sv.status), (None, None, 'IDLE'))
+        self.assertIn('H/W 현황에서 폐기 → 랙에서 뺌', self.sv.history.first().history_change_reason)
+        self.assertFalse(self.rack.servers.filter(id=self.sv.id).exists())   # 랙 목록에 안 보임
