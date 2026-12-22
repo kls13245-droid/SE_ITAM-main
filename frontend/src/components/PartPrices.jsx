@@ -3,11 +3,14 @@ import { ChevronDown, ChevronRight, Download, FileSpreadsheet, Loader2, Pencil, 
 import { API_BASE_URL, apiJson, jsonBody } from '../api/client';
 import { btnGhost, input } from './reviewUi';
 import MenuIcon from './MenuIcon';
+import PriceChart from './PriceChart';
+import { addVendors } from './priceSeries';
 
 /*
  * 설계 › H/W Spec 산정 › 파츠 단가 (2026-12-22 강재규)
  *  - 올린 모든 견적서의 부품 단가를 파츠별로 묶어 최신 단가를 보여 준다. 견적서를 올리면 바로 반영 (따로 입력하는 값 없음)
  *  - '최신' = MiSM 등록일이 아니라 단가 기준일: 파일 이름의 날짜 → 파일이 만들어진 날짜. 틀리면 이력에서 고친다
+ *  - 파츠를 누르면 쌓인 단가의 추이 차트(공급사별 선)와 이력 표를 보여 준다
  *  - 증감은 같은 공급사의 바로 앞 단가와 비교
  */
 const won = (v) => (v == null ? '-' : Math.round(v).toLocaleString('ko-KR'));
@@ -26,8 +29,9 @@ export default function PartPrices({ showToast }) {
   const [q, setQ] = useState('');
   const [cat, setCat] = useState('');
   const [open, setOpen] = useState(null);
+  const [vendorOrder, setVendorOrder] = useState([]);   // 차트의 공급사 색 순서 (검색해도 안 바뀜)
   const query = new URLSearchParams({ q, category: cat }).toString();
-  const load = useCallback(() => apiJson(`/api/reviews/part-prices/?${query}`).then(setD).catch(err => showToast(err.message, 'error')), [query, showToast]);
+  const load = useCallback(() => apiJson(`/api/reviews/part-prices/?${query}`).then(r => { setD(r); setVendorOrder(o => addVendors(o, r.items)); }).catch(err => showToast(err.message, 'error')), [query, showToast]);
   useEffect(() => { const t = setTimeout(load, 200); return () => clearTimeout(t); }, [load]);
   const items = d?.items;
 
@@ -51,7 +55,7 @@ export default function PartPrices({ showToast }) {
             className={`px-3 py-1 rounded-full text-sm border ${cat === k ? 'bg-blue-600 border-blue-600 text-white font-bold' : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'}`}>{label}</button>
         ))}
       </div>
-      <div className="bg-white rounded-2xl border border-slate-200 overflow-x-auto">
+      <div className="bg-white rounded-2xl border border-slate-200 overflow-x-auto" style={{ containerType: 'inline-size' }}>
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-slate-600 text-xs">
             <tr>
@@ -79,14 +83,14 @@ export default function PartPrices({ showToast }) {
                         <td className="px-3 text-right whitespace-nowrap tabular-nums"><Diff p={p} /></td>
                         <td className="px-3 text-xs text-slate-600 whitespace-nowrap">{p.vendors.map(v => <div key={v.vendor}>{v.vendor} <b className="tabular-nums">{won(v.price)}</b> <span className="text-slate-500">{v.date}</span></div>)}</td>
                       </tr>
-                      {on && <tr className="bg-slate-50"><td /><td colSpan={7} className="px-3 py-3"><History rows={p.history} showToast={showToast} onSaved={load} /></td></tr>}
+                      {on && <tr className="bg-slate-50"><td /><td colSpan={7} className="px-3 py-3"><PriceChart history={p.history} vendorOrder={vendorOrder} /><History rows={p.history} showToast={showToast} onSaved={load} /></td></tr>}
                     </Fragment>
                   );
                 })}
           </tbody>
         </table>
       </div>
-      {items?.length > 0 && <p className="text-xs text-slate-500">파츠 {items.length}종. 줄을 누르면 단가 이력을 보고 기준일을 고칠 수 있습니다. 같은 날 단가가 여럿이면 낮은 값을 최신으로 봅니다.</p>}
+      {items?.length > 0 && <p className="text-xs text-slate-500">파츠 {items.length}종. 줄을 누르면 단가 추이 차트와 이력을 보고 기준일을 고칠 수 있습니다. 같은 날 단가가 여럿이면 낮은 값을 최신으로 봅니다.</p>}
     </div>
   );
 }
