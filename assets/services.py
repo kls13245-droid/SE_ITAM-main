@@ -945,6 +945,13 @@ def sync_rack_server(asset, placed=None):
     server.specs = specs
     server.model_name = asset.model_name
     server.status = FIELD_STATUS_MAP.get(asset.status, server.status)
+    if (asset.status or "").strip() == "폐기":
+        # H/W 현황에서 폐기 → 사이트 현황 랙에서 뺀다 (기록은 남김) (2026-12-21)
+        before = f"{server.rack.name} · {server.start_u}U"
+        server.rack, server.start_u = None, None
+        server._change_reason = f"H/W 현황에서 폐기 → 랙에서 뺌 ({before})"
+        server.save()
+        return server
     new_name = asset.hostname.strip()
     if new_name and new_name.lower() != server.hostname.lower().split(" (")[0] \
             and not hostname_taken(new_name, exclude_id=server.id, building=server.rack.building):
@@ -1186,3 +1193,50 @@ def move_rack(rack, building, new_name=None):
             asset._change_reason = f"랙 {rack.name} 이동에 따라 위치 변경: {ch['from']} → {ch['to']}"
             asset.save()
     return rack, before, after, check
+
+
+# ---------------------------------------------------------------------------
+# H/W 현황 ↔ 사이트 현황(랙) 함께 지우기 (2026-12-21 강민수)
+#   한쪽에서 삭제·폐기하면 다른 쪽 목록에도 남지 않게 한다.
+#   연결: 랙 장비.field_asset. 연결이 비어 있으면 S/N이 정확히 같은 장비 1대만 같은 장비로 본다.
+# ---------------------------------------------------------------------------
+def _sn(v):
+    return re.sub(r"[\s\-_]", "", (v or "")).upper()
+
+
+def linked_rack_servers(assets):
+    """H/W 현황 장비들 → 함께 지울 랙 장비 목록"""
+    assets = list(assets)
+    ids = [a.id for a in assets]
+    found = {s.id: s for s in ServerAsset.objects.filter(field_asset_id__in=ids)}
+    sns = {_sn(a.serial_number) for a in assets} - {""}
+    if sns:
+        loose = [s for s in ServerAsset.objects.filter(field_asset__isnull=True).exclude(serial_number="")
+                 if _sn(s.serial_number) in sns]
+        for sn in sns:
+            hit = [s for s in loose if _sn(s.serial_number) == sn]
+            if len(hit) == 1:
+                found[hit[0].id] = hit[0]
+    return list(found.values())
+
+
+def linked_field_asset(server):
+    """랙 장비 → 함께 지울 H/W 현황 장비 (다른 랙 장비도 같이 쓰고 있으면 지우지 않음 → None)"""
+    from .models import FieldAsset
+    asset = server.field_asset
+    if asset is None:
+        sn = _sn(server.serial_number)
+        if sn:
+            hit = [a for a in FieldAsset.objects.exclude(serial_number="") if _sn(a.serial_number) == sn]
+            asset = hit[0] if len(hit) == 1 else None
+            if asset and ServerAsset.objects.filter(field_asset=asset).exists():
+                asset = None  # 이미 다른 랙 장비와 연결된 H/W 장비
+    if asset and ServerAsset.objects.filter(field_asset=asset).exclude(id=server.id).exists():
+        return None
+    return asset
+
+
+def delete_with_reason(objs, reason):
+    for o in objs:
+        o._change_reason = reason
+        o.delete()

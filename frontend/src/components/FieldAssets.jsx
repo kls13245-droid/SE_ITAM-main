@@ -158,7 +158,7 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
           warnings: [
             `현장: ${checkedBySite.map(([k, n]) => `${k} ${n}대`).join(', ')}`,
             sum.pm_records ? `PM 점검 기록 ${sum.pm_records}건이 함께 삭제됩니다.` : 'PM 점검 기록은 없습니다.',
-            ...(sum.rack_servers ? [`사이트 현황 랙에 놓인 장비 ${sum.rack_servers}대는 그대로 남고, H/W 현황 연결만 끊깁니다.`] : []),
+            ...(sum.rack_servers ? [`사이트 현황 랙의 같은 장비 ${sum.rack_servers}대도 함께 삭제됩니다: ${sum.rack_server_names.join(', ')}${sum.rack_servers > sum.rack_server_names.length ? ' …' : ''}`] : []),
             ...(sum.incidents ? [`장애·유지보수 보고 ${sum.incidents}건은 남고, 장비 연결만 끊깁니다.`] : []),
           ],
           onDone: (r) => {
@@ -177,15 +177,21 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
-  const deleteAsset = (asset) => askDelete({
-    title: '서버 삭제', target: `${asset.hostname} (${asset.site_group || '현장 미지정'})`,
-    url: `/api/field-assets/delete/${asset.id}/`,
-    warnings: ['이 장비의 PM 점검 기록이 모두 함께 삭제됩니다.', '랙에 자동 배치된 장비가 있다면 그쪽은 따로 남습니다.'],
-    onDone: () => {
-      setData(prev => ({ ...prev, items: prev.items.filter(a => a.id !== asset.id) }));
-      setSelectedId(null); showToast('장비를 삭제했습니다.');
-    },
-  });
+  // 한 대 삭제: 사이트 현황 랙의 같은 장비도 함께 지워지므로 먼저 세어(dry_run) 경고에 보여 준다 (2026-12-21)
+  const deleteAsset = (asset) => apiJson('/api/field-assets/bulk-delete/', jsonBody('POST', { ids: [asset.id], dry_run: true }))
+    .then(sum => askDelete({
+      title: '서버 삭제', target: `${asset.hostname} (${asset.site_group || '현장 미지정'})`,
+      url: `/api/field-assets/delete/${asset.id}/`,
+      warnings: [
+        sum.pm_records ? `PM 점검 기록 ${sum.pm_records}건이 함께 삭제됩니다.` : 'PM 점검 기록은 없습니다.',
+        sum.rack_servers ? `사이트 현황 랙의 같은 장비(${sum.rack_server_names.join(', ')})도 함께 삭제됩니다.` : '사이트 현황 랙에는 연결된 장비가 없습니다.',
+      ],
+      onDone: (r) => {
+        setData(prev => ({ ...prev, items: prev.items.filter(a => a.id !== asset.id) }));
+        setSelectedId(null); showToast(r.message || '장비를 삭제했습니다.');
+      },
+    }))
+    .catch(err => showToast(err.message, 'error'));
 
   const options = useMemo(() => ({
     complex: uniq(items, 'complex'), product: uniq(items, 'product'),

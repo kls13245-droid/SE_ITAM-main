@@ -40,6 +40,7 @@ urlpatterns = [
     path('api/server/add/', views.add_server, name='add_server'),
     path('api/server/update/<int:server_id>/', views.update_server, name='update_server'),
     path('api/server/delete/<int:server_id>/', views.delete_server, name='delete_server'),
+    path('api/server/<int:server_id>/delete-check/', views.server_delete_check, name='server_delete_check'),
     path('api/server/<int:server_id>/move/', views.move_server, name='move_server'),
     
     # 현장 장비 (PM)

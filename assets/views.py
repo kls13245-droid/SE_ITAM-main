@@ -17,7 +17,7 @@ from .services import (
     ValidationError, clean_field_asset, clean_health, field_template_csv, import_field_assets, parse_csv,
     place_field_assets, rack_link, rack_servers_by_field_asset, refresh_asset_pm, sync_rack_server,
     template_csv, to_int, validate_import, validate_server_payload, _parse_date, ip_warnings,
-    move_check, rack_label, guess_size_u,
+    move_check, rack_label, guess_size_u, linked_field_asset, linked_rack_servers, delete_with_reason,
 )
 from .services import move_server as move_server_to
 
@@ -472,12 +472,29 @@ def move_rack(request, rack_id):
                          'message': f"랙 {rack.name}을(를) {building.name}(으)로 옮겼습니다." + (f" (이름 {renamed})" if renamed else '')})
 
 
+def _field_brief(a):
+    return a and {'id': a.id, 'hostname': a.hostname, 'site_group': a.site_group, 'complex': a.complex}
+
+
+@api('GET')
+def server_delete_check(request, server_id):
+    """랙 장비를 지우면 H/W 현황에서 함께 지워질 장비 (삭제 창 안내용) (2026-12-21)"""
+    return JsonResponse({'field_asset': _field_brief(linked_field_asset(ServerAsset.objects.get(id=server_id)))})
+
+
 @api('DELETE')
 def delete_server(request, server_id):
+    """랙 장비 삭제(자산 폐기). 연결된 H/W 현황 장비도 함께 지운다 (2026-12-21 강민수: 한쪽에서 지우면 다른 쪽에도 안 남게)"""
     server = ServerAsset.objects.get(id=server_id)
     admin = require_admin_confirm(request)
-    server.delete()
-    return JsonResponse({'message': 'Deleted', 'approved_by': admin.username})
+    with transaction.atomic():
+        asset = linked_field_asset(server)
+        brief = _field_brief(asset)
+        delete_with_reason([server], f'사이트 현황에서 삭제 (승인: {admin.username})')
+        if asset:
+            delete_with_reason([asset], f'사이트 현황 랙에서 {server.hostname} 삭제 → 함께 삭제 (승인: {admin.username})')
+    msg = '장비를 삭제했습니다.' + (f" H/W 현황의 {brief['hostname']}도 함께 삭제했습니다." if brief else '')
+    return JsonResponse({'message': msg, 'approved_by': admin.username, 'field_asset_deleted': brief})
 
 
 # ---------------------------------------------------------------------------
@@ -718,19 +735,24 @@ def bulk_delete_field_assets(request):
     assets = FieldAsset.objects.filter(id__in=ids)
     if assets.count() != len(ids):
         raise ValidationError('고른 장비 중 일부가 없어졌습니다. 새로고침 후 다시 골라 주세요.')
+    racked = linked_rack_servers(assets)
     summary = {
         'count': len(ids),
         'pm_records': PMRecord.objects.filter(asset_id__in=ids).count(),
-        'rack_servers': ServerAsset.objects.filter(field_asset_id__in=ids).count(),
+        'rack_servers': len(racked),
+        'rack_server_names': [s.hostname for s in racked][:20],
         'incidents': Incident.objects.filter(field_asset_id__in=ids).count(),
     }
     if data.get('dry_run'):
         return JsonResponse(summary)
     admin = require_admin_confirm(request)
     with transaction.atomic():
-        assets.delete()  # PM 점검 기록은 함께 삭제, 나머지 연결은 비워짐(SET_NULL)
+        # 사이트 현황 랙의 같은 장비도 함께 삭제 (2026-12-21), PM 점검 기록은 함께 삭제, 장애 보고 연결은 비워짐
+        delete_with_reason(racked, f'H/W 현황에서 삭제 → 함께 삭제 (승인: {admin.username})')
+        delete_with_reason(list(assets), f'H/W 현황에서 삭제 (승인: {admin.username})')
+    extra = f' 사이트 현황 랙의 장비 {len(racked)}대도 함께 삭제했습니다.' if racked else ''
     return JsonResponse({**summary, 'deleted': len(ids), 'approved_by': admin.username,
-                         'message': f'서버 {len(ids)}대를 삭제했습니다.'})
+                         'message': f'서버 {len(ids)}대를 삭제했습니다.{extra}'})
 
 
 @api('POST')
@@ -747,10 +769,16 @@ def place_field_assets_manual_view(request):
 
 @api('DELETE')
 def delete_field_asset(request, asset_id):
+    """H/W 현황 장비 삭제. PM 점검 기록, 사이트 현황 랙의 같은 장비도 함께 삭제 (2026-12-21)"""
     asset = FieldAsset.objects.get(id=asset_id)
     admin = require_admin_confirm(request)
-    asset.delete()  # PM 점검 기록도 함께 삭제됨
-    return JsonResponse({'message': 'Deleted', 'approved_by': admin.username})
+    with transaction.atomic():
+        racked = linked_rack_servers([asset])
+        delete_with_reason(racked, f'H/W 현황에서 {asset.hostname} 삭제 → 함께 삭제 (승인: {admin.username})')
+        delete_with_reason([asset], f'H/W 현황에서 삭제 (승인: {admin.username})')
+    extra = f' 사이트 현황 랙의 {", ".join(s.hostname for s in racked)}도 함께 삭제했습니다.' if racked else ''
+    return JsonResponse({'message': '장비를 삭제했습니다.' + extra, 'approved_by': admin.username,
+                         'rack_servers_deleted': len(racked)})
 
 
 def pm_record_dict(r):
