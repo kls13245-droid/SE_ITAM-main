@@ -456,6 +456,90 @@ def _ppt_match(name, rows):
     return None
 
 
+def _target(e):
+    """반영했을 때 바뀌는 품목 줄: 이미 있는 품목 id 또는 (이름 관리자 이름, 벤더)"""
+    return e['match']['id'] if e['match'] else (e['key'].upper(), norm_vendor(e.get('target_vendor', '')))
+
+
+def _one_per_target(rows):
+    """같은 품목이 되는 줄은 하나로 합친다. DELL·HPE 서버가 같은 GPU를 쓰면 같은 품목 줄이 두 번 나와
+    반영할 때 '이미 있습니다'로 전부 취소되던 것 (2026-12-22). 코드가 서로 다르면 둘 다 두고 고르게 한다"""
+    groups = {}
+    for e in rows:
+        groups.setdefault(_target(e), []).append(e)
+    out = []
+    for es in groups.values():
+        by_cis = {}
+        for e in es:
+            k = by_cis.setdefault(e['cis'], e)
+            if k is not e and k.get('loose') and not e.get('loose'):
+                by_cis[e['cis']] = e
+        if len(by_cis) > 1:
+            for e in by_cis.values():
+                e.update(action='conflict', checked=False)
+        out += by_cis.values()
+    from .master_edit import unit_name
+    for i, e in enumerate(out):
+        e['row'], e['unit_name'] = i, unit_name(e['name'], e['category'])
+    return out
+
+
+def case_ppt_rows(case):
+    """심의건 원본 PPT의 비용 표 CIS 줄. 화면을 열 때마다 PPT를 다시 읽지 않도록 파일별로 기억해 둔다"""
+    import hashlib
+    from django.core.cache import cache
+    name = case.source_ppt.name
+    try:
+        key = 'cis-ppt:' + hashlib.md5(f'{name}|{case.source_ppt.size}'.encode()).hexdigest()
+    except OSError:
+        raise ValidationError('원본 PPT 파일을 찾을 수 없습니다.')
+    hit = cache.get(key)
+    if hit is None:
+        with case.source_ppt.open('rb') as f:
+            data = f.read()
+        try:
+            hit = {'rows': ppt_cost_rows(data)}
+        except ValidationError as e:
+            hit = {'error': str(e)}
+        cache.set(key, hit, 24 * 3600)
+    if 'error' in hit:
+        raise ValidationError(hit['error'])
+    return [dict(r) for r in hit['rows']]
+
+
+def compare_all_ppt():
+    """원본 PPT가 있는 모든 심의건을 한 번에 비교해 '품목 없음'·빈 코드 중 채울 수 있는 것만 모은다 (2026-12-22).
+    rows: 채울 수 있는 줄 / unresolved: 채울 수 없는 '품목 없음' 품목과 이유"""
+    from .models import ReviewCase
+    from .services import missing_codes
+    missing = missing_codes()
+    rows, errors, with_ppt = [], {}, set()
+    for case in ReviewCase.objects.exclude(source_ppt='').exclude(source_ppt=None).prefetch_related('spec_items').order_by('-id'):
+        with_ppt.add(case.id)
+        try:
+            res = compare_ppt(case)
+        except ValidationError as e:
+            errors[case.id] = str(e)
+            continue
+        for e in res['rows']:
+            blank_base = not ((e.get('base') or {}).get('cis_code') or '').strip()
+            if e['action'] == 'fill' or (e['action'] in ('add', 'conflict') and not e['match'] and blank_base):
+                e.update(case_title=case.title or f'#{case.id}', file_name=res['file_name'])
+                rows.append(e)
+    rows = _one_per_target(rows)
+    done = {_target(e) for e in rows}
+    unresolved = []
+    for m in missing:
+        if (m['key'].upper(), norm_vendor(m['vendor'])) in done:
+            continue
+        ids = [c['id'] for c in m['cases']]
+        err = next((errors[i] for i in ids if i in errors), '')
+        reason = err or ('PPT 비용 표에 이 품목의 CIS가 없음' if any(i in with_ppt for i in ids) else '올린 원본 PPT가 없는 심의건')
+        unresolved.append({'name': m['name'], 'key': m['key'], 'vendor': m['vendor'], 'reason': reason,
+                           'cases': [c['title'] for c in m['cases']]})
+    return {'rows': rows, 'unresolved': unresolved, 'ppt_only': [], 'file_name': '', 'summary': _summary(rows)}
+
+
 def compare_ppt(case=None, data=None, file_name=''):
     """심의 PPT 비용 표 CIS ↔ 심의건이 찾는 품목 CIS.
     심의건 구매 사양을 계산하면서 찾은 품목(code_*)마다 PPT 줄을 이름으로 맞춰 본다.
@@ -466,10 +550,10 @@ def compare_ppt(case=None, data=None, file_name=''):
     if data is None:
         if not case or not case.source_ppt:
             raise ValidationError('이 심의건에는 올린 원본 PPT가 없습니다. PPT 파일을 골라 주세요.')
-        with case.source_ppt.open('rb') as f:
-            data = f.read()
         file_name = case.source_ppt_name or os.path.basename(case.source_ppt.name)
-    ppt = ppt_cost_rows(data)
+        ppt = case_ppt_rows(case)
+    else:
+        ppt = ppt_cost_rows(data)
     master = spec.Master.from_db()
     if case is not None:
         items = case_items(case)
@@ -501,6 +585,15 @@ def compare_ppt(case=None, data=None, file_name=''):
                 e['target_vendor'] = vendor
             e['checked'] = e['action'] in ('add', 'fill') and not e['loose']
         out.append(e)
+    out = _one_per_target(out)
+    # DISK·메모리는 벤더마다 코드가 다른데 PPT 줄에는 어느 벤더 것인지 확실하지 않다.
+    # 한 심의건에서 같은 품목을 두 벤더가 쓰면 엉뚱한 코드가 들어갈 수 있어 자동으로 고르지 않는다 (2026-12-22)
+    makers = {}
+    for (k, v, _u) in master.seen:
+        makers.setdefault(k, set()).add(v)
+    for e in out:
+        if e['category'] in VENDOR_CATS and len(makers.get(e['key'].upper(), ())) > 1 and e['action'] in ('add', 'fill'):
+            e.update(loose=True, vendor_check=True, checked=False)
     if case is None:   # 심의건 없이 PPT만 올렸을 때: PPT 줄마다 같은 이름의 품목을 찾아 본다
         _, find = _finder()
         for r in ppt:
@@ -547,7 +640,7 @@ def apply(rows, source, source_note=''):
         cat = category_from_label(r.get('category'))
         extra = {'monday_item_id': str(r.get('item_id') or '')[:30], 'monday_status': str(r.get('status') or '')[:20]} \
             if source == 'monday' else {}
-        note = source_note or ((r.get('board_name') or r.get('name')) if source == 'monday' else '')
+        note = str(r.get('file_name') or '') or source_note or ((r.get('board_name') or r.get('name')) if source == 'monday' else '')
         src_date = (_date(r.get('date')) or today) if source == 'monday' else today
         if r.get('match_id'):
             p = PartCode.objects.select_for_update().get(id=r['match_id'])
@@ -572,7 +665,7 @@ def apply(rows, source, source_note=''):
             p.save()
         else:
             p = master_edit.save_code({'name': r.get('name'), 'key': r.get('key') or '', 'cis_code': cis,
-                                       'vendor': r.get('vendor') or ''}, source=source, reason=reason)
+                                       'vendor': r.get('vendor') or '', 'category': cat}, source=source, reason=reason)
             p.category = cat or guess_category(p.name, p.key, list_index())
             p.source_note, p.source_date = note[:255], src_date
             for f, v in extra.items():
@@ -594,19 +687,22 @@ def codes_excel():
     ws.title = 'CIS 코드'
     from .master_edit import unit_name
     head = ['분류', '품목', '벤더', 'CIS 코드', '단위 붙인 이름', '이름 관리자 이름', 'CIS 출처', '출처 메모', '출처 기준일',
-            'monday 상태', '최근 수정', '용도', '확인 상태', '고객사 등록명']
+            'monday 상태', '최근 수정', 'ETC 구분', 'Spec', '용도', '확인 상태', '고객사 등록명']
     ws.append(head)
+    from .cis_info import Info
+    info, subs = Info(), dict(PartCode.SUBTYPE_CHOICES)
     order = {k: i for i, (k, _) in enumerate(PartCode.CATEGORY_CHOICES)}
     for p in sorted(PartCode.objects.all(), key=lambda p: (order.get(p.category, 99), p.name.upper(), p.vendor.upper())):
         ws.append([CATEGORY_LABELS.get(p.category, ''), p.name, p.vendor, p.cis_code, unit_name(p.name, p.category), p.key,
                    SOURCE_LABELS.get(p.source, ''),
                    p.source_note, p.source_date.isoformat() if p.source_date else '', p.monday_status,
                    timezone.localtime(p.updated_at).strftime('%Y-%m-%d %H:%M') if p.updated_at else '',
+                   subs.get(info.subtype(p.name, p.category, p.subtype), ''), info.spec(p.name, p.category),
                    p.get_usage_display() if p.usage else '', p.get_verify_display() if p.verify else '', p.customer_name])
     fill = PatternFill('solid', fgColor='DDEBF7')
     for c in ws[1]:
         c.font, c.fill, c.alignment = Font(bold=True), fill, Alignment(horizontal='center')
-    for col, w in zip('ABCDEFGHIJKLMN', (11, 36, 13, 16, 20, 34, 13, 30, 12, 11, 17, 10, 11, 30)):
+    for col, w in zip('ABCDEFGHIJKLMNOP', (11, 36, 13, 16, 20, 34, 13, 30, 12, 11, 17, 11, 34, 10, 11, 30)):
         ws.column_dimensions[col].width = w
     ws.freeze_panes = 'A2'
     ws.auto_filter.ref = ws.dimensions

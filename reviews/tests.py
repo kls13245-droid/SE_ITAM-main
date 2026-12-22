@@ -2077,6 +2077,7 @@ class PptCisAutoTest(ReviewBase):
 class CisVendorTest(ReviewBase):
     """같은 품목이라도 벤더(서버·스토리지 제조사)마다 CIS가 다를 때"""
     def test_vendor_lookup_and_unit_name(self):
+        MasterList.objects.create(name='제조사_서버', values=['DELL', 'HPE'])   # 등록된 벤더만 바로 저장됨 (2026-12-22)
         PartCode.objects.create(name='SSD 960', key='code_SSD_960', cis_code='', category='disk')
         r = self.json('post', '/api/reviews/master/codes/', {'name': 'SSD 960', 'vendor': 'DELL', 'cis_code': 'Q430-118475', 'category': 'disk'})
         self.assertEqual(r.status_code, 201, r.content)

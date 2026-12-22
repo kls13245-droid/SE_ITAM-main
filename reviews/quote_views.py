@@ -1,14 +1,18 @@
 """견적 API (2026-12-11 강재규). 모두 로그인 필요. 원본 견적서는 이 API로만 내려받는다."""
 import io
 import re
+import time
 from datetime import date
 
+from django.contrib.admin.models import CHANGE, LogEntry
+from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
 from django.http import FileResponse, JsonResponse
+from django.utils import timezone
 from openpyxl import Workbook
 
 from assets.services import ValidationError
-from assets.views import api, body
+from assets.views import AdminConfirmError, api, body, require_admin_confirm
 from catalog.models import DirectPrice
 from . import quote_service as qs
 from . import spec
@@ -21,15 +25,58 @@ DIRECT_KEYS = qs.DIRECT_KEYS
 
 
 # ---------------------------------------------------------------------------
+# 심의가 끝난 건의 견적 변경 = 관리자 확인 (2026-12-22 강재규)
+#   심의를 통과한 견적은 발주로 넘어가므로, 바꾸는 API는 모두 _guard를 거친다. 관리자가 확인하면 그 로그인에서
+#   그 심의건만 UNLOCK_SECONDS 동안 풀린다 (줄을 고칠 때마다 비밀번호를 다시 묻지 않게). 확인 기록은 관리 화면 로그에 남김
+# ---------------------------------------------------------------------------
+UNLOCK_SECONDS = 600
+
+
+def _unlocked_until(request, case):
+    return float((request.session.get('quote_unlock') or {}).get(str(case.id)) or 0)
+
+
+def _guard(request, case):
+    if case.passed and _unlocked_until(request, case) < time.time():
+        raise AdminConfirmError(f"심의가 '{case.get_status_display()}' 상태입니다. 견적을 바꾸려면 관리자 확인이 필요합니다.")
+
+
+@api('POST')
+def quote_unlock(request, case_id):
+    """관리자 확인 {admin_username, admin_password} → 이 심의건의 견적 변경을 10분 동안 허용"""
+    case = ReviewCase.objects.get(id=case_id)
+    admin = require_admin_confirm(request, action='변경')
+    now = time.time()
+    unlocks = {k: v for k, v in (request.session.get('quote_unlock') or {}).items() if v > now}
+    unlocks[str(case.id)] = now + UNLOCK_SECONDS
+    request.session['quote_unlock'] = unlocks
+    LogEntry.objects.create(user=admin, content_type=ContentType.objects.get_for_model(ReviewCase), object_id=str(case.id),
+                            object_repr=str(case)[:200], action_flag=CHANGE,
+                            change_message=f'심의 {case.get_status_display()} 건 견적 변경 허용 (요청: {request.user.username})')
+    return JsonResponse({'success': True, 'seconds': UNLOCK_SECONDS})
+
+
+def _touch(case_id):
+    """견적이 바뀌면 심의건 수정일도 갱신 → 심의·견적 목록 위로 (2026-12-22)"""
+    ReviewCase.objects.filter(pk=case_id).update(updated_at=timezone.now())
+
+
+def _changed(rnd):
+    _touch(rnd.case_id)
+    return JsonResponse(qs.round_summary(rnd))
+
+
+# ---------------------------------------------------------------------------
 # 회차
 # ---------------------------------------------------------------------------
 @api('GET', 'POST')
 def rounds(request, case_id):
     case = ReviewCase.objects.get(id=case_id)
     if request.method == 'POST':
+        _guard(request, case)
         d = body(request)
         rnd = qs.create_round(case, request.user, stage=d.get('stage') or 'SPEC', note=str(d.get('note') or ''))
-        return JsonResponse(qs.round_summary(rnd))
+        return _changed(rnd)
     return JsonResponse({'rounds': [qs.round_dict(r) for r in case.quote_rounds.order_by('no')],
                          'adopted_round': (qs.adopted_quote(case).round_id if qs.adopted_quote(case) else None)})
 
@@ -38,6 +85,7 @@ def rounds(request, case_id):
 def round_detail(request, round_id):
     rnd = QuoteRound.objects.get(id=round_id)
     if request.method == 'DELETE':
+        _guard(request, rnd.case)
         if rnd.quotes.filter(adopted=True).exists():
             raise ValidationError('채택한 견적이 있는 회차는 지울 수 없습니다.')
         with transaction.atomic():
@@ -45,6 +93,7 @@ def round_detail(request, round_id):
             rnd.delete()
         for f in files:
             f.storage.delete(f.name)
+        _touch(rnd.case_id)
         return JsonResponse({'success': True})
     return JsonResponse(qs.round_summary(rnd))
 
@@ -60,11 +109,12 @@ def round_sheets(request, round_id):
 @api('POST')
 def round_quotes(request, round_id):
     rnd = QuoteRound.objects.get(id=round_id)
+    _guard(request, rnd.case)
     f = request.FILES.get('file')
     check_upload(f, ('.xlsx', '.xlsm'), '견적서 엑셀')
     qs.add_quote(rnd, f, f.name, sheet=request.POST.get('sheet') or None, vendor=request.POST.get('vendor') or '',
                  user=request.user)
-    return JsonResponse(qs.round_summary(rnd))
+    return _changed(rnd)
 
 
 # ---------------------------------------------------------------------------
@@ -76,27 +126,30 @@ def quote_detail(request, quote_id):
     if q.merged_into_id:
         raise ValidationError('합쳐진 견적입니다. 먼저 합치기를 풀어 주세요.')
     rnd = q.round
+    _guard(request, rnd.case)
     files = [p.file for p in qs.quote_parts(q) if p.file]   # 합친 원본 파일까지
     q.delete()
     for f in files:
         f.storage.delete(f.name)
-    return JsonResponse(qs.round_summary(rnd))
+    return _changed(rnd)
 
 
 @api('POST')
 def quote_merge(request, quote_id):
     """견적 합치기: body {quotes: [합칠 견적 id…]} → 이 견적으로 합침"""
     q = Quote.objects.select_related('round').get(id=quote_id)
+    _guard(request, q.round.case)
     qs.merge_quotes(q, body(request).get('quotes') or [])
-    return JsonResponse(qs.round_summary(q.round))
+    return _changed(q.round)
 
 
 @api('POST')
 def quote_unmerge(request, quote_id):
     """합치기 풀기: 합쳐진 견적 id"""
     q = Quote.objects.select_related('round').get(id=quote_id)
+    _guard(request, q.round.case)
     qs.unmerge_quote(q)
-    return JsonResponse(qs.round_summary(q.round))
+    return _changed(q.round)
 
 
 @api('GET')
@@ -108,8 +161,9 @@ def quote_file(request, quote_id):
 @api('POST')
 def quote_adopt(request, quote_id):
     q = Quote.objects.select_related('round').get(id=quote_id)
+    _guard(request, q.round.case)
     (qs.adopt if body(request).get('adopted', True) else qs.unadopt)(q)
-    return JsonResponse(qs.round_summary(q.round))
+    return _changed(q.round)
 
 
 def line_dict(ln):
@@ -137,6 +191,7 @@ def quote_lines(request, quote_id):
 @api('PUT')
 def line_update(request, line_id):
     ln = QuoteLine.objects.select_related('quote__round').get(id=line_id)
+    _guard(request, ln.quote.round.case)
     d = body(request)
     kw = {}
     if 'spec_item' in d:
@@ -144,13 +199,16 @@ def line_update(request, line_id):
     if 'target_group' in d:
         kw['target_group_id'] = d['target_group']
     qs.set_line(ln, category=d.get('category'), **kw)
+    _touch(ln.quote.round.case_id)
     return JsonResponse({'line': line_dict(ln)})
 
 
 @api('PUT')
 def group_update(request, group_id):
     g = QuoteGroup.objects.select_related('quote__round').get(id=group_id)
+    _guard(request, g.quote.round.case)
     qs.set_group(g, body(request).get('spec_items') or [])
+    _touch(g.quote.round.case_id)
     return JsonResponse({'group': group_dict(g)})
 
 
@@ -205,7 +263,7 @@ def price_rows(request):
     return JsonResponse({'rows': qs.price_rows(**_filters(request))})
 
 
-PRICE_COLS = [('part_key', '부품'), ('category', '분류'), ('quote_date', '견적일'), ('vendor', '공급사'),
+PRICE_COLS = [('part_key', '부품'), ('category', '분류'), ('price_date', '단가 기준일'), ('quote_date', '견적서 견적일'), ('vendor', '공급사'),
               ('maker', '제조사'), ('quote_no', '견적 번호'), ('case', '심의건'), ('round', '회차'), ('part_no', 'P/N'),
               ('desc', '내역'), ('qty', '수량'), ('unit_part_price', '단가 (공급가)'), ('adopted', '채택')]
 
@@ -218,6 +276,24 @@ def price_rows_excel(request):
     ws.append([label for _, label in PRICE_COLS])
     for r in qs.price_rows(**_filters(request)):
         ws.append([('O' if r[k] else '') if k == 'adopted' else r[k] for k, _ in PRICE_COLS])
+    top = wb.create_sheet('파츠별 최신 단가')
+    top.append(['분류', '파츠', 'P/N', '최신 단가 (공급가)', '단가 기준일', '기준일 출처', '공급사', '견적서 견적일', '이전 단가', '이전 기준일', '증감',
+                '심의건', '견적서 파일'])
+    g = request.GET
+    for p in qs.part_prices(g.get('q', ''), g.get('category', '')):
+        h, prev = p['latest'], p['prev'] or {}
+        top.append([p['category_label'], h['desc'], h['part_no'], h['price'], h['date'], h['date_src'], h['vendor'], h['quote_date'],
+                    prev.get('price'), prev.get('date'), p['diff'], h['case'], h['file_name']])
+    for col, w in zip('ABCDEFGHIJKLM', (12, 60, 18, 18, 13, 14, 16, 14, 14, 13, 12, 26, 40)):
+        top.column_dimensions[col].width = w
+    for row in top.iter_rows(min_row=2):
+        for i in (3, 8, 10):
+            row[i].number_format = '#,##0'
+    top.freeze_panes = 'A2'
+    if g.get('view') == 'latest':   # '파츠 단가' 화면에서 내려받으면 최신 단가 시트를 먼저
+        wb.move_sheet(top, -1)
+        wb.active = 0
+        ws.sheet_view.tabSelected = False
     f = io.BytesIO()
     wb.save(f)
     f.seek(0)
@@ -225,27 +301,36 @@ def price_rows_excel(request):
                         content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
 
+@api('GET')
+def part_prices(request):
+    """파츠별 최신 단가 (설계 › H/W Spec 산정 › 파츠 단가, 2026-12-22)"""
+    g = request.GET
+    return JsonResponse({'items': qs.part_prices(g.get('q', ''), g.get('category', '')),
+                         'categories': [c for c in QuoteLine.CATEGORY_CHOICES if c[0] != 'note'],
+                         'quote_count': Quote.objects.count()})
+
+
+@api('PUT')
+def quote_price_date(request, quote_id):
+    """단가 기준일 고치기 {date: 'YYYY-MM-DD' | ''}. 비우면 파일 이름·파일 날짜로 다시 정함. 견적 금액은 바뀌지 않으므로 관리자 확인 없음"""
+    q = qs.set_price_date(Quote.objects.get(id=quote_id), body(request).get('date'))
+    return JsonResponse({'date': q.price_date.isoformat() if q.price_date else '', 'date_src': q.get_price_date_src_display()})
+
+
 # ---------------------------------------------------------------------------
 # H/W SPEC 산정 › 견적서 메뉴 (2026-12-11): 견적 건 목록·신규 등록(PJT·제품)·IMPORT·EXPORT
+#   (2026-12-22 강재규) 목록은 모든 심의건 (PJT 코드·견적이 없는 건도. 화면에 'PJT 코드 없음' 경고), 심의 상태도 보임
 # ---------------------------------------------------------------------------
 def _quote_case_dict(c):
-    rnd = max(c.quote_rounds.all(), key=lambda r: r.no, default=None)
-    quotes = list(qs.visible_quotes(rnd)) if rnd else []
-    adopted = qs.adopted_quote(c)
-    adopted_d = None
-    if adopted:
-        s = qs.round_summary(adopted.round)
-        adopted_d = {'vendor': adopted.vendor, 'total': next(q['total'] for q in s['quotes'] if q['id'] == adopted.id)}
     return {'id': c.id, 'title': c.title, 'line': c.line, 'product': c.product, 'year': c.year,
-            'pjts': [p.code for p in c.pjts.all()],
-            'round': {'no': rnd.no, 'stage_label': rnd.get_stage_display(), 'id': rnd.id} if rnd else None,
-            'quotes': [q.vendor for q in quotes], 'adopted': adopted_d, 'item_count': c.spec_items.count(),
-            'updated_at': c.updated_at.isoformat()}
+            'pjts': [p.code for p in c.pjts.all()], **qs.quote_brief(c),
+            'status': c.status, 'status_label': c.get_status_display(), 'passed': c.passed,
+            'item_count': c.n_items, 'updated_at': c.updated_at.isoformat()}
 
 
 @api('GET', 'POST')
 def quote_cases(request):
-    from django.db.models import Q
+    from django.db.models import Count, Q
     from .views import case_dict, clean_case
     if request.method == 'POST':
         d = body(request)
@@ -259,11 +344,13 @@ def quote_cases(request):
         out['pjts'] = codes
         return JsonResponse(out, status=201)
     q = (request.GET.get('q') or '').strip()
-    cases = ReviewCase.objects.filter(Q(pjts__isnull=False) | Q(quote_rounds__isnull=False)).distinct()
+    cases = ReviewCase.objects.all()
     if q:
         cases = cases.filter(Q(title__icontains=q) | Q(product__icontains=q) | Q(line__icontains=q)
                              | Q(pjts__code__icontains=q)).distinct()
-    cases = cases.prefetch_related('pjts', 'quote_rounds__quotes').order_by('-updated_at')[:300]
+    ids = list(cases.order_by().values_list('id', flat=True))   # 검색 조인과 줄 수 세기가 섞이지 않게 id로 다시 읽음
+    cases = ReviewCase.objects.filter(id__in=ids).annotate(n_items=Count('spec_items')) \
+        .prefetch_related('pjts', 'quote_rounds__quotes').order_by('-updated_at')
     return JsonResponse({'items': [_quote_case_dict(c) for c in cases]})
 
 
@@ -277,13 +364,14 @@ def case_pjts(request, case_id):
 def case_import(request, case_id):
     """IMPORT: 견적서 올리기. 회차를 고르지 않으면 마지막 회차(없으면 지금 사양으로 1차 자동)"""
     case = ReviewCase.objects.get(id=case_id)
+    _guard(request, case)
     f = request.FILES.get('file')
     check_upload(f, ('.xlsx', '.xlsm'), '견적서 엑셀')
     rid = request.POST.get('round')
     rnd = QuoteRound.objects.get(id=rid, case=case) if rid else qs.ensure_round(case, request.user)
     qs.add_quote(rnd, f, f.name, sheet=request.POST.get('sheet') or None, vendor=request.POST.get('vendor') or '',
                  user=request.user)
-    return JsonResponse(qs.round_summary(rnd))
+    return _changed(rnd)
 
 
 @api('GET')

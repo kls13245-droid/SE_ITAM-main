@@ -34,6 +34,7 @@ import RearPanel from './components/RearPanel';
 import WorkBoard from './components/WorkBoard';
 import Lifecycle from './components/Lifecycle';
 import DeleteConfirmModal from './components/DeleteConfirmModal';
+import PartPrices from './components/PartPrices';
 import { matchesSearch, primaryIp, matchesFieldSearch, fieldIp } from './utils/server';
 import { STATUS_STYLE as FIELD_STATUS_STYLE } from './components/fieldAssetConstants';
 
@@ -1173,6 +1174,8 @@ export default function App() {
             }} />
           ) : view === 'quotes' ? (
             <QuoteList showToast={showToast} />
+          ) : view === 'partprices' ? (
+            <PartPrices showToast={showToast} />
           ) : view === 'reviews' ? (
             <ReviewDocs key={searchFocus?.view === 'reviews' ? searchFocus.n : 'rev'} showToast={showToast} askDelete={askDelete} pick={reviewPick} onPick={setReviewPick}
               focusId={searchFocus?.view === 'reviews' ? searchFocus.id : null} />

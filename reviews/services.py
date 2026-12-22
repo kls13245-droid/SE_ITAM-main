@@ -292,6 +292,8 @@ def add_list_value(name, value, clock='', cores=''):
         lst, created = MasterList.objects.get_or_create(
             name=name, defaults={'group': list_group(name), 'values': [], 'source': '화면에서 추가'})
         if value not in lst.values:
+            from .vendors import check_maker_values
+            check_maker_values(name, lst.values, [*lst.values, value])
             lst.values = [*lst.values, value]
             lst.save()
         if is_cpu and clock and cores:
@@ -636,8 +638,8 @@ def missing_codes():
             continue
         master.missing = {}
         spec.compute(items, master)
-        for k, (name, key, vendor) in master.missing.items():
-            row = found.setdefault(k, {'name': name, 'key': key, 'vendor': vendor, 'category': master.cats.get(k, ''), 'cases': []})
+        for (k, v), (name, key, vendor) in master.missing.items():
+            row = found.setdefault((k, v), {'name': name, 'key': key, 'vendor': vendor, 'category': master.cats.get(k, ''), 'cases': []})
             if not row['category']:
                 row['category'] = master.cats.get(k, '')
             row['cases'].append({'id': case.id, 'title': case.title or f'#{case.id}'})
@@ -647,7 +649,7 @@ def missing_codes():
         r['category'] = r['category'] or guess_category(r['name'], r['key'])
         if r['category'] not in VENDOR_CATS:
             r['vendor'] = ''
-    return sorted(found.values(), key=lambda r: r['name'].upper())
+    return sorted(found.values(), key=lambda r: (r['name'].upper(), r['vendor']))
 
 
 def read_excel_items(data):
@@ -892,6 +894,12 @@ def generate(case, user=None):
             output.log = traceback.format_exc()[-4000:]
             output.save()
             raise ValidationError('PPT를 만들다가 오류가 났습니다. 실행 기록을 확인해 주세요.')
+        if use_form:   # 채택 견적에 단가가 없는 줄 (2026-12-22): 비용 표 단가가 비므로 실행 기록에도 남김
+            from .quote_service import missing_prices
+            miss = missing_prices(case)
+            if miss:
+                log.append(f"[확인 필요] 채택 견적에 단가가 없는 구매 사양 {len(miss)}줄: "
+                           + ', '.join(f"{m['name'] or m['model']} ({m['reason']})" for m in miss[:10]) + (' 등' if len(miss) > 10 else ''))
         output.log = '\n'.join(log)
         output.ok = not any(line.startswith('[오류]') for line in log)
         base = doc_name(case, version=output.version)

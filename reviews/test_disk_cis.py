@@ -6,7 +6,7 @@ from django.test import SimpleTestCase, TestCase
 
 from assets.services import ValidationError
 from catalog import disk_types
-from catalog.models import PartCode
+from catalog.models import MasterList, PartCode
 
 from . import master_edit, spec
 from .quote_disks import check_line, head_disks
@@ -126,6 +126,24 @@ class DiskCisTest(TestCase):
 
     def test_api(self):
         self.client.force_login(User.objects.create_user('kjk', password='x', is_staff=True))
+        MasterList.objects.create(name='제조사_서버', values=['DELL', 'HPE'])   # 등록된 벤더만 고를 수 있음 (PR #218)
         r = self.client.post('/api/reviews/master/codes/', json.dumps({'name': 'NVMe 3.84', 'vendor': 'HPE', 'category': 'disk', 'usage': 'server',
                              'customer_name': 'SSD 3.84TB'}), content_type='application/json')
         self.assertEqual((r.status_code, r.json()['usage'], r.json()['customer_name']), (201, 'server', 'SSD 3.84TB'))
+
+
+class MergedWithCisTabTest(TestCase):
+    """CIS 코드 관리 탭(PR #218)과 용도·확인 상태(PR #216)를 합치며 맞춘 곳"""
+    def test_unify_keeps_usage_apart(self):
+        from .vendors import unify
+        PartCode.objects.create(name='SSD 960', key='code_SSD_960', vendor='DELL', usage='storage', cis_code='Q430-111111', category='disk')
+        PartCode.objects.create(name='SSD 960', key='code_SSD_960', vendor='델', usage='server', cis_code='Q430-222222', category='disk')
+        self.assertEqual(unify('DELL', ['델'])['changed'], 1)
+        self.assertEqual(sorted(PartCode.objects.filter(vendor='DELL').values_list('usage', flat=True)), ['server', 'storage'])
+
+    def test_missing_when_only_vendor_usage_rows(self):
+        m = spec.Master(codes={'code_SSD_960': ''}, usage_codes={('code_SSD_960', 'DELL', 'server'): 'Q430-222222'})
+        self.assertEqual(m.code('code_SSD_960', 'SSD 960', 'DELL', 'disk', 'server'), 'Q430-222222')
+        self.assertEqual(m.missing, {})
+        m.code('code_SSD_960', 'SSD 960', 'HPE', 'disk', 'server')
+        self.assertEqual(list(m.missing), [('CODE_SSD_960', 'HPE')])

@@ -27,5 +27,5 @@ def backward(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-    dependencies = [('reviews', '0030_quote_merge')]
+    dependencies = [('reviews', '0032_fill_quote_price_date')]
     operations = [migrations.RunPython(forward, backward)]

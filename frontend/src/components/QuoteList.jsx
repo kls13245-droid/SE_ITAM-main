@@ -9,7 +9,7 @@ import MenuIcon from './MenuIcon';
 
 /**
  * H/W SPEC 산정 › 견적서 (2026-12-11)
- *  - 목록: 견적 건(PJT 코드가 있거나 견적 회차가 있는 심의건)
+ *  - 목록: 모든 심의건 (2026-12-22 강재규: PJT 코드·견적이 없는 건도. 견적 건 = 심의건이라 심의에서 만든 건도 바로 보임). 심의 상태도 같이 보임
  *  - 신규 등록: PJT 코드(monday, 여러 개)·업무명·라인·제품 → 상세
  *  - 상세: '요청 사양'(구매 사양 입력. 나중에 SPEC 산정 메뉴로 옮김) / '견적'(IMPORT·EXPORT·DOWNLOAD, 업체 비교·채택)
  */
@@ -45,17 +45,18 @@ export default function QuoteList({ showToast }) {
           <thead className="bg-slate-50 text-slate-500 text-xs">
             <tr>
               <th className="text-left px-4 py-2.5">PJT 코드</th><th className="text-left px-3">업무명</th><th className="text-left px-3">라인 · 제품</th>
-              <th className="text-left px-3">회차</th><th className="text-left px-3">견적서</th><th className="text-right px-3">채택</th><th className="text-right px-4">수정일</th>
+              <th className="text-left px-3">심의 상태</th><th className="text-left px-3">회차</th><th className="text-left px-3">견적서</th><th className="text-right px-3">채택 (VAT 별도)</th><th className="text-right px-4">수정일</th>
             </tr>
           </thead>
           <tbody>
-            {items === null ? <tr><td colSpan={7} className="p-8 text-center"><Loader2 className="animate-spin inline text-violet-500" /></td></tr>
-              : items.length === 0 ? <tr><td colSpan={7} className="p-8 text-center text-slate-500">{q ? '찾는 견적 건이 없습니다.' : "아직 견적 건이 없습니다. '신규 등록'으로 PJT 코드와 제품 정보를 넣어 시작해 주세요."}</td></tr>
+            {items === null ? <tr><td colSpan={8} className="p-8 text-center"><Loader2 className="animate-spin inline text-violet-500" /></td></tr>
+              : items.length === 0 ? <tr><td colSpan={8} className="p-8 text-center text-slate-500">{q ? '찾는 견적 건이 없습니다.' : "아직 견적 건이 없습니다. '신규 등록'으로 PJT 코드와 제품 정보를 넣어 시작해 주세요."}</td></tr>
                 : items.map(it => (
                   <tr key={it.id} onClick={() => setOpenId(it.id)} className="border-t border-slate-100 hover:bg-violet-50/40 cursor-pointer">
-                    <td className="px-4 py-2.5 font-mono text-xs">{it.pjts.length ? it.pjts.map(p => <div key={p}>{p}</div>) : <span className="text-slate-400">-</span>}</td>
+                    <td className="px-4 py-2.5 font-mono text-xs">{it.pjts.length ? it.pjts.map(p => <div key={p}>{p}</div>) : <span className="font-sans text-amber-600">PJT 코드 없음</span>}</td>
                     <td className="px-3 font-medium text-slate-800">{it.title}{!it.item_count && <span className="ml-2 text-xs text-amber-600">사양 없음</span>}</td>
                     <td className="px-3 text-slate-600">{[it.line, it.product].filter(Boolean).join(' · ') || '-'}</td>
+                    <td className="px-3 whitespace-nowrap"><span className={`text-xs px-1.5 py-0.5 rounded border font-bold ${it.passed ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-100 text-slate-600 border-slate-200'}`}>{it.status_label}</span></td>
                     <td className="px-3 text-slate-600">{it.round ? `${it.round.no}차 · ${it.round.stage_label}` : '-'}</td>
                     <td className="px-3 text-slate-600">{it.quotes.length ? it.quotes.join(', ') : '-'}</td>
                     <td className="px-3 text-right whitespace-nowrap">{it.adopted ? <span className="text-emerald-700 font-medium"><CheckCircle2 size={13} className="inline mr-1" />{it.adopted.vendor} {won(it.adopted.total)}</span> : <span className="text-slate-400">-</span>}</td>
@@ -137,7 +138,8 @@ function QuoteCase({ id, showToast, onBack }) {
         <div className="mr-auto min-w-0">
           <div className="text-xs text-slate-500">H/W SPEC 산정 › 견적서</div>
           <h1 className="text-xl font-bold text-slate-800 truncate">{c.title}</h1>
-          <div className="text-sm text-slate-500">{[c.line, c.product, c.year].filter(Boolean).join(' · ')}</div>
+          <div className="text-sm text-slate-500">{[c.line, c.product, c.year].filter(Boolean).join(' · ')}
+            <span className={`ml-2 text-xs px-1.5 py-0.5 rounded border font-bold ${c.passed ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-100 text-slate-600 border-slate-200'}`}>심의 {c.status_label}</span></div>
           {pjts === null ? (
             <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
               {codes.map(p => <span key={p} className="px-2 py-0.5 rounded-full bg-violet-50 border border-violet-200 text-violet-700 font-mono text-xs">{p}</span>)}

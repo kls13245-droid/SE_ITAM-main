@@ -1,6 +1,6 @@
 import {
   ServerCog, Gavel, FileCheck2, ShoppingCart, PackagePlus, Warehouse, Truck, Wrench, Tags, Hourglass, KeyRound,
-  Receipt, GitCompareArrows, Server, HardDrive, Building2, TriangleAlert,
+  Receipt, CircleDollarSign, GitCompareArrows, Server, HardDrive, Building2, TriangleAlert,
   House, SquareKanban, PencilRuler, HardHat, Database, Building, ArrowLeftRight, Laptop, CalendarCheck,
 } from 'lucide-react';
 
@@ -31,7 +31,7 @@ export const NAV = [
   { key: 'workboard', icon: SquareKanban, label: '작업 보드', subs: [{ key: 'workboard', tabs: [{ view: 'workboard' }] }] },
   {
     key: 'design', icon: PencilRuler, label: '설계', subs: [
-      { key: 'spec', icon: ServerCog, tone: 'blue', label: 'H/W Spec 산정', desc: '견적서 올리기·공급사 비교', tabs: [{ view: 'quotes', label: '견적서', icon: Receipt }] },
+      { key: 'spec', icon: ServerCog, tone: 'blue', label: 'H/W Spec 산정', desc: '견적서 올리기·공급사 비교·파츠 단가', tabs: [{ view: 'quotes', label: '견적서', icon: Receipt }, { view: 'partprices', label: '파츠 단가', icon: CircleDollarSign }] },
       { key: 'review', icon: Gavel, tone: 'green', label: '심의', desc: 'ADB 심의건·구매 사양·PPT', tabs: [{ view: 'reviews' }] },
       { key: 'setup', icon: FileCheck2, tone: 'cyan', label: '셋업 문서', desc: 'hostname·IP·VM·스토리지 계획', tabs: [{ view: 'setupdocs' }] },
       { key: 'po', icon: ShoppingCart, tone: 'violet', label: '발주', desc: '준비 중', tabs: [{ view: 'po' }] },

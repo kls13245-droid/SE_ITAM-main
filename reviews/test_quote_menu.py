@@ -59,13 +59,15 @@ class QuoteMenuTest(TestCase):
         self.assertIn('monday PJT 코드 목록에 없는 코드입니다', r.json()['error'])
         self.assertEqual(self.create(title='').status_code, 400)
 
-    def test_list_only_quote_cases(self):
-        ReviewCase.objects.create(title='그냥 심의건')
+    def test_list_all_cases(self):   # 2026-12-22: PJT 코드·견적이 없는 심의건도 모두
+        plain = ReviewCase.objects.create(title='그냥 심의건')
         made = self.create().json()['id']
         case, _ = tni_case()           # PJT 없이 회차만 있는 건
         qs.create_round(case)
         items = self.client.get('/api/reviews/quote-cases/').json()['items']
-        self.assertEqual(sorted(x['id'] for x in items), sorted([made, case.id]))
+        self.assertEqual(sorted(x['id'] for x in items), sorted([plain.id, made, case.id]))
+        row = next(x for x in items if x['id'] == plain.id)
+        self.assertEqual((row['pjts'], row['round'], row['status_label'], row['passed']), ([], None, '작성중', False))
         self.assertEqual([x['id'] for x in self.client.get('/api/reviews/quote-cases/?q=IRS40').json()['items']], [made])
 
     def test_list_adopted(self):
@@ -74,7 +76,7 @@ class QuoteMenuTest(TestCase):
         q = qs.add_quote(rnd, make_tni_wb(), 'tni.xlsx')
         qs.adopt(q)
         row = next(x for x in self.client.get('/api/reviews/quote-cases/').json()['items'] if x['id'] == case.id)
-        self.assertEqual(row['adopted'], {'vendor': '티앤아이', 'total': TNI_TOTAL})
+        self.assertEqual(row['adopted'], {'vendor': '티앤아이', 'total': TNI_TOTAL, 'round': 1})
         self.assertEqual(row['round']['no'], 1)
         self.assertEqual(row['quotes'], ['티앤아이'])
 

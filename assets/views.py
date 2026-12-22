@@ -67,21 +67,22 @@ ADMIN_FAIL_LIMIT = 5        # 연속 실패 허용 횟수
 ADMIN_LOCK_SECONDS = 300    # 초과 시 잠금 시간
 
 
-def require_admin_confirm(request):
+def require_admin_confirm(request, action='삭제'):
     """삭제 전에 관리자(staff) 아이디/비밀번호를 다시 확인한다. 실패하면 AdminConfirmError.
 
     로그인한 사람이 관리자가 아니어도, 관리자가 옆에서 자기 계정으로 입력하면 삭제할 수 있다.
     비밀번호를 연속으로 틀리면 잠시 막는다.
+    action: 안내 문구의 동작 이름 (삭제가 아닌 관리자 확인, 예: '변경')
     """
     from django.core.cache import cache
     data = body(request)
     username = (data.get('admin_username') or '').strip()
     password = data.get('admin_password') or ''
     if not username or not password:
-        raise AdminConfirmError('삭제하려면 관리자 아이디와 비밀번호를 입력해 주세요.')
+        raise AdminConfirmError(f'{action}하려면 관리자 아이디와 비밀번호를 입력해 주세요.')
     key = f'admin-confirm-fail:{request.user.id}'
     if cache.get(key, 0) >= ADMIN_FAIL_LIMIT:
-        raise AdminConfirmError('비밀번호를 여러 번 틀려 5분 동안 삭제할 수 없습니다.')
+        raise AdminConfirmError(f'비밀번호를 여러 번 틀려 5분 동안 {action}할 수 없습니다.')
     admin = authenticate(request, username=username, password=password)
     if admin is None:
         cache.set(key, cache.get(key, 0) + 1, ADMIN_LOCK_SECONDS)

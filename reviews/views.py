@@ -12,7 +12,7 @@ from assets.services import ValidationError
 from assets.views import api, body, error, require_admin_confirm
 from .models import PptTemplate, ReviewCase, ReviewOutput
 from catalog.models import CpuSpec, MasterList, ModelSpecLink, PartCode, ServerSlotSpec
-from . import cis_sync, master_check, master_edit, model_specs, slots, spec
+from . import cis_info, cis_sync, master_check, master_edit, model_specs, slots, spec
 from .services import (PPT_EXT, EXCEL_EXT, active_template, add_list_value, add_list_values, alias_dict, save_aliases, attach_ppt, attach_source, build_spec_excel, calc_items,
                        case_items, case_projects, check_upload, clean_rack_data, rack_payload, save_rack, clean_items, generate, preview_excel, preview_tables, use_drafts, import_items, import_master, import_ppt_items, import_ppt_excel_items, is_ppt,
                        list_dict, missing_codes, read_ppt, safe_stem, save_items, save_projects, set_source_skip, copy_case, next_version)
@@ -64,11 +64,17 @@ def case_dict(c, outputs=False):
         'projects': case_projects(c),
         'pjts': [p.code for p in c.pjts.all()] if c.pk else [],   # PJT 코드 (견적서 메뉴 2026-12-11, ADB 심의 2026-12-15)
     })
+    d['passed'] = c.passed
+    # 견적 상태 (2026-12-22 강재규): 회차·받은 업체·채택 업체와 금액. 상세에는 단가가 비는 줄도
+    from .quote_service import missing_prices, quote_brief, unmapped_brief
+    d['quote'] = quote_brief(c) if c.pk else {'round': None, 'quotes': [], 'adopted': None}
     if hasattr(c, 'item_count'):
         d['item_count'] = c.item_count
     else:
         d['item_count'] = c.spec_items.count() if c.pk else 0
     if outputs:
+        d['quote']['missing'] = missing_prices(c) if c.pk and c.input_mode == 'FORM' else []
+        d['quote']['unmapped'] = unmapped_brief(c) if c.pk and c.input_mode == 'FORM' else []
         d['outputs'] = [output_dict(o) for o in c.outputs.select_related('created_by')[:20]]
         d['next_version'] = next_version(c)   # 다음 'PPT·엑셀 만들기' 버전 (수정본 표시 옆 안내)
         try:   # 추진 구분 자동값 (비워 두면 이 값, 2026-12-17)
@@ -157,7 +163,7 @@ def board(items):
 @api('GET', 'POST')
 def cases(request):
     if request.method == 'GET':
-        qs = ReviewCase.objects.select_related('created_by').prefetch_related('projects', 'pjts').annotate(
+        qs = ReviewCase.objects.select_related('created_by').prefetch_related('projects', 'pjts', 'quote_rounds__quotes').annotate(
             output_count=Count('outputs', distinct=True), item_count=Count('spec_items', distinct=True))
         tpl_path, tpl_name = active_template()
         items = [case_dict(c) for c in qs]
@@ -728,12 +734,14 @@ def master(request):
     cpu_lists = [m for m in lists if m.name.startswith('List_')]
     from catalog import spec_score
     spec_tbl = spec_score.table()   # CPU 사양 탭: SPEC CPU2017 점수 (칩 수별, 2026-12-15)
-    out = {}
+    out, info = {}, cis_info.Info()
     if request.GET.get('missing'):  # CIS 코드 관리: 심의건에서 'CIS 확인'으로 나오는데 품목이 없는 것
-        out['missing_codes'] = missing_codes()
+        from . import vendors
+        out['missing_codes'] = cis_info.decorate(missing_codes(), info)
+        out['vendors'], out['vendor_groups'] = vendors.names(), vendors.groups()
     return JsonResponse({
         **out,
-        'codes': [master_edit.code_dict(p) for p in PartCode.objects.all()],
+        'codes': cis_info.all_codes(info),
         'lists': [list_dict(m) for m in lists],
         'cpus': [{**master_edit.cpu_dict(c, cpu_lists), 'spec': spec_tbl.chips_scores(c.name) if spec_tbl else {}}
                  for c in CpuSpec.objects.all()],
@@ -894,14 +902,29 @@ def part_codes_apply(request):
     """비교표에서 고른 줄 반영 {source: monday|ppt, source_note, rows: [...]}"""
     d = body(request)
     done = cis_sync.apply(d.get('rows'), d.get('source'), str(d.get('source_note') or '')[:255])
-    return JsonResponse({**done, 'codes': [master_edit.code_dict(p) for p in PartCode.objects.all()]})
+    return JsonResponse({**done, 'codes': cis_info.all_codes()})
+
+
+@api('GET')
+def part_codes_fillable(request):
+    """모든 심의건 원본 PPT를 한 번에 비교: 채울 수 있는 줄 + 채울 수 없는 품목과 이유"""
+    return JsonResponse(cis_sync.compare_all_ppt())
+
+
+@api('POST')
+def part_codes_vendor_unify(request):
+    """벤더 정리: 여러 표기를 하나로 {to, from: [...]}. 다음부터 그 표기로 적어도 자동으로 맞춘다"""
+    from . import vendors
+    d = body(request)
+    res = vendors.unify(d.get('to'), d.get('from'))
+    return JsonResponse({**res, 'vendors': vendors.names(), 'vendor_groups': vendors.groups(), 'codes': cis_info.all_codes()})
 
 
 @api('POST')
 def part_codes_fill_category(request):
     """분류가 빈 품목에 이름으로 추측한 분류 채우기"""
     n = cis_sync.fill_categories()
-    return JsonResponse({'filled': n, 'codes': [master_edit.code_dict(p) for p in PartCode.objects.all()]})
+    return JsonResponse({'filled': n, 'codes': cis_info.all_codes()})
 
 
 # ---------------------------------------------------------------------------
