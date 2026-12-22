@@ -19,6 +19,7 @@ import { findBuilding } from './components/rackShared';
 import MoveElsewhere from './components/MoveElsewhere';
 import Dashboard from './components/Dashboard';
 import ServerForm from './components/ServerForm';
+import KvmFace from './components/KvmFace';
 import { apiFetch, apiJson, jsonBody, loadCsrfToken, setCsrfToken } from './api/client';
 import ImportCsvModal from './components/ImportCsvModal';
 import FieldAssets from './components/FieldAssets';
@@ -704,7 +705,9 @@ export default function App() {
   };
 
   const handleSave = () => {
-    if (!editForm.hostname) { showToast("Hostname은 필수입니다.", "error"); return; }
+    const isKvm = editForm.specs?.asset_type === 'kvm';  // KVM 은 위치·상태만 (2026-12-22)
+    if (!isKvm && !editForm.hostname) { showToast("Hostname은 필수입니다.", "error"); return; }
+    if (isKvm && !(Number(editForm.start_u) >= 1)) { showToast("시작 위치(U)를 입력해 주세요.", "error"); return; }
     
     // ⭐️ 물리적 겹침 방지 (저장 시 검증)
     const validation = validateServerPlacement(editForm.id, editForm.start_u, editForm.size_u);
@@ -874,7 +877,7 @@ export default function App() {
       const power = Number(s.specs?.power_w) || 0;
       return `<tr>
         <td style="${td}">${row.u}</td>
-        <td rowspan="${row.rowSpan}" style="${tdL}">${s.model_name || '-'}</td>
+        <td rowspan="${row.rowSpan}" style="${tdL}">${s.model_name || (s.specs?.asset_type === 'kvm' ? 'KVM' : '-')}</td>
         <td rowspan="${row.rowSpan}" style="${tdL}">${s.hostname || '-'}</td>
         <td rowspan="${row.rowSpan}" style="${td}">${power ? power + 'W' : ''}</td>
         <td rowspan="${row.rowSpan}" style="${td}">${power ? (power/220).toFixed(2) + 'A' : ''}</td>
@@ -936,6 +939,7 @@ export default function App() {
   const getAssetTypeIcon = (type, size = 16, className = "") => {
     if (type === 'switch') return <Network size={size} className={className} />;
     if (type === 'storage') return <Database size={size} className={className} />;
+    if (type === 'kvm') return <Monitor size={size} className={className} />;
     return <Server size={size} className={className} />;
   };
   
@@ -1363,8 +1367,8 @@ export default function App() {
                                     {row.isServer ? (
                                       row.isTopU ? (
                                         <>
-                                          <td className="border-r border-slate-300 p-1.5 font-medium truncate max-w-[120px]" rowSpan={row.rowSpan}>{row.server.model_name || '-'}</td>
-                                          <td className="border-r border-slate-300 p-1.5 font-bold text-slate-700 truncate max-w-[150px]" rowSpan={row.rowSpan}>{row.server.hostname || '-'}</td>
+                                          <td className="border-r border-slate-300 p-1.5 font-medium truncate max-w-[120px]" rowSpan={row.rowSpan}>{row.server.model_name || (row.server.specs?.asset_type === 'kvm' ? 'KVM' : '-')}</td>
+                                          <td className="border-r border-slate-300 p-1.5 font-bold text-slate-700 truncate max-w-[150px]" rowSpan={row.rowSpan}>{row.server.hostname || (row.server.specs?.asset_type === 'kvm' ? (row.server.status === 'MAINT' ? '사용 불가' : '가동 중') : '-')}</td>
                                           <td className="border-r border-slate-300 p-1.5 font-mono" rowSpan={row.rowSpan}>{row.server.specs?.power_w ? `${row.server.specs.power_w}W` : ''}</td>
                                           <td className="border-r border-slate-300 p-1.5 font-mono text-slate-700" rowSpan={row.rowSpan}>{row.server.specs?.power_w ? `${(Number(row.server.specs.power_w) / 220).toFixed(2)}A` : ''}</td>
                                           <td className="border-r border-slate-300 p-1.5 font-mono" rowSpan={row.rowSpan}>{row.server.specs?.public_lan || ''}</td>
@@ -1419,25 +1423,30 @@ export default function App() {
                       <div>
                         <div className="flex items-center gap-2 mb-2">
                           <span className={`px-2.5 py-1 rounded-full text-xs font-bold flex items-center shadow-sm ${getStatusColor(selectedServer.status)}`}>
-                            {getStatusIcon(selectedServer.status)}{getStatusText(selectedServer.status)}
+                            {getStatusIcon(selectedServer.status)}{selectedServer.specs?.asset_type === 'kvm' && ['OPER', 'MAINT'].includes(selectedServer.status) ? (selectedServer.status === 'OPER' ? '가동 중' : '사용 불가') : getStatusText(selectedServer.status)}
                           </span>
                           <span className="text-xs font-bold font-mono bg-slate-100 text-slate-600 px-2 py-1 rounded border border-slate-200 shadow-sm flex items-center">
                             {getAssetTypeIcon(selectedServer.specs?.asset_type, 14, "mr-1 text-slate-500")}
-                            {selectedServer.specs?.asset_type === 'switch' ? 'SWITCH' : selectedServer.specs?.asset_type === 'storage' ? 'STORAGE' : 'SERVER'}
+                            {selectedServer.specs?.asset_type === 'switch' ? 'SWITCH' : selectedServer.specs?.asset_type === 'storage' ? 'STORAGE' : selectedServer.specs?.asset_type === 'kvm' ? 'KVM' : 'SERVER'}
                           </span>
                           <span className="text-xs font-bold font-mono bg-slate-100 text-slate-600 px-2 py-1 rounded border border-slate-200 shadow-sm">
                             U{selectedServer.start_u} ~ U{selectedServer.start_u + selectedServer.size_u - 1} ({selectedServer.size_u}U)
                           </span>
                         </div>
-                        <h2 className="text-3xl font-black text-slate-800 font-mono tracking-tight">{selectedServer.hostname || 'Hostname 미지정'}</h2><p className="text-lg text-slate-500 mt-1 font-medium">{selectedServer.model_name}</p>
+                        <h2 className="text-3xl font-black text-slate-800 font-mono tracking-tight">{selectedServer.hostname || (selectedServer.specs?.asset_type === 'kvm' ? 'KVM' : 'Hostname 미지정')}</h2><p className="text-lg text-slate-500 mt-1 font-medium">{selectedServer.model_name}</p>
                       </div>
-                      <div className="text-right bg-slate-50 px-4 py-2 rounded-xl border border-slate-100"><p className="text-xs text-slate-400 font-bold uppercase tracking-wider">도입년도</p><p className="text-2xl font-black text-slate-700">{selectedServer.setup_year || '-'}</p></div>
+                      {selectedServer.specs?.asset_type !== 'kvm' && <div className="text-right bg-slate-50 px-4 py-2 rounded-xl border border-slate-100"><p className="text-xs text-slate-400 font-bold uppercase tracking-wider">도입년도</p><p className="text-2xl font-black text-slate-700">{selectedServer.setup_year || '-'}</p></div>}
                     </div>
-                    {selectedServer.status === 'MAINT' && (
+                    {selectedServer.status === 'MAINT' && selectedServer.specs?.asset_type !== 'kvm' && (
                       <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl flex items-start text-red-800 shadow-inner"><AlertTriangle size={20} className="mr-3 shrink-0 mt-0.5" /><div><h4 className="font-bold">장애/수리 접수 알림</h4><p className="text-sm mt-1 font-medium">{selectedServer.description}</p></div></div>
                     )}
                     
-                    {selectedServer.specs?.asset_type === 'switch' ? (
+                    {selectedServer.specs?.asset_type === 'kvm' ? (
+                      <div className="pt-2 border-t border-slate-100">
+                        <div className="h-12 max-w-xl rounded overflow-hidden shadow-md mt-4 mb-4"><KvmFace status={selectedServer.status} className="w-full h-full" /></div>
+                        <p className="text-sm text-slate-600">KVM 은 위치(U)와 상태(가동 중 / 사용 불가)만 관리합니다. 바꾸려면 <b>수정</b>을 눌러 주세요.</p>
+                      </div>
+                    ) : selectedServer.specs?.asset_type === 'switch' ? (
                       <>
                         <div className="mb-6"><RearPanel key={`rear-${selectedServer.id}`} scope="site" deviceId={selectedServer.id} showToast={showToast} onChanged={() => fetchSiteData(true)} /></div>
                         
@@ -1576,7 +1585,7 @@ export default function App() {
                             <div className="flex justify-between items-center mb-1">
                               <div className="flex items-center">
                                 {getAssetTypeIcon(server.specs?.asset_type, 14, "mr-1.5 text-slate-400")}
-                                <h4 className="font-bold text-blue-700 group-hover:text-blue-600 font-mono text-base">{server.hostname}</h4>
+                                <h4 className="font-bold text-blue-700 group-hover:text-blue-600 font-mono text-base">{server.hostname || (server.specs?.asset_type === 'kvm' ? 'KVM' : '-')}</h4>
                               </div>
                               <span className="text-[10px] bg-slate-100 px-2 py-0.5 rounded text-slate-500 font-mono border">{primaryIp(server) || 'IP 없음'}</span>
                             </div>

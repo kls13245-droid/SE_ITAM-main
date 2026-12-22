@@ -148,20 +148,23 @@ def normalize_os(data, specs):
 def validate_server_payload(rack, data, exclude_id=None):
     """화면/API에서 장비를 저장할 때 쓰는 검증. 정리된 값 dict를 돌려준다."""
     hostname = (data.get("hostname") or "").strip()
-    if not hostname:
+    # KVM 은 위치와 상태(가동 중 / 사용 불가)만 관리 → 호스트명 없어도 됨, 크기 없으면 1U (2026-12-22 강민수)
+    is_kvm = (data.get("specs") or {}).get("asset_type") == "kvm"
+    if not hostname and not is_kvm:
         raise ValidationError("Hostname은 필수입니다.")
     from .models import ServerAsset
-    check_text(ServerAsset, {"hostname": hostname})
-    if hostname_taken(hostname, exclude_id, building=rack.building):
-        raise ValidationError(f"같은 건물에 같은 호스트명의 장비가 이미 있습니다: {hostname}")
+    if hostname:
+        check_text(ServerAsset, {"hostname": hostname})
+        if hostname_taken(hostname, exclude_id, building=rack.building):
+            raise ValidationError(f"같은 건물에 같은 호스트명의 장비가 이미 있습니다: {hostname}")
 
     start_u = to_int(data.get("start_u"), "시작 U", required=True, minimum=1)
-    size_u = to_int(data.get("size_u"), "크기(U)", minimum=1) or guess_size_u(data.get("model_name"))
+    size_u = to_int(data.get("size_u"), "크기(U)", minimum=1) or (1 if is_kvm else guess_size_u(data.get("model_name")))
     err = placement_error(rack, start_u, size_u, exclude_id=exclude_id)
     if err:
         raise ValidationError(err)
 
-    status = data.get("status") or "WAIT"
+    status = data.get("status") or ("OPER" if is_kvm else "WAIT")
     if status not in STATUS_CODES:
         raise ValidationError(f"알 수 없는 상태값입니다: {status}")
 
