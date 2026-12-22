@@ -8,6 +8,7 @@ import SlotSpecs from './SlotSpecs';
 import ModelSpecs from './ModelSpecs';
 import PartRegister from './PartRegister';
 import PjtCodes from './PjtCodes';
+import MireroProducts from './MireroProducts';
 import MenuIcon from './MenuIcon';
 
 /*
@@ -17,11 +18,12 @@ import MenuIcon from './MenuIcon';
  *  - PCIe 슬롯: 서버 모델별 슬롯 (SlotSpecs)
  *  - 모델 Spec: NW·ETC 모델별 기준 Spec, 구매 사양에서 모델을 고르면 Spec 자동 채움 (ModelSpecs)
  *  - PJT 코드: monday '프로젝트 코드' 보드에서 가져온 코드 (관리자가 버튼으로 가져옴, PjtCodes)
+ *  - 미래로 제품: monday '제품 버전' 보드에서 가져온 자사 제품·버전 (MireroProducts)
  *  - 선택 목록·CPU 사양·검증: 심의 매크로 엑셀의 '이름 관리자' 가져오기, 목록 보기, 검증
  * API는 그대로 /api/reviews/... (코드·DB 분리는 DB 재설계 때)
  */
 
-const TABS = [['pjt', 'PJT 코드'], ['codes', 'CIS 코드 관리'], ['parts', 'Part 등록'], ['slots', 'PCIe 슬롯'], ['modelspecs', '모델 Spec'], ['master', '선택 목록·CPU']];
+const TABS = [['pjt', 'PJT 코드'], ['products', '미래로 제품'], ['codes', 'CIS 코드 관리'], ['parts', 'Part 등록'], ['slots', 'PCIe 슬롯'], ['modelspecs', '모델 Spec'], ['master', '선택 목록·CPU']];
 
 // initialTab·initialSub·initialQ: 전체 검색에서 고른 항목이면 그 탭을 열고 검색어를 넣어 둔다 (2026-12-09)
 export default function MasterData({ showToast, askDelete, initialTab = 'codes', initialSub = 'pjt', initialQ = '' }) {
@@ -38,6 +40,7 @@ export default function MasterData({ showToast, askDelete, initialTab = 'codes',
         </div>
       </div>
       {tab === 'pjt' && <PjtCodes showToast={showToast} initialView={initialSub} initialQ={initialTab === 'pjt' ? initialQ : ''} />}
+      {tab === 'products' && <MireroProducts showToast={showToast} initialQ={initialTab === 'products' ? initialQ : ''} />}
       {tab === 'codes' && <CisCodeAdmin showToast={showToast} askDelete={askDelete} initialQ={initialTab === 'codes' ? initialQ : ''} />}
       {tab === 'parts' && <PartRegister showToast={showToast} askDelete={askDelete} />}
       {tab === 'slots' && <SlotSpecs showToast={showToast} askDelete={askDelete} />}

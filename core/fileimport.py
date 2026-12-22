@@ -1,10 +1,11 @@
-"""엑셀·CSV 파일로 PJT 코드·고객사 코드 넣기 (monday API를 쓸 수 없을 때).
+"""엑셀·CSV 파일로 PJT 코드·고객사 코드·제품 버전 넣기 (monday API를 쓸 수 없을 때).
 
 - monday 보드의 '엑셀로 내보내기' 파일을 그대로 읽는다:
     맨 위 보드 이름 줄 → (그룹 제목 줄 → 머리글 줄(Name, …) → 항목 줄들 → 빈 줄) 반복.
     하위 아이템(Subitems) 줄(첫 칸이 빈 줄)은 건너뛴다. 머리글은 그룹마다 다시 나와도 된다.
 - 직접 만든 표(첫 줄 머리글)도 된다: 양식은 template_xlsx()로 내려받는다.
-- 대상: PJT 코드(pjt), 고객사 코드(cust), 사업장(site, monday '사업장' 보드: 사업장 이름 → 사이트 코드).
+- 대상: PJT 코드(pjt), 고객사 코드(cust), 사업장(site, monday '사업장' 보드: 사업장 이름 → 사이트 코드),
+  제품 버전(prod, monday '제품 버전' 보드).
 - 결과는 monday API로 가져올 때와 같은 함수(build_*_rows, _upsert)로 저장한다.
 - monday 내보내기에는 항목 ID가 없다. 'Item ID' 열이 있으면 그 값을 쓰고, 없으면 코드가 같은
   기존 줄을 이어받는다 (같은 코드가 여러 줄이면 순서대로). 새 코드는 'file:코드#번호'를 ID로 쓴다.
@@ -18,9 +19,9 @@ import openpyxl
 from django.utils import timezone
 
 from assets.services import ValidationError, decode_csv
-from .models import CustomerCode, MondaySync, PjtCode, SiteOffice
-from .monday import (CUSTOMER_COLUMNS, CUSTOMER_FIELDS, PJT_COLUMNS, PJT_FIELDS, _mark_dups, _upsert,
-                     build_customer_rows, build_pjt_rows, clean_name, pjt_groups)
+from .models import CustomerCode, MondaySync, PjtCode, ProductVersion, SiteOffice
+from .monday import (CUSTOMER_COLUMNS, CUSTOMER_FIELDS, PJT_COLUMNS, PJT_FIELDS, PRODUCT_COLUMNS, PRODUCT_FIELDS,
+                     _mark_dups, _upsert, build_customer_rows, build_pjt_rows, build_product_rows, clean_name, pjt_groups)
 
 MAX_BYTES = 10 * 1024 * 1024
 MAX_ROWS = 20000
@@ -31,7 +32,7 @@ def _norm(v):
 
 
 NAME_HEADERS = {_norm(h) for h in ('Name', '이름', '아이템', '항목', 'Item', 'PJT 코드', 'PJT코드', '프로젝트 코드',
-                                   '고객사+라인', '고객사 코드', '코드')}
+                                   '고객사+라인', '고객사 코드', '코드', '제품+버전')}
 ID_HEADERS = {_norm(h) for h in ('Item ID', 'Item Id', '아이템 ID', '항목 ID', 'monday 항목 ID', 'monday ID')}
 GROUP_HEADERS = {_norm(h) for h in ('Group', '그룹', 'monday 그룹')}
 SUB_HEADERS = {_norm(h) for h in ('Subitems', '하위 아이템', '하위아이템', 'Subitem')}
@@ -74,7 +75,15 @@ KINDS = {
         'template': ['Name', '사이트 (사업부)', '설명'],
         'example': ['삼성전자 Foundry 8인치', 'FOU', '6L, 7L'],
     },
+    'prod': {
+        'label': '제품 버전', 'model': ProductVersion, 'fields': PRODUCT_FIELDS, 'max_code': 60,
+        'columns': {'text': ('제품명',), 'board_relation': ('제품군',), 'color': ('상태',),
+                    'base___': ('BASE 버전', 'BASE버전'), 'long_text': ('제품 설명', '설명')},
+        'template': ['Name', '상태', '제품군', 'BASE 버전', '제품명', '제품 설명'],
+        'example': ['ABC10', '진행', 'ABC', 'ABC10', '제품 이름', ''],
+    },
 }
+assert set(KINDS['prod']['columns']) == set(PRODUCT_COLUMNS)
 assert set(KINDS['pjt']['columns']) == set(PJT_COLUMNS) and set(KINDS['cust']['columns']) == set(CUSTOMER_COLUMNS)
 
 
@@ -240,7 +249,7 @@ def import_file(kind, data, filename='', user=None, groups=None, deactivate_miss
         rows = build_pjt_rows(items, groups)
     else:
         groups = []
-        rows = build_customer_rows(items) if kind == 'cust' else build_site_rows(items)
+        rows = {'cust': build_customer_rows, 'site': build_site_rows, 'prod': build_product_rows}[kind](items)
     if not rows:
         raise ValidationError('고른 그룹에 해당하는 코드가 없습니다.')
     _mark_dups(rows)
@@ -260,7 +269,7 @@ def import_file(kind, data, filename='', user=None, groups=None, deactivate_miss
         'with_issues': sum(1 for r in rows.values() if r['issues']),
         'missing_columns': info['missing_columns'], 'has_item_id': info['has_item_id'], 'errors': info['errors'][:50],
         'sample': [{k: r.get(k, '') for k in ('code', 'customer', 'line', 'site', 'monday_group', 'code_type', 'monday_status',
-                                              'description')}
+                                              'description', 'name', 'family', 'status', 'base_version')}
                    | {'issues': r['issues']} for r in list(rows.values())[:15]],
         'applied': False,
     }

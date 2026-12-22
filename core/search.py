@@ -5,10 +5,10 @@
   ADB 심의      : 업무명 · 라인명 · 제품 · 과제명 · PJT 코드 · 구매 사양 장비명/모델
   유지보수 파츠 견적 : 업무명 · 라인명 · 제품 · PJT 코드 · 연결한 장애 건 · 견적 내역
   발주·납품 비교 : 프로젝트 코드 · 이름 · 고객사 · 입고 장비 S/N · 호스트명
-  기준정보      : PJT 코드 · 고객사 코드(사이트) · 부품(CIS) 코드
+  기준정보      : PJT 코드 · 고객사 코드(사이트) · 미래로 제품·버전 · 부품(CIS) 코드
 결과 한 줄 = {id, title, sub, hint, open}. open 은 화면이 그 항목을 여는 데 쓰는 값
   {'view': 'incidents', 'id'} / {'view': 'reviews', 'id'} / {'view': 'receiving', 'code'} /
-  {'view': 'master', 'tab': 'pjt'|'codes', 'sub': 'pjt'|'cust', 'q': 찾을 글자}
+  {'view': 'master', 'tab': 'pjt'|'products'|'codes', 'sub': 'pjt'|'cust', 'q': 찾을 글자}
 """
 from django.db.models import Q
 
@@ -102,7 +102,7 @@ def _receiving(q):
 
 def _master(q):
     from catalog.models import PartCode
-    from .models import CustomerCode, PjtCode
+    from .models import CustomerCode, PjtCode, ProductVersion
     items, total = [], 0
     pjt = PjtCode.objects.filter(is_active=True).filter(Q(code__icontains=q) | Q(raw_name__icontains=q)).order_by('-sales_year', 'code')
     seen = set()
@@ -121,10 +121,16 @@ def _master(q):
         if len(items) < PER_GROUP * 2:
             items.append({'id': f'cust{c.id}', 'title': c.code, 'sub': '고객사 코드' + (f' · 사이트 {c.site}' if c.site else ''),
                           'hint': '', 'open': {'view': 'master', 'tab': 'pjt', 'sub': 'cust', 'q': c.code}})
+    prods = ProductVersion.objects.filter(is_active=True).filter(Q(code__icontains=q) | Q(name__icontains=q)).order_by('code')
+    for p in prods[:PER_GROUP]:
+        total += 1
+        if len(items) < PER_GROUP * 3:
+            items.append({'id': f'prod{p.id}', 'title': p.code, 'sub': '미래로 제품' + (f' · {p.name}' if p.name else ''),
+                          'hint': '', 'open': {'view': 'master', 'tab': 'products', 'q': p.code}})
     parts = PartCode.objects.filter(Q(name__icontains=q) | Q(cis_code__icontains=q) | Q(key__icontains=q)).order_by('name')
     for p in parts[:PER_GROUP]:
         total += 1
-        if len(items) < PER_GROUP * 3:
+        if len(items) < PER_GROUP * 4:
             items.append({'id': f'part{p.id}', 'title': p.name, 'sub': '부품 코드' + (f' · CIS {p.cis_code}' if p.cis_code else ''),
                           'hint': '', 'open': {'view': 'master', 'tab': 'codes', 'q': p.name}})
     if not items:

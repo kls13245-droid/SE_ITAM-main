@@ -1,4 +1,4 @@
-"""monday에서 기준정보 가져오기 (PJT 코드, 고객사 코드).
+"""monday에서 기준정보 가져오기 (PJT 코드, 고객사 코드, 미래로 제품 버전).
 
 - 관리자가 화면의 'monday에서 가져오기' 버튼을 누를 때만 실행한다 (자동 주기 없음).
 - 토큰: 환경변수 MONDAY_API_TOKEN, 없으면 /etc/itam/monday.env 의 MONDAY_API_TOKEN=... 줄.
@@ -9,6 +9,7 @@
                                {year}는 가져오는 날의 연도(한국 시간), {next}는 그 다음 해로 바뀐다. 예: '{year}년 매출, 2025년 매출'.
                                비우면 전체
     MONDAY_CUSTOMER_BOARD_ID   '고객사 코드' 보드 (기본 5560608175)
+    MONDAY_PRODUCT_BOARD_ID    '제품 버전' 보드 (기본 5564157174)
 - 서버가 api.monday.com 에 접속할 수 있어야 한다. monday에는 읽기만 한다.
 """
 import json
@@ -23,13 +24,14 @@ from pathlib import Path
 from django.db import transaction
 from django.utils import timezone
 
-from .models import CustomerCode, MondaySync, PjtCode
+from .models import CustomerCode, MondaySync, PjtCode, ProductVersion
 
 API_URL = 'https://api.monday.com/v2'
 API_VERSION = '2024-10'
 DEFAULT_PJT_BOARD_ID = '5143996341'
 DEFAULT_PJT_GROUPS = '{year}년 매출, {next}년 매출'   # 내년 코드를 연말에 미리 씀 (2026-12-22)
 DEFAULT_CUSTOMER_BOARD_ID = '5560608175'
+DEFAULT_PRODUCT_BOARD_ID = '5564157174'
 CONF_FILE = Path('/etc/itam/monday.env')
 PAGE_SIZE = 500
 TIMEOUT = 60
@@ -38,9 +40,13 @@ TIMEOUT = 60
 PJT_COLUMNS = {'label': 'code_type', 'status': 'monday_status', 'color': 'monday_year'}
 CUSTOMER_COLUMNS = {'board_relation7': 'customer', 'board_relation9': 'line', 'board_relation6': 'site',
                     'board_relation5': 'customer_group', 'long_text': 'description'}
+PRODUCT_COLUMNS = {'text': 'name', 'board_relation': 'family', 'color': 'status', 'base___': 'base_version',
+                   'long_text': 'description'}
 
 # H26-SEC15L-IRS40-01 : H연도2 - 고객사3+라인3 - 제품3+버전2 - 구분2
 CODE_RE = re.compile(r'^H(\d{2})-([A-Za-z0-9]{6})-([A-Za-z0-9]{5})-([A-Za-z0-9]{2})$')
+# ADC60 → ADC + 60, M-ATOMS10 → M-ATOMS + 10
+PRODUCT_RE = re.compile(r'^(.*\D)(\d{2})$')
 INVISIBLE_RE = re.compile('[﻿​‌‍⁠ ]')
 INVISIBLE_ISSUE = '보이지 않는 글자·앞뒤 공백 있음'
 DUP_ISSUE = 'monday에 같은 코드가 여러 건'
@@ -84,6 +90,10 @@ def customer_board_id():
     return get_setting('MONDAY_CUSTOMER_BOARD_ID', DEFAULT_CUSTOMER_BOARD_ID)
 
 
+def product_board_id():
+    return get_setting('MONDAY_PRODUCT_BOARD_ID', DEFAULT_PRODUCT_BOARD_ID)
+
+
 def is_configured():
     return bool(get_setting('MONDAY_API_TOKEN'))
 
@@ -113,8 +123,12 @@ def _post(query, variables):
 
 
 def fetch_items(board_id, column_ids):
-    """보드의 모든 항목: [{id, name, updated_at, group:{title}, column_values:[{id,text}]}]."""
-    fields = ('id name updated_at group { title } column_values(ids: [%s]) { id text }'
+    """보드의 모든 항목: [{id, name, updated_at, group:{title}, column_values:[{id,text}]}].
+
+    다른 보드와 연결한 열은 text가 비어 오고 display_value에 연결된 항목 이름이 온다.
+    """
+    fields = ('id name updated_at group { title } column_values(ids: [%s]) '
+              '{ id text ... on BoardRelationValue { display_value } }'
               % ', '.join(f'"{c}"' for c in column_ids))
     first = 'query ($b: [ID!]) { boards(ids: $b) { name items_page(limit: %d) { cursor items { %s } } } }' % (PAGE_SIZE, fields)
     nxt = 'query ($c: String!) { next_items_page(limit: %d, cursor: $c) { cursor items { %s } } }' % (PAGE_SIZE, fields)
@@ -137,6 +151,10 @@ def fetch_pjt_items(board_id):
 
 def fetch_customer_items(board_id):
     return fetch_items(board_id, list(CUSTOMER_COLUMNS))
+
+
+def fetch_product_items(board_id):
+    return fetch_items(board_id, list(PRODUCT_COLUMNS))
 
 
 def clean_name(name):
@@ -173,7 +191,7 @@ def _dt(value):
 
 
 def _cols(item, mapping, limit=50):
-    vals = {c.get('id'): (c.get('text') or '') for c in (item.get('column_values') or [])}
+    vals = {c.get('id'): (c.get('text') or c.get('display_value') or '') for c in (item.get('column_values') or [])}
     return {field: (vals.get(col, '') if field == 'description' else vals.get(col, '')[:limit])
             for col, field in mapping.items()}
 
@@ -267,6 +285,31 @@ def build_customer_rows(items):
     return rows
 
 
+PRODUCT_FIELDS = ('code', 'raw_name', 'product', 'version', 'name', 'family', 'status', 'base_version', 'description',
+                  'monday_updated_at', 'issues')
+NO_VERSION_ISSUE = '이름 끝에 버전(숫자 2자리) 없음'
+
+
+def split_product(code):
+    """'ADC60' → ('ADC', '60'). 끝이 두 자리 숫자가 아니면 (전체, '')."""
+    m = PRODUCT_RE.match(code)
+    return (m.group(1).upper(), m.group(2)) if m else (code.upper(), '')
+
+
+def build_product_rows(items):
+    """monday 항목 목록 → {항목 ID: ProductVersion 칸}."""
+    rows = {}
+    for it in items:
+        code, issues = clean_name(it.get('name'))
+        product, version = split_product(code)
+        if not version:
+            issues.append(NO_VERSION_ISSUE)
+        rows[str(it['id'])] = dict(code=code, raw_name=it.get('name') or '', product=product, version=version,
+                                   **_cols(it, PRODUCT_COLUMNS, limit=100),
+                                   monday_updated_at=_dt(it.get('updated_at')), issues=issues)
+    return rows
+
+
 def sync_pjt_codes(user=None, fetch=None, groups=None):
     """'프로젝트 코드' 보드 → PjtCode. groups(그룹 이름 목록)에 든 항목만 가져온다 (빈 목록 = 전체).
 
@@ -285,9 +328,15 @@ def sync_customer_codes(user=None, fetch=None):
                 CustomerCode, CUSTOMER_FIELDS)
 
 
-def sync_all(user=None, fetch_pjt=None, fetch_customer=None):
-    """버튼 한 번: 고객사 코드 → PJT 코드 순서로 가져온다. 하나가 실패해도 다른 하나는 진행한다."""
-    return [sync_customer_codes(user, fetch_customer), sync_pjt_codes(user, fetch_pjt)]
+def sync_products(user=None, fetch=None):
+    """'제품 버전' 보드 → ProductVersion (전체)."""
+    return _run('prod', product_board_id(), user, fetch or fetch_product_items, build_product_rows,
+                ProductVersion, PRODUCT_FIELDS)
+
+
+def sync_all(user=None, fetch_pjt=None, fetch_customer=None, fetch_product=None):
+    """버튼 한 번: 고객사 코드 → PJT 코드 → 제품 버전 순서로 가져온다. 하나가 실패해도 나머지는 진행한다."""
+    return [sync_customer_codes(user, fetch_customer), sync_pjt_codes(user, fetch_pjt), sync_products(user, fetch_product)]
 
 
 def site_map():

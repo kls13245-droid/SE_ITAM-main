@@ -78,8 +78,8 @@ export default function PjtCodes({ showToast, initialView = 'pjt', initialQ = ''
     apiJson('/api/core/pjt-codes/sync/', jsonBody('POST', {}))
       .then(({ sync: s }) => {
         const part = (label, r) => (r?.ok ? `${label} ${r.total}건 (추가 ${r.created} · 바뀜 ${r.updated} · 사라짐 ${r.deactivated})` : `${label} 실패: ${r?.message}`);
-        const failed = !s.pjt?.ok || !s.cust?.ok;
-        showToast(`monday에서 가져왔습니다. ${part('PJT 코드', s.pjt)} / ${part('고객사 코드', s.cust)}`, failed ? 'error' : undefined);
+        const failed = !s.pjt?.ok || !s.cust?.ok || !s.prod?.ok;
+        showToast(`monday에서 가져왔습니다. ${part('PJT 코드', s.pjt)} / ${part('고객사 코드', s.cust)} / ${part('제품 버전', s.prod)}`, failed ? 'error' : undefined);
         return load();
       })
       .catch(err => { showToast(err.message, 'error'); load(); })
