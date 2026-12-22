@@ -12,6 +12,8 @@ import { btnGhost, btnPrimary, input, fmtDate } from './receivingUi';
 import MenuIcon from './MenuIcon';
 import IntakeTransfer from './IntakeTransfer';
 import { ToCorpStockModal } from './CorpIT';
+import MemoryFields from './MemoryFields';
+import { memLabel } from './memSpec';
 
 /*
  * 유지보수 › 사내 입고 (2026-12-15 박동인)
@@ -20,7 +22,7 @@ import { ToCorpStockModal } from './CorpIT';
  *  첨부: 표준 셋업 구성(프로젝트마다) · 랙 셋업 정보(랙마다) · Parts 정보(장비마다) · 납품확인서(프로젝트마다,
  *        발주·납품 비교에 같은 PJT로 올린 납품확인서도 함께 보여 줌)
  *  MAC: 장비마다 포트별 여러 줄, 엑셀·표 붙여넣기로 한꺼번에 (호스트명 또는 S/N로 장비를 찾음)
- *  랙 그림 색: 초록 = 필요정보 충족(S/N·MAC·Parts), 노랑 = 필요정보 부족
+ *  랙 그림 색: 초록 = 필요정보 충족(S/N·MAC·Parts·메모리 확정), 노랑 = 필요정보 부족
  *  (2026-12-18 강민수) 발주·납품 비교에서 확정한 입고 장비는 같은 PJT 랙 빈 자리에 자동 등록 (intake/flow.py)
  *                     셋업 끝난 장비는 「사이트 현황으로 넘기기」 → 캠퍼스·건물·랙 고르고 사이트 현황 + H/W 현황(서버/스토리지)
  */
@@ -29,10 +31,11 @@ const TYPES = [['server', '서버', Server], ['storage', '스토리지', Databas
 const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
 const hasParts = (s) => !!(s.parts.length || s.files.length);
 // 종류별로 갖춰야 할 것 (2026-12-15): 서버 = S/N·MAC·Parts, 스토리지·스위치 = S/N·Parts (MAC 받지 않음), KVM = S/N
-const NEEDS = { server: ['S/N', 'MAC', 'Parts'], storage: ['S/N', 'Parts'], switch: ['S/N', 'Parts'], kvm: ['S/N'] };
+const NEEDS = { server: ['S/N', 'MAC', 'Parts', '메모리 확정'], storage: ['S/N', 'Parts'], switch: ['S/N', 'Parts'], kvm: ['S/N'] };
 const needsMac = (s) => (NEEDS[s.asset_type] || NEEDS.server).includes('MAC');
 const missing = (s) => (NEEDS[s.asset_type] || NEEDS.server).filter((k) => (
-  k === 'S/N' ? !s.serial_number : k === 'MAC' ? !s.macs.length : !hasParts(s)));
+  k === 'S/N' ? !s.serial_number : k === 'MAC' ? !s.macs.length
+    : k === '메모리 확정' ? s.memory.required && !s.memory.confirmed : !hasParts(s)));   // 기존 장비(required=false)는 요구하지 않음
 const ready = (s) => missing(s).length === 0;
 const label = 'block text-xs font-semibold text-slate-600 mb-1';
 
@@ -219,6 +222,50 @@ function PasteMacs({ rack, onClose, onDone, showToast }) {
         <button className={btnPrimary} disabled={busy || !rows?.length || bad > 0} title={bad ? '빨간 줄을 고친 뒤 넣을 수 있습니다' : ''} onClick={apply}>넣기{rows?.length ? ` (${rows.length - bad}줄)` : ''}</button>
       </div>
     </Modal>
+  );
+}
+
+// 메모리 확정 (2026-12-22): 납품확인서·견적 값을 미리 채워 주고, 실물 확인 뒤 저장하면 S/N의 확정 값이 된다
+function MemorySection({ server, onSave, saving }) {
+  const m = server.memory;
+  const blank = { gen: 'DDR5', gb: null, mts: null, rank: null, width: null, type: 'RDIMM', qty: 1 };
+  const [edit, setEdit] = useState(!m.confirmed);
+  const [rows, setRows] = useState(() => m.rows.map((r) => ({ ...r })));   // 부모가 key로 새로 그림
+  const set = (i, v) => setRows((x) => x.map((r, j) => (j === i ? v : r)));
+  const lack = rows.some((r) => !r.gb || !r.mts || !r.rank || !r.qty);
+  const total = rows.reduce((a, r) => a + (r.gb || 0) * (r.qty || 0), 0);
+  return (
+    <section className={`border rounded-xl p-3 ${m.confirmed ? 'border-slate-200' : 'border-amber-300 bg-amber-50/30'}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 className="text-sm font-bold text-slate-800">메모리 <span className={`ml-1 text-xs font-semibold px-2 py-0.5 rounded-full border ${m.confirmed ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>{m.confirmed ? '확정' : '확정 전'}</span></h4>
+        {m.confirmed && !edit && <button className={btnGhost} onClick={() => setEdit(true)}>고치기 (교체)</button>}
+      </div>
+      {!edit ? (
+        <div className="mt-1.5 text-sm">
+          {m.rows.map((r, i) => <div key={i} className="font-semibold text-slate-800">{memLabel(r)} × {r.qty}</div>)}
+          <p className="text-xs text-slate-500 mt-0.5">총 {total}GB · {m.by} · {fmtDate(m.at)} 확정</p>
+        </div>
+      ) : <>
+        <p className="text-xs text-slate-500 mt-0.5">{m.confirmed ? '바꾸기 전 값은 변경 이력에 남습니다.' : m.source ? `미리 채운 값: ${m.source}. 모듈 라벨과 같은지 보고 확정하세요.` : '미리 채울 값이 없습니다. 모듈 라벨(예: 2Rx4 PC5-6400B)을 보고 넣어 주세요.'}</p>
+        <div className="mt-2 space-y-1.5">
+          {rows.map((r, i) => (
+            <div key={i} className="flex flex-wrap items-center gap-1.5">
+              <MemoryFields value={r} onChange={(v) => set(i, v)} />
+              <span className="whitespace-nowrap text-sm">× <input aria-label="수량" type="number" min="1" className="border border-slate-300 rounded px-1.5 py-1 w-14 text-right" value={r.qty ?? ''} onChange={(e) => set(i, { ...r, qty: e.target.value === '' ? null : Number(e.target.value) })} /></span>
+              <button className="p-1 text-slate-400 hover:text-red-600" onClick={() => setRows((x) => x.filter((_, j) => j !== i))} aria-label="메모리 줄 지우기"><X size={14} /></button>
+            </div>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 mt-2">
+          <button className={btnGhost} onClick={() => setRows((x) => [...x, blank])}><Plus size={14} /> 줄 더하기</button>
+          <div className="flex items-center gap-2">
+            {lack && <span className="text-xs text-amber-700">노란 칸을 채워 주세요</span>}
+            {m.confirmed && <button className={btnGhost} onClick={() => { setRows(m.rows.map((r) => ({ ...r }))); setEdit(false); }}>취소</button>}
+            <button className={btnPrimary} disabled={saving || lack || !rows.length} onClick={() => onSave(rows)}>{saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} 메모리 확정</button>
+          </div>
+        </div>
+      </>}
+    </section>
   );
 }
 
@@ -497,7 +544,7 @@ function SetupInfo({ setup }) {
   );
 }
 
-function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs, onToStock, showToast }) {
+function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs, onSaveMemory, onToStock, showToast }) {
   const [draft, setDraft] = useState(() => ({ ...server }));   // 부모가 key로 새로 그림
   return <>
     <div className="flex items-start justify-between gap-2">
@@ -517,6 +564,7 @@ function ServerPanel({ server, busy, onSave, onDelete, onSaveMacs, onToStock, sh
       <ServerFields value={draft} onChange={setDraft} />
       <div className="flex justify-end mt-3"><button className={btnPrimary} disabled={busy === 'server' || JSON.stringify(draft) === JSON.stringify(server)} onClick={() => onSave(draft)}>{busy === 'server' ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} 장비 정보 저장</button></div>
     </section>
+    {server.asset_type === 'server' && <MemorySection server={server} onSave={onSaveMemory} saving={busy === 'memory'} />}
     <SetupInfo setup={server.setup} />
     {(needsMac(server) || server.macs.length > 0) && (
       <section className="border border-slate-200 rounded-xl p-3">
@@ -583,6 +631,8 @@ export default function Intake({ showToast, onOpenReview, onSiteChanged }) {
   };
   const saveMacs = (rows) => call('mac', apiJson(`/api/intake/servers/${server.id}/macs/`, jsonBody('PUT', { macs: rows })))
     .then(() => showToast('MAC을 저장했습니다.'));
+  const saveMemory = (rows) => call('memory', apiJson(`/api/intake/servers/${server.id}/memory/`, jsonBody('PUT', { rows })))
+    .then(() => showToast('메모리를 확정했습니다.'));
   const upload = (kind, target, file) => {
     const fd = new FormData();
     fd.append('kind', kind); fd.append('target', target); fd.append('file', file); fd.append('rack', rack.id);
@@ -798,7 +848,7 @@ export default function Intake({ showToast, onOpenReview, onSiteChanged }) {
                   </>)}
 
                   {tab === 'server' && server && <ServerPanel key={JSON.stringify(server)} server={server} busy={busy}
-                    onSave={saveServer} onDelete={deleteServer} onSaveMacs={saveMacs} onToStock={() => setToStock(server)} showToast={showToast} />}
+                    onSave={saveServer} onDelete={deleteServer} onSaveMacs={saveMacs} onSaveMemory={saveMemory} onToStock={() => setToStock(server)} showToast={showToast} />}
                 </div>
               </div>
             </>

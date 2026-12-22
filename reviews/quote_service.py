@@ -19,6 +19,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from assets.services import ValidationError
+from catalog import mem_spec
 from catalog.models import DirectPrice
 from receiving.delivery_pdf import specs_from_parts
 from receiving.services import same_model, spec_fields
@@ -222,7 +223,35 @@ def _check_item(quote, spec_item_id):
     return o
 
 
-def set_line(line, category=None, spec_item_id=..., target_group_id=...):
+def line_mem(ln):
+    """메모리 줄의 규격: 고친 값이 있으면 그 값, 없으면 내역에서 읽은 값"""
+    return {**dict.fromkeys(mem_spec.KEYS), **ln.mem} if ln.mem else mem_spec.parse(ln.desc)
+
+
+def quote_memory(spec_item_id):
+    """구매 사양 서버 줄 → 채택 견적의 대당 메모리 [{규격, qty}] (예정 값). 채택 견적·메모리 줄이 없으면 []
+    교체 부품(예: 삼성 Parts)이 붙은 묶음은 교체 부품이 실제 들어올 메모리다."""
+    if not spec_item_id:
+        return []
+    g = (QuoteGroup.objects.filter(kind='server', spec_items=spec_item_id, quote__adopted=True, quote__merged_into=None)
+         .order_by('-quote__round__no').first())
+    if not g:
+        return []
+    lines = QuoteLine.objects.filter(quote_id=g.quote_id, category='memory', head=False)
+    swap = list(lines.filter(target_group=g).select_related('group'))
+    gq = g.qty or 1
+    if swap:    # 교체 부품 묶음 'Parts ×8' 아래 줄은 1개로 적힘 → 묶음 수량을 곱해 전체 개수
+        return mem_spec.merge([{**line_mem(ln), 'qty': (ln.qty or 0) * ((ln.group.qty or 1) if ln.group_id else 1) / gq}
+                               for ln in swap])
+    return mem_spec.merge([{**line_mem(ln), 'qty': (ln.qty or 0) / (1 if ln.per_unit else gq)} for ln in lines.filter(group=g)])
+
+
+def set_line(line, category=None, spec_item_id=..., target_group_id=..., mem=...):
+    if mem is not ...:
+        if (category or line.category) != 'memory':
+            raise ValidationError('메모리 줄에만 규격을 넣을 수 있습니다.')
+        new = mem_spec.clean(mem) if mem else {}
+        line.mem = {} if new == mem_spec.parse(line.desc) else new   # 자동값과 같으면 저장하지 않음
     if category is not None:
         if category not in dict(QuoteLine.CATEGORY_CHOICES):
             raise ValidationError('분류 값이 올바르지 않습니다.')

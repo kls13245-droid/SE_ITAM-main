@@ -14,7 +14,9 @@ from assets.services import ValidationError
 from reviews import spec as spec_mod
 
 from .models import CheckLine, CheckRound, ReceivingUnit, SourceDoc, SourceItem
-from .spec_keys import same_by_key
+from .delivery_pdf import _classify
+from .spec_keys import _split_qty, field_key, same_by_key
+from catalog import mem_spec
 
 UNIT_BLOCKS = ('server', 'storage', 'nw')   # 입고 장비(1대 = 1줄)를 만드는 구역
 FIELD_ORDER = ('CPU', '메모리', '디스크', 'HBA', 'NIC', 'GPU', '전원', 'OS')
@@ -248,6 +250,53 @@ def product_result(b, t):
     return 'same'
 
 
+MEM_DETAIL = '메모리 속도·랭크'      # 채택 견적 ↔ 납품확인서
+
+
+def text_memory(text):
+    """'DDR5 32 × 4, …' → [{규격, qty}]"""
+    rows = []
+    for part in [p for p in str(text or '').split(',') if p.strip()]:
+        name, qty = _split_qty(part)
+        s = mem_spec.parse(name)
+        if s['gb']:
+            rows.append({**s, 'qty': qty})
+    return mem_spec.merge(rows)
+
+
+def item_memory(it):
+    """납품 줄 → 대당 메모리 [{규격, qty}]. 부품 원문에서 읽고, 미리보기에서 메모리 칸을 고쳐 부품과 다르면 그 글자를 따른다"""
+    text = (it.specs or {}).get('메모리', '')
+    typed = text_memory(text)
+    if mem_spec.has_detail(typed):
+        return typed
+    rows = []
+    for p in it.parts or []:
+        c = _classify(str(p.get('name') or '')) if isinstance(p, dict) else None
+        if c and c[0] == '메모리':
+            s = mem_spec.parse(p['name'])
+            if s['gb']:
+                rows.append({**s, 'qty': float(p.get('qty') or 0)})
+    rows = mem_spec.merge(rows)
+    key = ', '.join(f"{r['gb']}GB × {r['qty']:g}" for r in rows)
+    return rows if rows and (not text or field_key('메모리', key) == field_key('메모리', text)) else typed
+
+
+def memory_lines(b, t, base_text, target_text, result):
+    """메모리 항목 → [(항목, 기준 값, 비교 값, 결과)]. 심의와는 세대·용량·수량, 채택 견적과는 속도·랭크까지 본다"""
+    from reviews.quote_service import quote_memory
+    got = item_memory(t)
+    gens = {r['gen'] for r in text_memory(base_text)} - {None}
+    if result == 'same' and gens and {r['gen'] for r in got} - {None} - gens:
+        result = 'changed'      # DDR4 32GB ↔ DDR5 32GB (예전에는 용량만 봐서 일치로 나왔음)
+        target_text = mem_spec.rows_label(got)
+    out = [('메모리', base_text, target_text, result)]
+    plan = quote_memory(b.spec_item_id) if b.block == 'server' else []
+    if mem_spec.has_detail(plan):
+        out.append((MEM_DETAIL, f'채택 견적: {mem_spec.rows_label(plan)}', mem_spec.rows_label(got), mem_spec.compare(plan, got)))
+    return out
+
+
 def compare(project, base_doc, target_doc, user=None):
     """자동 대조 → 비교 회차 하나 (제품 줄 + 항목 줄)"""
     if base_doc.project_id != project.project_code or target_doc.project_id != project.project_code:
@@ -285,10 +334,13 @@ def compare(project, base_doc, target_doc, user=None):
                     res = 'unsure'
                 else:
                     res = same_by_key(k, bs.get(k, ''), ts.get(k, ''))
-                CheckLine.objects.create(round=rnd, parent=parent, order=order, level='ITEM', field=k,
-                                         base_item=b, target_item=t, base_value=bs.get(k, ''),
-                                         target_value=ts.get(k, ''), result=res)
-                order += 1
+                found = [(k, bs.get(k, ''), ts.get(k, ''), res)]
+                if k == '메모리':
+                    found = memory_lines(b, t, *found[0][1:])
+                for field, bv, tv, r in found:
+                    CheckLine.objects.create(round=rnd, parent=parent, order=order, level='ITEM', field=field,
+                                             base_item=b, target_item=t, base_value=bv[:300], target_value=tv[:300], result=r)
+                    order += 1
     return rnd
 
 

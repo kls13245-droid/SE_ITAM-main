@@ -8,6 +8,7 @@ from django.utils import timezone
 from assets.services import ValidationError
 
 from .models import MAC_FIND, IntakeFile, IntakeMac, IntakePart, IntakeRack, IntakeServer, normalize_mac
+from .memory import memory_dict
 
 MAX_UPLOAD = 20 * 1024 * 1024   # nginx client_max_body_size 20m 과 맞춤
 ALLOWED_EXT = {'.xlsx', '.xlsm', '.xls', '.csv', '.pdf', '.txt', '.docx', '.zip', '.png', '.jpg', '.jpeg'}
@@ -47,6 +48,7 @@ def server_dict(s, macs=None, files=None, parts=None, matched=None):
             'macs': [mac_dict(m) for m in (macs if macs is not None else s.macs.all())],
             'parts': [part_dict(p) for p in (parts if parts is not None else s.parts.all())],
             'setup': s.setup or {},
+            'memory': memory_dict(s),
             'receiving_unit': s.receiving_unit_id,
             'transferred_where': s.transferred_where,
             'transferred_at': timezone.localtime(s.transferred_at).isoformat() if s.transferred_at else '',
@@ -86,7 +88,7 @@ def pjt_info(code):
 
 
 def rack_detail(r):
-    servers = list(r.servers.prefetch_related('macs', 'files__uploaded_by', 'parts', 'matched_files__uploaded_by'))
+    servers = list(r.servers.select_related('receiving_unit__source_item', 'receiving_unit__spec_item').prefetch_related('macs', 'memories__confirmed_by', 'files__uploaded_by', 'parts', 'matched_files__uploaded_by'))
     rack_files = list(r.files.select_related('uploaded_by').prefetch_related('matched_servers'))
     parts_files = [{**file_dict(f), 'matched': [m.id for m in f.matched_servers.all()]}
                    for f in rack_files if f.kind == 'PARTS']

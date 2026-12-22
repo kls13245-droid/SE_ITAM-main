@@ -377,6 +377,8 @@ class QuoteLine(models.Model):
     part_key = models.CharField(max_length=150, blank=True, db_index=True, verbose_name="부품 열쇠")
     unit_part_price = models.FloatField(null=True, blank=True, verbose_name="부품 1개 공급가")
     warn = models.CharField(max_length=200, blank=True, verbose_name="확인")
+    # 메모리 규격 (2026-12-22): 내역에서 자동으로 읽고(catalog.mem_spec), 사람이 고친 줄만 여기에 저장. 비면 자동값
+    mem = models.JSONField(default=dict, blank=True, verbose_name="메모리 규격 (고친 값)")
     src_quote = models.ForeignKey(Quote, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
                                   verbose_name="합치기 전 견적서")
 

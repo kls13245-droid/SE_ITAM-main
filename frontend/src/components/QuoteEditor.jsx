@@ -6,6 +6,8 @@ import { Btn, Center, Warn } from './diagramUi';
 import FileButton from './FileButton';
 import DeleteConfirmModal from './DeleteConfirmModal';
 import { upload } from './reviewUi';
+import MemoryFields from './MemoryFields';
+import { memLabel } from './memSpec';
 
 /**
  * 견적 비교 (전체 화면 창, 2026-12-11)
@@ -444,6 +446,26 @@ function SpecDiff({ d, vendor }) {
   );
 }
 
+// 메모리 줄 규격 (2026-12-22): 내역에서 자동으로 읽고, 못 읽은 칸·틀린 칸만 고친다
+function MemCell({ ln, onSave }) {
+  const [v, setV] = useState(null);
+  const lack = !ln.mem.mts || !ln.mem.rank;
+  if (!v) return (
+    <button onClick={() => setV({ ...ln.mem })} title={ln.mem_edited ? '직접 고친 값 (눌러서 고치기)' : '내역에서 읽은 값 (눌러서 고치기)'}
+      className={`text-left whitespace-nowrap rounded border px-1.5 py-0.5 ${lack ? 'border-amber-400 bg-amber-50 text-amber-800' : ln.mem_edited ? 'border-amber-300 bg-yellow-50' : 'border-slate-200 hover:bg-slate-50'}`}>
+      {memLabel(ln.mem) || '규격 넣기'}{lack && memLabel(ln.mem) && ` · ${[!ln.mem.mts && '속도', !ln.mem.rank && '랭크'].filter(Boolean).join('·')} 없음`}
+    </button>
+  );
+  return (
+    <div className="flex flex-wrap items-center gap-1 min-w-[330px]">
+      <MemoryFields value={v} onChange={setV} />
+      <button className="px-2 py-1 rounded bg-violet-600 text-white" onClick={() => { onSave(v); setV(null); }}>저장</button>
+      {ln.mem_edited && <button className="px-2 py-1 rounded border border-slate-200" onClick={() => { onSave({}); setV(null); }}>자동값으로</button>}
+      <button className="px-2 py-1 text-slate-500" onClick={() => setV(null)}>취소</button>
+    </div>
+  );
+}
+
 function LinesPane({ qid, only = null, onAll, parts: srcParts = [], showToast, onChanged, onAdmin }) {
   const merged = srcParts.length > 1;   // 합친 견적이면 줄마다 원래 견적서(시트) 표시
   const srcName = Object.fromEntries(srcParts.map(p => [p.id, p.sheet || p.file_name]));
@@ -487,7 +509,7 @@ function LinesPane({ qid, only = null, onAll, parts: srcParts = [], showToast, o
         <table className="w-full text-xs">
           <thead className="bg-slate-100 text-slate-600"><tr>
             {merged && <th className="px-2 py-1.5 text-left">원본</th>}<th className="px-2 py-1.5 text-left">행</th><th className="px-2 py-1.5 text-left">묶음</th><th className="px-2 py-1.5 text-left">A열·P/N</th>
-            <th className="px-2 py-1.5 text-left">내역</th><th className="px-2 py-1.5 text-right">수량</th><th className="px-2 py-1.5 text-right">공급 금액 (VAT 별도)</th>
+            <th className="px-2 py-1.5 text-left">내역</th><th className="px-2 py-1.5 text-left">메모리 규격</th><th className="px-2 py-1.5 text-right">수량</th><th className="px-2 py-1.5 text-right">공급 금액 (VAT 별도)</th>
             <th className="px-2 py-1.5 text-left">분류</th><th className="px-2 py-1.5 text-left">짝 (구매 사양 / 교체 대상)</th>
           </tr></thead>
           <tbody>
@@ -502,6 +524,7 @@ function LinesPane({ qid, only = null, onAll, parts: srcParts = [], showToast, o
                   <td className="px-2 py-1 max-w-[140px] truncate" title={g?.label || g?.desc}>{ln.head ? '' : (g?.label || g?.desc || '')}</td>
                   <td className="px-2 py-1 whitespace-nowrap">{ln.label}</td>
                   <td className="px-2 py-1 max-w-[380px] truncate" title={ln.desc}>{ln.desc}</td>
+                  <td className="px-2 py-1">{ln.mem && <MemCell ln={ln} onSave={(mem) => save(`/api/reviews/quote-lines/${ln.id}/`, { mem })} />}</td>
                   <td className="px-2 py-1 text-right">{ln.qty ?? ''}</td>
                   <td className="px-2 py-1 text-right tabular-nums whitespace-nowrap">{won(ln.amount_supply)}{ln.per_unit && <span className="text-slate-400" title="대당 금액"> /대</span>}</td>
                   <td className="px-2 py-1">{ln.head ? <span className="text-slate-400">묶음 머리</span> : (
