@@ -19,6 +19,8 @@
 import math
 import re
 
+from catalog.spec_norm import doc_spec
+
 from .spec import clean_num, num, server_parts, text
 
 DEFAULT_U = 42
@@ -103,6 +105,11 @@ def parse_rack_spec(spec_text):
         if m:
             out['width'], out['depth'] = int(m.group(1)), int(m.group(2))
             continue
+        # Dell 표기 '600 x 1200 x 1991(W x D x H)' (2026-12-22 Spec 통일 뒤 Dell 랙 기준 표기)
+        m = re.search(r'(\d+)\s*[x×*]\s*(\d+)\s*[x×*]\s*\d+\s*(?:mm)?\s*\(\s*W\s*[x×*]\s*D', part, re.I)
+        if m:
+            out['width'], out['depth'] = int(m.group(1)), int(m.group(2))
+            continue
         m = re.search(r'(\d+)\s*A\b.*?[*x×]\s*(\d+)', part, re.I)
         if m:
             out['amp'], out['pdu_n'] = int(m.group(1)), int(m.group(2))
@@ -121,13 +128,13 @@ def rack_specs(items):
     pdus = [it for it in items if it.get('block') == 'etc' and text(it.get('kind')).upper() == 'PDU']
     out = []
     for it in racks:
-        p = parse_rack_spec((it.get('data') or {}).get('spec'))
+        p = parse_rack_spec(doc_spec(it.get('data')))   # PDU 칸을 이어 붙인 글자 (2026-12-22)
         for _ in range(max(1, _int(it.get('qty'), 1))):
             out.append(dict(p, model=text(it.get('model')), name=text(it.get('name'))))
     if not out:
         out = [{}]
     if pdus:   # PDU 줄이 따로 있으면 그 Spec을 우선 (A·수량)
-        p = parse_rack_spec((pdus[0].get('data') or {}).get('spec'))
+        p = parse_rack_spec(doc_spec(pdus[0].get('data')))
         n = _int(pdus[0].get('qty'))
         for r in out:
             r.setdefault('amp', p.get('amp'))

@@ -13,6 +13,7 @@ DELL_DC = 'https://www.dell.com/en-ca/shop/cty/sf/networking-data-center-switche
 DELL_10G = 'https://www.dell.com/en-us/shop/povw/networking-s-series-10gbe'
 DELL_1G = 'https://www.dell.com/en-us/shop/ipovw/networking-s3248t-on'
 CHECKED = '2026-12-07'
+JL815A_SPEC = 'RJ45(1G)*48 & SFP(1G)*4 & PoE+ 24포트(370W)'
 ARUBA_1830 = 'https://www.hpe.com/no/en/instant-on/switches/1830-series.html'
 
 
@@ -55,14 +56,23 @@ SPECS = [
     # ------------------------------------------------------------------ 2026-12-21 Spec 통일 (운영 DB에 쓰는 모델)
     #   기준정보 목록의 제조사 이름(ARUBA)과 모델 이름에 맞춤
     L('스위치', 'ARUBA', 'JL814A InstantON 1830', 'RJ45(1G)*48 & SFP(1G)*4', ARUBA_1830, 'Instant On 1830 48G 4SFP. SFP는 1G.'),
-    L('스위치', 'ARUBA', 'JL815A InstantOn 1830', 'RJ45(1G)*48 & SFP(1G)*4', ARUBA_1830,
-      'Instant On 1830 48G 24p Class4 PoE 4SFP 370W. SFP는 1G.'),
+    L('스위치', 'ARUBA', 'JL815A InstantOn 1830', JL815A_SPEC, ARUBA_1830,
+      'Instant On 1830 48G 24p Class4 PoE 4SFP 370W. SFP는 1G. JL814A와 PoE로 구분.'),
+    # 기준정보 '기타' 목록에 있는 모델 (2026-12-22 강재규: 연결 없는 모델 3개)
+    L('기타', 'ARUBA', 'JL815A Instant ON 1830', JL815A_SPEC, ARUBA_1830, '스위치 목록의 JL815A와 같은 장비.'),
+    L('기타', 'APC', 'AP6009A', '220~240V 32A (220V 기준 7040W)/C13*20 & C19*6',
+      'https://www.apc.com/kr/ko/product/AP6009A/',
+      'NetShelter 기본 랙 PDU, 수직형(Zero U). 랙과 함께 공급하는 PDU.'),
+    L('스위치', 'CISCO', 'SFP-10G-SR', 'SFP+ 10Gbps MM/LC',
+      'https://www.cisco.com/c/en/us/products/collateral/interfaces-modules/transceiver-modules/data_sheet_c78-455693.html',
+      '10GBASE-SR 트랜시버, 멀티모드 850nm 최대 300m(OM3/OM4), LC 듀플렉스.'),
     L('스위치', 'ARISTA', 'DCS 7050SX3', 'SFP(1/10/25G)*48 & QSFP(100G)*8',
       'https://www.arista.com/en/products/7050x3-series', '7050SX3-48YC8 (강재규 확인 2026-12-21).'),
     L('KVM', 'ATEN', 'CL5716M', '17인치 16PORT 모니터 일체형', 'https://www.aten.com/global/en/products/kvm/lcd-kvm-switches/cl5716m/'),
-    L('Rack', 'HPE', 'Adv G2 Kit Pllt Rack', '42U/600mm x 1075mm/32A PDU * 4ea', '',
-      '모델명 42U 600x1075mm. PDU 수는 구매 구성에 따라 다름.'),
-    L('Rack', 'DELL', 'Netshelter SX AR3300', '42U/600 x 1200 x 1991(W x D x H)/32A PDU * 4ea',
+    # Rack Spec은 본체만. 함께 공급하는 PDU(32A·63A, 수량)는 구매 사양 Rack 줄 PDU 칸 (2026-12-22 강재규)
+    L('Rack', 'HPE', 'Adv G2 Kit Pllt Rack', '42U/600mm x 1075mm', '',
+      '모델명 42U 600x1075mm. PDU는 구매 사양 PDU 칸.'),
+    L('Rack', 'DELL', 'Netshelter SX AR3300', '42U/600 x 1200 x 1991(W x D x H)',
       'https://www.apc.com/shop/us/en/products/APC-NetShelter-SX-42U-600mm-Wide-x-1200mm-Deep-Enclosure-with-Sides-Black/P-AR3300',
-      'PDU 수·용량은 구매 구성에 따라 다름.'),
+      'PDU는 구매 사양 PDU 칸.'),
 ]

@@ -4,7 +4,7 @@ from django.test import TestCase
 
 from assets.models import FieldAsset, ServerAsset
 from catalog.models import MasterList, ModelSpecLink, ValueAlias
-from catalog.spec_norm import check_note, join_active, norm_model, split_active
+from catalog.spec_norm import check_note, doc_spec, join_active, norm_model, split_active, split_pdu, split_spec
 from catalog.spec_unify import run
 from intake.models import IntakeRack, IntakeServer
 from reviews.models import ReviewCase, SpecItem
@@ -46,6 +46,25 @@ class NormModelTest(TestCase):
         self.assertEqual(join_active('FC(8/16/32)*48', '24'), 'FC(8/16/32)*48 (24Active)')
         self.assertEqual(join_active('FC(8/16/32)*48', ''), 'FC(8/16/32)*48')
 
+    def test_pdu(self):
+        """Rack Spec은 본체만, PDU는 칸으로 (2026-12-22). 문서·랙 실장도에는 이어 붙인 글자"""
+        self.assertEqual(split_pdu('42U/600mm x 1075mm/32A PDU * 4ea'), ('42U/600mm x 1075mm', 32, 4))
+        self.assertEqual(split_pdu('42U/600 x 1200 x 1991(W x D x H)/63A PDU * 2ea'), ('42U/600 x 1200 x 1991(W x D x H)', 63, 2))
+        self.assertEqual(split_pdu('42U/600mm x 1075mm'), ('42U/600mm x 1075mm', None, None))
+        self.assertEqual(split_spec('FC(8/16/32)*48 (24Active)'), ('FC(8/16/32)*48', {'active': 24}))
+        self.assertEqual(split_spec('42U/600mm x 1075mm/32A PDU * 4ea'), ('42U/600mm x 1075mm', {'pdu_amp': 32, 'pdu_qty': 4}))
+        self.assertEqual(doc_spec({'spec': '42U/600mm x 1075mm', 'pdu_amp': 32, 'pdu_qty': 2}), '42U/600mm x 1075mm/32A PDU * 2ea')
+        self.assertEqual(doc_spec({'spec': 'FC(8/16/32)*48', 'active': 24}), 'FC(8/16/32)*48 (24Active)')
+        self.assertEqual(doc_spec({'spec': '42U/600mm x 1075mm'}), '42U/600mm x 1075mm')
+
+    def test_rack_calc(self):
+        """랙 실장도는 PDU 칸을 읽어 전력 계산, Dell 'W x D x H' 표기도 크기를 읽음"""
+        from reviews import rack
+        items = [{'block': 'etc', 'kind': 'Rack', 'model': 'Netshelter SX AR3300', 'qty': 1,
+                  'data': {'spec': '42U/600 x 1200 x 1991(W x D x H)', 'pdu_amp': 63, 'pdu_qty': 4}}]
+        r = rack.rack_specs(items)[0]
+        self.assertEqual((r['width'], r['depth'], r['amp'], r['pdu_n']), (600, 1200, 63, 4))
+
     def test_save_normalizes(self):
         """monday CSV·화면·사내 입고 어디서 저장해도 표준 표기"""
         a = FieldAsset.objects.create(hostname='h1', model_name='ProLiant DL360 Gen11 8SFF NC CTO Server')
@@ -61,6 +80,7 @@ class UnifyTest(TestCase):
         MasterList.objects.create(name='Spec_스위치_CISCO', values=['FC(8/16/32)*48 (24Active)'])
         MasterList.objects.create(name='Spec_스위치_DELL', values=['SFP(1/10/25G)*48 & QSFP(100G)*4 & QSFP-DD(200G)*2'])
         MasterList.objects.create(name='GPU_DL360_Gen12', values=['L4 24GB'])
+        MasterList.objects.create(name='Spec_Rack_HPE', values=['42U/600mm x 1075mm/32A PDU * 4ea', '42U/600mm x 1075mm/32A PDU * 2ea'])
         ValueAlias.objects.create(list_name='Spec_스위치_CISCO', alias='32G 48Port (24Active)', value='FC(8/16/32)*48 (24Active)')
         case = ReviewCase.objects.create(title='t', created_by=self.user)
         self.san = SpecItem.objects.create(case=case, block='etc', kind='SAN', maker='CISCO', model='MDS9148T',
@@ -69,6 +89,8 @@ class UnifyTest(TestCase):
                                           data={'spec': 'SFP(1/10/25G)*48 & QSFP(100G)*4 & QSFP-DD(200G)*2'})
         self.sv = SpecItem.objects.create(case=case, block='server', kind='서버', maker='HPE', model='DL360 Gen12',
                                           data={'gpus': [{'model': 'L4 24GB', 'qty': 1}]})
+        self.rk = SpecItem.objects.create(case=case, block='etc', kind='Rack', maker='HPE', model='Adv G2 Kit Pllt Rack',
+                                          data={'spec': '42U/600mm x 1075mm/32A PDU * 2ea'})
         # 예전 표기로 들어 있는 장비 (save를 거치지 않고 넣음)
         a = FieldAsset.objects.create(hostname='h1', model_name='R650')
         FieldAsset.objects.filter(id=a.id).update(model_name='PowerEdge R650 Server')
@@ -77,7 +99,7 @@ class UnifyTest(TestCase):
     def test_preview_then_apply(self):
         report = run(apply=False)
         self.assertEqual(len(report['assets']), 1)
-        self.assertEqual(len(report['items']), 3)
+        self.assertEqual(len(report['items']), 4)
         self.assertEqual(FieldAsset.objects.get(id=self.asset.id).model_name, 'PowerEdge R650 Server')   # 미리 보기는 그대로
         self.assertFalse(ModelSpecLink.objects.exists())
 
@@ -93,6 +115,11 @@ class UnifyTest(TestCase):
         self.assertEqual(MasterList.objects.get(name='Spec_스위치_CISCO').values, ['FC(8/16/32)*48'])
         self.assertIn('SFP(1/10G)*48 & QSFP(40G)*2 & QSFP(100G)*4', MasterList.objects.get(name='Spec_스위치_DELL').values)
         self.assertEqual(MasterList.objects.get(name='GPU_DL360_Gen12').values, ['L4'])
+        self.rk.refresh_from_db()
+        self.assertEqual(self.rk.data, {'spec': '42U/600mm x 1075mm', 'pdu_amp': 32, 'pdu_qty': 2})
+        self.assertEqual(MasterList.objects.get(name='Spec_Rack_HPE').values, ['42U/600mm x 1075mm'])
+        self.assertEqual(ValueAlias.objects.get(list_name='Spec_Rack_HPE', alias='42U/600mm x 1075mm/32A PDU * 2ea').value, '42U/600mm x 1075mm')
+        self.assertEqual(ModelSpecLink.objects.get(group='Rack', maker='HPE').spec, '42U/600mm x 1075mm')
         # 바뀐 값은 별칭으로, 'Active'가 붙은 별칭은 뗀 글자로
         self.assertEqual(ValueAlias.objects.get(list_name='Spec_스위치_CISCO', alias='FC(8/16/32)*48 (24Active)').value, 'FC(8/16/32)*48')
         self.assertEqual(ValueAlias.objects.get(list_name='Spec_스위치_CISCO', alias='32G 48Port').value, 'FC(8/16/32)*48')

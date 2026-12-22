@@ -1109,6 +1109,12 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                           라이선스 <Inp v={(it.data || {}).active} on={v => setData(k, 'active', v)} w="w-12" ph="24" /> Active
                         </span>
                       )}
+                      {/^rack$/i.test(it.kind || '') && (
+                        <span className="flex items-center gap-1 mt-0.5 text-[10px] text-slate-500" title="랙과 함께 공급하는 PDU. 문서에는 'Spec/32A PDU * 4ea'로 이어서 쓰고, 랙 실장도 전력 계산에 씁니다.">
+                          PDU <Inp v={(it.data || {}).pdu_amp} on={v => setData(k, 'pdu_amp', v)} w="w-12" ph="32" />A ×
+                          <Inp v={(it.data || {}).pdu_qty} on={v => setData(k, 'pdu_qty', v)} w="w-10" ph="4" />ea
+                        </span>
+                      )}
                     </td>
                     <td className={td}><Inp v={it.qty} on={v => setField(k, 'qty', v)} w="w-12" /></td>
                     <td className={td}><Inp v={(it.data || {}).ppt_use} on={v => setData(k, 'ppt_use', v)} w="w-40" ph="HW 자원 현황 용도" /></td>
