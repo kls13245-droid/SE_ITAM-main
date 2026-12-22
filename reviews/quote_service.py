@@ -22,10 +22,11 @@ from assets.services import ValidationError
 from catalog.models import DirectPrice
 from receiving.delivery_pdf import specs_from_parts
 from receiving.services import same_model, spec_fields
-from receiving.spec_keys import _cpu, _disk, same_by_key
+from receiving.spec_keys import _PARSERS, _cpu, _disk, _split_qty, same_by_key
 from . import spec
 from .models import Quote, QuoteGroup, QuoteLine, QuoteRound, SpecItem
 from .quote_classify import classify, is_oem, part_key
+from .quote_date import price_date
 from .quote_read import read_quote
 from .services import case_items, item_dict
 
@@ -64,6 +65,7 @@ def add_quote(rnd, fileobj, file_name, sheet=None, vendor='', user=None):
                   quote_no=meta['quote_no'], quote_date=date.fromisoformat(meta['quote_date']) if meta['quote_date'] else None,
                   file_name=file_name, sheet=q['sheet'], fmt=q['fmt'], conditions=meta['conditions'],
                   total_supply=meta['stated_total'], read_total=q['read_total'], uploaded_by=user)
+    quote.price_date, quote.price_date_src = price_date(file_name, fileobj, quote.quote_date)
     quote.save()
     if hasattr(fileobj, 'seek'):
         fileobj.seek(0)
@@ -339,6 +341,78 @@ def unmerge_quote(part):
 
 
 # ---------------------------------------------------------------------------
+# VAT·사양 차이 설명 (2026-12-22 강재규)
+#   견적 줄은 공급가(VAT 별도)인데 업체가 '합계 금액' 칸에 VAT 포함 금액을 적는 일이 있어 '합계와 다름'으로 잘못 경고했다.
+#   읽은 합의 1.1배와 맞으면 VAT 포함으로 보고 공급가로 바꿔 비교한다.
+# ---------------------------------------------------------------------------
+VAT = 1.1
+VAT_TOL = 10   # 원. 부가세를 원·십원 단위에서 끊는 차이
+
+
+def vat_kind(stated, read):
+    """견적서에 적힌 합계의 종류: 'excl' VAT 별도 / 'incl' VAT 포함 / '' 어느 쪽과도 안 맞음 / None 견줄 값 없음"""
+    if stated is None or read is None:
+        return None
+    if abs(stated - read) < 1:
+        return 'excl'
+    return 'incl' if abs(stated - read * VAT) <= VAT_TOL else ''
+
+
+def stated_supply(quote):
+    """견적서 합계를 공급가(VAT 별도)로 (합친 견적이면 원본마다 바꿔 더함)"""
+    return _sum_or_none(p.read_total if vat_kind(p.total_supply, p.read_total) == 'incl' else p.total_supply
+                        for p in quote_parts(quote))
+
+
+def _total_warnings(quote):
+    parts = quote_parts(quote)
+    out = []
+    for p in parts:
+        if vat_kind(p.total_supply, p.read_total) == '':
+            d = p.total_supply - p.read_total
+            out.append(f"{p.sheet + ': ' if len(parts) > 1 and p.sheet else ''}견적서 합계와 다름 — 견적서 {p.total_supply:,.0f} / 읽은 줄 합 "
+                       f"{p.read_total:,.0f} (차이 {d:+,.0f}, VAT 차이 아님). 빠지거나 두 번 읽은 줄이 있는지 '줄 보기'에서 확인해 주세요")
+    return out
+
+
+def _tb(size_key):
+    n = float(size_key.replace('GB', ''))
+    return f'{n / 1000:g}TB' if n >= 1000 else f'{n:g}GB'
+
+
+def spec_diff(field, want, got):
+    """요청 사양과 견적 사양의 다른 점을 부품별 문장으로 (예: '3.84TB 종류 다름: 요청 SSD × 4 / 견적 NVMe × 4')"""
+    def read(text_):
+        out = {}
+        for part in [p for p in str(text_ or '').split(',') if p.strip()]:
+            name, qty = _split_qty(part)
+            k = _PARSERS[field](name) or name.upper()
+            old = out.get(k)
+            out[k] = (old[0] if old else name, (old[1] if old else 0) + qty)
+        return out
+    w, g = read(want), read(got)
+    out = []
+    for k in [k for k in w if k in g]:
+        (name, a), (_, b) = w.pop(k), g.pop(k)
+        if a != b:
+            out.append(f'{name} 수량 다름: 요청 {a:g}개 / 견적 {b:g}개')
+    if field == '디스크':   # 용량이 같고 종류(SSD·NVMe·HDD)만 다른 것
+        kind = lambda k: {'NVME': 'NVMe'}.get(k.partition(' ')[2], k.partition(' ')[2]) or '종류 표시 없음'  # noqa: E731
+        for k in list(w):
+            m = next((x for x in g if x.split(' ')[0] == k.split(' ')[0] and 'GB' in k.split(' ')[0]), None)
+            if m:
+                a, b = w.pop(k)[1], g.pop(m)[1]
+                out.append(f"{_tb(k.split(' ')[0])} 디스크 종류 다름: 요청 {kind(k)} × {a:g} / 견적 {kind(m)} × {b:g}")
+    if len(w) == 1 and len(g) == 1:
+        (a, qa), (b, qb) = next(iter(w.values())), next(iter(g.values()))
+        w, g = {}, {}
+        out.append(f'부품 다름: 요청 {a} × {qa:g} / 견적 {b} × {qb:g}')
+    out += [f'견적에 없음: 요청 {n} × {q:g}' for n, q in w.values()]
+    out += [f'요청에 없음: 견적 {n} × {q:g}' for n, q in g.values()]
+    return out
+
+
+# ---------------------------------------------------------------------------
 # 금액 계산
 # ---------------------------------------------------------------------------
 def _num(v):
@@ -388,7 +462,8 @@ def _server_amounts(quote, lines, item):
             if cat == 'disk':
                 disk_lines.append((ln, amt))
             if own and cat in ('cpu', 'memory', 'disk', 'gpu'):
-                parts.append({'name': ln.desc, 'qty': (ln.qty or 0) / (1 if ln.per_unit else gq)})
+                parts.append({'name': ln.desc, 'qty': (ln.qty or 0) / (1 if ln.per_unit else gq), 'cat': cat, 'row': ln.row,
+                              'part_no': ln.part_no, 'amount': round(amt, 2)})
         for o in g.spec_items.all():
             disks = spec.server_parts(o.data or {})['disks']
             split = [0.0] * max(1, len(disks))
@@ -396,7 +471,7 @@ def _server_amounts(quote, lines, item):
             for ln, amt in disk_lines:
                 k = ln.part_key.split(':', 1)[1] if ln.part_key.startswith('disk:') else None
                 split[keys.index(k) if k in keys else 0] += amt
-            out[o.id] = {**unit, 'disks': split, 'spec': specs_from_parts(parts), 'group': g}
+            out[o.id] = {**unit, 'disks': split, 'spec': specs_from_parts(parts), 'parts': parts, 'group': g}
     return out
 
 
@@ -435,6 +510,11 @@ def _quote_calc(quote, snap, live):
                         if same_by_key(field, want.get(field, ''), a['spec'].get(field, '')) == 'changed':
                             r.setdefault('checks', {}).setdefault(label, []).append(
                                 f"{field}: 요청 {want.get(field, '-')} / 견적 {a['spec'].get(field, '-')}")
+                            r.setdefault('diffs', {})[label] = {
+                                'want': want.get(field, ''), 'got': a['spec'].get(field, ''),
+                                'items': spec_diff(field, want.get(field, ''), a['spec'].get(field, '')),
+                                'lines': [{k: p[k] for k in ('row', 'part_no', 'name', 'qty', 'amount')}
+                                          for p in a['parts'] if p['cat'] == label]}
             else:
                 r['check'].append('견적 없음')
         elif o.block == 'storage':
@@ -474,13 +554,11 @@ def _quote_calc(quote, snap, live):
                 r['check'].append('견적 없음')
         res[sid] = r
     # 경고: 합계, 묶음 수량, 매핑 안 된 줄
-    stated, read = merged_totals(quote)
-    if stated is not None and read is not None and abs(stated - read) >= 1:
-        warnings.append(f'견적서 합계와 다름 (읽은 합계 {read:,.0f} / 견적서 {stated:,.0f})')
+    warnings += _total_warnings(quote)
     for g in quote.groups.filter(kind='server').prefetch_related('spec_items'):
         n = g.spec_items.count()
         if n != int(g.qty or 1):
-            warnings.append(f'{g.label or g.desc[:20]}: 묶음 수량 {g.qty:g} / 매핑 {n}')
+            warnings.append(f'{g.label or g.desc[:20]}: 견적은 {g.qty:g}대인데 구매 사양 서버는 {n}대가 짝지어짐')
     mapped_groups = {g.id for g in quote.groups.filter(kind='server') if g.spec_items.exists()}
     unmapped = []
     for ln in lines:
@@ -496,7 +574,8 @@ def _quote_calc(quote, snap, live):
         if not ok:
             unmapped.append(ln)
     if unmapped:
-        warnings.append(f'구매 사양과 짝짓지 못한 견적 줄 {len(unmapped)}개 (합 {sum(_line_total(ln) for ln in unmapped):,.0f})')
+        warnings.append(f'구매 사양과 짝짓지 못한 견적 줄 {len(unmapped)}개 (합 {sum(_line_total(ln) for ln in unmapped):,.0f}, VAT 별도)'
+                        ' — PPT 비용 표에 들어가지 않습니다')
     return res, warnings, unmapped
 
 
@@ -504,6 +583,25 @@ def _line_total(ln):
     if ln.per_unit and ln.group:
         return ln.amount_supply * (ln.group.qty or 1)
     return ln.amount_supply
+
+
+def _unmapped_dict(ln, names):
+    """짝짓지 못한 견적 줄: 무엇이 왜 빠졌는지 (2026-12-22)"""
+    g = ln.group
+    if ln.target_group_id or (g and g.kind == 'server' and ln.category not in ('os', 'oracle')):
+        t = ln.target_group if ln.target_group_id else g
+        why = f"서버 묶음 '{t.label or t.desc[:30]}'이 구매 사양 서버와 짝이 없음"
+    elif ln.category in ('memory', 'disk'):
+        why = '서버 묶음 밖 부품이라 어느 서버에 넣을지 정해야 함'
+    elif ln.category in ('os', 'oracle'):
+        why = '구매 사양 License에 같은 제품이 없음'
+    elif ln.category == 'controller':
+        why = '구매 사양에 맞는 스토리지가 없음'
+    else:
+        why = '구매 사양에서 같은 모델·품목을 찾지 못함'
+    return {'id': ln.id, 'row': ln.row, 'part_no': ln.part_no, 'desc': ln.desc, 'qty': ln.qty, 'amount': round(_line_total(ln), 2),
+            'category': ln.get_category_display(), 'group': (g.label or g.desc[:40]) if g else '',
+            'sheet': names.get(ln.src_quote_id or ln.quote_id, ''), 'reason': why}
 
 
 def _snap_changed(rnd, live):
@@ -535,7 +633,7 @@ def round_summary(rnd):
         for cat in _line_cat(base):
             row = {'spec_item': s['id'] if o else None, 'name': s.get('name') or s.get('model') or '',
                    'block': s['block'], 'model': s.get('model') or '', 'qty': s.get('qty'), 'category': cat,
-                   'amounts': {}, 'source': {}, 'check': {}}
+                   'amounts': {}, 'source': {}, 'check': {}, 'diffs': {}}
             for q in quotes:
                 r = calc[q.id][0].get(s['id'], {})
                 row['amounts'][q.id] = _cat_amount(r, cat)
@@ -544,6 +642,8 @@ def round_summary(rnd):
                 if cat in ('mainboard', 'controller', 'item', 'os', 'oracle'):
                     checks = list(r.get('check', [])) + checks
                 row['check'][q.id] = checks
+                if cat in r.get('diffs', {}):
+                    row['diffs'][q.id] = r['diffs'][cat]
             rows.append(row)
     unmapped_row = {'spec_item': None, 'name': '구매 사양에 없는 견적 줄', 'block': '', 'model': '', 'qty': None,
                     'category': 'unmapped', 'amounts': {}, 'source': {}, 'check': {}}
@@ -558,16 +658,23 @@ def round_summary(rnd):
         total = sum((r['amounts'][q.id] or 0) for r in rows)
         stated, read = merged_totals(q)
         parts = quote_parts(q)
+        kinds = {vat_kind(p.total_supply, p.read_total) for p in parts} - {None}
         out_quotes.append({
             'id': q.id, 'vendor': q.vendor, 'maker': q.maker, 'sheet': q.sheet, 'file_name': q.file_name,
             'quote_no': q.quote_no, 'quote_date': q.quote_date.isoformat() if q.quote_date else '',
             'adopted': q.adopted, 'conditions': q.conditions, 'stated_total': stated,
             'read_total': read, 'total': round(total, 2), 'warnings': calc[q.id][1],
+            'stated_supply': stated_supply(q), 'stated_vat': kinds.pop() if len(kinds) == 1 else 'mixed' if kinds else None,
+            'total_vat': round(total * VAT),
+            'price_date': q.price_date.isoformat() if q.price_date else '', 'price_date_src': q.get_price_date_src_display(),
             'parts': [{'id': p.id, 'vendor': p.vendor, 'sheet': p.sheet, 'file_name': p.file_name,
-                       'quote_no': p.quote_no, 'stated_total': p.total_supply, 'read_total': p.read_total}
+                       'quote_no': p.quote_no, 'stated_total': p.total_supply, 'read_total': p.read_total,
+                       'stated_vat': vat_kind(p.total_supply, p.read_total)}
                       for p in parts] if len(parts) > 1 else []})
     return {'round': round_dict(rnd), 'spec_changed': _snap_changed(rnd, live), 'quotes': out_quotes, 'rows': rows,
-            'unmapped': {q.id: [ln.id for ln in calc[q.id][2]] for q in quotes}}
+            'unmapped': {q.id: [ln.id for ln in calc[q.id][2]] for q in quotes},
+            'unmapped_lines': {q.id: [_unmapped_dict(ln, {p.id: p.sheet or p.file_name for p in quote_parts(q)}) for ln in calc[q.id][2]]
+                               for q in quotes}}
 
 
 def round_dict(rnd):
@@ -611,10 +718,71 @@ def cost_prices(case):
     return out
 
 
+# ---------------------------------------------------------------------------
+# 심의 화면에 보여 줄 견적 상태 (2026-12-22 강재규)
+# ---------------------------------------------------------------------------
+def adopted_total(q):
+    """채택 견적 비교 합계 (round_summary의 total과 같은 값)"""
+    s = round_summary(q.round)
+    return next(x['total'] for x in s['quotes'] if x['id'] == q.id)
+
+
+def _pick(case):
+    """미리 읽어 둔(prefetch) 회차·견적서에서 (마지막 회차, 그 회차의 견적서, 채택 견적)"""
+    rounds = sorted(case.quote_rounds.all(), key=lambda r: -r.no)
+    shown = {r.id: [q for q in r.quotes.all() if not q.merged_into_id] for r in rounds}
+    adopted = next((q for r in rounds for q in shown[r.id] if q.adopted), None)
+    return (rounds[0] if rounds else None), (shown[rounds[0].id] if rounds else []), adopted
+
+
+def quote_brief(case):
+    """목록용: 회차, 받은 견적서(업체), 채택 업체·금액. 견적이 없으면 round=None"""
+    rnd, quotes, adopted = _pick(case)
+    return {'round': {'no': rnd.no, 'stage_label': rnd.get_stage_display(), 'id': rnd.id} if rnd else None,
+            'quotes': [q.vendor for q in quotes],
+            'adopted': {'vendor': adopted.vendor, 'total': adopted_total(adopted), 'round': adopted.round.no} if adopted else None}
+
+
+def unmapped_brief(case):
+    """채택 견적에서 짝이 없어 PPT 비용 표에 들어가지 않는 줄 [{desc, amount, reason…}]"""
+    q = adopted_quote(case)
+    if not q:
+        return []
+    rnd = q.round
+    return [_unmapped_dict(ln, {}) for ln in _quote_calc(q, rnd.spec_snapshot, _live_items(rnd))[2]]
+
+
+def missing_prices(case):
+    """채택 견적이 있는데 단가가 비는 구매 사양 줄 [{id, name, model, qty, reason}]
+    (견적을 받은 뒤 심의에서 줄을 더했거나, 견적서에 없거나, 직접 구매 단가가 없는 줄). 채택 견적이 없으면 빈 목록"""
+    q = adopted_quote(case)
+    if not q:
+        return []
+    prices = cost_prices(case)
+    snap = {s['id'] for s in q.round.spec_snapshot}
+    items = [o for o in case.spec_items.order_by('order', 'id') if _purchasable(o)]
+    new_server = any(o.block == 'server' for o in items)
+    out = []
+    for o in items:
+        if o.block == 'license' and (spec.is_own_sw({'kind': o.kind, 'maker': o.maker}) or (o.origin == 'auto' and not new_server)):
+            continue   # 자사 SW는 업체 견적 대상이 아님 / 새 서버가 없으면 자동 라이선스는 사지 않음
+        p = prices.get(o.id)
+        if p and any(v if not isinstance(v, list) else any(v) for v in p.values()):
+            continue
+        if o.id not in snap:
+            reason = '견적 회차 뒤에 추가한 줄'
+        elif o.block == 'license' and _license_key(o) in DIRECT_KEYS:
+            reason = NO_DIRECT
+        else:
+            reason = '채택 견적에 없음'
+        out.append({'id': o.id, 'name': o.name or o.kind or '', 'model': o.model, 'qty': spec.clean_num(o.qty), 'reason': reason})
+    return out
+
+
 def price_rows(part_key='', vendor='', date_from=None, date_to=None):
     """부품별 단가 목록 (가격 추이용, 규칙은 나중에)"""
     qs = QuoteLine.objects.filter(head=False).exclude(category__in=('', 'note')).exclude(part_key='') \
-        .select_related('quote__round__case')
+        .select_related('quote__round__case', 'src_quote')
     if part_key:
         qs = qs.filter(part_key__icontains=part_key)
     if vendor:
@@ -626,11 +794,82 @@ def price_rows(part_key='', vendor='', date_from=None, date_to=None):
     out = []
     for ln in qs.order_by('part_key', 'quote__quote_date', 'id'):
         q = ln.quote
-        out.append({'quote_date': q.quote_date.isoformat() if q.quote_date else '', 'vendor': q.vendor, 'maker': q.maker,
-                    'quote_no': q.quote_no, 'case': q.round.case.title, 'round': q.round.no,
+        o = ln.src_quote or q   # 합친 견적이면 줄이 원래 있던 견적서의 날짜·번호
+        out.append({'price_date': o.price_date.isoformat() if o.price_date else '', 'quote_date': o.quote_date.isoformat() if o.quote_date else '', 'vendor': o.vendor, 'maker': o.maker,
+                    'quote_no': o.quote_no, 'case': q.round.case.title, 'round': q.round.no,
                     'category': ln.get_category_display(), 'part_key': ln.part_key, 'part_no': ln.part_no,
                     'desc': ln.desc, 'qty': ln.qty, 'unit_part_price': ln.unit_part_price, 'adopted': q.adopted})
     return out
+
+
+def part_prices(q='', category=''):
+    """파츠별 최신 단가 (2026-12-22 강재규). 올린 모든 견적서의 부품 줄을 부품 열쇠로 묶어 단가 기준일(price_date)이
+    가장 늦은 것을 최신으로 본다. 같은 날 값이 여럿이면 낮은 단가, 전체 목록은 history.
+    증감(prev·diff)은 같은 공급사의 바로 앞 기준일 단가와 비교 (제조사가 다르면 값이 다르므로 섞지 않음)"""
+    rows = QuoteLine.objects.filter(head=False, unit_part_price__gt=0).exclude(category__in=('', 'note')).exclude(part_key='') \
+        .select_related('quote__round__case', 'src_quote')
+    parts = {}
+    for ln in rows:
+        o = ln.src_quote or ln.quote
+        case = ln.quote.round.case
+        part = parts.setdefault((ln.category, ln.part_key), {})
+        key = (o.price_date, o.vendor, ln.unit_part_price)   # 같은 견적을 회차마다 다시 올린 것은 한 번만
+        h = {'date': o.price_date.isoformat() if o.price_date else '', 'date_src': o.get_price_date_src_display(),
+             'quote_date': o.quote_date.isoformat() if o.quote_date else '', 'vendor': o.vendor, 'maker': o.maker,
+             'price': ln.unit_part_price, 'desc': ln.desc, 'part_no': ln.part_no, 'qty': ln.qty, 'quote': o.id,
+             'quote_no': o.quote_no, 'file_name': o.file_name, 'sheet': o.sheet, 'case': case.title, 'case_id': case.id,
+             'round': ln.quote.round.no, 'adopted': ln.quote.adopted, 'category': ln.get_category_display()}
+        if key not in part or (h['adopted'], h['quote']) > (part[key]['adopted'], part[key]['quote']):
+            part[key] = h
+    words = [w for w in str(q or '').upper().split() if w]
+    out = []
+    for (cat, pkey), found in parts.items():
+        if category and cat != category:
+            continue
+        hist = sorted(found.values(), key=lambda h: h['price'])
+        hist.sort(key=lambda h: h['date'], reverse=True)
+        blob = ' '.join([pkey] + [f"{h['desc']} {h['part_no']} {h['vendor']} {h['maker']}" for h in hist]).upper()
+        if not all(w in blob for w in words):
+            continue
+        top = hist[0]
+        prev = next((h for h in hist if h['vendor'] == top['vendor'] and h['date'] < top['date']), None)
+        vendors = {}
+        for h in hist:
+            vendors.setdefault(h['vendor'], h)
+        out.append({'key': f'{cat}|{pkey}', 'part_key': pkey, 'category': cat, 'category_label': top['category'],
+                    'latest': top, 'prev': {'date': prev['date'], 'price': prev['price']} if prev else None,
+                    'diff': round(top['price'] - prev['price'], 2) if prev else None,
+                    'vendors': [{'vendor': v, 'price': h['price'], 'date': h['date']} for v, h in vendors.items()],
+                    'history': hist})
+    order = [c for c, _ in QuoteLine.CATEGORY_CHOICES]
+    out.sort(key=lambda p: ((order.index('cpu') if p['category'] == 'cpu' else 99 if p['category'] == 'mainboard'
+                             else order.index(p['category'])), p['latest']['desc'].upper()))
+    return out
+
+
+def set_price_date(quote, value):
+    """단가 기준일 직접 고치기. 비우면 파일 이름·파일 날짜로 다시 정함"""
+    from datetime import date
+    if value:
+        try:
+            v = date.fromisoformat(str(value))
+        except ValueError:
+            raise ValidationError('날짜 형식이 올바르지 않습니다. (예: 2026-08-07)')
+        quote.price_date, quote.price_date_src = v, 'manual'
+    else:
+        quote.price_date, quote.price_date_src = stored_price_date(quote)
+    quote.save(update_fields=['price_date', 'price_date_src'])
+    return quote
+
+
+def stored_price_date(quote):
+    """이미 올린 견적서의 기준일 (저장해 둔 원본 파일에서)"""
+    up = timezone.localdate(quote.uploaded_at)
+    try:
+        with quote.file.open('rb') as f:
+            return price_date(quote.file_name, f, quote.quote_date, up)
+    except Exception:   # 원본 파일이 없거나 열 수 없음
+        return price_date(quote.file_name, None, quote.quote_date, up)
 
 
 # ---------------------------------------------------------------------------
@@ -729,9 +968,12 @@ def export_round(rnd):
               + ([quotes[1]['total'] - quotes[0]['total']] if two else []))
     for c in ws[ws.max_row]:
         c.font = bold
+    ws.append(['합계 (VAT 포함)', None, None, None] + [q['total_vat'] for q in quotes])
     for k, label in (('납기', '납기'), ('결제', '결제 조건'), ('유효기간', '유효기간'), ('보증', '무상보증')):
         ws.append([label, None, None, None] + [(q['conditions'] or {}).get(k, '') for q in quotes])
     ws.append(['견적서 합계 (견적서에 적힌 값)', None, None, None] + [q['stated_total'] for q in quotes])
+    ws.append(['견적서 합계의 VAT', None, None, None] + [{'incl': 'VAT 포함', 'excl': 'VAT 별도', 'mixed': '시트마다 다름', '': '확인 필요'}
+                                                  .get(q['stated_vat'], '-') for q in quotes])
     for row in ws.iter_rows(min_row=2, min_col=5):
         for c in row:
             if isinstance(c.value, (int, float)):
