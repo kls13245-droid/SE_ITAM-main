@@ -506,6 +506,9 @@ def _server_amounts(quote, lines, item):
     return out
 
 
+UNMAPPED_WARN = '구매 사양과 짝짓지 못한 견적 줄'
+
+
 def _quote_calc(quote, snap, live):
     """견적서 하나의 금액 {구매 사양 줄 id: {분류: 금액(줄 전체), 'disks', 'sto_disks', source, check}} + 경고·매핑 안 된 줄"""
     lines = list(quote.lines.select_related('group').all())
@@ -605,7 +608,7 @@ def _quote_calc(quote, snap, live):
         if not ok:
             unmapped.append(ln)
     if unmapped:
-        warnings.append(f'구매 사양과 짝짓지 못한 견적 줄 {len(unmapped)}개 (합 {sum(_line_total(ln) for ln in unmapped):,.0f}, VAT 별도)'
+        warnings.append(f'{UNMAPPED_WARN} {len(unmapped)}개 (합 {sum(_line_total(ln) for ln in unmapped):,.0f}, VAT 별도)'
                         ' — PPT 비용 표에 들어가지 않습니다')
     return res, warnings, unmapped
 
@@ -614,6 +617,10 @@ def _line_total(ln):
     if ln.per_unit and ln.group:
         return ln.amount_supply * (ln.group.qty or 1)
     return ln.amount_supply
+
+
+def _line_qty(ln):
+    return (ln.qty or 0) * ((ln.group.qty or 1) if ln.per_unit and ln.group else 1)
 
 
 def _unmapped_dict(ln, names):
@@ -683,7 +690,11 @@ def round_summary(rnd):
         unmapped_row['amounts'][q.id] = round(sum(_line_total(ln) for ln in um), 2) if um else None
         unmapped_row['check'][q.id] = []
     if any(v for v in unmapped_row['amounts'].values()):
-        rows.append(unmapped_row)
+        if rnd.case.is_parts:   # 사양과 짝지을 일이 없음: 견적 줄을 그대로 보이고 '짝 없음' 경고를 뺌
+            rows += _parts_rows(quotes, calc)
+            calc = {k: (r, [w for w in warns if not w.startswith(UNMAPPED_WARN)], []) for k, (r, warns, _) in calc.items()}
+        else:
+            rows.append(unmapped_row)
     out_quotes = []
     for q in quotes:
         total = sum((r['amounts'][q.id] or 0) for r in rows)
@@ -709,8 +720,12 @@ def round_summary(rnd):
                                for q in quotes}}
 
 
+def _stage_label(rnd, case):
+    return '견적요청' if case.is_parts else rnd.get_stage_display()
+
+
 def round_dict(rnd):
-    return {'id': rnd.id, 'case': rnd.case_id, 'no': rnd.no, 'stage': rnd.stage, 'stage_label': rnd.get_stage_display(),
+    return {'id': rnd.id, 'case': rnd.case_id, 'no': rnd.no, 'stage': rnd.stage, 'stage_label': _stage_label(rnd, rnd.case),
             'note': rnd.note, 'requested_on': rnd.requested_on.isoformat() if rnd.requested_on else '',
             'created_at': rnd.created_at.isoformat(), 'adopted': rnd.quotes.filter(adopted=True).exists(),
             'quote_count': visible_quotes(rnd).count()}
@@ -770,7 +785,7 @@ def _pick(case):
 def quote_brief(case):
     """목록용: 회차, 받은 견적서(업체), 채택 업체·금액. 견적이 없으면 round=None"""
     rnd, quotes, adopted = _pick(case)
-    return {'round': {'no': rnd.no, 'stage_label': rnd.get_stage_display(), 'id': rnd.id} if rnd else None,
+    return {'round': {'no': rnd.no, 'stage_label': _stage_label(rnd, case), 'id': rnd.id} if rnd else None,
             'quotes': [q.vendor for q in quotes],
             'adopted': {'vendor': adopted.vendor, 'total': adopted_total(adopted), 'round': adopted.round.no} if adopted else None}
 
@@ -778,7 +793,7 @@ def quote_brief(case):
 def unmapped_brief(case):
     """채택 견적에서 짝이 없어 PPT 비용 표에 들어가지 않는 줄 [{desc, amount, reason…}]"""
     q = adopted_quote(case)
-    if not q:
+    if not q or case.is_parts:
         return []
     rnd = q.round
     return [_unmapped_dict(ln, {}) for ln in _quote_calc(q, rnd.spec_snapshot, _live_items(rnd))[2]]
@@ -788,7 +803,7 @@ def missing_prices(case):
     """채택 견적이 있는데 단가가 비는 구매 사양 줄 [{id, name, model, qty, reason}]
     (견적을 받은 뒤 심의에서 줄을 더했거나, 견적서에 없거나, 직접 구매 단가가 없는 줄). 채택 견적이 없으면 빈 목록"""
     q = adopted_quote(case)
-    if not q:
+    if not q or case.is_parts:
         return []
     prices = cost_prices(case)
     snap = {s['id'] for s in q.round.spec_snapshot}
@@ -910,10 +925,76 @@ def stored_price_date(quote):
 NO_SPEC = '요청 사양(구매 사양)을 먼저 입력해 주세요.'
 
 
+def need_spec(case):
+    """심의건은 구매 사양이 있어야 견적 회차를 만든다. 유지보수 파츠 건은 사양 없이 바로 (2026-12-22)"""
+    if not case.is_parts and not case.spec_items.exists():
+        raise ValidationError(NO_SPEC)
+
+
+# 유지보수 파츠 건 (2026-12-22): 심의·구매 사양 없이 견적서만 올려 비교·채택한다
+def parts_state(case):
+    """유지보수 파츠 건의 진행 상태 (심의 상태 대신): 완료 버튼을 누르기 전까지는 견적서·채택 여부로 정해짐"""
+    if case.status == 'DONE':
+        return {'key': 'DONE', 'label': '완료'}
+    _, quotes, adopted = _pick(case)
+    if adopted:
+        return {'key': 'ADOPTED', 'label': '견적 채택'}
+    return {'key': 'QUOTED', 'label': '견적 받음'} if quotes else {'key': 'WAIT', 'label': '견적 대기'}
+
+
+def incident_brief(inc):
+    return {'id': inc.id, 'title': inc.title, 'kind_label': inc.get_kind_display(), 'status_label': inc.get_status_display(),
+            'asset': (inc.field_asset.hostname if inc.field_asset_id else '') or inc.asset_name,
+            'occurred_on': inc.occurred_on.isoformat()} if inc else None
+
+
+def pick_incident(value):
+    from incidents.models import Incident
+    if value in (None, ''):
+        return None
+    try:
+        return Incident.objects.get(id=int(value))
+    except (Incident.DoesNotExist, TypeError, ValueError):
+        raise ValidationError('장애·유지보수 건을 찾을 수 없습니다.')
+
+
+def set_parts(case, data):
+    """유지보수 파츠 건의 연결한 장애 건·완료 여부 {incident?, done?}. 건 구분은 등록할 때만 정한다"""
+    if not case.is_parts:
+        raise ValidationError('유지보수 파츠 건이 아닙니다.')
+    if 'incident' in data:
+        case.incident = pick_incident(data['incident'])
+    if 'done' in data:
+        case.status = 'DONE' if data['done'] else 'DRAFT'
+    case.save()
+    return case
+
+
+def _parts_rows(quotes, calc):
+    """유지보수 파츠 건의 비교 표: 구매 사양 대신 견적 줄이 그대로 한 줄. 업체가 달라도 같은 부품(part_key)이면 한 줄로 묶음"""
+    rows = {}
+    for q in quotes:
+        for ln in calc[q.id][2]:
+            row = rows.setdefault((ln.category, ln.part_key or ln.desc), {
+                'spec_item': None, 'name': ln.desc or ln.part_no or ln.label, 'block': 'parts', 'model': ln.part_no, 'qty': None,
+                'category': ln.category, 'amounts': {}, 'source': {}, 'check': {}, 'diffs': {}, 'qtys': {}})
+            row['amounts'][q.id] = round((row['amounts'].get(q.id) or 0) + _line_total(ln), 2)
+            row['source'][q.id] = 'quote'
+            row['qtys'][q.id] = (row['qtys'].get(q.id) or 0) + _line_qty(ln)
+    for row in rows.values():
+        qtys = row.pop('qtys')
+        if len(set(qtys.values())) == 1:
+            row['qty'] = spec.clean_num(next(iter(qtys.values())))
+        for q in quotes:
+            row['amounts'].setdefault(q.id, None)
+            row['source'].setdefault(q.id, None)
+            row['check'][q.id] = [f"수량 {spec.clean_num(qtys[q.id])}"] if q.id in qtys and len(set(qtys.values())) > 1 else []
+    return list(rows.values())
+
+
 def ensure_round(case, user=None):
     """IMPORT 때 쓸 회차: 없으면 지금 사양으로 1차(SPEC 산정)를 만들고, 있으면 마지막 회차"""
-    if not case.spec_items.exists():
-        raise ValidationError(NO_SPEC)
+    need_spec(case)
     return case.quote_rounds.order_by('-no').first() or create_round(case, user)
 
 
@@ -933,11 +1014,11 @@ def pjts_of(data):
 
 
 def set_pjts(case, codes, rows=None):
-    """PJT 코드 목록 저장 (monday PJT 표 끝 01 코드만, 대소문자 무시 중복 제거, 순서 유지)
+    """PJT 코드 목록 저장 (monday PJT 표. 심의건은 끝 01 코드만, 유지보수 파츠 건은 51 등 모든 코드. 대소문자 무시 중복 제거, 순서 유지)
     rows: resolve_pjts로 미리 확인해 둔 목록 (파일을 저장하기 전에 코드부터 검사할 때)"""
     from .models import ReviewCasePjt
     if rows is None:
-        rows = resolve_pjts(codes)
+        rows = resolve_pjts(codes, any_suffix=case.is_parts)
     with transaction.atomic():
         case.pjts.all().delete()
         for i, p in enumerate(rows):
@@ -945,7 +1026,32 @@ def set_pjts(case, codes, rows=None):
     return [p.code for p in rows]
 
 
-def resolve_pjts(codes):
+def pjt_line_code(case):
+    """첫 PJT 코드의 사업장+라인 6자리 (H26-SECC3W-ADC25-51 → SECC3W). 없거나 형식이 다르면 ''"""
+    return next((p.pjt.customer + p.pjt.line for p in case.pjts.select_related('pjt') if p.pjt and p.pjt.customer and p.pjt.line), '')
+
+
+def apply_line(case, code=''):
+    """라인을 코드로 정함 (2026-12-22 강재규): PJT 코드가 있으면 그 코드의 라인, 없으면 화면에서 고른 code.
+    라인명(line)은 우리말 이름(core.CodeName), 이름이 없으면 라인 3자리. 둘 다 없으면 손대지 않는다"""
+    from core.models import CodeName, PjtCode
+    picked = pjt_line_code(case)
+    if not picked and code:
+        code = str(code).strip().upper()
+        if not PjtCode.objects.filter(customer=code[:3], line=code[3:]).exclude(line='').exists():
+            raise ValidationError('PJT 코드에 없는 라인입니다. 목록에서 골라 주세요.')
+        picked = code
+    if not picked:
+        return False
+    name = CodeName.objects.filter(code=picked).values_list('name', flat=True).first() or picked[3:]
+    if (case.line_code, case.line) == (picked, name):
+        return False
+    case.line_code, case.line = picked, name
+    case.save()
+    return True
+
+
+def resolve_pjts(codes, any_suffix=False):
     """PJT 코드 글자 목록 → monday PjtCode 목록 (없는 코드면 ValidationError). 저장은 하지 않음"""
     from core.models import PjtCode
     rows, seen = [], set()
@@ -953,7 +1059,8 @@ def resolve_pjts(codes):
         code = str(raw or '').strip()
         if not code or code.upper() in seen:
             continue
-        p = PjtCode.main_codes().filter(code__iexact=code).first()
+        base = PjtCode.objects.filter(is_active=True) if any_suffix else PjtCode.main_codes()
+        p = base.filter(code__iexact=code).first()
         if not p:
             raise ValidationError(f'monday PJT 코드 목록에 없는 코드입니다: {code}')
         seen.add(code.upper())

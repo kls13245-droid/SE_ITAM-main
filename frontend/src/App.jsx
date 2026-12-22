@@ -43,6 +43,7 @@ import { STATUS_STYLE as FIELD_STATUS_STYLE } from './components/fieldAssetConst
 const SEARCH_GROUP_STYLE = {
   incidents: { head: 'text-red-500', hover: 'hover:bg-red-50', go: 'text-red-600' },
   reviews: { head: 'text-violet-500', hover: 'hover:bg-violet-50', go: 'text-violet-600' },
+  quotes: { head: 'text-orange-700', hover: 'hover:bg-orange-50', go: 'text-orange-700' },
   receiving: { head: 'text-emerald-600', hover: 'hover:bg-emerald-50', go: 'text-emerald-700' },
   master: { head: 'text-teal-600', hover: 'hover:bg-teal-50', go: 'text-teal-700' },
 };
@@ -297,6 +298,7 @@ export default function App() {
   }, [searchTerm, isAuthenticated]);
   const otherGroups = otherHits.q === searchTerm.trim() ? otherHits.groups : [];
   const otherLoading = searchTerm.trim().length >= 2 && otherHits.q !== searchTerm.trim();
+  const openFocus = (to) => { setSearchTerm(''); setSearchFocus((f) => ({ ...to, n: (f?.n || 0) + 1 })); setView(to.view); };
   const openSearchHit = (hit) => {
     setSearchTerm('');
     if (hit.open.view === 'reviews') setReviewPick(null);
@@ -1043,7 +1045,7 @@ export default function App() {
           onOpen={(key) => {
             if (key === 'dashboard') return goHome();
             if (key === 'topology') return openSite();
-            setView(key); setSearchTerm(''); if (key === 'reviews') setReviewPick(null);
+            setView(key); setSearchTerm(''); if (key === 'reviews') setReviewPick(null); if (key === 'quotes') setSearchFocus(null);   // 메뉴로 열면 목록부터 (장애 건에서 연 등록 창이 다시 뜨지 않게)
           }}
           search={(<>
             <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none"><Search size={15} className={searchTerm ? 'text-slate-800' : 'text-slate-400'} /></div>
@@ -1154,7 +1156,8 @@ export default function App() {
           
           {view === 'incidents' ? (
             <IncidentReports key={searchFocus?.view === 'incidents' ? searchFocus.n : 'inc'} showToast={showToast} askDelete={askDelete}
-              focusId={searchFocus?.view === 'incidents' ? searchFocus.id : null} />
+              focusId={searchFocus?.view === 'incidents' ? searchFocus.id : null}
+              onOpenQuote={(id) => openFocus({ view: 'quotes', id })} onNewQuote={(newFor) => openFocus({ view: 'quotes', newFor })} />
           ) : view === 'receiving' ? (
             <Receiving key={searchFocus?.view === 'receiving' ? searchFocus.n : 'recv'} showToast={showToast} askDelete={askDelete}
               focusCode={searchFocus?.view === 'receiving' ? searchFocus.code : null} />
@@ -1177,7 +1180,8 @@ export default function App() {
               else { setView(o.view); setSearchTerm(''); }
             }} />
           ) : view === 'quotes' ? (
-            <QuoteList showToast={showToast} />
+            <QuoteList key={searchFocus?.view === 'quotes' ? searchFocus.n : 'quotes'} showToast={showToast} onOpenIncident={(id) => openFocus({ view: 'incidents', id })}
+              focusId={searchFocus?.view === 'quotes' ? searchFocus.id : null} newFor={searchFocus?.view === 'quotes' ? searchFocus.newFor : null} />
           ) : view === 'partprices' ? (
             <PartPrices showToast={showToast} />
           ) : view === 'reviews' ? (

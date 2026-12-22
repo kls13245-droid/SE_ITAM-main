@@ -219,7 +219,7 @@ def _diff(model, rows, fields):
 def import_file(kind, data, filename='', user=None, groups=None, deactivate_missing=False, apply=False):
     """파일을 읽어 결과를 돌려준다. apply=True면 저장하고 기록(MondaySync)을 남긴다.
 
-    groups (PJT만): 가져올 그룹 이름 목록. None이면 올해 매출 그룹이 파일에 있을 때 그것만, 없으면 전체.
+    groups (PJT만): 가져올 그룹 이름 목록. None이면 올해·내년 매출 그룹이 파일에 있을 때 그것만, 없으면 전체.
     """
     if kind not in KINDS:
         raise ValidationError('대상이 올바르지 않습니다.')

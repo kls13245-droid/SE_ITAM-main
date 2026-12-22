@@ -10,6 +10,7 @@ import { btn, btnGhost, btnPrimary, input, upload, projectColor, pickLabel } fro
 import FileButton from './FileButton';
 import SpecEditor from './SpecEditor';
 import PjtMulti from './PjtMulti';
+import LinePicker from './LinePicker';
 import MenuIcon from './MenuIcon';
 
 /*
@@ -266,10 +267,10 @@ function CreateCase({ onCreated, onCancel, showToast }) {
     if (fs.length > 2 || (fs.length === 2 && !(ppt && xl))) { showToast('PPT 1개와 엑셀 1개를 함께 고르거나, 파일 하나만 골라 주세요.', 'error'); return; }
     setForm(s => ({ ...s, file: ppt || xl, excel: ppt && xl ? xl : null }));
   };
-  // 첫 PJT 코드를 고르면 연도를 코드에서, 라인·제품은 비어 있을 때만 채운다 (PPT를 고른 경우 라인·제품은 PPT에서 읽도록 비워 둠)
+  // 첫 PJT 코드를 고르면 연도를 코드에서, 제품은 비어 있을 때만 채운다. 라인은 PJT 코드에서 자동 (PPT를 고른 경우 라인·제품은 PPT에서 읽도록 비워 둠)
   const fromPjt = (p) => setForm(f => ({
     ...f, year: p.sales_year || f.year,
-    ...(/\.pptx$/i.test(f.file?.name || '') ? {} : { line: f.line || p.line || '', product: f.product || p.code.split('-')[2] || p.product || '' }),
+    ...(/\.pptx$/i.test(f.file?.name || '') ? {} : { product: f.product || p.code.split('-')[2] || p.product || '' }),
   }));
   const submit = (e) => {
     e.preventDefault();
@@ -307,7 +308,7 @@ function CreateCase({ onCreated, onCancel, showToast }) {
           <div className="mt-1"><PjtMulti value={form.pjts} onChange={v => setForm(f => ({ ...f, pjts: v }))} onFirst={fromPjt} /></div>
         </div>
         <label className="text-sm text-slate-600 md:col-span-2">업무명<input className={input} value={form.title} onChange={set('title')} placeholder={isPpt ? '비우면 PPT에서 자동으로' : '비우면 엑셀에서 자동으로'} /></label>
-        <label className="text-sm text-slate-600">라인명<input className={input} value={form.line} onChange={set('line')} placeholder={isPpt ? '비우면 PPT에서 자동으로' : ''} /></label>
+        <div className="text-sm text-slate-600">라인명<LinePicker value={form.line_code} pjts={form.pjts} onChange={v => setForm(f => ({ ...f, line_code: v }))} placeholder={isPpt ? '비우면 PPT에서 자동으로' : '라인 고르기'} /></div>
         <ProjectsField edit={form} setEdit={setForm} placeholder={isPpt ? '비우면 PPT에서 자동으로' : ''} />
         <label className="text-sm text-slate-600">심의 연도<input className={input} value={form.year} onChange={set('year')} maxLength={4} /></label>
       </div>
@@ -461,7 +462,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
       .then(d => { onChanged(d); showToast('만든 자료를 지웠습니다.'); })
       .catch(err => showToast(err.message, 'error'));
   };
-  const startEdit = () => setEdit({ title: c.title, line: c.line, product: c.product, year: c.year, note: c.note, purpose: c.purpose || '',
+  const startEdit = () => setEdit({ title: c.title, line: c.line, line_code: c.line_code, product: c.product, year: c.year, note: c.note, purpose: c.purpose || '',
     projects: (c.projects || []).map(p => ({ ...p })), pjts: [...(c.pjts || [])] });
   const save = () => {
     setBusy('save');
@@ -552,6 +553,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
               </div>
               {[['title', '업무명'], ['line', '라인명'], ['product', '제품'], ['year', '심의 연도']].map(([k, label]) => (k === 'product'
                 ? <ProjectsField key={k} edit={edit} setEdit={setEdit} />
+                : k === 'line' ? <div key={k} className="text-sm text-slate-600">{label}<LinePicker value={edit.line_code} text={edit.line} pjts={edit.pjts} onChange={v => setEdit(s => ({ ...s, line_code: v, line: '' }))} /></div>
                 : <label key={k} className={`text-sm text-slate-600 ${k === 'title' ? 'md:col-span-2' : ''}`}>{label}
                   <input className={input} value={edit[k]} onChange={e => setEdit(s => ({ ...s, [k]: e.target.value }))} /></label>
               ))}

@@ -20,8 +20,8 @@ class SpecItemInline(admin.TabularInline):
 
 @admin.register(ReviewCase)
 class ReviewCaseAdmin(SimpleHistoryAdmin):
-    list_display = ('title', 'line', 'product', 'year', 'status', 'input_mode', 'source_name', 'updated_at')
-    list_filter = ('status', 'year', 'input_mode')
+    list_display = ('title', 'kind', 'line', 'product', 'year', 'status', 'input_mode', 'source_name', 'updated_at')
+    list_filter = ('kind', 'status', 'year', 'input_mode')
     search_fields = ('title', 'line', 'product')
     inlines = [SpecItemInline, ReviewOutputInline]
 

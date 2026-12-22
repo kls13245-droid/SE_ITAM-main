@@ -79,7 +79,7 @@ def pjt_choices(request):
     from reviews.models import ReviewCasePjt
     sites = site_map()
     used = {c.lower() for c in Project.objects.values_list('project_code', flat=True)}
-    rows = (ReviewCasePjt.objects.filter(case__status__in=ORDERABLE_CASE)
+    rows = (ReviewCasePjt.objects.filter(case__status__in=ORDERABLE_CASE, case__kind='REVIEW')
             .select_related('case', 'pjt').order_by('-case__updated_at', 'case_id', 'order', 'id'))
     projects_of = {}
     items = []
@@ -108,7 +108,7 @@ def projects(request):
     if not code or not data.get('case_id'):
         raise ValidationError('심의가 완료된 심의건의 PJT 코드를 골라 주세요.')
     try:
-        case = ReviewCase.objects.get(id=int(data['case_id']))
+        case = ReviewCase.objects.reviews().get(id=int(data['case_id']))
     except (ReviewCase.DoesNotExist, TypeError, ValueError):
         raise ValidationError('심의건을 찾을 수 없습니다. 화면을 새로 고쳐 주세요.')
     if case.status not in ORDERABLE_CASE:

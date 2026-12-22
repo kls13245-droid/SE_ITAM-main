@@ -3,6 +3,7 @@
 랙 장비·서버 현황은 화면이 이미 갖고 있는 목록에서 찾고 (App.jsx), 그 밖의 메뉴는 여기서 찾는다.
   장애·유지보수 : 제목 · 관련 장비 · 진행 기록 글
   ADB 심의      : 업무명 · 라인명 · 제품 · 과제명 · PJT 코드 · 구매 사양 장비명/모델
+  유지보수 파츠 견적 : 업무명 · 라인명 · 제품 · PJT 코드 · 연결한 장애 건 · 견적 내역
   발주·납품 비교 : 프로젝트 코드 · 이름 · 고객사 · 입고 장비 S/N · 호스트명
   기준정보      : PJT 코드 · 고객사 코드(사이트) · 부품(CIS) 코드
 결과 한 줄 = {id, title, sub, hint, open}. open 은 화면이 그 항목을 여는 데 쓰는 값
@@ -49,7 +50,7 @@ def _incidents(q):
 
 def _reviews(q):
     from reviews.models import ReviewCase
-    qs = (ReviewCase.objects.filter(Q(title__icontains=q) | Q(line__icontains=q) | Q(product__icontains=q)
+    qs = (ReviewCase.objects.reviews().filter(Q(title__icontains=q) | Q(line__icontains=q) | Q(product__icontains=q)
                                     | Q(projects__name__icontains=q) | Q(pjts__code__icontains=q)
                                     | Q(spec_items__model__icontains=q)
                                     | Q(spec_items__name__icontains=q))
@@ -66,6 +67,20 @@ def _reviews(q):
         sub = ' · '.join(x for x in (c.year and f'{c.year}년', c.line, c.product, c.get_status_display()) if x)
         return {'id': c.id, 'title': c.title, 'sub': sub, 'hint': hint, 'open': {'view': 'reviews', 'id': c.id}}
     return _group('reviews', 'ADB 심의', qs, make)
+
+
+def _part_quotes(q):
+    from reviews.models import ReviewCase
+    from reviews.quote_service import parts_state
+    qs = (ReviewCase.objects.filter(kind='PARTS').filter(
+        Q(title__icontains=q) | Q(line__icontains=q) | Q(product__icontains=q) | Q(pjts__code__icontains=q)
+        | Q(incident__title__icontains=q) | Q(quote_rounds__quotes__lines__desc__icontains=q)).distinct().order_by('-id'))
+
+    def make(c):
+        hint = c.incident.title if c.incident_id and q.lower() in c.incident.title.lower() else ''
+        sub = ' · '.join(x for x in (c.line, c.product, parts_state(c)['label']) if x)
+        return {'id': c.id, 'title': c.title, 'sub': sub, 'hint': hint, 'open': {'view': 'quotes', 'id': c.id}}
+    return _group('quotes', '유지보수 파츠 견적', qs, make)
 
 
 def _receiving(q):
@@ -121,4 +136,4 @@ def search(q):
     q = (q or '').strip()
     if len(q) < MIN_LEN:
         return []
-    return [g for g in (_incidents(q), _reviews(q), _receiving(q), _master(q)) if g]
+    return [g for g in (_incidents(q), _reviews(q), _part_quotes(q), _receiving(q), _master(q)) if g]

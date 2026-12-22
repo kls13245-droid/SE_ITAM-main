@@ -833,9 +833,10 @@ def _build_ppt(case, tmp, stem, stamp, use_form, tpl_path, version=''):
 
 
 def doc_name(case, day=None, version=''):
-    """만든 자료 파일 이름: 라인명_제품_v버전_날짜 (예: P4M_AGS_v0.3_20261208). 라인·제품이 없으면 업무명 (2026-12-08)"""
+    """만든 자료 파일 이름: 라인_제품_v버전_날짜 (예: P4M_AGS_v0.3_20261208). 라인·제품이 없으면 업무명 (2026-12-08)
+    라인은 라인 코드 3자리, 코드가 없는 건만 라인명 (2026-12-22)"""
     day = day or timezone.localtime().strftime('%Y%m%d')
-    head = '_'.join(p for p in (case.line, case.product) if p) or case.title
+    head = '_'.join(p for p in (case.line_code[3:] or case.line, case.product) if p) or case.title
     return safe_stem(f'{head}_v{version}_{day}' if version else f'{head}_{day}')
 
 
@@ -881,7 +882,7 @@ def generate(case, user=None):
     """심의건의 구매 사양(화면 입력 또는 올린 엑셀)으로 PPT와 배포용 엑셀을 만들어 ReviewOutput으로 남긴다"""
     use_form, tpl_path = _check_ready(case)
     stamp = timezone.localtime().strftime('%Y%m%d_%H%M')
-    stem = safe_stem('_'.join(p for p in (case.year, case.line, case.product, case.title) if p))
+    stem = safe_stem('_'.join(p for p in (case.year, case.line_code[3:] or case.line, case.product, case.title) if p))
     output = ReviewOutput(case=case, created_by=user, version=next_version(case))
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -1886,7 +1887,7 @@ def copy_case(case, user=None, title='', as_existing=True):
     if len(title) > 200:
         raise ValidationError('업무명이 너무 깁니다.')
     with transaction.atomic():
-        new = ReviewCase.objects.create(title=title, line=case.line, product=case.product, purpose=case.purpose, year=case.year,
+        new = ReviewCase.objects.create(title=title, line=case.line, line_code=case.line_code, product=case.product, purpose=case.purpose, year=case.year,
                                         note=case.note, input_mode='FORM', created_by=user)
         pmap = {}
         for p in case.projects.all().order_by('order'):

@@ -129,6 +129,14 @@ def unit_dict(u, product=''):
     return d
 
 
+HOSTNAME_MAX = 14   # 15자리 미만 (Windows 컴퓨터 이름 제한). 규칙: 라인-제품-용도. 넘어도 저장은 되고 경고만 (2026-12-22 강재규)
+
+
+def long_hostnames(units):
+    names = [n for u in units for n in [u.hostname, *(g.hostname for g in u.guests.all())] if n]
+    return [n for n in names if len(n) > HOSTNAME_MAX]
+
+
 def _diffs(units):
     """심의와 다르게 고친 칸 [{unit, guest, field, review, now}]"""
     out = []
@@ -165,6 +173,10 @@ def checks(doc, units=None):
         out.append({'level': 'error', 'text': f"문서 안 hostname 중복: {', '.join(sorted(dup))}"})
     if units and not empty and not dup:
         out.append({'level': 'ok', 'text': f'대별 hostname {len(units)}대 모두 있음 · 중복 0'})
+    long = long_hostnames(units)
+    if long:
+        out.append({'level': 'warn', 'text': f"hostname {HOSTNAME_MAX}자 초과 {len(long)}개 (경고만): "
+                                             + ', '.join(f'{n}({len(n)}자)' for n in long[:5]) + (' …' if len(long) > 5 else '')})
     n_ip = sum(len(ip_warnings(doc.product, 'mgmt_ip', u.mgmt_ip) + ip_warnings(doc.product, 'private_ip', u.private_ip))
                for u in units)
     if n_ip:
@@ -215,7 +227,7 @@ def doc_detail(doc):
 def sources():
     """새 문서에서 고를 수 있는 심의건: 완료(DONE·RECEIVED)·승인 이후 상태"""
     from reviews.models import ReviewCase
-    qs = (ReviewCase.objects.filter(status__in=['DONE', 'RECEIVED', 'APPROVED', 'PURCHASE'])
+    qs = (ReviewCase.objects.reviews().filter(status__in=['DONE', 'RECEIVED', 'APPROVED', 'PURCHASE'])
           .prefetch_related('projects', 'pjts').order_by('-id')[:200])
     out = []
     for c in qs:
@@ -439,7 +451,7 @@ def create_doc(data, user=None):
     if source == 'review':
         if not data.get('case'):
             raise ValidationError('심의건을 골라 주세요.')
-        case = ReviewCase.objects.get(id=int(data['case']))
+        case = ReviewCase.objects.reviews().get(id=int(data['case']))
         project = None
         if data.get('review_project'):
             project = ReviewProject.objects.get(id=int(data['review_project']), case=case)

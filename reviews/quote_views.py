@@ -75,6 +75,7 @@ def rounds(request, case_id):
     if request.method == 'POST':
         _guard(request, case)
         d = body(request)
+        qs.need_spec(case)
         rnd = qs.create_round(case, request.user, stage=d.get('stage') or 'SPEC', note=str(d.get('note') or ''))
         return _changed(rnd)
     return JsonResponse({'rounds': [qs.round_dict(r) for r in case.quote_rounds.order_by('no')],
@@ -324,9 +325,35 @@ def quote_price_date(request, quote_id):
 # H/W SPEC 산정 › 견적서 메뉴 (2026-12-11): 견적 건 목록·신규 등록(PJT·제품)·IMPORT·EXPORT
 #   (2026-12-22 강재규) 목록은 모든 심의건 (PJT 코드·견적이 없는 건도. 화면에 'PJT 코드 없음' 경고), 심의 상태도 보임
 # ---------------------------------------------------------------------------
+def site_names():
+    """사업장 약어 → 이름 {'SEC': '삼성'} (core.CodeName 3자리)"""
+    from core.models import CodeName
+    return {c: n for c, n in CodeName.objects.values_list('code', 'name') if len(c) == 3}
+
+
+@api('GET')
+def line_choices(request):
+    """라인 고르기 목록 (2026-12-22): PJT 코드 둘째 구간 = 사업장 3자리 + 라인 3자리 (H26-SECC3W-… → SECC3W), 이름은 core.CodeName.
+    라인 3자리가 같아도 사업장이 다르면 다른 라인이다"""
+    from core.models import CodeName, PjtCode
+    names = dict(CodeName.objects.values_list('code', 'name'))
+    rows = PjtCode.objects.filter(is_active=True).exclude(customer='').exclude(line='').order_by('customer', 'line') \
+        .values_list('customer', 'line').distinct()
+    return JsonResponse({'lines': [{'code': c + ln, 'name': names.get(c + ln, '') or ln} for c, ln in rows]})
+
+
+def _case_date(c):
+    """목록의 월·분기 기준일: 받은 견적서의 가장 늦은 견적일, 없으면 등록일"""
+    dates = [q.quote_date for r in c.quote_rounds.all() for q in r.quotes.all() if q.quote_date]
+    return (max(dates), 'quote') if dates else (timezone.localdate(c.created_at), 'created')
+
+
 def _quote_case_dict(c):
-    return {'id': c.id, 'title': c.title, 'line': c.line, 'product': c.product, 'year': c.year,
+    day, src = _case_date(c)
+    return {'date': day.isoformat(), 'date_src': src, 'line_code': c.line_code, 'id': c.id, 'title': c.title, 'line': c.line, 'product': c.product, 'year': c.year,
             'pjts': [p.code for p in c.pjts.all()], **qs.quote_brief(c),
+            'kind': c.kind, 'parts_state': qs.parts_state(c) if c.is_parts else None,
+            'incident': qs.incident_brief(c.incident) if c.is_parts else None,
             'status': c.status, 'status_label': c.get_status_display(), 'passed': c.passed,
             'item_count': c.n_items, 'updated_at': c.updated_at.isoformat()}
 
@@ -340,9 +367,15 @@ def quote_cases(request):
         fields = clean_case({k: d.get(k) for k in ('title', 'line', 'product', 'year')}, partial=True)
         if not fields.get('title'):
             raise ValidationError('업무명을 입력해 주세요.')
+        kind = d.get('kind') or 'REVIEW'
+        if kind not in dict(ReviewCase.KIND_CHOICES):
+            raise ValidationError('건 구분은 심의 또는 유지보수 파츠여야 합니다.')
         with transaction.atomic():
-            case = ReviewCase.objects.create(created_by=request.user, **fields)
+            case = ReviewCase.objects.create(created_by=request.user, kind=kind, **fields)
+            if case.is_parts:
+                qs.set_parts(case, {'incident': d.get('incident')})
             codes = qs.set_pjts(case, d.get('pjts') or [])
+            qs.apply_line(case, d.get('line_code'))
         out = case_dict(case)
         out['pjts'] = codes
         return JsonResponse(out, status=201)
@@ -350,17 +383,30 @@ def quote_cases(request):
     cases = ReviewCase.objects.all()
     if q:
         cases = cases.filter(Q(title__icontains=q) | Q(product__icontains=q) | Q(line__icontains=q)
-                             | Q(pjts__code__icontains=q)).distinct()
+                             | Q(pjts__code__icontains=q) | Q(line_code__icontains=q)
+                             | Q(incident__title__icontains=q)).distinct()
+    if request.GET.get('kind') in dict(ReviewCase.KIND_CHOICES):
+        cases = cases.filter(kind=request.GET['kind'])
     ids = list(cases.order_by().values_list('id', flat=True))   # 검색 조인과 줄 수 세기가 섞이지 않게 id로 다시 읽음
     cases = ReviewCase.objects.filter(id__in=ids).annotate(n_items=Count('spec_items')) \
-        .prefetch_related('pjts', 'quote_rounds__quotes').order_by('-updated_at')
-    return JsonResponse({'items': [_quote_case_dict(c) for c in cases]})
+        .select_related('incident__field_asset').prefetch_related('pjts', 'quote_rounds__quotes').order_by('-updated_at')
+    return JsonResponse({'items': [_quote_case_dict(c) for c in cases], 'sites': site_names()})
+
+
+@api('PUT')
+def case_parts(request, case_id):
+    """유지보수 파츠 건: 연결한 장애·유지보수 건, 완료 {incident?, done?} (2026-12-22)"""
+    from .views import case_dict
+    case = ReviewCase.objects.get(id=case_id)
+    return JsonResponse(case_dict(qs.set_parts(case, body(request)), outputs=True))
 
 
 @api('PUT')
 def case_pjts(request, case_id):
     case = ReviewCase.objects.get(id=case_id)
-    return JsonResponse({'pjts': qs.set_pjts(case, body(request).get('pjts') or [])})
+    codes = qs.set_pjts(case, body(request).get('pjts') or [])
+    qs.apply_line(case)
+    return JsonResponse({'pjts': codes, 'line': case.line, 'line_code': case.line_code})
 
 
 @api('POST')

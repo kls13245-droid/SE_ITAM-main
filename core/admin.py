@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import CustomerCode, MondaySync, PjtCode, SiteOffice
+from .models import CodeName, CustomerCode, MondaySync, PjtCode, SiteOffice
 
 
 @admin.register(PjtCode)
@@ -54,3 +54,11 @@ class MondaySyncAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request):
         return False
+
+
+@admin.register(CodeName)
+class CodeNameAdmin(admin.ModelAdmin):
+    """사업장·라인 우리말 이름. 고친 이름을 기존 건에 넣으려면 서버에서 manage.py fill_case_lines --apply"""
+    list_display = ('code', 'name', 'updated_at')
+    list_editable = ('name',)
+    search_fields = ('code', 'name')

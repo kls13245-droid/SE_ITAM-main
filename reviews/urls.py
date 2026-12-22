@@ -88,8 +88,10 @@ urlpatterns = [
     path('api/reviews/<int:case_id>/quote-unlock/', qv.quote_unlock, name='quote_unlock'),
     path('api/catalog/direct-prices/', qv.direct_prices, name='direct_prices'),
     # H/W SPEC 산정 › 견적서 메뉴 (2026-12-11)
+    path('api/reviews/lines/', qv.line_choices, name='review_lines'),
     path('api/reviews/quote-cases/', qv.quote_cases, name='quote_cases'),
     path('api/reviews/quote-sheets/', qv.quote_sheets_any, name='quote_sheets_any'),
+    path('api/reviews/<int:case_id>/parts/', qv.case_parts, name='quote_case_parts'),
     path('api/reviews/<int:case_id>/pjts/', qv.case_pjts, name='quote_case_pjts'),
     path('api/reviews/<int:case_id>/quotes/import/', qv.case_import, name='quote_case_import'),
     path('api/reviews/quote-rounds/<int:round_id>/export/', qv.round_export, name='quote_round_export'),

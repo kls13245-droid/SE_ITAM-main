@@ -254,7 +254,7 @@ function IncidentForm({ initial, fieldAssets, onClose, onSaved, showToast }) {
 // ---------------------------------------------------------------------------
 // 건 상세 (진행 기록)
 // ---------------------------------------------------------------------------
-function IncidentDetail({ id, onClose, onChanged, onEdit, onDelete, showToast }) {
+function IncidentDetail({ id, onClose, onChanged, onEdit, onDelete, showToast, onOpenQuote, onNewQuote }) {
   const [inc, setInc] = useState(null);
   const [draft, setDraft] = useState({ date: today(), text: '', level: 1 });
   const [editing, setEditing] = useState(null);
@@ -294,6 +294,15 @@ function IncidentDetail({ id, onClose, onChanged, onEdit, onDelete, showToast })
           <button className={btnGhost} onClick={() => onEdit(inc)}><Pencil size={14} /> 수정</button>
           <button className={`${btn} bg-white border-red-200 text-red-600 hover:bg-red-50`} onClick={() => onDelete(inc)}><Trash2 size={14} /> 삭제</button>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 mb-4 text-sm">
+        <span className="text-xs font-semibold text-slate-500">파츠 견적</span>
+        {inc.part_quotes.map((p) => (
+          <button key={p.id} onClick={() => onOpenQuote?.(p.id)} title="견적서 열기" className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-left">
+            <b className="text-slate-800">{p.title}</b> <span className="text-slate-500">{p.state.label}{p.adopted ? ` · ${p.adopted.vendor} ${Math.round(p.adopted.total).toLocaleString('ko-KR')}원 (VAT 별도)` : ''}</span></button>
+        ))}
+        <button className="text-xs text-blue-700 hover:underline inline-flex items-center gap-1" onClick={() => onNewQuote?.({ id: inc.id, title: inc.title })}><Plus size={12} /> 파츠 견적 등록</button>
       </div>
 
       <div className="text-xs font-semibold text-slate-500 mb-2">진행 기록 <span className="font-normal">(주간보고에서 최근 7일 기록은 초록 배경으로 표시됩니다)</span></div>
@@ -365,7 +374,7 @@ function ReportTextPanel({ onClose, showToast }) {
 }
 
 // ---------------------------------------------------------------------------
-export default function IncidentReports({ showToast, askDelete, focusId = null }) {
+export default function IncidentReports({ showToast, askDelete, focusId = null, onOpenQuote, onNewQuote }) {
   const [data, setData] = useState({ items: [], counts: [], year: new Date().getFullYear() });
   const [loading, setLoading] = useState(true);
   const [year, setYear] = useState(String(new Date().getFullYear()));
@@ -450,7 +459,7 @@ export default function IncidentReports({ showToast, askDelete, focusId = null }
 
       {form && <IncidentForm initial={form} fieldAssets={fieldAssets} showToast={showToast} onClose={() => setForm(null)}
         onSaved={(d) => { setForm(null); load(); setDetailId(d.id); }} />}
-      {detailId && !form && <IncidentDetail id={detailId} showToast={showToast} onClose={() => setDetailId(null)} onChanged={load}
+      {detailId && !form && <IncidentDetail onOpenQuote={onOpenQuote} onNewQuote={onNewQuote} id={detailId} showToast={showToast} onClose={() => setDetailId(null)} onChanged={load}
         onEdit={(inc) => setForm({ ...EMPTY, ...inc, field_asset_id: inc.field_asset_id || '', done_on: inc.done_on || '' })} onDelete={del} />}
       {panel === 'report' && <ReportTextPanel showToast={showToast} onClose={() => setPanel(null)} />}
     </div>
