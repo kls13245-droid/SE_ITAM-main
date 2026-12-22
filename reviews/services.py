@@ -289,6 +289,8 @@ def add_list_value(name, value, clock='', cores=''):
         lst, created = MasterList.objects.get_or_create(
             name=name, defaults={'group': list_group(name), 'values': [], 'source': '화면에서 추가'})
         if value not in lst.values:
+            from .vendors import check_maker_values
+            check_maker_values(name, lst.values, [*lst.values, value])
             lst.values = [*lst.values, value]
             lst.save()
         if is_cpu and clock and cores:
@@ -633,8 +635,8 @@ def missing_codes():
             continue
         master.missing = {}
         spec.compute(items, master)
-        for k, (name, key, vendor) in master.missing.items():
-            row = found.setdefault(k, {'name': name, 'key': key, 'vendor': vendor, 'category': master.cats.get(k, ''), 'cases': []})
+        for (k, v), (name, key, vendor) in master.missing.items():
+            row = found.setdefault((k, v), {'name': name, 'key': key, 'vendor': vendor, 'category': master.cats.get(k, ''), 'cases': []})
             if not row['category']:
                 row['category'] = master.cats.get(k, '')
             row['cases'].append({'id': case.id, 'title': case.title or f'#{case.id}'})
@@ -644,7 +646,7 @@ def missing_codes():
         r['category'] = r['category'] or guess_category(r['name'], r['key'])
         if r['category'] not in VENDOR_CATS:
             r['vendor'] = ''
-    return sorted(found.values(), key=lambda r: r['name'].upper())
+    return sorted(found.values(), key=lambda r: (r['name'].upper(), r['vendor']))
 
 
 def read_excel_items(data):

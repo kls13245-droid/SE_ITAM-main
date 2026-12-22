@@ -9,3 +9,7 @@ export const CATEGORIES = [
   ['server', '서버'], ['storage', '스토리지'], ['cpu', 'CPU'], ['memory', '메모리'], ['gpu', 'GPU'],
   ['disk', 'DISK'], ['software', 'Software'], ['etc', 'ETC'], ['warranty', 'Warranty'], ['mirero', '미래로'],
 ];
+// ETC 세부 구분 (심의·monday 분류는 ETC 그대로, 화면에서만 나눔)
+export const ETC_SUBTYPES = [
+  ['switch', '스위치'], ['san', 'SAN 스위치'], ['rack', 'Rack'], ['kvm', 'KVM'], ['pdu', 'PDU'], ['other', '기타'],
+];

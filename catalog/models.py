@@ -27,6 +27,9 @@ class PartCode(models.Model):
     # 출처: CIS 코드를 어디서 받아 넣었는지 (마지막으로 코드를 넣은 곳)
     SOURCE_CHOICES = [('macro', '매크로 엑셀'), ('manual', '화면 입력'), ('ppt', '심의 PPT'), ('monday', 'monday 보드')]
     category = models.CharField(max_length=10, choices=CATEGORY_CHOICES, blank=True, verbose_name="분류")
+    # ETC 세부 구분 (2026-12-22). 심의·monday 분류는 ETC 그대로 두고 화면에서만 나눈다. 비우면 모델 Spec·심의 줄로 자동 판단
+    SUBTYPE_CHOICES = [('switch', '스위치'), ('san', 'SAN 스위치'), ('rack', 'Rack'), ('kvm', 'KVM'), ('pdu', 'PDU'), ('other', '기타')]
+    subtype = models.CharField(max_length=10, choices=SUBTYPE_CHOICES, blank=True, verbose_name="ETC 구분 (비우면 자동)")
     source = models.CharField(max_length=10, choices=SOURCE_CHOICES, blank=True, verbose_name="CIS 출처")
     source_note = models.CharField(max_length=255, blank=True, verbose_name="출처 메모 (PPT 파일·monday 품목 이름)")
     source_date = models.DateField(null=True, blank=True, verbose_name="출처 기준일 (monday 업데이트 날짜 등)")
