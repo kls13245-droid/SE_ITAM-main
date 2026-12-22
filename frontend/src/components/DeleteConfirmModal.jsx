@@ -34,7 +34,7 @@ export default function DeleteConfirmModal({ request, defaultUsername, onClose }
   };
 
   return createPortal(
-    <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center z-[90] p-4">
+    <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center z-[120] p-4">
       <form onSubmit={submit} className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
         <div className={`p-5 border-b flex items-start justify-between ${blue ? 'bg-blue-50 border-blue-100' : 'bg-red-50 border-red-100'}`}>
           <div className="flex items-start gap-3">

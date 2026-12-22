@@ -28,7 +28,10 @@ export const apiJson = async (path, options = {}) => {
     const fallback = res.status === 403
       ? '보안 토큰이 만료되었습니다. 새로고침 후 다시 시도해 주세요.'
       : `서버 오류 (${res.status})`;
-    throw new Error(data?.error || fallback);
+    const err = new Error(data?.error || fallback);
+    err.status = res.status;
+    err.adminRequired = !!data?.admin_required;   // 관리자 확인이 필요한 요청 (확인 창을 띄울 때 씀)
+    throw err;
   }
   return data;
 };
