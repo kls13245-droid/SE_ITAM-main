@@ -286,6 +286,10 @@ class Quote(models.Model):
     total_supply = models.FloatField(null=True, blank=True, verbose_name="견적서 합계 (공급가)")
     read_total = models.FloatField(null=True, blank=True, verbose_name="읽은 줄 합계 (공급가)")
     adopted = models.BooleanField(default=False, verbose_name="채택")
+    # 견적 합치기 (2026-12-22 강재규): 쪼개진 견적(같은 업체 시트 2개 등)을 한 건으로. 합쳐진 쪽은 줄·묶음을
+    # 대표 견적으로 옮기고(src_quote에 원래 견적 기록) 화면·비교·채택에서 빠진다. 원본 파일·합계는 그대로 둔다.
+    merged_into = models.ForeignKey('self', on_delete=models.CASCADE, null=True, blank=True,
+                                    related_name='merged_parts', verbose_name="합친 대표 견적")
     uploaded_by = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True,
                                     related_name='+', verbose_name="올린 사람")
     uploaded_at = models.DateTimeField(auto_now_add=True, verbose_name="올린 시각")
@@ -316,6 +320,8 @@ class QuoteGroup(models.Model):
     qty = models.FloatField(default=1, verbose_name="수량")
     kind = models.CharField(max_length=10, choices=KIND_CHOICES, default='item', verbose_name="종류")
     spec_items = models.ManyToManyField(SpecItem, blank=True, related_name='quote_groups', verbose_name="매핑한 구매 사양 줄")
+    src_quote = models.ForeignKey(Quote, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+                                  verbose_name="합치기 전 견적서")
 
     class Meta:
         ordering = ['quote', 'order', 'id']
@@ -358,6 +364,8 @@ class QuoteLine(models.Model):
     part_key = models.CharField(max_length=150, blank=True, db_index=True, verbose_name="부품 열쇠")
     unit_part_price = models.FloatField(null=True, blank=True, verbose_name="부품 1개 공급가")
     warn = models.CharField(max_length=200, blank=True, verbose_name="확인")
+    src_quote = models.ForeignKey(Quote, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+                                  verbose_name="합치기 전 견적서")
 
     class Meta:
         ordering = ['quote', 'order', 'id']

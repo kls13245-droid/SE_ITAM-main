@@ -244,6 +244,8 @@ def set_group(group, spec_item_ids):
 
 
 def adopt(quote):
+    if quote.merged_into_id:
+        raise ValidationError('합쳐진 견적은 대표 견적에서 채택해 주세요.')
     quote.adopted = True
     quote.save()
 
@@ -251,6 +253,89 @@ def adopt(quote):
 def unadopt(quote):
     quote.adopted = False
     quote.save(update_fields=['adopted'])
+
+
+# ---------------------------------------------------------------------------
+# 견적 합치기 (2026-12-22 강재규)
+# 같은 업체 견적이 시트·파일 여러 개로 쪼개져 오면 채택이 회차당 하나라 한쪽 금액만 PPT에 들어갔다.
+# 합치면 줄·묶음을 대표 견적으로 옮기고(src_quote = 원래 견적) 합쳐진 견적은 화면·비교·채택에서 빠진다.
+# 원본 파일·견적서 합계·읽은 합계는 각 견적에 그대로 두고 대표 견적에서 더해 보여 준다 → 풀기로 되돌림.
+# ---------------------------------------------------------------------------
+def visible_quotes(rnd):
+    """화면·비교에 나오는 견적 (합쳐진 견적 제외)"""
+    return rnd.quotes.filter(merged_into__isnull=True)
+
+
+def quote_parts(quote):
+    """대표 견적 + 합쳐진 견적 (id 순)"""
+    return [quote] + list(quote.merged_parts.order_by('id'))
+
+
+def _sum_or_none(vals):
+    vals = [v for v in vals if v is not None]
+    return round(sum(vals), 2) if vals else None
+
+
+def merged_totals(quote):
+    """(견적서 합계, 읽은 합계) — 합친 견적이면 원본마다 더함"""
+    parts = quote_parts(quote)
+    return _sum_or_none(p.total_supply for p in parts), _sum_or_none(p.read_total for p in parts)
+
+
+@transaction.atomic
+def merge_quotes(target, others):
+    """others 견적들을 target으로 합침. 이미 다른 견적에 합쳐진 견적·다른 회차 견적은 안 됨"""
+    target = Quote.objects.select_for_update().get(pk=target.pk)
+    if target.merged_into_id:
+        raise ValidationError('이미 다른 견적에 합쳐진 견적입니다.')
+    ids = [o.pk if isinstance(o, Quote) else int(o) for o in others or []]
+    ids = [i for i in dict.fromkeys(ids) if i != target.pk]
+    if not ids:
+        raise ValidationError('합칠 견적을 골라 주세요.')
+    srcs = list(Quote.objects.select_for_update().filter(pk__in=ids))
+    if len(srcs) != len(ids):
+        raise ValidationError('없는 견적이 있습니다.')
+    adopted = target.adopted
+    for src in srcs:
+        if src.round_id != target.round_id:
+            raise ValidationError('같은 회차의 견적만 합칠 수 있습니다.')
+        if src.merged_into_id:
+            raise ValidationError(f'{src.vendor} {src.sheet}: 이미 다른 견적에 합쳐진 견적입니다.')
+        adopted = adopted or src.adopted
+        g_base = (target.groups.order_by('-order').values_list('order', flat=True).first() or 0) + 1
+        l_base = (target.lines.order_by('-order').values_list('order', flat=True).first() or 0) + 1
+        # 합쳐 있던 견적(src의 자식)은 대표를 target으로 바꿈. 줄의 src_quote는 이미 그 자식이므로 그대로
+        Quote.objects.filter(merged_into=src).update(merged_into=target)
+        for g in src.groups.all():
+            g.quote, g.order, g.src_quote_id = target, g.order + g_base, g.src_quote_id or src.pk
+            g.save(update_fields=['quote', 'order', 'src_quote'])
+        for ln in src.lines.all():
+            ln.quote, ln.order, ln.src_quote_id = target, ln.order + l_base, ln.src_quote_id or src.pk
+            ln.save(update_fields=['quote', 'order', 'src_quote'])
+        src.merged_into, src.adopted = target, False
+        src.save(update_fields=['merged_into', 'adopted'])
+    if adopted and not target.adopted:   # 합친 쪽 중 하나라도 채택이었으면 대표가 채택을 이어받음
+        target.adopted = True
+        target.save()
+    return target
+
+
+@transaction.atomic
+def unmerge_quote(part):
+    """합쳐진 견적 하나를 원래대로 (줄·묶음을 되돌리고, 서로 다른 견적을 가리키는 교체 부품 대상은 비움)"""
+    part = Quote.objects.select_for_update().get(pk=part.pk)
+    target = part.merged_into
+    if not target:
+        raise ValidationError('합쳐진 견적이 아닙니다.')
+    QuoteGroup.objects.filter(quote=target, src_quote=part).update(quote=part, src_quote=None)
+    QuoteLine.objects.filter(quote=target, src_quote=part).update(quote=part, src_quote=None)
+    mine = set(part.groups.values_list('id', flat=True))
+    QuoteLine.objects.filter(quote=part, target_group__isnull=False).exclude(target_group_id__in=mine) \
+        .update(target_group=None)
+    QuoteLine.objects.filter(quote=target, target_group_id__in=mine).update(target_group=None)
+    part.merged_into = None
+    part.save(update_fields=['merged_into'])
+    return target
 
 
 # ---------------------------------------------------------------------------
@@ -389,8 +474,9 @@ def _quote_calc(quote, snap, live):
                 r['check'].append('견적 없음')
         res[sid] = r
     # 경고: 합계, 묶음 수량, 매핑 안 된 줄
-    if quote.total_supply is not None and quote.read_total is not None and abs(quote.total_supply - quote.read_total) >= 1:
-        warnings.append(f'견적서 합계와 다름 (읽은 합계 {quote.read_total:,.0f} / 견적서 {quote.total_supply:,.0f})')
+    stated, read = merged_totals(quote)
+    if stated is not None and read is not None and abs(stated - read) >= 1:
+        warnings.append(f'견적서 합계와 다름 (읽은 합계 {read:,.0f} / 견적서 {stated:,.0f})')
     for g in quote.groups.filter(kind='server').prefetch_related('spec_items'):
         n = g.spec_items.count()
         if n != int(g.qty or 1):
@@ -438,7 +524,7 @@ def _cat_amount(r, cat):
 def round_summary(rnd):
     live = _live_items(rnd)
     snap = rnd.spec_snapshot
-    quotes = list(rnd.quotes.order_by('id'))
+    quotes = list(visible_quotes(rnd).order_by('id'))
     calc = {q.id: _quote_calc(q, snap, live) for q in quotes}
     rows = []
     for s in snap:
@@ -470,11 +556,16 @@ def round_summary(rnd):
     out_quotes = []
     for q in quotes:
         total = sum((r['amounts'][q.id] or 0) for r in rows)
+        stated, read = merged_totals(q)
+        parts = quote_parts(q)
         out_quotes.append({
             'id': q.id, 'vendor': q.vendor, 'maker': q.maker, 'sheet': q.sheet, 'file_name': q.file_name,
             'quote_no': q.quote_no, 'quote_date': q.quote_date.isoformat() if q.quote_date else '',
-            'adopted': q.adopted, 'conditions': q.conditions, 'stated_total': q.total_supply,
-            'read_total': q.read_total, 'total': round(total, 2), 'warnings': calc[q.id][1]})
+            'adopted': q.adopted, 'conditions': q.conditions, 'stated_total': stated,
+            'read_total': read, 'total': round(total, 2), 'warnings': calc[q.id][1],
+            'parts': [{'id': p.id, 'vendor': p.vendor, 'sheet': p.sheet, 'file_name': p.file_name,
+                       'quote_no': p.quote_no, 'stated_total': p.total_supply, 'read_total': p.read_total}
+                      for p in parts] if len(parts) > 1 else []})
     return {'round': round_dict(rnd), 'spec_changed': _snap_changed(rnd, live), 'quotes': out_quotes, 'rows': rows,
             'unmapped': {q.id: [ln.id for ln in calc[q.id][2]] for q in quotes}}
 
@@ -483,12 +574,12 @@ def round_dict(rnd):
     return {'id': rnd.id, 'case': rnd.case_id, 'no': rnd.no, 'stage': rnd.stage, 'stage_label': rnd.get_stage_display(),
             'note': rnd.note, 'requested_on': rnd.requested_on.isoformat() if rnd.requested_on else '',
             'created_at': rnd.created_at.isoformat(), 'adopted': rnd.quotes.filter(adopted=True).exists(),
-            'quote_count': rnd.quotes.count()}
+            'quote_count': visible_quotes(rnd).count()}
 
 
 def adopted_quote(case):
     """채택 견적이 있는 가장 최근 회차의 채택 견적 (없으면 None)"""
-    return Quote.objects.filter(round__case=case, adopted=True).order_by('-round__no').first()
+    return Quote.objects.filter(round__case=case, adopted=True, merged_into__isnull=True).order_by('-round__no').first()
 
 
 def cost_prices(case):
@@ -652,7 +743,7 @@ def export_round(rnd):
     ws.freeze_panes = 'E2'
     used = {'비교'}
     items = {o.id: o for o in rnd.case.spec_items.all()}
-    for q in rnd.quotes.order_by('id'):
+    for q in visible_quotes(rnd).order_by('id'):
         sh = wb.create_sheet(_sheet_title(f'줄-{q.vendor or "공급사"}', used))
         sh.append(['행', '묶음', 'A열·P/N', '내역', '수량', '공급 금액', '대당', '분류', '짝 (구매 사양 줄 / 교체 대상)'])
         for c in sh[1]:

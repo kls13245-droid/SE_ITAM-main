@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, Plus, Upload, Download, Trash2, CheckCircle2, Circle, ListTree, Wallet, AlertTriangle, FileSpreadsheet } from 'lucide-react';
+import { X, Loader2, Plus, Upload, Download, Trash2, CheckCircle2, Circle, ListTree, Wallet, AlertTriangle, FileSpreadsheet, Combine, Split } from 'lucide-react';
 import { API_BASE_URL, apiJson, jsonBody } from '../api/client';
 import { Btn, Center, Warn } from './diagramUi';
 import FileButton from './FileButton';
@@ -12,6 +12,8 @@ import { upload } from './reviewUi';
  *  - 회차마다 공급사 견적서(투비던 HPE·티앤아이 Dell 엑셀)를 올리면 심의 구조로 나눠(CIS 부품은 따로, 나머지는 Mainboard 합산)
  *    요청 장비 × 항목 표로 비교한다. 하나를 채택하면 'PPT·엑셀 만들기' 비용 표 단가·금액에 들어간다
  *  - OS·Oracle은 견적에 OEM 줄이 없으면 '직접 구매 단가'로 넣는다
+ *  - 견적 합치기 (2026-12-22 강재규): 같은 업체 견적이 시트·파일 여러 개로 쪼개져 오면 한 건으로 합쳐 채택·비교한다.
+ *    원본 파일은 그대로 두고, '풀기'로 되돌린다
  */
 const CAT_LABEL = {
   mainboard: 'Mainboard', cpu: 'CPU', memory: 'Memory', disk: 'Disk', gpu: 'GPU', service: 'Service',
@@ -87,8 +89,18 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
     setSum(await apiJson(`/api/reviews/quotes/${q.id}/adopt/`, jsonBody('POST', { adopted: !q.adopted })));
     await loadRounds(rid);
   }, q.adopted ? '채택을 해제했습니다.' : `${q.vendor} 견적을 채택했습니다. PPT 비용 표 단가·금액에 들어갑니다.`);
+  const merge = (q, ids) => run(`merge${q.id}`, async () => {
+    setSum(await apiJson(`/api/reviews/quotes/${q.id}/merge/`, jsonBody('POST', { quotes: ids }))); setLinesOf(null); await loadRounds(rid);
+  }, `견적 ${ids.length + 1}건을 한 건으로 합쳤습니다. 채택하면 합친 금액이 모두 PPT 비용 표에 들어갑니다.`);
+  const unmerge = (p) => {
+    if (!window.confirm(`${p.vendor} · ${p.sheet} 견적을 합치기에서 풀까요? 줄·묶음을 원래 견적으로 되돌립니다.`)) return;
+    run(`unmerge${p.id}`, async () => {
+      setSum(await apiJson(`/api/reviews/quotes/${p.id}/unmerge/`, jsonBody('POST', {}))); setLinesOf(null); await loadRounds(rid);
+    }, '합치기를 풀었습니다.');
+  };
   const delQuote = (q) => {
-    if (!window.confirm(`${q.vendor} 견적서(${q.file_name})를 지울까요? 서버에 저장한 원본 파일도 지웁니다.`)) return;
+    const more = q.parts?.length > 1 ? ` 합친 견적 ${q.parts.length}건과 원본 파일이 모두 지워집니다.` : ' 서버에 저장한 원본 파일도 지웁니다.';
+    if (!window.confirm(`${q.vendor} 견적서(${q.file_name})를 지울까요?${more}`)) return;
     run(`del${q.id}`, async () => { setSum(await apiJson(`/api/reviews/quotes/${q.id}/`, { method: 'DELETE' })); setLinesOf(null); await loadRounds(rid); }, '견적서를 지웠습니다.');
   };
 
@@ -184,11 +196,12 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
                 <div className="flex flex-wrap gap-3 items-stretch">
                   {sum?.quotes.map(q => (
                     <QuoteCard key={q.id} q={q} busy={busy} onAdopt={() => adopt(q)} onDelete={() => delQuote(q)}
+                      others={sum.quotes.filter(x => x.id !== q.id)} onMerge={(ids) => merge(q, ids)} onUnmerge={unmerge}
                       onLines={() => setLinesOf(linesOf === q.id ? null : q.id)} open={linesOf === q.id} />
                   ))}
                   {uploadCard}
                 </div>
-                {linesOf && <LinesPane qid={linesOf} showToast={showToast} onChanged={loadSum} />}
+                {linesOf && <LinesPane qid={linesOf} parts={sum?.quotes.find(q => q.id === linesOf)?.parts || []} showToast={showToast} onChanged={loadSum} />}
                 {sum && sum.quotes.length > 0 && <CompareTable sum={sum} />}
                 {round && !round.adopted && round.quote_count === 0 && (
                   <div className="text-right"><button onClick={delRound} className="text-xs text-slate-400 hover:text-red-600 inline-flex items-center gap-1"><Trash2 size={12} /> 이 회차 지우기</button></div>
@@ -207,14 +220,21 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
   );
 }
 
-function QuoteCard({ q, busy, onAdopt, onDelete, onLines, open }) {
+function QuoteCard({ q, busy, onAdopt, onDelete, onLines, open, others, onMerge, onUnmerge }) {
   const diff = q.stated_total != null && Math.abs(q.stated_total - q.read_total) >= 1;
+  const [picking, setPicking] = useState(null);   // 합칠 견적 고르기: Set(id) | null
+  const merged = q.parts?.length > 1;
+  // 같은 공급사를 먼저
+  const cands = [...others].sort((a, b) => (b.vendor === q.vendor) - (a.vendor === q.vendor) || a.id - b.id);
+  const toggle = (id) => setPicking(s => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   return (
     <div className={`min-w-[300px] max-w-[420px] flex-1 bg-white rounded-xl border p-4 ${q.adopted ? 'border-emerald-400 ring-2 ring-emerald-100' : 'border-slate-200'}`}>
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
           <div className="font-bold text-slate-800">{q.vendor || '공급사 모름'} <span className="text-xs font-normal text-slate-500">{q.maker}</span></div>
-          <div className="text-xs text-slate-500 truncate" title={q.file_name}>{q.sheet} · {q.quote_date || '날짜 없음'}{q.quote_no && ` · ${q.quote_no}`}</div>
+          <div className="text-xs text-slate-500 truncate" title={q.file_name}>
+            {merged ? <span className="inline-flex items-center gap-0.5 text-violet-700 font-medium mr-1"><Combine size={11} /> {q.parts.length}건 합침 ·</span> : null}
+            {q.sheet} · {q.quote_date || '날짜 없음'}{q.quote_no && ` · ${q.quote_no}`}</div>
         </div>
         <button onClick={onAdopt} disabled={!!busy}
           className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border ${q.adopted ? 'bg-emerald-600 border-emerald-600 text-white' : 'border-slate-300 text-slate-600 hover:bg-slate-50'}`}>
@@ -226,10 +246,44 @@ function QuoteCard({ q, busy, onAdopt, onDelete, onLines, open }) {
       {q.warnings.length > 0 && (
         <ul className="mt-2 space-y-0.5">{q.warnings.map(w => <li key={w} className="text-xs text-amber-700 flex gap-1"><AlertTriangle size={12} className="shrink-0 mt-0.5" />{w}</li>)}</ul>
       )}
-      <div className="mt-3 flex gap-2">
+      {merged && (
+        <ul className="mt-2 rounded-lg bg-violet-50/60 border border-violet-100 divide-y divide-violet-100">
+          {q.parts.map((p, i) => (
+            <li key={p.id} className="flex items-center gap-2 px-2.5 py-1.5 text-xs">
+              <span className="min-w-0 flex-1 truncate" title={p.file_name}><b className="text-slate-700">{p.sheet || p.file_name}</b>
+                <span className="text-slate-400"> · 견적서 {won(p.stated_total)}{i === 0 && ' · 대표'}</span></span>
+              <a href={`${API_BASE_URL}/api/reviews/quotes/${p.id}/file/`} download title="이 견적서 원본" className="p-1 text-slate-500 hover:text-violet-700"><Download size={13} /></a>
+              {i > 0 && <button onClick={() => onUnmerge(p)} disabled={!!busy} title="이 견적을 합치기에서 풀기"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-200 bg-white text-slate-500 hover:text-red-600"><Split size={11} /> 풀기</button>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {picking && (
+        <div className="mt-2 rounded-lg border border-violet-300 bg-violet-50 p-2.5 text-xs space-y-1.5">
+          <div className="font-bold text-violet-800">이 견적에 합칠 견적을 고르세요</div>
+          {cands.length === 0 ? <div className="text-slate-500">이 회차에 합칠 다른 견적이 없습니다. 쪼개진 견적서를 먼저 IMPORT해 주세요.</div>
+            : cands.map(o => (
+              <label key={o.id} className="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" checked={picking.has(o.id)} onChange={() => toggle(o.id)} />
+                <span className="truncate"><b>{o.vendor}</b> · {o.sheet} · {won(o.stated_total)}
+                  {o.vendor !== q.vendor && <span className="text-amber-700"> (다른 공급사)</span>}{o.adopted && <span className="text-emerald-700"> (채택)</span>}</span>
+              </label>
+            ))}
+          <p className="text-slate-500">줄·묶음을 이 견적으로 옮겨 한 건처럼 비교·채택합니다. 원본 파일은 그대로 두고, 언제든 '풀기'로 되돌릴 수 있습니다.</p>
+          <div className="flex gap-2 justify-end">
+            <button onClick={() => setPicking(null)} className="px-2.5 py-1 rounded border border-slate-200 bg-white">취소</button>
+            <button onClick={() => { onMerge([...picking]); setPicking(null); }} disabled={!picking.size || !!busy}
+              className="px-2.5 py-1 rounded bg-violet-600 text-white font-bold disabled:opacity-40">{picking.size ? `${picking.size + 1}건 합치기` : '합치기'}</button>
+          </div>
+        </div>
+      )}
+      <div className="mt-3 flex flex-wrap gap-2">
         <Btn onClick={onLines}><ListTree size={13} /> {open ? '줄 닫기' : '줄 보기·고치기'}</Btn>
-        <a className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm border border-slate-200 text-slate-600 hover:bg-slate-50"
-          href={`${API_BASE_URL}/api/reviews/quotes/${q.id}/file/`} download title="업체가 보낸 견적서 원본 그대로"><Download size={13} /> DOWNLOAD</a>
+        {!merged && <a className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm border border-slate-200 text-slate-600 hover:bg-slate-50"
+          href={`${API_BASE_URL}/api/reviews/quotes/${q.id}/file/`} download title="업체가 보낸 견적서 원본 그대로"><Download size={13} /> DOWNLOAD</a>}
+        <Btn onClick={() => setPicking(picking ? null : new Set())} disabled={!!busy} title="쪼개진 견적(같은 업체 시트·파일 여러 개)을 이 견적으로 합칩니다">
+          <Combine size={13} /> 합치기</Btn>
         <button onClick={onDelete} disabled={!!busy} title="견적서 지우기" className="ml-auto p-1.5 text-slate-400 hover:text-red-600"><Trash2 size={14} /></button>
       </div>
     </div>
@@ -293,7 +347,10 @@ function CompareTable({ sum }) {
   );
 }
 
-function LinesPane({ qid, showToast, onChanged }) {
+function LinesPane({ qid, parts: srcParts = [], showToast, onChanged }) {
+  const merged = srcParts.length > 1;   // 합친 견적이면 줄마다 원래 견적서(시트) 표시
+  const srcName = Object.fromEntries(srcParts.map(p => [p.id, p.sheet || p.file_name]));
+  const src = (x) => (merged ? srcName[x.src_quote ?? qid] || '' : '');
   const [d, setD] = useState(null);
   const load = useCallback(() => apiJson(`/api/reviews/quotes/${qid}/lines/`).then(setD).catch(err => showToast(err.message, 'error')), [qid, showToast]);
   useEffect(() => { load(); }, [load]);
@@ -312,7 +369,8 @@ function LinesPane({ qid, showToast, onChanged }) {
         <p className="text-xs text-slate-500 mb-2">같은 사양 서버가 여러 줄이면 묶음 수량만큼 고릅니다. 고른 줄마다 대당 금액이 들어갑니다.</p>
         {serverGroups.map(g => (
           <div key={g.id} className="flex flex-wrap items-center gap-1.5 py-1.5 border-t border-slate-100">
-            <span className="font-medium text-sm w-56 truncate" title={g.desc}>{g.label} × {g.qty}</span>
+            <span className="font-medium text-sm w-56 truncate" title={g.desc}>{g.label} × {g.qty}
+              {src(g) && <span className="ml-1 text-[10px] font-normal text-violet-600" title="원래 견적서">[{src(g)}]</span>}</span>
             {servers.map(s => {
               const on = g.spec_items.includes(s.id);
               return (
@@ -327,7 +385,7 @@ function LinesPane({ qid, showToast, onChanged }) {
       <div className="overflow-x-auto">
         <table className="w-full text-xs">
           <thead className="bg-slate-100 text-slate-600"><tr>
-            <th className="px-2 py-1.5 text-left">행</th><th className="px-2 py-1.5 text-left">묶음</th><th className="px-2 py-1.5 text-left">A열·P/N</th>
+            {merged && <th className="px-2 py-1.5 text-left">원본</th>}<th className="px-2 py-1.5 text-left">행</th><th className="px-2 py-1.5 text-left">묶음</th><th className="px-2 py-1.5 text-left">A열·P/N</th>
             <th className="px-2 py-1.5 text-left">내역</th><th className="px-2 py-1.5 text-right">수량</th><th className="px-2 py-1.5 text-right">공급 금액</th>
             <th className="px-2 py-1.5 text-left">분류</th><th className="px-2 py-1.5 text-left">짝 (구매 사양 / 교체 대상)</th>
           </tr></thead>
@@ -338,6 +396,7 @@ function LinesPane({ qid, showToast, onChanged }) {
               const parts = !inServer && ['memory', 'disk'].includes(ln.category);
               return (
                 <tr key={ln.id} className={`border-t border-slate-100 ${ln.head ? 'bg-slate-50 font-bold' : ''} ${ln.category === 'note' ? 'text-slate-400' : ''}`}>
+                  {merged && <td className="px-2 py-1 max-w-[120px] truncate text-violet-600" title={src(ln)}>{src(ln)}</td>}
                   <td className="px-2 py-1">{ln.row}</td>
                   <td className="px-2 py-1 max-w-[140px] truncate" title={g?.label || g?.desc}>{ln.head ? '' : (g?.label || g?.desc || '')}</td>
                   <td className="px-2 py-1 whitespace-nowrap">{ln.label}</td>
@@ -354,7 +413,7 @@ function LinesPane({ qid, showToast, onChanged }) {
                       <select value={ln.target_group || ''} onChange={e => save(`/api/reviews/quote-lines/${ln.id}/`, { target_group: e.target.value || null })}
                         className={`border rounded px-1 py-0.5 ${ln.warn ? 'border-amber-400 bg-amber-50' : 'border-slate-200'}`}>
                         <option value="">교체 대상 서버 묶음…</option>
-                        {serverGroups.map(sg => <option key={sg.id} value={sg.id}>{sg.label} × {sg.qty}</option>)}
+                        {serverGroups.map(sg => <option key={sg.id} value={sg.id}>{sg.label} × {sg.qty}{src(sg) && ` [${src(sg)}]`}</option>)}
                       </select>
                     ) : (
                       <select value={ln.spec_item || ''} onChange={e => save(`/api/reviews/quote-lines/${ln.id}/`, { spec_item: e.target.value || null })}
