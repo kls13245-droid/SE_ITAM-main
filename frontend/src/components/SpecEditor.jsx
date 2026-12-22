@@ -292,13 +292,13 @@ function listFields(it) {
     return [
       f(it.maker, ['제조사_서버'], 'maker'), f(it.model, it.maker ? [`서버모델_${it.maker}`] : null, 'model'), f(d.os, ['OS'], 'data', 'os'),
       f(d.cpu, it.model ? [`List_${us(it.model)}`] : null, 'data', 'cpu'), f(d.mem, ['MEMORY'], 'data', 'mem'),
-      ...parts('disks', 'type', ['DiskType']), ...parts('hbas', 'model', ['HBA']), ...parts('nics', 'model', ['NIC']),
+      ...parts('hbas', 'model', ['HBA']), ...parts('nics', 'model', ['NIC']),
       ...parts('gpus', 'model', it.model ? [`GPU_${us(it.model)}`] : null),
     ];
   }
   if (it.block === 'storage') {
     return [f(it.maker, ['제조사_스토리지'], 'maker'), f(it.model, it.maker ? [`스토리지모델_${it.maker}`] : null, 'model'),
-      ...parts('disks', 'type', ['DiskType'])];
+    ];   // 디스크 종류는 4가지 고정이라 목록에 추가하지 않음 (2026-12-22)
   }
   if (it.block === 'etc' || it.block === 'nw') {
     const group = it.block === 'etc' ? etcGroup(it.kind) : '스위치';
@@ -383,6 +383,46 @@ function Auto({ children, title }) {
 function Code({ v }) {
   return v === '확인필요'
     ? <span title="CIS 코드 관리에 이 품목이 없습니다. 기준정보 메뉴 › CIS 코드 관리 맨 위 '품목 없음' 줄에서 추가해 주세요." className="text-[10px] text-amber-600 flex items-center gap-0.5 whitespace-nowrap"><AlertTriangle size={10} />CIS 확인</span> : null;
+}
+// 디스크 종류는 4가지로 고정 (2026-12-22). 위에서부터 먼저 맞는 것: M.2·BOSS → NVMe·U.2·U.3 → SSD → HDD·NL-SAS
+const DISK_TYPES = ['M.2', 'NVMe', 'SSD', 'HDD'];
+const DISK_HINT = '견적서 상세 품목줄을 보고 위에서부터 먼저 맞는 것을 고릅니다. M.2·BOSS → M.2 / NVMe·U.2·U.3 → NVMe / 그 밖의 SSD → SSD / HDD·NL-SAS → HDD';
+function DiskSel({ v, on }) {
+  const value = v == null ? '' : String(v);
+  const hit = DISK_TYPES.find(t => t.toUpperCase() === value.toUpperCase());   // 예전 'NVME' = 'NVMe'
+  const old = value !== '' && !hit;
+  return (
+    <select aria-label="디스크 종류" value={hit || value} onChange={e => on(e.target.value)} title={old ? `예전 표기입니다. ${DISK_HINT}` : DISK_HINT}
+      className={`${cellCls} w-24 ${old ? 'border-amber-400 bg-amber-50 text-amber-800' : ''} ${value ? '' : 'text-slate-400'}`}>
+      <option value="">선택</option>
+      {old && <option value={value}>{value} (예전 표기)</option>}
+      {DISK_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+    </select>
+  );
+}
+// 서버 계산 결과는 빈 디스크 줄을 뺀 순서
+const filledDisks = (disks) => (Array.isArray(disks) ? disks : []).filter(p => [p.type, p.size, p.qty].some(v => String(v ?? '').trim() !== ''));
+// 디스크 CIS 코드와 확인 상태. 못 찾으면 용량이 같은 등록 품목을 보여 주고, 고르면 이 종류의 품목으로 등록해 다음부터 자동으로 쓴다
+function DiskCis({ r, onLink }) {
+  if (!r || r.code === undefined || (!r.code && r.state === null && !(r.cands || []).length)) return null;
+  if (r.code && r.code !== '확인필요') {
+    return (
+      <span className="text-[10px] whitespace-nowrap flex items-center gap-1"><span className="font-mono text-slate-500">{r.code}</span>
+        {r.state === 'ok' ? <span className="text-emerald-700">확정</span>
+          : r.state === 'suspect' ? <span className="text-red-600 font-bold" title="CIS 코드 관리에서 '오류 의심'으로 표시한 코드입니다.">오류 의심</span>
+            : <span className="text-amber-700" title="고객사에 확인되지 않은 코드입니다. CIS 코드 관리에서 확인 상태를 '확정'으로 바꿀 수 있습니다.">확인 안 됨</span>}</span>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-0.5">
+      {r.code === '확인필요' ? <Code v={r.code} /> : <span className="text-[10px] text-amber-600">CIS 코드 비어 있음</span>}
+      {(r.cands || []).map(p => (
+        <span key={p.id} className="text-[10px] text-slate-500 whitespace-nowrap">같은 용량: {p.name}{p.vendor && ` ${p.vendor}`}{' '}
+          {p.cis_code ? <button type="button" onClick={() => onLink(p)} className="text-blue-600 hover:underline"
+            title="이 코드를 지금 고른 종류의 품목으로 등록합니다. 다른 제품일 수 있으니 확인하고 눌러 주세요.">{p.cis_code} 연결</button>
+            : '(코드 없음)'}</span>))}
+    </div>
+  );
 }
 // 줄 맨 앞 끌기 손잡이 (점 6개). 같은 표 안에서 끌어 놓아 순서를 바꾼다
 function GripCell({ drag }) {
@@ -764,6 +804,14 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
       .then(() => showToast(`'${from}'을(를) '${to}'(으)로 바꿨습니다. 다음 PPT부터 자동으로 맞춥니다.`))
       .catch(err => showToast(`값은 바꿨지만 별칭 저장 실패: ${err.message}`, 'error'));
   };
+  // 같은 용량의 등록 품목 코드를 지금 고른 디스크 종류에 연결: 종류 이름으로 새 품목을 등록 (원래 이름은 고객사 등록명으로 남김)
+  const linkDisk = (disk, cand, usage) => {
+    const size = String(disk.size ?? '').trim();
+    apiJson('/api/reviews/master/codes/', jsonBody('POST', { name: `${disk.type} ${size}`, vendor: cand.vendor, usage, category: 'disk',
+      cis_code: cand.cis_code, customer_name: cand.name }))
+      .then(() => { showToast(`'${disk.type} ${size}' 품목에 ${cand.cis_code}을(를) 연결했습니다. 다음부터 자동으로 들어갑니다.`); recalc(items); })
+      .catch(err => showToast(err.message, 'error'));
+  };
   // 기준정보 목록에 없는 값 모음 ('목록에 없는 값 한 번에 추가'용)
   const missingAll = useMemo(() => collectMissing(items || [], lists, labels), [items, lists, labels]);
 
@@ -894,12 +942,13 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                   <td className={tdTop}>
                     <PartList parts={d.disks} onChange={v => setData(k, 'disks', v)} blank={blankPart.disks} label="Disk" grow={isOld(it)} keep>
                       {(p, set) => <>
-                        {sel(p.type, v => set('type', v), ['DiskType'], 'w-24')}
+                        <DiskSel v={p.type} on={v => set('type', v)} />
                         <Inp v={p.size} on={v => set('size', v)} w="w-14" ph="크기" />
                         <select className={cellCls} value={p.unit || ''} onChange={e => set('unit', e.target.value)}>
                           <option value="TB">TB</option><option value="GB">GB</option><option value="">-</option>
                         </select>
                         <Inp v={p.qty} on={v => set('qty', v)} w="w-12" ph="수" />
+                        <DiskCis r={(cc.disks || [])[filledDisks(d.disks).indexOf(p)]} onLink={cand => linkDisk(p, cand, 'server')} />
                       </>}
                     </PartList></td>
                   <td className={tdTop}>
@@ -1040,7 +1089,8 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
                     <td className={td}><Inp v={dk.count} on={v => setDisk(k, i, 'count', v)} w="w-12" ph="수" /></td>
                     <td className={td} /><td className={td} />
                   </> : <>
-                  <td className={`${td} ${dk.add && isOld(it) ? 'text-red-600' : ''}`}>{sel(dk.type, v => setDisk(k, i, 'type', v), ['DiskType'], 'w-24')}</td>
+                  <td className={`${td} ${dk.add && isOld(it) ? 'text-red-600' : ''}`}><DiskSel v={dk.type} on={v => setDisk(k, i, 'type', v)} />
+                    <DiskCis r={(cc.disks || [])[i]} onLink={cand => linkDisk(dk, cand, 'storage')} /></td>
                   <td className={td}><Inp v={dk.size} on={v => setDisk(k, i, 'size', v)} w="w-16" /></td>
                   <td className={td}><select className={cellCls} value={dk.unit || ''} onChange={e => setDisk(k, i, 'unit', e.target.value)}>
                     <option value="TB">TB</option><option value="GB">GB</option><option value="">-</option></select></td>

@@ -8,6 +8,7 @@ from reviews.models import ReviewCase
 
 from . import delivery_forms, delivery_pdf, services
 from .models import CheckLine, CheckRound, Project, ReceivingUnit, SourceDoc
+from .spec_keys import disk_upgrade
 
 
 def project_dict(p, detail=False):
@@ -43,7 +44,9 @@ def line_dict(ln):
             'name': (b.name if b and b.name else (t.name if t else '')), 'block': (b or t).block if (b or t) else '',
             'base_model': b.model if b else '', 'target_model': t.model if t else '',
             'base_value': ln.base_value, 'target_value': ln.target_value, 'result': ln.result,
-            'result_label': ln.get_result_display(), 'reason': ln.reason, 'needs_reason': ln.needs_reason}
+            'result_label': ln.get_result_display(), 'reason': ln.reason, 'needs_reason': ln.needs_reason,
+            # 심의보다 상위 규격의 디스크 (2026-12-22): 사유 '상위 대체'를 권하고 CIS 코드 확인을 알린다
+            'upgrade': ln.field == '디스크' and ln.result == 'changed' and disk_upgrade(ln.base_value, ln.target_value)}
 
 
 def round_dict(r, lines=False):

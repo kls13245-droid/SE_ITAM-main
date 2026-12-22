@@ -202,8 +202,9 @@ class QuoteSyncTest(TestCase):
 
     def test_spec_diff_text(self):
         d = qs.spec_diff
-        self.assertEqual(d('디스크', 'SSD 3.84TB × 4, M.2 480GB × 2', '3.84TB NVMe × 6, 480GB SSD × 2'),
+        self.assertEqual(d('디스크', 'SSD 3.84TB × 4, M.2 480GB × 2', '3.84TB NVMe × 6, M.2 480GB × 2'),
                          ['3.84TB 디스크 종류 다름: 요청 SSD × 4 / 견적 NVMe × 6'])
+        self.assertEqual(d('디스크', 'M.2 480GB × 2', '480GB SSD × 2'), ['480GB 디스크 종류 다름: 요청 M.2 × 2 / 견적 SSD × 2'])
         self.assertEqual(d('메모리', 'DDR5 64 × 8', '64GB × 4'), ['DDR5 64 수량 다름: 요청 8개 / 견적 4개'])
         self.assertEqual(d('메모리', 'DDR5 64 × 8', '32GB × 16'), ['부품 다름: 요청 DDR5 64 × 8 / 견적 32GB × 16'])
         self.assertEqual(d('디스크', 'SSD 960GB × 2, HDD 2.4TB × 2', '960GB SSD × 2'), ['견적에 없음: 요청 HDD 2.4TB × 2'])

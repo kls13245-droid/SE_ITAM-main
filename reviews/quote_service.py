@@ -23,6 +23,8 @@ from catalog.models import DirectPrice
 from receiving.delivery_pdf import specs_from_parts
 from receiving.services import same_model, spec_fields
 from receiving.spec_keys import _PARSERS, _cpu, _disk, _split_qty, same_by_key
+
+from .quote_disks import quote_parts_check
 from . import spec
 from .models import Quote, QuoteGroup, QuoteLine, QuoteRound, SpecItem
 from .quote_classify import classify, is_oem, part_key
@@ -469,7 +471,7 @@ def _server_amounts(quote, lines, item):
             split = [0.0] * max(1, len(disks))
             keys = [_disk_key(p) for p in disks]
             for ln, amt in disk_lines:
-                k = ln.part_key.split(':', 1)[1] if ln.part_key.startswith('disk:') else None
+                k = _disk(ln.desc)   # 저장된 part_key 대신 지금 분류 기준으로 (M.2·SSD 구분, 2026-12-22)
                 split[keys.index(k) if k in keys else 0] += amt
             out[o.id] = {**unit, 'disks': split, 'spec': specs_from_parts(parts), 'parts': parts, 'group': g}
     return out
@@ -664,6 +666,7 @@ def round_summary(rnd):
             'quote_no': q.quote_no, 'quote_date': q.quote_date.isoformat() if q.quote_date else '',
             'adopted': q.adopted, 'conditions': q.conditions, 'stated_total': stated,
             'read_total': read, 'total': round(total, 2), 'warnings': calc[q.id][1],
+            'disk_check': quote_parts_check(q),
             'stated_supply': stated_supply(q), 'stated_vat': kinds.pop() if len(kinds) == 1 else 'mixed' if kinds else None,
             'total_vat': round(total * VAT),
             'price_date': q.price_date.isoformat() if q.price_date else '', 'price_date_src': q.get_price_date_src_display(),

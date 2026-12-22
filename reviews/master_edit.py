@@ -182,6 +182,7 @@ def code_dict(p, info=None):
     info = info or Info()
     sub = info.subtype(p.name, p.category, p.subtype)
     return {'id': p.id, 'name': p.name, 'key': p.key, 'cis_code': p.cis_code, 'vendor': p.vendor,
+            'usage': p.usage, 'verify': p.verify, 'customer_name': p.customer_name,
             'unit_name': unit_name(p.name, p.category), 'spec': info.spec(p.name, p.category),
             'subtype': sub, 'subtype_auto': bool(sub) and not p.subtype,
             'category': p.category, 'category_label': p.get_category_display() if p.category else '',
@@ -236,7 +237,19 @@ def save_code(data, p=None, source='manual', reason=''):
     if vendor and not (p and vendor == p.vendor):   # 등록된 벤더 표기로 맞춤 (퓨어·PURE → PURESTORAGE)
         from .vendors import canonical
         vendor = canonical(vendor, allow_new=source != 'manual' or data.get('vendor_new') is True)
+    usage = str(data.get('usage', p.usage if p else '') or '').strip()
+    if usage and usage not in dict(PartCode.USAGE_CHOICES):
+        raise ValidationError('용도가 올바르지 않습니다.')
+    customer_name = _text(data.get('customer_name', p.customer_name if p else ''), '고객사 등록명')
+    verify = str(data.get('verify', p.verify if p else '') or '').strip()
+    if verify and verify not in dict(PartCode.VERIFY_CHOICES):
+        raise ValidationError('확인 상태가 올바르지 않습니다.')
+    if verify and p and cis != p.cis_code and verify == p.verify:
+        verify = ''   # 코드가 바뀌면 전 코드의 확인 상태는 쓰지 않는다
+    if verify == 'ok' and not cis:
+        raise ValidationError('CIS 코드가 없는 품목은 확정할 수 없습니다.')
     others = PartCode.objects.exclude(id=p.id) if partial else PartCode.objects.all()
+    others = others.filter(usage=usage)   # 용도가 다르면 같은 품목을 따로 둘 수 있다 (서버용·스토리지용)
     # 같은 품목·이름 관리자 이름은 벤더가 다르면 여러 줄 (벤더별 CIS)
     from .spec import norm_vendor
     same_vendor = [o for o in others.filter(name__iexact=name) if norm_vendor(o.vendor) == norm_vendor(vendor)]
@@ -250,10 +263,12 @@ def save_code(data, p=None, source='manual', reason=''):
     if any(norm_vendor(o.vendor) == norm_vendor(vendor) for o in others.filter(key__iexact=key)):
         raise ValidationError(f"이름 관리자 이름 '{key}'{'(' + vendor + ')' if vendor else ''}을(를) 다른 품목이 쓰고 있습니다.")
     p = p or PartCode()
-    if (p.name, p.key, p.cis_code, p.category, p.vendor, p.subtype) != (name, key, cis, cat, vendor, subtype) or not p.pk:
+    if (p.name, p.key, p.cis_code, p.category, p.vendor, p.subtype, p.usage, p.verify, p.customer_name) != \
+            (name, key, cis, cat, vendor, subtype, usage, verify, customer_name) or not p.pk:
         if cis != p.cis_code or not p.pk:
             p.source, p.source_note, p.source_date = (source, '', timezone.localdate()) if cis else ('', '', None)
         p.name, p.key, p.cis_code, p.category, p.vendor, p.subtype = name, key, cis, cat, vendor, subtype
+        p.usage, p.verify, p.customer_name = usage, verify, customer_name
         if reason:
             p._change_reason = reason
         p.save()

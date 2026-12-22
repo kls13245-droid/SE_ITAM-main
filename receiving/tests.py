@@ -1067,7 +1067,14 @@ DELL 25GbE SFP28 12""".splitlines()
     def test_keys(self):
         self.assertEqual(spec_keys.same_by_key('GPU', 'RTX PRO 6000 × 3', 'NVIDIA RTX PRO 6000 × 3'), 'same')
         self.assertEqual(spec_keys.same_by_key('디스크', '300GB SAS × 2', '300GB HDD × 2'), 'same')
-        self.assertEqual(spec_keys.same_by_key('디스크', '480GB M.2 × 2', '480GB SSD × 2'), 'same')
+        # 2026-12-22: M.2와 SSD는 CIS 코드가 달라 다른 디스크로 본다 (12-18에는 같게 봄)
+        self.assertEqual(spec_keys.same_by_key('디스크', '480GB M.2 × 2', '480GB SSD × 2'), 'changed')
+        self.assertEqual(spec_keys.same_by_key('디스크', '480GB M.2 × 2', 'M.2 NVMe 480GB × 2'), 'same')
+        self.assertTrue(spec_keys.disk_upgrade('960GB SSD × 2', '960GB NVMe × 2'))
+        self.assertTrue(spec_keys.disk_upgrade('4TB SATA × 2', '7.68TB SSD × 2'))
+        self.assertFalse(spec_keys.disk_upgrade('960GB SSD × 2', '960GB NVMe × 1'))   # 개수가 다름
+        self.assertFalse(spec_keys.disk_upgrade('960GB SSD × 2', '480GB NVMe × 2'))   # 용량이 작음
+        self.assertFalse(spec_keys.disk_upgrade('480GB M.2 × 2', '480GB NVMe × 2'))   # M.2는 모양이 다름
         self.assertEqual(spec_keys.same_by_key('디스크', '480GB SSD × 2', '480GB HDD × 2'), 'changed')
         self.assertEqual(services.license_family('RHEL, 2SKT,1 Physical OR 2Guest'), services.license_family('Red Hat Enterprise Linux'))
         self.assertEqual(services.license_family('RoseHA for (windows) Server Edition'), 'ROSEHA')

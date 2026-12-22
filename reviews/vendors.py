@@ -87,8 +87,8 @@ def unify(to, sources):
         raise ValidationError(f"'{to}'은(는) 등록된 벤더가 아닙니다.")
     changed, skipped = 0, []
     for p in PartCode.objects.select_for_update().filter(vendor__in=sources):
-        if PartCode.objects.filter(vendor=to).exclude(id=p.id).filter(name__iexact=p.name).exists() \
-                or (p.key and PartCode.objects.filter(vendor=to, key__iexact=p.key).exclude(id=p.id).exists()):
+        if PartCode.objects.filter(vendor=to, usage=p.usage).exclude(id=p.id).filter(name__iexact=p.name).exists() \
+                or (p.key and PartCode.objects.filter(vendor=to, usage=p.usage, key__iexact=p.key).exclude(id=p.id).exists()):
             skipped.append(f'{p.name} ({p.vendor})')
             continue
         p.vendor = to

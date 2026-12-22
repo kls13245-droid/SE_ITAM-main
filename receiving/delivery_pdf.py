@@ -7,6 +7,8 @@
 """
 import re
 
+from catalog import disk_types
+
 # 사양에 넣지 않는 부품 (부품 목록에만 남김)
 _SKIP = ('CONFIGURE-TO-ORDER', 'TRANSCEIVER', 'STORAGE CONTROLLER', 'CABLE', 'RISER', 'FAN KIT', 'RAIL',
          'BEZEL', 'LICENSE', 'TECH CARE', 'HEAT SINK', 'BACKPLANE', 'MANAGEMENT MODULE', 'SERVICE',
@@ -65,7 +67,7 @@ def _classify(name):
         return '메모리', f'{m.group(1)}GB'
     disk = re.search(r'(\d+(?:\.\d+)?)\s*(TB|GB)\b', up)
     if disk and any(w in up for w in ('SSD', 'HDD', 'NVME', 'M.2')):
-        kind = 'NVMe' if 'NVME' in up else ('SSD' if 'SSD' in up else ('M.2' if 'M.2' in up else 'HDD'))
+        kind = disk_types.classify(up) or 'HDD'
         return '디스크', f'{disk.group(1)}{disk.group(2)} {kind}'
     if 'GPU' in up or 'NVIDIA' in up or 'ACCELERATOR' in up:
         return 'GPU', gpu_name(name)
@@ -176,8 +178,7 @@ def _storage_specs(parts):
     disks = {}
     for p in parts:
         for size, unit, kind_qty in re.findall(r'(\d+(?:\.\d+)?)\s*(TB|GB)\s*[xX×]\s*(\d+)', p['name'], re.I):
-            kind = 'NVMe' if 'NVME' in p['name'].upper() else ('SSD' if 'SSD' in p['name'].upper() else
-                                                              ('HDD' if 'HDD' in p['name'].upper() else ''))
+            kind = disk_types.classify(p['name'])
             label = f'{size}{unit.upper()} {kind}'.strip()
             disks[label] = disks.get(label, 0) + int(kind_qty)
     return {'디스크': ', '.join(f'{k} × {v}' for k, v in disks.items())} if disks else {}

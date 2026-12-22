@@ -11,6 +11,7 @@ items는 dict 목록이다. 키: block, kind, name, usage, maker, model, qty, no
 import math
 import re
 
+from catalog import disk_types
 from catalog.spec_norm import doc_spec, split_spec
 
 import openpyxl
@@ -186,7 +187,7 @@ def norm_vendor(v):
 class Master:
     """기준정보 조회 (CPU 클럭·코어, CIS 코드)"""
 
-    def __init__(self, cpus=None, codes=None, vendor_codes=None, spec_scores=None):
+    def __init__(self, cpus=None, codes=None, vendor_codes=None, spec_scores=None, usage_codes=None, disk_parts=None):
         # cpus: {이름: (클럭, 코어)}, codes: {이름 관리자 이름(code_*): CIS 코드} (공통)
         # spec_scores: CPU 점수 조회 (catalog.spec_score.Table 같은 것, score(이름, 칩 수) 메서드). 'db'면 처음 쓸 때 DB에서 읽음
         # vendor_codes: {(이름 관리자 이름, 벤더): CIS 코드} (벤더마다 다른 코드. 서버·스토리지 제조사로 먼저 찾음)
@@ -200,12 +201,15 @@ class Master:
         # 엑셀 이름 관리자처럼 대소문자를 구분하지 않음 (code_Unity380H = code_UNITY380H)
         self.codes = {k.upper(): v for k, v in (codes or {}).items()}
         self.vendor_codes = {(k.upper(), norm_vendor(vd)): v for (k, vd), v in (vendor_codes or {}).items()}
+        # 용도(서버·스토리지)를 정해 둔 품목 {(KEY, 벤더, 용도): CIS} 와 디스크 품목 목록 (확인 상태·같은 용량 후보, 2026-12-22)
+        self.usage_codes = {(k.upper(), norm_vendor(vd), u): v for (k, vd, u), v in (usage_codes or {}).items()}
+        self.disk_parts = disk_parts or []
         self._spec_scores = spec_scores
-        self._vendor_keys = {k for k, _ in self.vendor_codes}
+        self._vendor_keys = {k for k, _ in self.vendor_codes} | {k for k, v, _ in self.usage_codes if v}
         # 이름 관리자에 없어 '확인필요'가 된 것: {(KEY 대문자, 벤더): (품목, key, 벤더)} (CIS 코드 관리 화면에 '품목 없음'으로 보여 줌)
         #   벤더는 벤더마다 CIS가 다른 DISK·메모리만 구분하고 나머지는 '' (2026-12-22)
         self.missing = {}
-        # 계산하면서 찾아 본 품목 전부: {(KEY 대문자, 벤더): (품목, key, CIS 코드 또는 None=품목 없음, 벤더)} (PPT CIS 비교에 씀)
+        # 계산하면서 찾아 본 품목 전부: {(KEY 대문자, 벤더, 용도): (품목, key, CIS 코드 또는 None=품목 없음, 벤더)} (PPT CIS 비교에 씀)
         self.seen = {}
         # 심의 화면의 줄 종류로 정한 분류 {KEY 대문자: PartCode.category} ('품목 없음' 줄을 추가할 때 분류를 미리 채움, 2026-12-15)
         self.cats = {}
@@ -215,8 +219,11 @@ class Master:
         from catalog.models import CpuSpec, PartCode
         codes = list(PartCode.objects.exclude(key=''))
         return cls({c.name: (c.clock, c.cores) for c in CpuSpec.objects.all()},
-                   {p.key: p.cis_code for p in codes if not p.vendor},
-                   {(p.key, p.vendor): p.cis_code for p in codes if p.vendor}, spec_scores='db')
+                   {p.key: p.cis_code for p in codes if not p.vendor and not p.usage},
+                   {(p.key, p.vendor): p.cis_code for p in codes if p.vendor and not p.usage}, spec_scores='db',
+                   usage_codes={(p.key, p.vendor, p.usage): p.cis_code for p in codes if p.usage},
+                   disk_parts=[{'id': p.id, 'name': p.name, 'key': p.key, 'vendor': p.vendor, 'usage': p.usage,
+                                'cis_code': p.cis_code, 'verify': p.verify} for p in codes if p.category == 'disk'])
 
     def cpu_score(self, name, chips):
         """CPU 성능 점수 (SPEC CPU2017, catalog.spec_score). 조회 수단이 없으면 None,
@@ -243,18 +250,26 @@ class Master:
             return None
         return self.by_upper.get(name.upper()) or self.by_model.get(self.model_no(name))
 
-    def code(self, key, name='', vendor='', cat=''):
+    def code(self, key, name='', vendor='', cat='', usage=''):
         """CIS 코드. 이름이 없으면 '확인필요', 이름은 있는데 코드가 비어 있으면 빈칸 (엑셀 수식과 같은 결과)
         name: 화면에 보여 줄 품목 이름 (없는 품목을 CIS 코드 관리에서 바로 추가할 때 씀)
         vendor: 서버·스토리지 제조사. 같은 벤더 줄이 있으면 그 코드, 없으면 공통 줄
+        usage: 'server'·'storage'. 용도를 정한 줄이 있으면 먼저 (벤더+용도 → 벤더 → 용도 → 공통 순)
         cat: 이 품목의 분류 (server·cpu·memory·disk·gpu·warranty·storage·etc·software·mirero). 심의 줄 종류로 정함"""
         K, V = key.upper(), norm_vendor(vendor)
         if cat and K != 'CODE_':
             self.cats.setdefault(K, cat)
-        found = (K, V) in self.vendor_codes if V else False
-        value = self.vendor_codes[(K, V)] if found else self.codes.get(K)
+        found, value = True, None
+        if V and usage and (K, V, usage) in self.usage_codes:
+            value = self.usage_codes[(K, V, usage)]
+        elif V and (K, V) in self.vendor_codes:
+            value = self.vendor_codes[(K, V)]
+        elif usage and (K, '', usage) in self.usage_codes:
+            value = self.usage_codes[(K, '', usage)]
+        else:
+            found, value = False, self.codes.get(K)
         if K != 'CODE_':
-            self.seen.setdefault((K, V), (text(name) or key[5:].replace('_', ' '), key, value, text(vendor)))
+            self.seen.setdefault((K, V, usage), (text(name) or key[5:].replace('_', ' '), key, value, text(vendor)))
         if found:
             return value
         by_vendor = V if cat in ('disk', 'memory') else ''
@@ -266,6 +281,37 @@ class Master:
         if K != 'CODE_':
             self.missing.setdefault((K, by_vendor), (text(name) or key[5:].replace('_', ' '), key, text(vendor)))
         return '확인필요'
+
+    def _has(self, key, vendor, usage):
+        K, V = key.upper(), norm_vendor(vendor)
+        return ((K, V, usage) in self.usage_codes or (K, V) in self.vendor_codes
+                or (K, '', usage) in self.usage_codes or K in self.codes)
+
+    def disk(self, dtype, size, unit, vendor, usage):
+        """디스크 한 줄의 CIS → {'code', 'state', 'cands'} (2026-12-22)
+        state: 'ok' 확정 / 'suspect' 오류 의심 / '' 확인 안 된 코드 / None 코드 없음
+        cands: 코드를 못 찾았을 때 용량이 같은 다른 품목 (자동으로 쓰지 않고 사람이 고름)"""
+        if not dtype:
+            return {'code': '', 'state': None, 'cands': []}
+        key, name = _disk_key(dtype, size), _disk_name(dtype, size)
+        if disk_types.legacy_hdd(dtype) and not self._has(key, vendor, usage):
+            # 예전 심의의 'SATA 4': 품목 이름을 'HDD 4'로 바꾼 뒤에도 코드가 나오게
+            alt = _disk_key('HDD', size)
+            if self._has(alt, vendor, usage):
+                key, name = alt, _disk_name('HDD', size)
+        code = self.code(key, name, vendor, 'disk', usage)
+        V, K = norm_vendor(vendor), key.upper()
+        fits = [p for p in self.disk_parts if norm_vendor(p['vendor']) in ('', V) and p['usage'] in ('', usage)]
+        if code and code != '확인필요':
+            rows = sorted((p for p in fits if p['key'].upper() == K), key=lambda p: (not p['vendor'], not p['usage']))
+            return {'code': code, 'state': rows[0]['verify'] if rows else '', 'cands': []}
+        gb = disk_types.size_gb(text(size), unit)
+        cands = []
+        for p in fits:
+            ts = disk_types.part_type_size(p['name'])
+            if gb and ts and ts[1] == gb and p['key'].upper() != K:
+                cands.append({k: p[k] for k in ('id', 'name', 'vendor', 'usage', 'cis_code')})
+        return {'code': code, 'state': None, 'cands': cands}
 
 
 # ---------------------------------------------------------------------------
@@ -402,7 +448,7 @@ def server_calc(item, master):
         'clock': text(clock) or '-', 'cores': text(cores) or '-',
         'mem_total': clean_num(mem_gb * num(d.get('mem_qty'))) if mem_gb is not None and num(d.get('mem_qty')) is not None else None,
         'disks': [{'total': _mul(p.get('size'), p.get('qty')),
-                   'code': master.code(_disk_key(p.get('type'), p.get('size')), _disk_name(p.get('type'), p.get('size')), maker, 'disk') if p.get('type') else ''}
+                   **master.disk(p.get('type'), p.get('size'), p.get('unit'), maker, 'server')}
                   for p in parts['disks']],
         'gpus': [{'code': master.code(_code_key(text(p.get('model')), ' .-'), text(p.get('model')), maker, 'gpu') if text(p.get('model')) else ''}
                  for p in parts['gpus']],
@@ -490,7 +536,7 @@ def storage_calc(item, master):
             'total': clean_num(size * count) if size is not None and count is not None else None,
             'usable': clean_num(size * (count - 2) * ratio) if None not in (size, count, ratio) else None,
             'ratio': ratio,
-            'code': master.code(_disk_key(dk.get('type'), dk.get('size')), _disk_name(dk.get('type'), dk.get('size')), maker, 'disk') if dk.get('type') else '',
+            **master.disk(dk.get('type'), dk.get('size'), dk.get('unit'), maker, 'storage'),
             'add': disk_add(item, dk),
         })
     for ix in disk_groups(raw):

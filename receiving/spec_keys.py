@@ -7,10 +7,11 @@
 import re
 from typing import Optional
 
+from catalog import disk_types
+
 KEYED_FIELDS = ('CPU', '메모리', '디스크', 'NIC', 'HBA', '전원', 'GPU')
 
 _QTY = re.compile(r'\s*[×xX*]\s*(\d+(?:\.\d+)?)\s*$')
-_DISK_TYPES = ('NVME', 'SSD', 'HDD', 'SAS', 'SATA')
 
 
 def _split_qty(part):
@@ -53,15 +54,9 @@ def _disk(name):
     if not m:
         return None
     size = float(m.group(1)) * (1000 if m.group(2) == 'TB' else 1)
-    # 종류는 SSD·NVMe·HDD 세 가지로 맞춘다: SAS·NL-SAS·SATA 하드는 HDD, M.2(BOSS)·FLASH 는 SSD (2026-12-18)
-    if 'NVME' in up:
-        kind = 'NVME'
-    elif any(w in up for w in ('SSD', 'FLASH', 'M.2')):
-        kind = 'SSD'
-    elif any(w in up for w in ('HDD', 'SAS', 'SATA', 'NLSAS', 'NL-SAS', 'RPM', '10K', '7.2K', '15K')):
-        kind = 'HDD'
-    else:
-        kind = ''
+    # 종류는 M.2·NVMe·SSD·HDD (catalog.disk_types). M.2와 SSD는 CIS 코드가 달라 따로 본다 (2026-12-22, 12-18에는 같게 봄).
+    # SAS·SATA 글자만 있으면 예전 표기대로 HDD
+    kind = disk_types.classify(up).upper() or ('HDD' if 'SAS' in up or 'SATA' in up else '')
     return f'{_num(size)}GB {kind}'.strip()
 
 
@@ -132,3 +127,13 @@ def same_by_key(field: str, a: str, b: str) -> str:
             return 'same' if _squash(a) == _squash(b) else 'unsure'
         return 'same' if ka == kb else 'changed'
     return 'same' if _squash(a) == _squash(b) else 'changed'
+
+
+def disk_upgrade(base, target):
+    """심의 디스크보다 상위 규격이 온 것인지 (재고 때문에 SSD 대신 NVMe 등). 한 종류끼리, 개수 같고 용량이 같거나 클 때만"""
+    a, b = field_key('디스크', base), field_key('디스크', target)
+    ma, mb = (re.fullmatch(r'([\d.]+)GB (\S+)×([\d.]+)', k or '') for k in (a, b))
+    if not ma or not mb or ma.group(3) != mb.group(3) or float(mb.group(1)) < float(ma.group(1)):
+        return False
+    names = {t.upper(): t for t in disk_types.DISK_TYPES}
+    return disk_types.is_upgrade(names.get(ma.group(2)), names.get(mb.group(2)))

@@ -9,6 +9,7 @@ export const input = 'border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm f
 export const RESULTS = {
   same: { label: '일치', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
   changed: { label: '변경', cls: 'bg-red-50 text-red-700 border-red-200' },
+  upgrade: { label: '상위 규격', cls: 'bg-orange-50 text-orange-800 border-orange-200' },   // 화면 표시만 (판정은 changed, 사유 필요)
   product: { label: '다른 제품', cls: 'bg-red-50 text-red-700 border-red-200' },
   qty: { label: '수량 차이', cls: 'bg-red-50 text-red-700 border-red-200' },
   missing: { label: '누락', cls: 'bg-red-50 text-red-700 border-red-200' },
