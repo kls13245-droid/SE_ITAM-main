@@ -51,7 +51,12 @@ function PortArt({ p, link }) {
   return <Sfp link={link} fc={p.kind === 'fc'} />;
 }
 
-// 카드 테두리·이름표 색 (RJ45 회색 · SFP 하늘 · FC 주황) — 사진은 가리지 않고 테두리로만 구분
+// 카드 테두리·이름표 색 (RJ45 회색 · SFP 하늘 · FC 주황)
+// (2026-12-22) 카드를 넣으면 그 슬롯의 빈 덮개(구멍 뚫린 판)가 비쳐 보이지 않게 카드 브래킷(금속판)으로 덮는다
+const BRACKET = {
+  background: 'linear-gradient(180deg, #f8fafc 0%, #e2e8f0 18%, #cbd5e1 55%, #b6c2d1 100%)',
+  boxShadow: 'inset 0 1px 0 #ffffff, inset 0 -1px 0 #94a3b8, 0 1px 2px rgba(15,23,42,.35)',
+};
 const KIND_BORDER = { rj45: 'border-slate-600', sfp: 'border-sky-500', fc: 'border-orange-500' };
 const KIND_TAG = { rj45: 'bg-slate-700', sfp: 'bg-sky-600', fc: 'bg-orange-600' };
 
@@ -76,7 +81,7 @@ export default function RearPhoto({ face, risers, cat, ports, links, pick, setPi
           const slotName = typeof slotNo === 'number' ? `S${slotNo}` : slotNo;  // OCP·FLOM 처럼 이름 있는 슬롯 (모델별 그림)
           if (card && r) {
             return (
-              <div key={key} style={pos(rect)} className={`absolute group rounded-[3px] border-2 flex items-center pl-[2.5%] pr-[1.5%] ${KIND_BORDER[card.kind] || KIND_BORDER.rj45}`}
+              <div key={key} style={{ ...pos(rect), ...BRACKET }} className={`absolute group rounded-[3px] border-2 flex items-center pl-[2.5%] pr-[1.5%] ${KIND_BORDER[card.kind] || KIND_BORDER.rj45}`}
                 title={`${slotName} · ${card.label}`}>
                 <div className="relative flex items-center gap-[3%] h-[70%] flex-1 min-w-0 pl-[3%] pt-[2%]">
                   {Array.from({ length: card.ports }, (_, pi) => {
@@ -92,6 +97,7 @@ export default function RearPhoto({ face, risers, cat, ports, links, pick, setPi
                     );
                   })}
                 </div>
+                <span aria-hidden className="absolute right-[1.2%] top-1/2 -translate-y-1/2 w-[7px] h-[7px] rounded-full bg-gradient-to-br from-slate-200 to-slate-500 border border-slate-500" />
                 <span className={`absolute left-[2%] -top-[9px] text-[9px] leading-none font-bold text-white px-1 py-[2px] rounded whitespace-nowrap shadow ${KIND_TAG[card.kind] || KIND_TAG.rj45}`}>{card.label}</span>
                 <button type="button" onClick={() => onRemoveCard(ri, si)} disabled={busy} aria-label="카드 빼기"
                   className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-slate-800 text-white items-center justify-center hidden group-hover:flex z-10"><X size={10} /></button>
