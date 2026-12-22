@@ -81,6 +81,9 @@ urlpatterns = [
     path('api/reviews/quote-groups/<int:group_id>/', qv.group_update, name='quote_group_update'),
     path('api/reviews/quote-prices/', qv.price_rows, name='quote_prices'),
     path('api/reviews/quote-prices/excel/', qv.price_rows_excel, name='quote_prices_excel'),
+    path('api/reviews/part-prices/', qv.part_prices, name='part_prices'),
+    path('api/reviews/quotes/<int:quote_id>/price-date/', qv.quote_price_date, name='quote_price_date'),
+    path('api/reviews/<int:case_id>/quote-unlock/', qv.quote_unlock, name='quote_unlock'),
     path('api/catalog/direct-prices/', qv.direct_prices, name='direct_prices'),
     # H/W SPEC 산정 › 견적서 메뉴 (2026-12-11)
     path('api/reviews/quote-cases/', qv.quote_cases, name='quote_cases'),

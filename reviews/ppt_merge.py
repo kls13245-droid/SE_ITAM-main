@@ -228,6 +228,7 @@ def merge_tables(orig, gen, kind, log):
 # 비용 표: ITAMS가 채우지 않는 칸(단가·금액·CIS CODE·장비 표준 여부·예가확인 방식·내역)은 원본 값을 살린다
 #   줄 찾기: (구분, 항목, 제품명)이 같은 줄 → 없으면 같은 항목 안에서 같은 순서의 줄
 #   수량이 바뀐 줄은 금액 = 단가 × 수량으로 다시 계산하고, 원본에 금액이 있던 소계·합계도 다시 더한다
+#   채택 견적이 바뀌어 새 금액이 원본과 다른 줄이 있어도 소계·합계를 다시 더한다 (2026-12-22, 품목만 바뀌고 소계는 옛 금액이던 것)
 # ---------------------------------------------------------------------------
 COL_PRICE, COL_AMOUNT = 6, 7
 KEEP_COLS = (6, 7, 8, 9, 10, 11)        # 항목 줄: 새 표에서 비어 있으면 원본 값
@@ -323,7 +324,7 @@ def restore_cost_values(old_rows, new_frames):
     new_rows = _index_rows([[_tc_text(tc) for tc in tcs] for tcs in new_tcs])
     kept = fresh = recalced = 0
     missing = set()      # 원본에 없는 새 줄이 있는 구분 (소계를 다시 더하지 않음)
-    # 소계는 그 구분의 줄 수나 수량이 바뀌었을 때만 다시 더함 (손으로 맞춰 둔 원본 소계는 건드리지 않음)
+    # 소계는 그 구분의 줄 수·수량·금액이 바뀌었을 때만 다시 더함 (손으로 맞춰 둔 원본 소계는 건드리지 않음)
     count = lambda rows: {c: sum(1 for k, _, lb, _ in rows if lb is None and k[0] == c) for c in {k[0] for k, *_ in rows}}
     old_n, new_n = count(old_rows), count(new_rows)
     changed = {c for c in set(old_n) | set(new_n) if old_n.get(c) != new_n.get(c)}
@@ -339,6 +340,9 @@ def restore_cost_values(old_rows, new_frames):
                 missing.add(k[0])
             continue
         cols = KEEP_COLS_LABEL if label else KEEP_COLS
+        fresh_amt = _money(cells[COL_AMOUNT]) if label is None else None   # 새 표가 채운 금액 (채택 견적)
+        if fresh_amt is not None and fresh_amt != _money(old[COL_AMOUNT]):
+            changed.add(k[0])
         for c in cols:
             if c < len(tcs) and cells[c].replace(' ', '') in EMPTY_MARKS and old[c]:
                 _set(tcs[c], old[c])

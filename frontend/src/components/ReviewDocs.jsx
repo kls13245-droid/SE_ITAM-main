@@ -5,6 +5,7 @@ import RevisionDiff from './RevisionDiff';
 import GenerateConfirm from './GenerateConfirm';
 import DiagramEditor from './DiagramEditor';
 import QuoteEditor from './QuoteEditor';
+import ReviewQuoteStatus, { MissingConfirm } from './ReviewQuoteStatus';
 import { btn, btnGhost, btnPrimary, input, upload, projectColor, pickLabel } from './reviewUi';
 import FileButton from './FileButton';
 import SpecEditor from './SpecEditor';
@@ -127,6 +128,9 @@ function Cases({ showToast, askDelete, pick, onPick, focusId }) {
                   <span className="truncate">{[c.year, c.line, c.product].filter(Boolean).join(' · ') || '-'}</span>
                   <span className="shrink-0">산출물 {c.output_count ?? 0}건</span>
                 </div>
+                {c.quote?.round && <div className="text-xs mt-1 truncate">{c.quote.adopted
+                  ? <span className="text-emerald-700">견적 {c.quote.adopted.round}차 · {c.quote.adopted.vendor} {Math.round(c.quote.adopted.total).toLocaleString('ko-KR')}원 채택</span>
+                  : <span className="text-amber-700">견적 {c.quote.round.no}차 · {c.quote.quotes.length ? `${c.quote.quotes.length}건 · 채택 전` : '견적서 없음'}</span>}</div>}
                 {c.pjts?.length ? <PjtChips codes={c.pjts} small /> : <div className="text-[10px] text-amber-600 mt-1">PJT 코드 없음</div>}
               </button>
             ))}
@@ -507,15 +511,22 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
   const closeDiagram = useCallback(() => setDiagram(false), []);
   // 견적 비교 (2026-12-11): 업체 견적서를 심의 구조로 나눠 비교·채택 → 비용 표 단가·금액
   const [quotes, setQuotes] = useState(false);
-  const closeQuotes = useCallback(() => setQuotes(false), []);
+  const refresh = useCallback(() => apiJson(`/api/reviews/${c.id}/`).then(d => { onChanged(d); return d; }), [c.id, onChanged]);
+  const closeQuotes = () => { setQuotes(false); refresh().catch(() => {}); };   // 채택·회차가 바뀌었을 수 있어 다시 읽음
+  const [missingGen, setMissingGen] = useState(null);   // 만들기 전 확인: 채택 견적에 단가가 없는 줄 (2026-12-22)
   // 만들기 전 확인 (2026-12-11): 마지막으로 만든 뒤 올린 수정본에 ITAM과 다른 값이 있으면 먼저 보여 줌
   const [pendingGen, setPendingGen] = useState(null);
-  const generate = async (skipCheck = false) => {
+  const generate = async (skipCheck = false, skipMissing = false) => {
     setBusy('generate');
     // 화면 입력: 저장하지 않은 변경이 있으면 먼저 저장
     if (formMode && editorRef.current?.isDirty()) {
       try { await editorRef.current.save(); } catch (err) { showToast(err.message, 'error'); setBusy(''); return; }
     }
+    if (formMode && !skipCheck && !skipMissing) {
+      const miss = await apiJson(`/api/reviews/${c.id}/`).then(d => d.quote?.missing || []).catch(() => []);
+      if (miss.length) { setMissingGen(miss); setBusy(''); return; }
+    }
+    setMissingGen(null);
     if (!skipCheck) {
       const p = await apiJson(`/api/reviews/${c.id}/revision/pending/`).then(d => d.pending).catch(() => []);
       if (p.length) { setPendingGen(p); setBusy(''); return; }
@@ -611,6 +622,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
             </button>
           </div>
         )}
+        <ReviewQuoteStatus q={c.quote} onOpen={formMode && c.item_count ? () => setQuotes(true) : null} />
         {formMode ? (
           <SpecEditor key={specKey} ref={editorRef} c={c} showToast={showToast} onCaseChanged={onChanged} initialWarnings={initialWarnings} />
         ) : (
@@ -682,6 +694,8 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
             editable={formMode && !!c.item_count} />
         )}
         {quotes && <QuoteEditor c={c} beforeLoad={beforePreview} onClose={closeQuotes} showToast={showToast} />}
+        {missingGen && <MissingConfirm rows={missingGen} onClose={() => setMissingGen(null)} onProceed={() => generate(false, true)}
+          onOpenQuotes={() => { setMissingGen(null); setQuotes(true); }} />}
         {pendingGen && <GenerateConfirm pending={pendingGen} onClose={() => setPendingGen(null)} onProceed={() => generate(true)}
           onOpenDiff={(p) => { setPendingGen(null); setRevision({ output: { id: p.output_id, version: p.version }, report: null }); }} />}
         {revision && <RevisionDiff caseId={c.id} output={revision.output} initialReport={revision.report} onClose={closeRevision}

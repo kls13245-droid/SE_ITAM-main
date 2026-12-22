@@ -4,6 +4,7 @@ import { X, Loader2, Plus, Upload, Download, Trash2, CheckCircle2, Circle, ListT
 import { API_BASE_URL, apiJson, jsonBody } from '../api/client';
 import { Btn, Center, Warn } from './diagramUi';
 import FileButton from './FileButton';
+import DeleteConfirmModal from './DeleteConfirmModal';
 import { upload } from './reviewUi';
 
 /**
@@ -14,6 +15,7 @@ import { upload } from './reviewUi';
  *  - OS·Oracle은 견적에 OEM 줄이 없으면 '직접 구매 단가'로 넣는다
  *  - 견적 합치기 (2026-12-22 강재규): 같은 업체 견적이 시트·파일 여러 개로 쪼개져 오면 한 건으로 합쳐 채택·비교한다.
  *    원본 파일은 그대로 두고, '풀기'로 되돌린다
+ *  - 심의가 끝난 건 (2026-12-22 강재규): 경고를 띄우고, 견적을 바꾸면 관리자 확인 창 → 확인하면 이 건만 10분 동안 바꿀 수 있음 (서버가 막음)
  */
 const CAT_LABEL = {
   mainboard: 'Mainboard', cpu: 'CPU', memory: 'Memory', disk: 'Disk', gpu: 'GPU', service: 'Service',
@@ -31,6 +33,7 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
   const [busy, setBusy] = useState('');
   const [linesOf, setLinesOf] = useState(null);   // 줄 보기 중인 견적서 id
   const [prices, setPrices] = useState(false);
+  const [adminAsk, setAdminAsk] = useState(null); // 심의가 끝난 건: 관리자 확인 뒤 다시 할 일 (retry)
   const [pending, setPending] = useState(null);   // 올리기: {file, sheets, sheet, vendor}
 
   const loadRounds = useCallback(async (pick) => {
@@ -65,7 +68,7 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
 
   const run = async (key, fn, ok) => {
     setBusy(key);
-    try { const r = await fn(); if (ok) showToast(ok); return r; } catch (err) { showToast(err.message, 'error'); return null; } finally { setBusy(''); }
+    try { const r = await fn(); if (ok) showToast(ok); return r; } catch (err) { if (err.adminRequired) setAdminAsk({ retry: () => run(key, fn, ok) }); else showToast(err.message, 'error'); return null; } finally { setBusy(''); }
   };
   const newRound = (stage) => run('round', async () => {
     const d = await apiJson(`/api/reviews/${c.id}/quote-rounds/`, jsonBody('POST', { stage }));
@@ -104,6 +107,18 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
     run(`del${q.id}`, async () => { setSum(await apiJson(`/api/reviews/quotes/${q.id}/`, { method: 'DELETE' })); setLinesOf(null); await loadRounds(rid); }, '견적서를 지웠습니다.');
   };
 
+  const adminBox = adminAsk && (
+    <DeleteConfirmModal onClose={() => setAdminAsk(null)} request={{
+      tone: 'blue', title: '심의가 끝난 건의 견적 변경', target: c.title, confirmLabel: '확인하고 변경',
+      warnings: [`이 건은 심의가 '${c.status_label}' 상태이고, 채택한 견적은 발주로 이어집니다.`,
+        '견적을 바꾸면 심의 자료의 단가·금액과 달라질 수 있습니다. 바꾼 뒤 PPT를 다시 만들어 주세요.',
+        '확인하면 이 건의 견적을 10분 동안 바꿀 수 있고, 확인한 관리자가 기록에 남습니다.'],
+      onConfirm: async (creds) => {
+        await apiJson(`/api/reviews/${c.id}/quote-unlock/`, jsonBody('POST', creds));
+        adminAsk.retry();
+      },
+    }} />
+  );
   const round = rounds.find(r => r.id === rid);
   const uploadCard = (
                   <div className="min-w-[260px] bg-white rounded-xl border border-dashed border-slate-300 p-4 flex flex-col gap-2 justify-center">
@@ -166,6 +181,11 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
           </a>
           {!embedded && <button onClick={onClose} title="닫기 (Esc)" className="p-2 mb-1 rounded-lg text-slate-500 hover:bg-slate-100"><X size={18} /></button>}
         </div>
+        {c.passed && (
+          <div className="flex items-center gap-2 bg-amber-50 border-b border-amber-200 px-5 py-2.5 text-sm text-amber-900" role="status">
+            <AlertTriangle size={16} className="shrink-0 text-amber-600" /> <span>심의가 끝난 건입니다 (<b>{c.status_label}</b>). 견적을 바꾸려면 관리자 확인이 필요합니다.</span>
+          </div>
+        )}
         {error ? <Center><Warn>{error}</Warn></Center>
           : !ready ? <Center><Loader2 className="animate-spin text-violet-500" /> 구매 사양을 저장하는 중입니다…</Center>
             : !rounds.length && pending ? (
@@ -201,7 +221,7 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
                   ))}
                   {uploadCard}
                 </div>
-                {linesOf && <LinesPane qid={linesOf} parts={sum?.quotes.find(q => q.id === linesOf)?.parts || []} showToast={showToast} onChanged={loadSum} />}
+                {linesOf && <LinesPane qid={linesOf} parts={sum?.quotes.find(q => q.id === linesOf)?.parts || []} showToast={showToast} onChanged={loadSum} onAdmin={(retry) => setAdminAsk({ retry })} />}
                 {sum && sum.quotes.length > 0 && <CompareTable sum={sum} />}
                 {round && !round.adopted && round.quote_count === 0 && (
                   <div className="text-right"><button onClick={delRound} className="text-xs text-slate-400 hover:text-red-600 inline-flex items-center gap-1"><Trash2 size={12} /> 이 회차 지우기</button></div>
@@ -211,10 +231,10 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
       </div>
   );
   const pricesBox = prices && <DirectPrices onClose={() => { setPrices(false); loadSum(); }} showToast={showToast} />;
-  if (embedded) return <div className="flex-1 flex flex-col min-h-[600px]">{body}{pricesBox}</div>;
+  if (embedded) return <div className="flex-1 flex flex-col min-h-[600px]">{body}{pricesBox}{adminBox}</div>;
   return createPortal(
     <div className="fixed inset-0 z-[100] bg-slate-900/40 flex" role="dialog" aria-modal="true" aria-label="견적 비교">
-      {body}{pricesBox}
+      {body}{pricesBox}{adminBox}
     </div>,
     document.body,
   );
@@ -235,6 +255,7 @@ function QuoteCard({ q, busy, onAdopt, onDelete, onLines, open, others, onMerge,
           <div className="text-xs text-slate-500 truncate" title={q.file_name}>
             {merged ? <span className="inline-flex items-center gap-0.5 text-violet-700 font-medium mr-1"><Combine size={11} /> {q.parts.length}건 합침 ·</span> : null}
             {q.sheet} · {q.quote_date || '날짜 없음'}{q.quote_no && ` · ${q.quote_no}`}</div>
+          {q.price_date && <div className="text-xs text-slate-500" title="파츠별 최신 단가에 쓰는 날짜 (설계 › H/W Spec 산정 › 파츠 단가에서 고칠 수 있음)">단가 기준일 <b className="text-slate-700">{q.price_date}</b> ({q.price_date_src})</div>}
         </div>
         <button onClick={onAdopt} disabled={!!busy}
           className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border ${q.adopted ? 'bg-emerald-600 border-emerald-600 text-white' : 'border-slate-300 text-slate-600 hover:bg-slate-50'}`}>
@@ -347,7 +368,7 @@ function CompareTable({ sum }) {
   );
 }
 
-function LinesPane({ qid, parts: srcParts = [], showToast, onChanged }) {
+function LinesPane({ qid, parts: srcParts = [], showToast, onChanged, onAdmin }) {
   const merged = srcParts.length > 1;   // 합친 견적이면 줄마다 원래 견적서(시트) 표시
   const srcName = Object.fromEntries(srcParts.map(p => [p.id, p.sheet || p.file_name]));
   const src = (x) => (merged ? srcName[x.src_quote ?? qid] || '' : '');
@@ -359,7 +380,8 @@ function LinesPane({ qid, parts: srcParts = [], showToast, onChanged }) {
   const others = (d?.spec_items || []).filter(s => s.block !== 'server');
   const serverGroups = (d?.groups || []).filter(g => g.kind === 'server');
   const save = async (url, payload) => {
-    try { await apiJson(url, jsonBody('PUT', payload)); await load(); onChanged(); } catch (err) { showToast(err.message, 'error'); }
+    try { await apiJson(url, jsonBody('PUT', payload)); await load(); onChanged(); }
+    catch (err) { if (err.adminRequired) onAdmin(() => save(url, payload)); else showToast(err.message, 'error'); }
   };
   if (!d) return <div className="bg-white rounded-xl border border-slate-200 p-6 text-center"><Loader2 className="animate-spin inline text-violet-500" /></div>;
   return (

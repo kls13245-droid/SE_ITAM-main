@@ -64,6 +64,13 @@ class ReviewCase(models.Model):
     def __str__(self):
         return self.title
 
+    # 심의를 통과한 상태: 발주로 넘어가므로 견적을 바꾸려면 관리자 확인이 필요하다 (2026-12-22 강재규)
+    PASSED_STATUSES = ('DONE', 'APPROVED', 'PURCHASE', 'RECEIVED')
+
+    @property
+    def passed(self):
+        return self.status in self.PASSED_STATUSES
+
     @property
     def stage(self):
         return self.STATUS_STAGE.get(self.status, 'PROGRESS')
@@ -285,6 +292,11 @@ class Quote(models.Model):
     conditions = models.JSONField(default=dict, blank=True, verbose_name="기본 조건 (납기·결제·유효기간·보증)")
     total_supply = models.FloatField(null=True, blank=True, verbose_name="견적서 합계 (공급가)")
     read_total = models.FloatField(null=True, blank=True, verbose_name="읽은 줄 합계 (공급가)")
+    # 단가 기준일 (2026-12-22 강재규): 파츠별 최신 단가의 '최신'. 등록일이 아니라 파일 이름의 날짜 → 파일이 만들어진 날짜 (quote_date.py)
+    PRICE_DATE_SRC = [('name', '파일 이름'), ('file', '파일 만든 날짜'), ('quote', '견적서 견적일'), ('upload', '등록일'),
+                      ('manual', '직접 입력')]
+    price_date = models.DateField(null=True, blank=True, db_index=True, verbose_name="단가 기준일")
+    price_date_src = models.CharField(max_length=6, choices=PRICE_DATE_SRC, blank=True, verbose_name="기준일 출처")
     adopted = models.BooleanField(default=False, verbose_name="채택")
     # 견적 합치기 (2026-12-22 강재규): 쪼개진 견적(같은 업체 시트 2개 등)을 한 건으로. 합쳐진 쪽은 줄·묶음을
     # 대표 견적으로 옮기고(src_quote에 원래 견적 기록) 화면·비교·채택에서 빠진다. 원본 파일·합계는 그대로 둔다.

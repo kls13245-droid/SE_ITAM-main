@@ -26,6 +26,7 @@ from receiving.spec_keys import _cpu, _disk, same_by_key
 from . import spec
 from .models import Quote, QuoteGroup, QuoteLine, QuoteRound, SpecItem
 from .quote_classify import classify, is_oem, part_key
+from .quote_date import price_date
 from .quote_read import read_quote
 from .services import case_items, item_dict
 
@@ -64,6 +65,7 @@ def add_quote(rnd, fileobj, file_name, sheet=None, vendor='', user=None):
                   quote_no=meta['quote_no'], quote_date=date.fromisoformat(meta['quote_date']) if meta['quote_date'] else None,
                   file_name=file_name, sheet=q['sheet'], fmt=q['fmt'], conditions=meta['conditions'],
                   total_supply=meta['stated_total'], read_total=q['read_total'], uploaded_by=user)
+    quote.price_date, quote.price_date_src = price_date(file_name, fileobj, quote.quote_date)
     quote.save()
     if hasattr(fileobj, 'seek'):
         fileobj.seek(0)
@@ -563,6 +565,7 @@ def round_summary(rnd):
             'quote_no': q.quote_no, 'quote_date': q.quote_date.isoformat() if q.quote_date else '',
             'adopted': q.adopted, 'conditions': q.conditions, 'stated_total': stated,
             'read_total': read, 'total': round(total, 2), 'warnings': calc[q.id][1],
+            'price_date': q.price_date.isoformat() if q.price_date else '', 'price_date_src': q.get_price_date_src_display(),
             'parts': [{'id': p.id, 'vendor': p.vendor, 'sheet': p.sheet, 'file_name': p.file_name,
                        'quote_no': p.quote_no, 'stated_total': p.total_supply, 'read_total': p.read_total}
                       for p in parts] if len(parts) > 1 else []})
@@ -611,10 +614,62 @@ def cost_prices(case):
     return out
 
 
+# ---------------------------------------------------------------------------
+# 심의 화면에 보여 줄 견적 상태 (2026-12-22 강재규)
+# ---------------------------------------------------------------------------
+def adopted_total(q):
+    """채택 견적 비교 합계 (round_summary의 total과 같은 값)"""
+    s = round_summary(q.round)
+    return next(x['total'] for x in s['quotes'] if x['id'] == q.id)
+
+
+def _pick(case):
+    """미리 읽어 둔(prefetch) 회차·견적서에서 (마지막 회차, 그 회차의 견적서, 채택 견적)"""
+    rounds = sorted(case.quote_rounds.all(), key=lambda r: -r.no)
+    shown = {r.id: [q for q in r.quotes.all() if not q.merged_into_id] for r in rounds}
+    adopted = next((q for r in rounds for q in shown[r.id] if q.adopted), None)
+    return (rounds[0] if rounds else None), (shown[rounds[0].id] if rounds else []), adopted
+
+
+def quote_brief(case):
+    """목록용: 회차, 받은 견적서(업체), 채택 업체·금액. 견적이 없으면 round=None"""
+    rnd, quotes, adopted = _pick(case)
+    return {'round': {'no': rnd.no, 'stage_label': rnd.get_stage_display(), 'id': rnd.id} if rnd else None,
+            'quotes': [q.vendor for q in quotes],
+            'adopted': {'vendor': adopted.vendor, 'total': adopted_total(adopted), 'round': adopted.round.no} if adopted else None}
+
+
+def missing_prices(case):
+    """채택 견적이 있는데 단가가 비는 구매 사양 줄 [{id, name, model, qty, reason}]
+    (견적을 받은 뒤 심의에서 줄을 더했거나, 견적서에 없거나, 직접 구매 단가가 없는 줄). 채택 견적이 없으면 빈 목록"""
+    q = adopted_quote(case)
+    if not q:
+        return []
+    prices = cost_prices(case)
+    snap = {s['id'] for s in q.round.spec_snapshot}
+    items = [o for o in case.spec_items.order_by('order', 'id') if _purchasable(o)]
+    new_server = any(o.block == 'server' for o in items)
+    out = []
+    for o in items:
+        if o.block == 'license' and (spec.is_own_sw({'kind': o.kind, 'maker': o.maker}) or (o.origin == 'auto' and not new_server)):
+            continue   # 자사 SW는 업체 견적 대상이 아님 / 새 서버가 없으면 자동 라이선스는 사지 않음
+        p = prices.get(o.id)
+        if p and any(v if not isinstance(v, list) else any(v) for v in p.values()):
+            continue
+        if o.id not in snap:
+            reason = '견적 회차 뒤에 추가한 줄'
+        elif o.block == 'license' and _license_key(o) in DIRECT_KEYS:
+            reason = NO_DIRECT
+        else:
+            reason = '채택 견적에 없음'
+        out.append({'id': o.id, 'name': o.name or o.kind or '', 'model': o.model, 'qty': spec.clean_num(o.qty), 'reason': reason})
+    return out
+
+
 def price_rows(part_key='', vendor='', date_from=None, date_to=None):
     """부품별 단가 목록 (가격 추이용, 규칙은 나중에)"""
     qs = QuoteLine.objects.filter(head=False).exclude(category__in=('', 'note')).exclude(part_key='') \
-        .select_related('quote__round__case')
+        .select_related('quote__round__case', 'src_quote')
     if part_key:
         qs = qs.filter(part_key__icontains=part_key)
     if vendor:
@@ -626,11 +681,82 @@ def price_rows(part_key='', vendor='', date_from=None, date_to=None):
     out = []
     for ln in qs.order_by('part_key', 'quote__quote_date', 'id'):
         q = ln.quote
-        out.append({'quote_date': q.quote_date.isoformat() if q.quote_date else '', 'vendor': q.vendor, 'maker': q.maker,
-                    'quote_no': q.quote_no, 'case': q.round.case.title, 'round': q.round.no,
+        o = ln.src_quote or q   # 합친 견적이면 줄이 원래 있던 견적서의 날짜·번호
+        out.append({'price_date': o.price_date.isoformat() if o.price_date else '', 'quote_date': o.quote_date.isoformat() if o.quote_date else '', 'vendor': o.vendor, 'maker': o.maker,
+                    'quote_no': o.quote_no, 'case': q.round.case.title, 'round': q.round.no,
                     'category': ln.get_category_display(), 'part_key': ln.part_key, 'part_no': ln.part_no,
                     'desc': ln.desc, 'qty': ln.qty, 'unit_part_price': ln.unit_part_price, 'adopted': q.adopted})
     return out
+
+
+def part_prices(q='', category=''):
+    """파츠별 최신 단가 (2026-12-22 강재규). 올린 모든 견적서의 부품 줄을 부품 열쇠로 묶어 단가 기준일(price_date)이
+    가장 늦은 것을 최신으로 본다. 같은 날 값이 여럿이면 낮은 단가, 전체 목록은 history.
+    증감(prev·diff)은 같은 공급사의 바로 앞 기준일 단가와 비교 (제조사가 다르면 값이 다르므로 섞지 않음)"""
+    rows = QuoteLine.objects.filter(head=False, unit_part_price__gt=0).exclude(category__in=('', 'note')).exclude(part_key='') \
+        .select_related('quote__round__case', 'src_quote')
+    parts = {}
+    for ln in rows:
+        o = ln.src_quote or ln.quote
+        case = ln.quote.round.case
+        part = parts.setdefault((ln.category, ln.part_key), {})
+        key = (o.price_date, o.vendor, ln.unit_part_price)   # 같은 견적을 회차마다 다시 올린 것은 한 번만
+        h = {'date': o.price_date.isoformat() if o.price_date else '', 'date_src': o.get_price_date_src_display(),
+             'quote_date': o.quote_date.isoformat() if o.quote_date else '', 'vendor': o.vendor, 'maker': o.maker,
+             'price': ln.unit_part_price, 'desc': ln.desc, 'part_no': ln.part_no, 'qty': ln.qty, 'quote': o.id,
+             'quote_no': o.quote_no, 'file_name': o.file_name, 'sheet': o.sheet, 'case': case.title, 'case_id': case.id,
+             'round': ln.quote.round.no, 'adopted': ln.quote.adopted, 'category': ln.get_category_display()}
+        if key not in part or (h['adopted'], h['quote']) > (part[key]['adopted'], part[key]['quote']):
+            part[key] = h
+    words = [w for w in str(q or '').upper().split() if w]
+    out = []
+    for (cat, pkey), found in parts.items():
+        if category and cat != category:
+            continue
+        hist = sorted(found.values(), key=lambda h: h['price'])
+        hist.sort(key=lambda h: h['date'], reverse=True)
+        blob = ' '.join([pkey] + [f"{h['desc']} {h['part_no']} {h['vendor']} {h['maker']}" for h in hist]).upper()
+        if not all(w in blob for w in words):
+            continue
+        top = hist[0]
+        prev = next((h for h in hist if h['vendor'] == top['vendor'] and h['date'] < top['date']), None)
+        vendors = {}
+        for h in hist:
+            vendors.setdefault(h['vendor'], h)
+        out.append({'key': f'{cat}|{pkey}', 'part_key': pkey, 'category': cat, 'category_label': top['category'],
+                    'latest': top, 'prev': {'date': prev['date'], 'price': prev['price']} if prev else None,
+                    'diff': round(top['price'] - prev['price'], 2) if prev else None,
+                    'vendors': [{'vendor': v, 'price': h['price'], 'date': h['date']} for v, h in vendors.items()],
+                    'history': hist})
+    order = [c for c, _ in QuoteLine.CATEGORY_CHOICES]
+    out.sort(key=lambda p: ((order.index('cpu') if p['category'] == 'cpu' else 99 if p['category'] == 'mainboard'
+                             else order.index(p['category'])), p['latest']['desc'].upper()))
+    return out
+
+
+def set_price_date(quote, value):
+    """단가 기준일 직접 고치기. 비우면 파일 이름·파일 날짜로 다시 정함"""
+    from datetime import date
+    if value:
+        try:
+            v = date.fromisoformat(str(value))
+        except ValueError:
+            raise ValidationError('날짜 형식이 올바르지 않습니다. (예: 2026-08-07)')
+        quote.price_date, quote.price_date_src = v, 'manual'
+    else:
+        quote.price_date, quote.price_date_src = stored_price_date(quote)
+    quote.save(update_fields=['price_date', 'price_date_src'])
+    return quote
+
+
+def stored_price_date(quote):
+    """이미 올린 견적서의 기준일 (저장해 둔 원본 파일에서)"""
+    up = timezone.localdate(quote.uploaded_at)
+    try:
+        with quote.file.open('rb') as f:
+            return price_date(quote.file_name, f, quote.quote_date, up)
+    except Exception:   # 원본 파일이 없거나 열 수 없음
+        return price_date(quote.file_name, None, quote.quote_date, up)
 
 
 # ---------------------------------------------------------------------------
