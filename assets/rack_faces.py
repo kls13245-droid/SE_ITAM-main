@@ -122,15 +122,15 @@ def _kind_rank(e):
     return {'front': 3, 'open': 2, 'bezel': 0}.get(e.get('kind'), 1)
 
 
-def match(model, maker='', size_u=None, asset_type=''):
-    """모델명 → 그림 한 장 (dict) 또는 None"""
+def match(model, maker='', size_u=None, asset_type='', pool=None):
+    """모델명 → 그림 한 장 (dict) 또는 None. pool: 다른 그림 목록(후면 그림 등, 각 항목에 _primary·_words)"""
     model = (model or '').strip()
     if not model:
         return None
-    all_faces = faces()
+    all_faces = faces() if pool is None else pool
     if not all_faces:
         return None
-    ov = overrides().get(model.upper())
+    ov = overrides().get(model.upper()) if pool is None else None
     if ov is not None:
         if not ov:
             return None

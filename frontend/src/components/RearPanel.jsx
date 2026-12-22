@@ -94,7 +94,7 @@ export default function RearPanel({ scope, deviceId, showToast, onChanged }) {
   const [pick, setPick] = useState(null);
   const [busy, setBusy] = useState(false);
   const [over, setOver] = useState(null);   // 끌어 놓는 자리 표시
-  const [face, uploadFace] = useRearFace();  // 서버 후면 사진 (있으면 사진 위에서 편집, 2026-12-21)
+  const [face, uploadFace] = useRearFace(d?.device?.model || '');  // 서버 후면 사진 (모델별 그림 > 공용 사진, 2026-12-22)
   const [upBusy, setUpBusy] = useState(false);
   const url = `/api/rear/${scope}/${deviceId}/`;
   useEffect(() => {

@@ -72,11 +72,12 @@ export default function RearPhoto({ face, risers, cat, ports, links, pick, setPi
           const c = r?.cards?.[si];
           const card = c && cat.cards.find((x) => x.key === c);
           const key = `${ri}-${si}`;
-          const slotNo = L.risers.slice(0, ri).reduce((a, x, k) => a + Math.max(x.slots.length, risers[k]?.cards.length || 0), 0) + si + 1;
+          const slotNo = t.nums?.[si] || L.risers.slice(0, ri).reduce((a, x, k) => a + Math.max(x.slots.length, risers[k]?.cards.length || 0), 0) + si + 1;
+          const slotName = typeof slotNo === 'number' ? `S${slotNo}` : slotNo;  // OCP·FLOM 처럼 이름 있는 슬롯 (모델별 그림)
           if (card && r) {
             return (
               <div key={key} style={pos(rect)} className={`absolute group rounded-[3px] border-2 flex items-center pl-[2.5%] pr-[1.5%] ${KIND_BORDER[card.kind] || KIND_BORDER.rj45}`}
-                title={`S${slotNo} · ${card.label}`}>
+                title={`${slotName} · ${card.label}`}>
                 <div className="relative flex items-center gap-[3%] h-[70%] flex-1 min-w-0 pl-[3%] pt-[2%]">
                   {Array.from({ length: card.ports }, (_, pi) => {
                     const pid = `${r.id}s${si + 1}p${pi + 1}`;
@@ -98,11 +99,11 @@ export default function RearPhoto({ face, risers, cat, ports, links, pick, setPi
             );
           }
           return (
-            <div key={key} style={pos(rect)} title={`S${slotNo} 빈 슬롯 — 카드를 끌어 놓기`}
+            <div key={key} style={pos(rect)} title={`${slotName} 빈 슬롯 — 카드를 끌어 놓기`}
               onDragOver={(e) => { e.preventDefault(); if (over !== key) setOver(key); }} onDragLeave={() => setOver(null)}
               onDrop={(e) => { e.preventDefault(); setOver(null); const x = dragData(e); if (x?.t === 'card') onDropCard(ri, si, x.key); }}
               className={`absolute rounded-[3px] transition flex items-center justify-center ${over === key ? 'bg-blue-500/30 ring-2 ring-blue-500' : 'hover:bg-blue-400/10 hover:ring-1 hover:ring-blue-400/60 ring-dashed'}`}>
-              {over === key && <span className="text-[10px] font-bold text-blue-900 bg-white/80 px-1.5 rounded">S{slotNo}에 넣기</span>}
+              {over === key && <span className="text-[10px] font-bold text-blue-900 bg-white/80 px-1.5 rounded">{slotName}에 넣기</span>}
             </div>
           );
         }))}
@@ -124,7 +125,9 @@ export default function RearPhoto({ face, risers, cat, ports, links, pick, setPi
         </span>
         <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden"
           onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onUpload(f); }} />
-        <button type="button" className="hover:text-slate-800 underline" onClick={() => fileRef.current?.click()}>후면 사진 바꾸기</button>
+        {face.model_face
+          ? <span title={`Visio 스텐실: ${face.stencil || face.model_face}`} className="text-emerald-700">모델 그림: {face.model_face}</span>
+          : <button type="button" className="hover:text-slate-800 underline" onClick={() => fileRef.current?.click()}>후면 사진 바꾸기</button>}
       </div>
     </div>
   );

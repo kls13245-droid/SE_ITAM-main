@@ -34,8 +34,9 @@ CARDS = {
 RISERS = {
     'riser2': {'label': 'Riser 2슬롯', 'slots': 2},
     'riser3': {'label': 'Riser 3슬롯', 'slots': 3},
+    'riser4': {'label': 'Riser 4슬롯', 'slots': 4},   # (2026-12-22) Dell R750·R760 Riser 2 (슬롯 3~6)
 }
-MAX_RISERS = 3
+MAX_RISERS = 5  # (2026-12-22) 모델별 후면 그림: Riser 1~3 + 아래(OCP·FlexibleLOM) 슬롯
 SWITCH_PORTS = (8, 12, 16, 24, 28, 48, 52)
 
 
@@ -210,6 +211,7 @@ def device_view(dev, devs=None):
             links[p['id']] = {**ln, 'peer': ln['text']}
     used = len(links)
     return {'id': dev.id, 'scope': dev.scope, 'name': dev.name, 'type': dev.type, 'layout': rear['layout'],
+            'model': getattr(dev.obj, 'model_name', '') or '',
             'ports': plist, 'links': links, 'total': len(plist), 'used': used, 'free': len(plist) - used,
             'editable': dev.type in ('server', 'switch')}
 

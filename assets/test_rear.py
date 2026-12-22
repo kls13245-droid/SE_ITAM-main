@@ -25,6 +25,20 @@ class RearTest(TestCase):
         self.assertEqual(r.status_code, code, r.content.decode())
         return r.json()
 
+    def test_riser4_and_five_risers_for_model_faces(self):
+        """2026-12-22: 모델별 후면 그림 — Dell R750·R760 Riser 2(4슬롯), 아래 OCP 슬롯까지 Riser 5개"""
+        self.srv.model_name = 'PowerEdge R760 Server'
+        self.srv.save()
+        lay = {'risers': [{'id': 'r1', 'kind': 'riser2', 'cards': [None, None]},
+                          {'id': 'r2', 'kind': 'riser4', 'cards': [None, 'nic25g2', None, 'hba2']},
+                          {'id': 'r3', 'kind': 'riser2', 'cards': [None, None]},
+                          {'id': 'r4', 'kind': 'riser2', 'cards': ['nic10g2']},
+                          {'id': 'r5', 'kind': 'riser2', 'cards': []}]}
+        d = self.put('intake', self.srv.id, {'layout': lay})['device']
+        self.srv.refresh_from_db()
+        self.assertEqual(d['model'], self.srv.model_name)   # 저장 때 정리된 모델명 그대로 (R760)
+        self.assertEqual([p['label'] for p in d['ports']], ['MGMT', 'S4-1', 'S4-2', 'S6-1', 'S6-2', 'S9-1', 'S9-2'])
+
     def test_login_required(self):
         self.c.logout()
         self.assertEqual(self.c.get(f'/api/rear/intake/{self.srv.id}/').status_code, 401)
@@ -40,7 +54,7 @@ class RearTest(TestCase):
                          ['MGMT', 'S1-1', 'S1-2', 'S3-1', 'S3-2', 'S4-1', 'S4-2', 'S4-3', 'S4-4'])
         self.assertEqual(d['layout']['risers'][1]['cards'], ['nic1g4', None])   # 빈 슬롯 채움
         self.assertIn('Riser는', self.put('intake', self.srv.id, {'layout': {'risers': [
-            {'id': f'r{i}', 'kind': 'riser2', 'cards': []} for i in range(1, 5)]}}, 400)['error'])
+            {'id': f'r{i}', 'kind': 'riser2', 'cards': []} for i in range(1, 7)]}}, 400)['error'])   # (2026-12-22) 5개까지
         self.assertIn('카드', self.put('intake', self.srv.id, {'layout': {'risers': [
             {'id': 'r1', 'kind': 'riser2', 'cards': ['nope']}]}}, 400)['error'])
 
@@ -134,3 +148,35 @@ class RearFacePhotoTest(TestCase):
         self.assertEqual(img['Content-Type'], 'image/jpeg')
         # 로그인 안 하면 못 받음
         self.assertEqual(Client().get('/api/rear-face/img/').status_code, 401)
+
+    def test_model_faces(self):
+        """2026-12-22: 모델별 후면 그림 — 장비 모델명으로 그림·슬롯 위치를 고르고, 없으면 공용 사진"""
+        import json as _json
+        from assets import rear_face
+        base = rear_face.folder() / 'models'
+        (base / 'HPE').mkdir(parents=True)
+        (base / 'Dell').mkdir()
+        (base / 'HPE' / 'dl360g10.webp').write_bytes(b'RIFF0000WEBPVP8 ')
+        (base / 'HPE' / 'dl360g10p.webp').write_bytes(b'RIFF0000WEBPVP8 ')
+        (base / 'Dell' / 'r650.webp').write_bytes(b'RIFF0000WEBPVP8 ')
+        lay = lambda n: {'risers': [{'id': 'r1', 'kind': 'riser3', 'label': 'PCIe', 'slots': [[1, 1, 10, 10]] * n},
+                                    {'id': 'r2', 'kind': 'riser2', 'label': 'OCP', 'slots': [[50, 50, 10, 10]], 'nums': ['OCP']}],
+                         'mgmt': [40, 60, 4, 30]}
+        (base / 'index.json').write_text(_json.dumps([
+            {'name': 'DL360 Gen10', 'file': 'HPE/dl360g10.webp', 'stencil': 'DL360 Gen10 rear', 'layout': lay(3)},
+            {'name': 'DL360 Gen10 Plus', 'file': 'HPE/dl360g10p.webp', 'layout': lay(3)},
+            {'name': 'R650', 'file': 'Dell/r650.webp', 'layout': lay(3)},
+            {'name': 'R760', 'file': 'Dell/없음.webp', 'layout': lay(3)},   # 그림 파일이 없으면 안 씀
+        ]), encoding='utf-8')
+        get = lambda m: self.c.get('/api/rear-face/', {'model': m}).json()
+        self.assertEqual(get('ProLiant DL360 Gen10 8SFF CTO Svr')['model_face'], 'DL360 Gen10')
+        self.assertEqual(get('ProLiant DL360 Gen10 Plus 8SFF NC CTO Svr')['model_face'], 'DL360 Gen10 Plus')
+        m = get('PowerEdge R650 Server')
+        self.assertEqual((m['model_face'], m['file'], m['layout']['risers'][1]['nums']), ('R650', 'Dell/r650.webp', ['OCP']))
+        for none in ('PowerEdge R760', 'R660xs', '', '조립 PC'):
+            self.assertNotIn('model_face', get(none), none)        # 없으면 공용 사진 정보
+        img = self.c.get('/api/rear-face/img/', {'file': 'Dell/r650.webp'})
+        self.assertEqual((img.status_code, img['Content-Type']), (200, 'image/webp'))
+        self.assertEqual(self.c.get('/api/rear-face/img/', {'file': '../models/index.json'}).status_code, 404)
+        self.assertEqual(self.c.get('/api/rear-face/img/', {'file': '../../etc/passwd'}).status_code, 404)
+        self.assertEqual(Client().get('/api/rear-face/', {'model': 'R650'}).status_code, 401)

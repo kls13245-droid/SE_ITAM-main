@@ -52,13 +52,13 @@ def rear_face(request):
         if not f:
             return error('사진 파일을 골라 주세요.', 400)
         return JsonResponse(rf.save_photo(f))
-    return JsonResponse(rf.meta())
+    return JsonResponse(rf.meta(request.GET.get('model', '')))
 
 
 @api('GET')
 def rear_face_image(request):
     from . import rear_face as rf
-    p = rf.photo_path()
+    p = rf.model_image_path(request.GET['file']) if request.GET.get('file') else rf.photo_path()
     if not p:
         return error('후면 사진이 아직 없습니다.', 404)
     types = {'.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp'}
