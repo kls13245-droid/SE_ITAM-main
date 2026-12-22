@@ -170,8 +170,11 @@ def _code_key(text_, chars):
     return 'code_' + s
 
 
-VENDOR_ALIASES = {'퓨어스토리지': 'PURESTORAGE', 'PURE': 'PURESTORAGE', '넷앱': 'NETAPP', '삼성': 'SAMSUNG',
-                  '엔비디아': 'NVIDIA', '델': 'DELL', 'HP': 'HPE'}
+# 같은 벤더의 다른 표기 (공백·'-'·'_'를 뺀 대문자 기준). 화면에서 '벤더 정리'로 합친 표기는 ValueAlias('벤더')에 따로 쌓인다
+VENDOR_ALIASES = {'퓨어스토리지': 'PURESTORAGE', '퓨어': 'PURESTORAGE', 'PURE': 'PURESTORAGE', '넷앱': 'NETAPP',
+                  '삼성': 'SAMSUNG', '삼성전자': 'SAMSUNG', '엔비디아': 'NVIDIA', '델': 'DELL', 'HP': 'HPE',
+                  '레노버': 'LENOVO', '시스코': 'CISCO', '아루바': 'ARUBA', '브로케이드': 'BROCADE',
+                  '오라클': 'ORACLE', '레드햇': 'REDHAT'}
 
 
 def norm_vendor(v):
@@ -198,7 +201,9 @@ class Master:
         self.codes = {k.upper(): v for k, v in (codes or {}).items()}
         self.vendor_codes = {(k.upper(), norm_vendor(vd)): v for (k, vd), v in (vendor_codes or {}).items()}
         self._spec_scores = spec_scores
-        # 이름 관리자에 없어 '확인필요'가 된 것: {KEY 대문자: (품목, key, 벤더)} (CIS 코드 관리 화면에 '품목 없음'으로 보여 줌)
+        self._vendor_keys = {k for k, _ in self.vendor_codes}
+        # 이름 관리자에 없어 '확인필요'가 된 것: {(KEY 대문자, 벤더): (품목, key, 벤더)} (CIS 코드 관리 화면에 '품목 없음'으로 보여 줌)
+        #   벤더는 벤더마다 CIS가 다른 DISK·메모리만 구분하고 나머지는 '' (2026-12-22)
         self.missing = {}
         # 계산하면서 찾아 본 품목 전부: {(KEY 대문자, 벤더): (품목, key, CIS 코드 또는 None=품목 없음, 벤더)} (PPT CIS 비교에 씀)
         self.seen = {}
@@ -252,10 +257,14 @@ class Master:
             self.seen.setdefault((K, V), (text(name) or key[5:].replace('_', ' '), key, value, text(vendor)))
         if found:
             return value
+        by_vendor = V if cat in ('disk', 'memory') else ''
         if K in self.codes:
+            # 공통 줄은 비어 있고 다른 벤더 줄만 있으면, 이 벤더 줄이 없는 것으로 알린다
+            if by_vendor and not text(self.codes[K]) and K in self._vendor_keys:
+                self.missing.setdefault((K, V), (text(name) or key[5:].replace('_', ' '), key, text(vendor)))
             return self.codes[K]
         if K != 'CODE_':
-            self.missing.setdefault(K, (text(name) or key[5:].replace('_', ' '), key, text(vendor)))
+            self.missing.setdefault((K, by_vendor), (text(name) or key[5:].replace('_', ' '), key, text(vendor)))
         return '확인필요'
 
 

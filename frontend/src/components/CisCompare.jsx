@@ -8,6 +8,7 @@ import { CATEGORIES, btnGhost, btnPrimary, input } from './masterUi';
  * CIS 코드 갱신: 바깥 자료와 ITAMS 품목 CIS 코드를 비교하고, 고른 줄만 반영한다.
  *  - mode 'monday': monday 'SE파트 - CIS코드 관리' 보드 (엑셀로 내보낸 파일, 또는 서버에 토큰이 있으면 바로 읽기)
  *  - mode 'ppt'   : 심의 PPT 비용 표의 CIS CODE (심의건에 올린 원본 PPT 또는 새로 고른 PPT)
+ *  - mode 'all'   : 원본 PPT가 있는 모든 심의건을 한 번에 비교 (채울 수 있는 줄만, 채울 수 없는 품목은 이유)
  * 반영한 품목에는 출처·기준일이 남고, 바뀐 내용은 변경 이력에 남는다.
  */
 const CAT_LABEL = Object.fromEntries(CATEGORIES);
@@ -37,10 +38,15 @@ export default function CisCompare({ mode, initialCase = '', showToast, onClose,
   const [file, setFile] = useState(null);
   const [result, setResult] = useState(null);
   const [rows, setRows] = useState([]);         // 비교표 (checked, category 고칠 수 있음)
-  const [busy, setBusy] = useState(mode === 'ppt' && !!initialCase);
+  const [busy, setBusy] = useState(mode === 'all' || (mode === 'ppt' && !!initialCase));
   const [showSame, setShowSame] = useState(false);
 
   useEffect(() => {
+    if (mode === 'all') {
+      apiJson('/api/reviews/master/codes/fillable/').then(d => { setResult(d); setRows(d.rows.map(r => ({ ...r }))); })
+        .catch(err => showToast(err.message, 'error')).finally(() => setBusy(false));
+      return;
+    }
     if (mode === 'monday') apiJson('/api/reviews/master/codes/monday/?info=1').then(setInfo).catch(() => setInfo({ api: false }));
     else apiJson('/api/reviews/').then(d => setCases(d.items.filter(c => c.source_ppt_name))).catch(() => {});
     // '품목 없음' 줄에서 열면 그 심의건 PPT로 바로 비교
@@ -85,12 +91,14 @@ export default function CisCompare({ mode, initialCase = '', showToast, onClose,
   };
 
   const set = (i, patch) => setRows(rs => rs.map(r => (r.row === i ? { ...r, ...patch } : r)));
+  // 반영하면 같은 품목 줄이 되는지: 있는 품목 id, 없으면 열쇠+벤더
+  const target = (r) => (r.match ? r.match.id : r.key ? `${r.key.toUpperCase()}|${r.target_vendor || ''}` : null);
   const toggle = (r) => {
     const on = !r.checked;
     // 같은 ITAMS 품목은 한 줄만 고를 수 있게
     setRows(rs => rs.map(x => {
       if (x.row === r.row) return { ...x, checked: on };
-      if (on && r.match && x.match && x.match.id === r.match.id) return { ...x, checked: false };
+      if (on && target(r) !== null && target(x) === target(r)) return { ...x, checked: false };
       return x;
     }));
   };
@@ -100,10 +108,10 @@ export default function CisCompare({ mode, initialCase = '', showToast, onClose,
   const apply = () => {
     setBusy(true);
     const payload = {
-      source: mode,
+      source: mode === 'monday' ? 'monday' : 'ppt',
       source_note: mode === 'ppt' ? result.file_name : '',
       rows: picked.map(r => ({ match_id: r.match ? r.match.id : null, name: r.name, key: r.key || '', cis: r.cis, vendor: r.target_vendor || '',
-        category: r.category, date: r.date || '', status: r.status || '', item_id: r.item_id || '', board_name: r.board_name || '' })),
+        category: r.category, date: r.date || '', status: r.status || '', item_id: r.item_id || '', board_name: r.board_name || '', file_name: r.file_name || '' })),
     };
     apiJson('/api/reviews/master/codes/apply/', jsonBody('POST', payload)).then(d => {
       showToast(`반영했습니다. 추가 ${d.added} · 코드 변경 ${d.updated} · 분류·상태만 ${d.meta}`);
@@ -111,7 +119,7 @@ export default function CisCompare({ mode, initialCase = '', showToast, onClose,
     }).catch(err => showToast(err.message, 'error')).finally(() => setBusy(false));
   };
 
-  const title = mode === 'monday' ? 'monday 보드와 CIS 비교' : '심의 PPT의 CIS 가져오기';
+  const title = mode === 'monday' ? 'monday 보드와 CIS 비교' : mode === 'all' ? '심의 PPT에서 한 번에 채우기' : '심의 PPT의 CIS 가져오기';
   // 화면 본문 안에서 열면 왼쪽 메뉴 밑에 깔리므로 body에 바로 띄운다
   return createPortal(
     <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-[70] p-4" onMouseDown={onClose}>
@@ -128,7 +136,7 @@ export default function CisCompare({ mode, initialCase = '', showToast, onClose,
           <button onClick={onClose} className="text-slate-400 hover:text-slate-600 hover:bg-slate-100 p-2 rounded-full"><X size={20} /></button>
         </div>
 
-        <div className="p-5 border-b border-slate-100 flex flex-wrap items-center gap-3 text-sm">
+        {mode !== 'all' && <div className="p-5 border-b border-slate-100 flex flex-wrap items-center gap-3 text-sm">
           {mode === 'monday' ? (<>
             {info?.api && <button onClick={() => run('api')} disabled={busy} className={btnPrimary}><RefreshCw size={14} /> monday에서 바로 읽기</button>}
             <span className="text-slate-500">보드에서 <b>⋯ → 내보내기 → 엑셀로 내보내기</b> 한 파일:</span>
@@ -145,12 +153,12 @@ export default function CisCompare({ mode, initialCase = '', showToast, onClose,
             <button onClick={() => run()} disabled={busy || (!caseId && !file)} className={btnPrimary}><RefreshCw size={14} /> 비교</button>
           </>)}
           {busy && <Loader2 size={16} className="animate-spin text-slate-400" />}
-        </div>
+        </div>}
 
         <div className="overflow-y-auto flex-1">
           {!result ? (
             <div className="p-10 text-center text-sm text-slate-400">
-              {mode === 'monday' ? 'monday 보드 파일을 올리면 비교표가 나옵니다.' : '심의건이나 PPT 파일을 고르고 비교를 눌러 주세요.'}
+              {mode === 'all' ? (busy ? '심의 PPT를 비교하는 중입니다…' : '비교하지 못했습니다. 다시 열어 주세요.') : mode === 'monday' ? 'monday 보드 파일을 올리면 비교표가 나옵니다.' : '심의건이나 PPT 파일을 고르고 비교를 눌러 주세요.'}
             </div>
           ) : (<>
             <div className="px-5 py-3 flex flex-wrap items-center gap-2 text-xs">
@@ -169,10 +177,10 @@ export default function CisCompare({ mode, initialCase = '', showToast, onClose,
                 {shown.map(r => (
                   <tr key={r.row} className={`border-t border-slate-50 ${r.checked ? 'bg-blue-50/40' : ''}`}>
                     <td className="px-2 py-1.5 text-center"><input type="checkbox" checked={!!r.checked} disabled={r.action === 'nocode' || r.action === 'badcode'} onChange={() => toggle(r)} /></td>
-                    <td className="px-2 py-1.5 font-medium text-slate-800">{r.name}{r.vendor && <span className="text-xs text-slate-400 ml-1">{r.vendor}</span>}
+                    <td className="px-2 py-1.5 font-medium text-slate-800">{r.unit_name || r.name}{r.vendor && <span className="text-xs text-slate-400 ml-1">{r.vendor}</span>}
                       {r.board_name && <div className="text-[11px] text-slate-400 font-normal">monday: {r.board_name}</div>}
                       {r.missing && <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 font-normal" title={(r.cases || []).join(', ')}>심의건 CIS 확인</span>}
-                      {r.loose && <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded-full bg-rose-50 text-rose-600 font-normal" title="이름이 똑같지 않고 낱말만 겹칩니다. 맞는지 보고 골라 주세요.">이름 비슷 · 확인</span>}</td>
+                      {r.loose && <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded-full bg-rose-50 text-rose-600 font-normal" title={r.vendor_check ? '이 심의건은 여러 벤더가 같은 품목을 씁니다. PPT 줄이 이 벤더의 코드인지 보고 골라 주세요.' : '이름이 똑같지 않고 낱말만 겹칩니다. 맞는지 보고 골라 주세요.'}>{r.vendor_check ? '벤더 확인' : '이름 비슷 · 확인'}</span>}</td>
                     <td className="px-2 py-1.5 font-mono text-xs">{r.match ? <>{r.match.cis_code || <span className="text-amber-600">비어 있음</span>}<div className="text-[11px] text-slate-400 font-sans">{r.match.name}{r.match.vendor && ` · ${r.match.vendor}`}</div></>
                       : r.base ? <span className="font-sans text-[11px] text-slate-500">{r.target_vendor} 줄 없음<div className="text-slate-400">공통 {r.base.cis_code || '비어 있음'}</div></span>
                         : <span className="text-slate-400 font-sans">품목 없음</span>}</td>
@@ -183,7 +191,7 @@ export default function CisCompare({ mode, initialCase = '', showToast, onClose,
                       </select>
                       {r.match && r.match.category && r.match.category !== r.category && <div className="text-[11px] text-slate-400">지금 {CAT_LABEL[r.match.category]}</div>}
                     </td>
-                    <td className="px-2 py-1.5 text-xs text-slate-500">{mode === 'monday' ? <>{r.status}{r.date && ` · ${r.date}`}{r.note && <div className="text-slate-400">{r.note}</div>}</> : r.ppt_text}</td>
+                    <td className="px-2 py-1.5 text-xs text-slate-500">{mode === 'monday' ? <>{r.status}{r.date && ` · ${r.date}`}{r.note && <div className="text-slate-400">{r.note}</div>}</> : <>{r.ppt_text}{r.case_title && <div className="text-slate-400">{r.case_title}</div>}</>}</td>
                     <td className="px-2 py-1.5"><span className={`text-[11px] px-1.5 py-0.5 rounded-full whitespace-nowrap ${ACTION[r.action][1]}`}>{r.vendor_add && r.action === 'add' ? `${r.target_vendor} 벤더 줄 추가` : ACTION[r.action][0]}{r.action === 'same' && r.meta ? ' (분류·상태만)' : ''}</span></td>
                   </tr>
                 ))}
@@ -193,6 +201,12 @@ export default function CisCompare({ mode, initialCase = '', showToast, onClose,
               <details className="px-5 py-3 text-xs text-slate-500 border-t border-slate-100">
                 <summary className="cursor-pointer">monday 보드에 없는 ITAMS 품목 {result.only_itam.length}개 (이름이 달라 못 맞춘 것일 수 있습니다)</summary>
                 <div className="mt-2 flex flex-wrap gap-1">{result.only_itam.map(p => <span key={p.id} className="px-2 py-0.5 bg-slate-100 rounded">{p.name} {p.cis_code}</span>)}</div>
+              </details>
+            )}
+            {mode === 'all' && result.unresolved?.length > 0 && (
+              <details className="px-5 py-3 text-xs text-slate-500 border-t border-slate-100">
+                <summary className="cursor-pointer">PPT로 채울 수 없는 품목 {result.unresolved.length}개 (고객사 코드 입력 또는 monday 비교 필요)</summary>
+                <ul className="mt-2 space-y-1">{result.unresolved.map(u => <li key={`${u.key}|${u.vendor}`}><b className="text-slate-700">{u.name}{u.vendor && ` · ${u.vendor}`}</b> — {u.reason} ({u.cases.join(', ')})</li>)}</ul>
               </details>
             )}
             {mode === 'ppt' && result.ppt_only?.length > 0 && (
@@ -205,7 +219,7 @@ export default function CisCompare({ mode, initialCase = '', showToast, onClose,
         </div>
 
         <div className="p-4 border-t border-slate-100 flex items-center gap-3">
-          <span className="text-xs text-slate-500 flex-1">'코드 다름'·'ITAMS에 없음'은 기본으로 고르지 않았습니다. 확인한 뒤 골라 주세요. 같은 품목은 한 줄만 고를 수 있습니다.</span>
+          <span className="text-xs text-slate-500 flex-1">{mode === 'monday' ? "'코드 다름'·'ITAMS에 없음'은" : "'벤더 확인'·'이름 비슷'·코드가 다른 줄은"} 기본으로 고르지 않았습니다. 확인한 뒤 골라 주세요. 같은 품목은 한 줄만 고를 수 있습니다.</span>
           <button onClick={onClose} className={btnGhost}>닫기</button>
           <button onClick={apply} disabled={busy || picked.length === 0} className={btnPrimary}>고른 {picked.length}줄 반영</button>
         </div>

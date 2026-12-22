@@ -80,6 +80,8 @@ def create_list(name, values=()):
 def update_list(m, values):
     values = clean_values(values)
     if values != m.values:
+        from .vendors import check_maker_values
+        check_maker_values(m.name, m.values, values)
         m.values = values
         m.save()
     return m
@@ -160,9 +162,28 @@ def cpu_dict(c, lists=None):
 CIS_PATTERN = re.compile(r'^Q4\w{2}-\w+$')
 
 
-def code_dict(p):
+def auto_key(name, category=''):
+    """품목 이름 → 엑셀·PPT가 CIS를 찾는 열쇠(code_*). 엔진(spec.py)이 분류마다 찾는 모양과 똑같이 만든다.
+    DISK·메모리는 단위(GB·TB)를 떼고, DISK는 '-'를 그대로 둔다 ('NL-SAS 12TB' → code_NL-SAS_12)"""
+    if category in ('disk', 'memory'):
+        name = re.sub(r'(?<=\d)\s*(GB|TB)$', '', name, flags=re.I)
+    return _code_key(name, {'disk': ' .', 'memory': ' .-', 'cpu': ' .-', 'gpu': ' .-'}.get(category, ' .-('))
+
+
+def same_name(v):
+    """중복 확인용 이름: 대소문자·공백·'-'·'_'·단위만 다르면 같은 품목 ('+'와 소수점은 구분: BATCH+ ≠ BATCH, 1.92 ≠ 192)"""
+    s = re.sub(r'[\s\-_]', '', str(v or '').upper().replace('PLUS', '+'))
+    return re.sub(r'(?<=\d)(GB|TB)$', '', s)
+
+
+def code_dict(p, info=None):
+    """info: cis_info.Info (Spec·ETC 구분을 여러 품목에 한 번에 붙일 때). 없으면 그 자리에서 읽는다"""
+    from .cis_info import Info
+    info = info or Info()
+    sub = info.subtype(p.name, p.category, p.subtype)
     return {'id': p.id, 'name': p.name, 'key': p.key, 'cis_code': p.cis_code, 'vendor': p.vendor,
-            'unit_name': unit_name(p.name, p.category),
+            'unit_name': unit_name(p.name, p.category), 'spec': info.spec(p.name, p.category),
+            'subtype': sub, 'subtype_auto': bool(sub) and not p.subtype,
             'category': p.category, 'category_label': p.get_category_display() if p.category else '',
             'source': p.source, 'source_label': p.get_source_display() if p.source else '',
             'source_note': p.source_note, 'source_date': p.source_date.isoformat() if p.source_date else None,
@@ -188,32 +209,51 @@ def save_code(data, p=None, source='manual', reason=''):
     """품목 CIS 코드를 만들거나 고친다. 이름 관리자 이름(key)을 비우면 엑셀 규칙대로 code_품목 으로 만든다."""
     partial = p is not None
     name = _text(data.get('name', p.name if p else ''), '품목', required=True)
+    cats = dict(PartCode.CATEGORY_CHOICES)
+    cat = str(data.get('category', p.category if p else '') or '').strip()
+    if cat and cat not in cats:
+        raise ValidationError('분류가 올바르지 않습니다.')
+    if not cat and not p:   # 분류를 비우고 추가하면 이름으로 추정 (분류마다 CIS를 찾는 열쇠 모양이 다름)
+        from .cis_sync import guess_category, list_index
+        cat = guess_category(name, str(data.get('key') or ''), list_index())
+    subtype = str(data.get('subtype', p.subtype if p else '') or '').strip() if cat == 'etc' else ''
+    if subtype and subtype not in dict(PartCode.SUBTYPE_CHOICES):
+        raise ValidationError('ETC 구분이 올바르지 않습니다.')
     key = _text(data.get('key', p.key if p else ''), '이름 관리자 이름')
+    given_key = bool(key)
     if not key:
-        key = _code_key(name, ' .-(')
+        key = auto_key(name, cat)
+        # DISK·메모리 이름은 단위 없이 둔다 (화면에는 단위를 붙여 보여 줌). 붙여 보여 줄 단위와 다르면 적은 그대로
+        bare = re.sub(r'(?<=\d)\s*(GB|TB)$', '', name, flags=re.I)
+        if bare != name and unit_name(bare, cat).upper() == re.sub(r'\s+(?=(GB|TB)$)', '', name, flags=re.I).upper():
+            name = bare
     if not key.startswith('code_'):
         raise ValidationError("이름 관리자 이름은 'code_'로 시작해야 합니다. (예: code_R660)")
     if ' ' in key:
         raise ValidationError("이름 관리자 이름에는 띄어쓰기를 쓸 수 없습니다.")
     cis = _text(data.get('cis_code', p.cis_code if p else ''), 'CIS 코드', max_len=50).replace(' ', '')
     vendor = _text(data.get('vendor', p.vendor if p else ''), '벤더', max_len=50)
+    if vendor and not (p and vendor == p.vendor):   # 등록된 벤더 표기로 맞춤 (퓨어·PURE → PURESTORAGE)
+        from .vendors import canonical
+        vendor = canonical(vendor, allow_new=source != 'manual' or data.get('vendor_new') is True)
     others = PartCode.objects.exclude(id=p.id) if partial else PartCode.objects.all()
     # 같은 품목·이름 관리자 이름은 벤더가 다르면 여러 줄 (벤더별 CIS)
     from .spec import norm_vendor
     same_vendor = [o for o in others.filter(name__iexact=name) if norm_vendor(o.vendor) == norm_vendor(vendor)]
     if same_vendor:
         raise ValidationError(f"'{name}'{' ' + vendor if vendor else ''} 품목이 이미 있습니다.")
+    if source == 'manual' and not given_key:   # 표기만 다른 중복 (DL20 Gen11 / DL20_Gen11, SSD 480 / SSD 480GB)
+        twin = next((o for o in others if same_name(o.name) == same_name(name) and norm_vendor(o.vendor) == norm_vendor(vendor)), None)
+        if twin:
+            raise ValidationError(f"'{name}'은(는) 이미 있는 '{twin.name}'{'(' + twin.vendor + ')' if twin.vendor else ''} 품목과 표기만 다릅니다. "
+                                  '그 품목을 고쳐 주세요.')
     if any(norm_vendor(o.vendor) == norm_vendor(vendor) for o in others.filter(key__iexact=key)):
         raise ValidationError(f"이름 관리자 이름 '{key}'{'(' + vendor + ')' if vendor else ''}을(를) 다른 품목이 쓰고 있습니다.")
-    cats = dict(PartCode.CATEGORY_CHOICES)
-    cat = str(data.get('category', p.category if p else '') or '').strip()
-    if cat and cat not in cats:
-        raise ValidationError('분류가 올바르지 않습니다.')
     p = p or PartCode()
-    if (p.name, p.key, p.cis_code, p.category, p.vendor) != (name, key, cis, cat, vendor) or not p.pk:
+    if (p.name, p.key, p.cis_code, p.category, p.vendor, p.subtype) != (name, key, cis, cat, vendor, subtype) or not p.pk:
         if cis != p.cis_code or not p.pk:
             p.source, p.source_note, p.source_date = (source, '', timezone.localdate()) if cis else ('', '', None)
-        p.name, p.key, p.cis_code, p.category, p.vendor = name, key, cis, cat, vendor
+        p.name, p.key, p.cis_code, p.category, p.vendor, p.subtype = name, key, cis, cat, vendor, subtype
         if reason:
             p._change_reason = reason
         p.save()
