@@ -9,6 +9,11 @@
     <DATA_DIR>/rear_faces/server.json             (선택) 슬롯 위치를 다른 사진에 맞출 때 SLOTS 대신
 
 사진이 없으면 지금까지처럼 그림(섀시 그리기)으로 보인다.
+
+(2026-12-22 강민수) 모델별 후면 그림 — Visio 스텐실에서 뽑은 그림과 모델마다 잰 슬롯 위치:
+    <DATA_DIR>/rear_faces/models/index.json     [{name: 'DL360 Gen10', file: 'HPE/…webp', stencil, layout: {risers, mgmt}}]
+    <DATA_DIR>/rear_faces/models/<제조사>/<파일>.webp
+장비 모델명으로 맞는 그림이 있으면 그 그림·슬롯 위치를, 없으면 위의 공용 사진을 쓴다 (매칭 규칙은 rack_faces.match 와 같음).
 SLOTS: 사진 크기에 대한 % (x, y, 너비, 높이). 기본값은 올린 사진(850×162, HPE DL380 계열 2U)을 재서 정함.
 Riser 아이디·슬롯은 후면 구성(rear.py)과 같다: r1 = 왼쪽 Riser(3슬롯), r2 = 가운데 Riser(3슬롯), r3 = 아래 슬롯 2개.
 """
@@ -60,7 +65,53 @@ def slots():
     return DEFAULT
 
 
-def meta():
+_models = {'mtime': None, 'items': []}
+
+
+def model_faces():
+    f = folder() / 'models' / 'index.json'
+    try:
+        mtime = f.stat().st_mtime
+    except OSError:
+        _models.update(mtime=None, items=[])
+        return []
+    if _models['mtime'] != mtime:
+        from .rack_faces import face_keys
+        try:
+            items = [e for e in json.loads(f.read_text(encoding='utf-8')) if isinstance(e, dict) and e.get('file')]
+        except ValueError:
+            items = []
+        for e in items:
+            e['_primary'], e['_words'] = face_keys(e.get('name', ''))
+        _models.update(mtime=mtime, items=items)
+    return _models['items']
+
+
+def model_face(model):
+    from .rack_faces import match
+    items = model_faces()
+    if not items or not (model or '').strip():
+        return None
+    e = match(model, '', None, 'server', pool=items)
+    if e and isinstance(e.get('layout'), dict) and model_image_path(e['file']):
+        return e
+    return None
+
+
+def model_image_path(rel):
+    base = (folder() / 'models').resolve()
+    p = (base / (rel or '')).resolve()
+    if base not in p.parents or p.suffix.lower() not in EXTS or not p.is_file():
+        return None
+    return p
+
+
+def meta(model=''):
+    e = model_face(model)
+    if e:
+        p = model_image_path(e['file'])
+        return {'photo': True, 'version': int(p.stat().st_mtime), 'layout': e['layout'],
+                'model_face': e['name'], 'stencil': e.get('stencil', ''), 'file': e['file']}
     p = photo_path()
     return {'photo': bool(p), 'version': int(p.stat().st_mtime) if p else 0, 'layout': slots()}
 

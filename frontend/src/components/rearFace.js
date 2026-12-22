@@ -2,20 +2,23 @@
 import { useEffect, useState } from 'react';
 import { apiFetch, apiJson } from '../api/client';
 
-let metaPromise = null;
-let imgUrl = null;
-export function loadRearFace(force) {
-  if (!metaPromise || force) {
-    metaPromise = apiJson('/api/rear-face/').then(async (m) => {
+// (2026-12-22) 장비 모델명을 같이 보내면 모델별 후면 그림·슬롯 위치가 오고, 없으면 공용 사진
+const metaCache = new Map(); // 모델명 → Promise<face>
+const imgCache = new Map();  // 그림 주소 → objectURL
+export function loadRearFace(force, model = '') {
+  if (force) { metaCache.clear(); imgCache.clear(); }
+  if (!metaCache.has(model)) {
+    metaCache.set(model, apiJson(`/api/rear-face/?model=${encodeURIComponent(model)}`).then(async (m) => {
       if (!m.photo) return { ...m, url: null };
-      if (!imgUrl || force) {
-        const r = await apiFetch(`/api/rear-face/img/?v=${m.version}`);
-        imgUrl = r.ok ? URL.createObjectURL(await r.blob()) : null;
+      const src = m.file ? `/api/rear-face/img/?file=${encodeURIComponent(m.file)}&v=${m.version}` : `/api/rear-face/img/?v=${m.version}`;
+      if (!imgCache.has(src)) {
+        const r = await apiFetch(src);
+        imgCache.set(src, r.ok ? URL.createObjectURL(await r.blob()) : null);
       }
-      return { ...m, url: imgUrl };
-    }).catch(() => ({ photo: false, url: null }));
+      return { ...m, url: imgCache.get(src) };
+    }).catch(() => ({ photo: false, url: null })));
   }
-  return metaPromise;
+  return metaCache.get(model);
 }
 
 // 사진 위치에 맞춰 risers 정리: 위치마다 Riser를 채우고(없으면 새 아이디), 슬롯 수는 사진 슬롯 수 이상
@@ -27,7 +30,7 @@ export function fitRisers(risers, layout) {
     if (r) {
       const cards = [...r.cards];
       while (cards.length < t.slots.length) cards.push(null);
-      return { ...r, kind: cards.length >= 3 ? 'riser3' : t.kind, cards };
+      return { ...r, kind: cards.length >= 4 ? 'riser4' : cards.length >= 3 ? 'riser3' : t.kind, cards };
     }
     let id = t.id;
     while (used.has(id)) { n += 1; id = `r${n}`; }
@@ -36,16 +39,16 @@ export function fitRisers(risers, layout) {
   }).concat(risers.slice(layout.risers.length));
 }
 
-export function useRearFace() {
+export function useRearFace(model = '') {
   const [face, setFace] = useState(null);
-  useEffect(() => { let live = true; loadRearFace().then((f) => { if (live) setFace(f); }); return () => { live = false; }; }, []);
+  useEffect(() => { let live = true; loadRearFace(false, model).then((f) => { if (live) setFace(f); }); return () => { live = false; }; }, [model]);
   const upload = (file) => {
     const fd = new FormData();
     fd.append('photo', file);
     return apiFetch('/api/rear-face/', { method: 'POST', body: fd }).then(async (r) => {
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || `서버 오류 (${r.status})`);
-      const f = await loadRearFace(true);
+      const f = await loadRearFace(true, model);
       setFace(f);
       return f;
     });
