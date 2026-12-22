@@ -6,7 +6,7 @@ from django.contrib.auth.models import User
 from django.test import TestCase
 
 from . import monday
-from .models import CustomerCode, MondaySync, PjtCode, SiteOffice
+from .models import CustomerCode, MondaySync, PjtCode, ProductVersion, SiteOffice
 from .monday import (DUP_ISSUE, MondayError, parse_code, site_map, sync_all, sync_customer_codes,
                      sync_pjt_codes)
 
@@ -42,6 +42,21 @@ CUSTOMERS = [
     cust(14, 'SECALL', 'SEC', 'ALL', 'FOU'),
     cust(15, 'SECALL', 'SEC', 'ALL', 'MEM'),
     cust(16, 'BOE', 'BOE', '', 'BOE'),
+]
+
+
+def prod(mid, code, name='', family='', status='', base='', desc=''):
+    # 연결 열(제품군)은 monday API처럼 text가 비고 display_value에 값이 온다
+    return {'id': str(mid), 'name': code, 'updated_at': '2024-01-15T00:07:31Z', 'group': {'title': '제품(버전)'},
+            'column_values': [{'id': 'text', 'text': name}, {'id': 'board_relation', 'text': None, 'display_value': family},
+                              {'id': 'color', 'text': status}, {'id': 'base___', 'text': base}, {'id': 'long_text', 'text': desc}]}
+
+
+PRODUCTS = [
+    prod(31, 'IRS30', 'Review Image', 'DMS', '종료', 'IRS30'),
+    prod(32, 'IRS40', 'Review Image', 'DMS', '진행', 'IRS40', '설명'),
+    prod(33, 'X-ABC10', 'Sample', 'PCC'),
+    prod(34, 'EMS'),
 ]
 
 
@@ -203,9 +218,11 @@ class CustomerSyncTests(TestCase):
         def boom(board_id):
             raise MondayError('보드 없음')
         with mock.patch.object(monday, 'pjt_groups', return_value=[]):
-            cust_log, pjt_log = sync_all(self.user, fetch_pjt=lambda b: SAMPLE, fetch_customer=boom)
+            cust_log, pjt_log, prod_log = sync_all(self.user, fetch_pjt=lambda b: SAMPLE, fetch_customer=boom,
+                                                    fetch_product=lambda b: PRODUCTS)
         self.assertFalse(cust_log.ok)
         self.assertTrue(pjt_log.ok)
+        self.assertTrue(prod_log.ok)
         self.assertEqual(PjtCode.objects.count(), 7)
 
 
@@ -256,17 +273,19 @@ class ApiTests(TestCase):
         self.client.force_login(self.admin)
         with mock.patch.object(monday, 'fetch_pjt_items', return_value=SAMPLE), \
                 mock.patch.object(monday, 'fetch_customer_items', return_value=CUSTOMERS), \
+                mock.patch.object(monday, 'fetch_product_items', return_value=PRODUCTS), \
                 mock.patch.object(monday, 'pjt_groups', return_value=[G26]):
             res = self.client.post('/api/core/pjt-codes/sync/')
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json()['sync']['pjt']['created'], 6)
         self.assertEqual(res.json()['sync']['cust']['created'], 6)
-        self.assertEqual(MondaySync.objects.filter(started_by=self.admin).count(), 2)
+        self.assertEqual(MondaySync.objects.filter(started_by=self.admin).count(), 3)
 
     def test_admin_sync_all_failed(self):
         self.client.force_login(self.admin)
         with mock.patch.object(monday, 'fetch_pjt_items', side_effect=MondayError('토큰 거부')), \
-                mock.patch.object(monday, 'fetch_customer_items', side_effect=MondayError('토큰 거부')):
+                mock.patch.object(monday, 'fetch_customer_items', side_effect=MondayError('토큰 거부')), \
+                mock.patch.object(monday, 'fetch_product_items', side_effect=MondayError('토큰 거부')):
             res = self.client.post('/api/core/pjt-codes/sync/')
         self.assertEqual(res.status_code, 502)
         self.assertEqual(res.json()['error'], '토큰 거부')
@@ -551,3 +570,75 @@ class GlobalSearchTests(TestCase):
     def test_login_required(self):
         from django.test import Client
         self.assertEqual(Client().get('/api/search/', {'q': 'psu'}).status_code, 401)
+
+
+class ProductVersionTests(TestCase):
+    """기준정보 › 미래로 제품 (2026-12-22)"""
+
+    def setUp(self):
+        self.admin = User.objects.create_user('admin', password='pw', is_staff=True)
+        self.member = User.objects.create_user('member', password='pw')
+
+    def test_split_product(self):
+        self.assertEqual(monday.split_product('ADC60'), ('ADC', '60'))
+        self.assertEqual(monday.split_product('X-Abc10'), ('X-ABC', '10'))
+        self.assertEqual(monday.split_product('EMS'), ('EMS', ''))
+
+    def test_sync(self):
+        log = monday.sync_products(self.admin, fetch=lambda b: PRODUCTS)
+        self.assertEqual((log.kind, log.ok, log.total, log.created, log.with_issues), ('prod', True, 4, 4, 1))
+        p = ProductVersion.objects.get(code='IRS40')
+        self.assertEqual((p.product, p.version, p.name, p.family, p.status, p.base_version, p.description),
+                         ('IRS', '40', 'Review Image', 'DMS', '진행', 'IRS40', '설명'))
+        self.assertEqual(ProductVersion.objects.get(code='EMS').issues, [monday.NO_VERSION_ISSUE])
+        log = monday.sync_products(self.admin, fetch=lambda b: PRODUCTS[1:])
+        self.assertEqual((log.created, log.updated, log.deactivated), (0, 0, 1))
+
+    @mock.patch.dict('os.environ', {'MONDAY_API_TOKEN': 'x'})
+    def test_relation_display_value_requested(self):
+        with mock.patch.object(monday, '_post', return_value={'boards': [{'items_page': {'cursor': None, 'items': []}}]}) as post:
+            monday.fetch_product_items('1')
+        self.assertIn('BoardRelationValue { display_value }', post.call_args.args[0])
+
+    def test_list_with_pjt_counts_and_pjt_only(self):
+        self.assertEqual(self.client.get('/api/core/products/').status_code, 401)
+        monday.sync_products(self.admin, fetch=lambda b: PRODUCTS)
+        sync_pjt_codes(self.admin, fetch=lambda b: SAMPLE, groups=[G26])
+        self.client.force_login(self.member)
+        d = self.client.get('/api/core/products/').json()
+        by = {p['code']: p for p in d['products']}
+        self.assertEqual((by['IRS40']['source'], by['IRS40']['pjt_count']), ('monday', 2))
+        self.assertEqual(by['IRS30']['pjt_count'], 0)
+        self.assertEqual((by['DMM60']['source'], by['DMM60']['pjt_count']), ('pjt', 1))   # 보드에 없고 PJT 코드에만
+        self.assertEqual(ProductVersion.objects.count(), 4)                               # 저장하지 않음
+        self.assertFalse(d['can_sync'])
+
+    def test_removed_from_board_but_used(self):
+        monday.sync_products(self.admin, fetch=lambda b: PRODUCTS)
+        monday.sync_products(self.admin, fetch=lambda b: PRODUCTS[:1])
+        sync_pjt_codes(self.admin, fetch=lambda b: SAMPLE, groups=[G26])
+        self.client.force_login(self.member)
+        by = [(p['code'], p['source'], p['is_active']) for p in self.client.get('/api/core/products/').json()['products']]
+        self.assertIn(('IRS40', 'pjt', True), by)
+        self.assertNotIn(('IRS40', 'monday', False), by)
+
+    def test_excel_import(self):
+        data = xlsx([
+            ['제품 버전'], ['제품(버전)'], ['Name', '상태', '제품군', 'BASE 버전', '맵핑 RD코드', '제품명', '제품 설명', '생성 로그'],
+            ['IRS40', '진행', 'DMS', 'IRS40', None, 'Review Image', '설명', 'x'],
+            ['EMS', None, None, None, None, None, None, 'x'],
+        ])
+        r = fileimport.import_file('prod', data, 'p.xlsx', apply=True)
+        self.assertEqual((r['read'], r['created'], r['with_issues'], r['missing_columns']), (2, 2, 1, []))
+        p = ProductVersion.objects.get(code='IRS40')
+        self.assertEqual((p.product, p.version, p.family, p.status, p.name), ('IRS', '40', 'DMS', '진행', 'Review Image'))
+        r = fileimport.import_file('prod', data, 'p.xlsx', apply=True)
+        self.assertEqual((r['created'], r['updated']), (0, 0))
+        r = fileimport.import_file('prod', fileimport.template_xlsx('prod'), 't.xlsx')
+        self.assertEqual((r['importing'], r['missing_columns']), (1, []))
+
+    def test_global_search(self):
+        monday.sync_products(self.admin, fetch=lambda b: PRODUCTS)
+        self.client.force_login(self.member)
+        g = {x['key']: x for x in self.client.get('/api/search/', {'q': 'irs4'}).json()['groups']}
+        self.assertEqual([i['open'] for i in g['master']['items']], [{'view': 'master', 'tab': 'products', 'q': 'IRS40'}])

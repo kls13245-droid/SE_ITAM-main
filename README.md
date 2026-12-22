@@ -118,6 +118,7 @@ python manage.py place_field_assets             # 실제 배치
    # MONDAY_PJT_GROUPS={year}년 매출, {next}년 매출        ({year}=올해, {next}=내년, 쉼표로 여러 그룹. 예: {year}년 매출, 2025년 매출. 비우면 전체)
    # MONDAY_PJT_BOARD_ID=5143996341
    # MONDAY_CUSTOMER_BOARD_ID=5560608175
+   # MONDAY_PRODUCT_BOARD_ID=5564157174
    ```
    토큰은 발급한 계정의 권한으로 동작하므로, 가능하면 두 보드만 볼 수 있는 전용 계정의 토큰을 씁니다.
 3. `python manage.py migrate` 후 서비스 재시작.

@@ -112,9 +112,41 @@ class SiteOffice(models.Model):
         return self.code
 
 
+class ProductVersion(models.Model):
+    """monday '제품 버전' 보드: 미래로 제품(솔루션)과 버전 (2026-12-22).
+
+    - code = monday 이름 그대로 (예: ADC60, M-ATOMS10). 끝 두 자리 숫자를 버전, 앞을 제품 약어로 나눈다.
+      끝이 두 자리 숫자가 아니면 버전을 비우고 확인할 점에 적는다.
+    - PJT 코드 세 번째 구간(제품3+버전2)과 같은 값이라 product+version 으로 PJT 코드와 이어진다.
+    - PJT 코드에는 있는데 이 보드에 없는 버전은 저장하지 않고, 목록을 보여 줄 때 PjtCode 에서 찾아 더한다.
+    """
+    monday_item_id = models.CharField(max_length=130, unique=True, verbose_name="monday 항목 ID")
+    code = models.CharField(max_length=60, db_index=True, verbose_name="제품+버전")
+    raw_name = models.CharField(max_length=255, blank=True, verbose_name="monday 원래 이름 (그대로)")
+    product = models.CharField(max_length=60, blank=True, db_index=True, verbose_name="제품 약어")
+    version = models.CharField(max_length=2, blank=True, verbose_name="버전")
+    name = models.CharField(max_length=200, blank=True, verbose_name="제품명")
+    family = models.CharField(max_length=100, blank=True, verbose_name="제품군")
+    status = models.CharField(max_length=50, blank=True, verbose_name="상태 (진행·완료·종료)")
+    base_version = models.CharField(max_length=100, blank=True, verbose_name="BASE 버전")
+    description = models.TextField(blank=True, verbose_name="제품 설명")
+    monday_updated_at = models.DateTimeField(null=True, blank=True, verbose_name="monday 수정 시각")
+    issues = models.JSONField(default=list, blank=True, verbose_name="확인할 점")
+    is_active = models.BooleanField(default=True, verbose_name="monday에 있음")
+    synced_at = models.DateTimeField(null=True, blank=True, verbose_name="마지막으로 가져온 시각")
+
+    class Meta:
+        verbose_name = "미래로 제품 버전"
+        verbose_name_plural = "미래로 제품 버전 (monday)"
+        ordering = ['product', 'version', 'code']
+
+    def __str__(self):
+        return self.code
+
+
 class MondaySync(models.Model):
     """monday에서 가져오기를 한 번 할 때마다 보드별로 한 줄 (누가·언제·몇 건)."""
-    KIND_CHOICES = [('pjt', 'PJT 코드'), ('cust', '고객사 코드'), ('site', '사업장')]
+    KIND_CHOICES = [('pjt', 'PJT 코드'), ('cust', '고객사 코드'), ('site', '사업장'), ('prod', '제품 버전')]
 
     kind = models.CharField(max_length=10, choices=KIND_CHOICES, default='pjt', verbose_name="대상")
     board_id = models.CharField(max_length=30, blank=True, verbose_name="monday 보드 ID")

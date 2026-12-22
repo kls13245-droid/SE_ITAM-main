@@ -60,7 +60,7 @@ export const NAV = [
   },
   {
     key: 'master', icon: Database, label: '기준정보', subs: [
-      { key: 'codes', icon: Tags, tone: 'pink', label: '코드·품목', desc: 'PJT·CIS 코드·Part·슬롯·모델 Spec', tabs: [{ view: 'master' }] },
+      { key: 'codes', icon: Tags, tone: 'pink', label: '코드·품목', desc: 'PJT·CIS 코드·미래로 제품·Part·슬롯·모델 Spec', tabs: [{ view: 'master' }] },
       { key: 'life', icon: Hourglass, tone: 'emerald', label: '수명관리', desc: '만료·워런티·EOL·EOSL', tabs: [{ view: 'lifecycle' }] },
       { key: 'sw', icon: KeyRound, tone: 'indigo', label: 'S/W 라이선스', desc: '영구·구독 라이선스 관리대장', tabs: [{ view: 'swlicense' }] },
     ],

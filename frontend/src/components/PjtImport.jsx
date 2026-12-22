@@ -11,8 +11,8 @@ import FileButton from './FileButton';
  *  - PJT 코드: 파일에 있는 그룹 중 넣을 그룹을 고른다 (기본: 올해 매출 그룹이 있으면 그것만).
  *  - 파일에 없는 기존 코드는 그대로 둔다. 체크하면 '사라짐'으로 표시한다.
  */
-const KIND_LABEL = { pjt: 'PJT 코드', cust: '고객사 코드', site: '사업장' };
-const BOARD = { pjt: "'프로젝트 코드'", cust: "'고객사 코드'", site: "'사업장'" };
+const KIND_LABEL = { pjt: 'PJT 코드', cust: '고객사 코드', site: '사업장', prod: '제품 버전' };
+const BOARD = { pjt: "'프로젝트 코드'", cust: "'고객사 코드'", site: "'사업장'", prod: "'제품 버전'" };
 const th = 'px-2 py-1.5 text-left text-xs font-semibold text-slate-500 whitespace-nowrap';
 const td = 'px-2 py-1 text-xs text-slate-700 whitespace-nowrap';
 
@@ -28,8 +28,8 @@ async function postImport(kind, file, { groups, deactivate, apply }) {
   return data;
 }
 
-export default function PjtImport({ onClose, onApplied, showToast }) {
-  const [kind, setKind] = useState('pjt');
+export default function PjtImport({ initialKind = 'pjt', onClose, onApplied, showToast }) {
+  const [kind, setKind] = useState(initialKind);
   const [file, setFile] = useState(null);
   const [result, setResult] = useState(null);
   const [deactivate, setDeactivate] = useState(false);
@@ -139,7 +139,7 @@ export default function PjtImport({ onClose, onApplied, showToast }) {
                 <table className="min-w-full">
                   <thead className="bg-slate-50">
                     <tr>
-                      {kind === 'site' ? <><th className={th}>사업장</th><th className={th}>사이트</th><th className={th}>설명</th></> : <>
+                      {kind === 'prod' ? ['제품+버전', '제품명', '제품군', '상태', 'BASE 버전'].map(t => <th key={t} className={th}>{t}</th>) : kind === 'site' ? <><th className={th}>사업장</th><th className={th}>사이트</th><th className={th}>설명</th></> : <>
                         <th className={th}>코드</th><th className={th}>고객사</th>
                         {kind === 'cust' && <th className={th}>사이트</th>}<th className={th}>라인</th>
                         {kind === 'pjt' && <><th className={th}>그룹</th><th className={th}>코드 구분</th><th className={th}>상태</th></>}
@@ -150,7 +150,7 @@ export default function PjtImport({ onClose, onApplied, showToast }) {
                   <tbody className="divide-y divide-slate-100">
                     {result.sample.map((r, i) => (
                       <tr key={i}>
-                        {kind === 'site' ? <><td className={td}>{r.code}</td><td className={`${td} font-mono`}>{r.site}</td><td className={td}>{r.description}</td></> : <>
+                        {kind === 'prod' ? ['code', 'name', 'family', 'status', 'base_version'].map(k => <td key={k} className={td}>{r[k]}</td>) : kind === 'site' ? <><td className={td}>{r.code}</td><td className={`${td} font-mono`}>{r.site}</td><td className={td}>{r.description}</td></> : <>
                           <td className={`${td} font-mono`}>{r.code}</td><td className={`${td} font-mono`}>{r.customer}</td>
                           {kind === 'cust' && <td className={`${td} font-mono`}>{r.site}</td>}<td className={`${td} font-mono`}>{r.line}</td>
                           {kind === 'pjt' && <><td className={td}>{r.monday_group}</td><td className={td}>{r.code_type}</td><td className={td}>{r.monday_status}</td></>}

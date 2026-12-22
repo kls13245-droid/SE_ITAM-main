@@ -4,9 +4,9 @@ from urllib.parse import quote
 from django.http import HttpResponse, JsonResponse
 
 from assets.views import api, error
-from .models import CustomerCode, MondaySync, PjtCode, SiteOffice
+from .models import CustomerCode, MondaySync, PjtCode, ProductVersion, SiteOffice
 from .fileimport import KINDS, import_file, template_xlsx
-from .monday import customer_board_id, is_configured, pjt_board_id, pjt_groups, site_map, sync_all
+from .monday import customer_board_id, is_configured, pjt_board_id, pjt_groups, product_board_id, site_map, sync_all
 
 
 def _dt(v):
@@ -142,9 +142,36 @@ def site_offices(request):
     } for o in sorted(_active(request, SiteOffice.objects.all()), key=lambda o: (not o.site, o.site, o.code))]})
 
 
+@api('GET')
+def products(request):
+    """미래로 제품·버전 목록 (monday '제품 버전' 보드) + 그 버전을 쓰는 PJT 코드 수.
+
+    PJT 코드에는 있는데 제품 버전 보드에 없는 버전도 source='pjt' 줄로 더한다 (저장하지 않음).
+    보드에서 사라진 제품이라도 같은 버전이면 'PJT 코드에만 있음'으로 보여 준다.
+    """
+    used = {}
+    for key in PjtCode.objects.filter(is_active=True).exclude(product='').values_list('product', 'version'):
+        used[key] = used.get(key, 0) + 1
+    rows = [{
+        'id': p.id, 'source': 'monday', 'code': p.code, 'product': p.product, 'version': p.version, 'name': p.name,
+        'family': p.family, 'status': p.status, 'base_version': p.base_version, 'description': p.description,
+        'issues': p.issues, 'is_active': p.is_active, 'pjt_count': used.get((p.product, p.version), 0),
+    } for p in _active(request, ProductVersion.objects.all())]
+    known = set(ProductVersion.objects.filter(is_active=True).values_list('product', 'version'))
+    rows += [{
+        'id': f'pjt:{product}{version}', 'source': 'pjt', 'code': f'{product}{version}', 'product': product,
+        'version': version, 'name': '', 'family': '', 'status': '', 'base_version': '', 'description': '',
+        'issues': [], 'is_active': True, 'pjt_count': n,
+    } for (product, version), n in used.items() if (product, version) not in known]
+    rows.sort(key=lambda r: (r['product'], r['version'], r['code']))
+    return JsonResponse({'products': rows, 'board_id': product_board_id(), 'last_sync': _last('prod'),
+                         'last_ok_sync': _last('prod', ok=True), 'configured': is_configured(),
+                         'can_sync': _is_admin(request.user)})
+
+
 @api('POST')
 def pjt_codes_sync(request):
-    """관리자만: monday '고객사 코드'·'프로젝트 코드' 보드에서 지금 가져온다."""
+    """관리자만: monday '고객사 코드'·'프로젝트 코드'·'제품 버전' 보드에서 지금 가져온다."""
     if not _is_admin(request.user):
         return error('관리자만 monday에서 가져올 수 있습니다.', 403)
     logs = sync_all(user=request.user)
