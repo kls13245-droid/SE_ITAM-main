@@ -51,7 +51,8 @@ const rowGroup = (it) => (it.block === 'etc' ? etcGroup(it.kind) : '스위치');
 // 기존 장비(이미 보유, 구매 안 함) / 신규 장비. License는 서버 줄의 구분으로 보유·구매 수량을 나눠 계산한다
 const ORIGIN_LABEL = { new: '신규', existing: '기존', mixed: '변경(증설)' };
 const isOld = (it) => it.origin === 'existing';
-const oldRow = (it) => (isOld(it) ? 'bg-amber-50/60' : '');
+// 줄 바탕색: 기존 장비는 노란색, 나머지는 한 줄씩 번갈아 옅은 회색 (n = 표 안에서 몇 번째 장비인지)
+const rowBg = (it, n) => (isOld(it) ? 'bg-amber-50/60' : n % 2 ? 'bg-slate-100' : '');
 // 원본(PPT·엑셀에서 가져온 줄) / 추가(화면에서 '줄 추가'·복사로 넣은 줄)
 function SrcTag({ it }) {
   return it.from_source
@@ -137,6 +138,7 @@ function SlotBadge({ r }) {
 const th = 'px-1.5 py-1.5 text-[11px] font-bold text-slate-500 whitespace-nowrap text-left';
 const td = 'px-1 py-1 align-middle';
 const tdTop = 'px-1 py-1 align-top';
+const rowLine = 'border-b border-slate-300'; // 장비 한 줄마다 구분선 (스토리지는 디스크가 여러 줄이어도 장비 단위로 한 번)
 const fmt = (v) => (v === null || v === undefined || v === '' ? '-' : String(v));
 
 // 입력칸·표 조각 (컴포넌트 밖에 두어야 입력할 때 칸이 다시 만들어지지 않아 커서가 유지된다)
@@ -861,15 +863,15 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
       {/* 서버 */}
       <Section onAdd={() => add('server')} label="서버" count={servers.length}>
         <table className="text-xs">
-          <thead className="bg-white border-b border-slate-100"><tr>
+          <thead className="bg-white border-b border-slate-300"><tr>
             {projHead('server')}{['', '기존/신규', '장비명', '제조사', '모델', '수량', 'OS', '장비 구분', 'CPU', '클럭 / 코어', 'CPU 수', '메모리', '수', 'Total',
               'Disk (종류 · 크기 · 단위 · 수)', 'HBA (제품 · 수)', 'NIC (종류 · 수)', 'GPU (제품 · 수)', 'PCIe 슬롯 (1대 기준)', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
-            {servers.map(it => {
+            {servers.map((it, n) => {
               const d = it.data, k = it._k, cc = calcOf[k];
               return (
-                <tr key={k} {...dropOf(it)} className={`border-b border-slate-50 ${oldRow(it)} ${dropLine(it)}`}>
+                <tr key={k} {...dropOf(it)} className={`${rowLine} ${rowBg(it, n)} ${dropLine(it)}`}>
                   {projCell(it)}<GripCell drag={dragOf(it)} />
                   <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} />
                     {cc.origin === 'mixed' && <div className="text-[10px] font-bold text-red-600 whitespace-nowrap">변경(증설)</div>}</td>
@@ -942,7 +944,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
         </div>
         <div className="overflow-x-auto">
           <table className="text-xs">
-            <thead className="bg-white border-b border-slate-100"><tr>
+            <thead className="bg-white border-b border-slate-300"><tr>
               <th className={th}>장비명</th><th className={th} title="기존 장비 서버에서 나온 수량은 이미 보유한 라이선스로 보고 구매 수량에서 뺍니다.">기존/신규</th><th className={th}>VM 설치</th><th className={th}>CPU 수</th>
               <th className={th} title="베어메탈이면 Windows 서버 1대 = 1, VM 호스트면 Windows VM 수">Windows</th>
               <th className={th} title="RHEL(유상) — 베어메탈이면 RHEL 서버 1대 = 1, VM 호스트면 RHEL VM 수. RHEL 라이선스가 계산됩니다.">RHEL</th>
@@ -955,10 +957,10 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
             </tr></thead>
             <tbody>
               {servers.length === 0 && <tr><td colSpan={8 + swProducts.length} className="p-4 text-center text-slate-400">서버 줄을 먼저 추가해 주세요.</td></tr>}
-              {servers.map(it => {
+              {servers.map((it, n) => {
                 const d = it.data, k = it._k, cc = calcOf[k];
                 return (
-                  <tr key={k} className={`border-b border-slate-50 ${oldRow(it)}`}>
+                  <tr key={k} className={`${rowLine} ${rowBg(it, n)}`}>
                     <td className={`${td} font-medium text-slate-700 whitespace-nowrap`}>{it.name || '(장비명 없음)'}</td>
                     <td className={td}>{isOld(it) ? <span className="text-amber-700 font-medium">기존</span> : <Auto>신규</Auto>}</td>
                     <td className={td}><Auto>{cc.vm ? 'O' : '-'}</Auto></td>
@@ -1003,15 +1005,15 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
       {/* 스토리지 */}
       <Section onAdd={() => add('storage')} label="스토리지" count={of('storage').length}>
         <table className="text-xs">
-          <thead className="bg-white border-b border-slate-100"><tr>
+          <thead className="bg-white border-b border-slate-300"><tr>
             {projHead('storage')}{['', '기존/신규', '장비명', '용도', '제조사', '모델', '수량', '디스크 구분', '디스크: 종류', '크기', '단위', '개수', 'Usable (입력)', '가용율', 'Total / Usable', '디스크 용도', '', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
-            {of('storage').map(it => {
+            {of('storage').map((it, n) => {
               const k = it._k, cc = calcOf[k], disks = it.data.disks || [];
               return disks.map((dk, i) => (
                 <tr key={`${k}-${i}`} {...dropOf(it, i === 0, i === disks.length - 1)}
-                  className={`${i === disks.length - 1 ? 'border-b border-slate-100' : ''} ${oldRow(it)} ${dropLine(it, i === 0, i === disks.length - 1)}`}>
+                  className={`${i === disks.length - 1 ? rowLine : ''} ${rowBg(it, n)} ${dropLine(it, i === 0, i === disks.length - 1)}`}>
                   {i === 0 ? <>{projCell(it)}<GripCell drag={dragOf(it)} /></> : <>{multi && <td />}<td /></>}
                   {i === 0 ? <>
                     <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} />
@@ -1072,18 +1074,18 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
       {['etc', 'nw'].map(block => (
         <Section key={block} onAdd={() => add(block)} label={BLOCKS.find(b => b[0] === block)[1]} count={of(block).length}>
           <table className="text-xs">
-            <thead className="bg-white border-b border-slate-100"><tr>
+            <thead className="bg-white border-b border-slate-300"><tr>
               {projHead(block)}{['', '기존/신규', '유형', '장비명', '용도', '제조사', '모델', 'Spec', '수량', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
             </tr></thead>
             <tbody>
-              {of(block).map(it => {
+              {of(block).map((it, n) => {
                 const k = it._k, cc = calcOf[k];
                 const group = block === 'etc' ? etcGroup(it.kind) : '스위치';
                 const makerLists = block === 'etc' ? (it.kind ? [`제조사_${it.kind}`] : null) : nwMakerLists(it.kind);
                 const link = it.model ? modelSpecs[linkKey(group, it.maker, it.model)] : null;
                 const spec = (it.data || {}).spec || '';
                 return (
-                  <tr key={k} {...dropOf(it)} className={`border-b border-slate-50 ${oldRow(it)} ${dropLine(it)}`}>
+                  <tr key={k} {...dropOf(it)} className={`${rowLine} ${rowBg(it, n)} ${dropLine(it)}`}>
                     {projCell(it)}<GripCell drag={dragOf(it)} />
                     <td className={td}><OriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                     <td className={td}>
@@ -1150,14 +1152,14 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
           </div>
         )}
         <table className="text-xs">
-          <thead className="bg-white border-b border-slate-100"><tr>
+          <thead className="bg-white border-b border-slate-300"><tr>
             {projHead('license')}{['', '기존/신규', '유형', '제조사', '제품', '버전', 'Edition', '수량 기준 (SW 수량 산정)', '전체 수량', '구매', '보유', '구분', '라이선스', '단위', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
-            {of('license').map(it => {
+            {of('license').map((it, n) => {
               const d = it.data, k = it._k, cc = calcOf[k];
               return (
-                <tr key={k} {...dropOf(it)} className={`border-b border-slate-50 ${isOld(it) ? 'bg-amber-50/60' : ''} ${dropLine(it)}`}>
+                <tr key={k} {...dropOf(it)} className={`${rowLine} ${rowBg(it, n)} ${dropLine(it)}`}>
                   {projCell(it)}<GripCell drag={dragOf(it)} />
                   <td className={td}><LicenseOriginSel v={it.origin} on={v => setField(k, 'origin', v)} /><SrcTag it={it} /></td>
                   <td className={td}>
