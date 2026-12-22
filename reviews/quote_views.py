@@ -73,11 +73,30 @@ def round_quotes(request, round_id):
 @api('DELETE')
 def quote_detail(request, quote_id):
     q = Quote.objects.select_related('round').get(id=quote_id)
-    rnd, f = q.round, q.file
+    if q.merged_into_id:
+        raise ValidationError('합쳐진 견적입니다. 먼저 합치기를 풀어 주세요.')
+    rnd = q.round
+    files = [p.file for p in qs.quote_parts(q) if p.file]   # 합친 원본 파일까지
     q.delete()
-    if f:
+    for f in files:
         f.storage.delete(f.name)
     return JsonResponse(qs.round_summary(rnd))
+
+
+@api('POST')
+def quote_merge(request, quote_id):
+    """견적 합치기: body {quotes: [합칠 견적 id…]} → 이 견적으로 합침"""
+    q = Quote.objects.select_related('round').get(id=quote_id)
+    qs.merge_quotes(q, body(request).get('quotes') or [])
+    return JsonResponse(qs.round_summary(q.round))
+
+
+@api('POST')
+def quote_unmerge(request, quote_id):
+    """합치기 풀기: 합쳐진 견적 id"""
+    q = Quote.objects.select_related('round').get(id=quote_id)
+    qs.unmerge_quote(q)
+    return JsonResponse(qs.round_summary(q.round))
 
 
 @api('GET')
@@ -97,11 +116,11 @@ def line_dict(ln):
     return {'id': ln.id, 'row': ln.row, 'group': ln.group_id, 'label': ln.label, 'part_no': ln.part_no, 'desc': ln.desc,
             'qty': ln.qty, 'unit_supply': ln.unit_supply, 'amount_supply': ln.amount_supply, 'per_unit': ln.per_unit,
             'head': ln.head, 'category': ln.category, 'auto_category': ln.auto_category, 'spec_item': ln.spec_item_id,
-            'target_group': ln.target_group_id, 'part_key': ln.part_key, 'warn': ln.warn}
+            'target_group': ln.target_group_id, 'part_key': ln.part_key, 'warn': ln.warn, 'src_quote': ln.src_quote_id}
 
 
 def group_dict(g):
-    return {'id': g.id, 'label': g.label, 'desc': g.desc, 'qty': g.qty, 'kind': g.kind,
+    return {'id': g.id, 'label': g.label, 'desc': g.desc, 'qty': g.qty, 'kind': g.kind, 'src_quote': g.src_quote_id,
             'spec_items': [o.id for o in g.spec_items.all()]}
 
 
@@ -211,7 +230,7 @@ def price_rows_excel(request):
 # ---------------------------------------------------------------------------
 def _quote_case_dict(c):
     rnd = max(c.quote_rounds.all(), key=lambda r: r.no, default=None)
-    quotes = list(rnd.quotes.all()) if rnd else []
+    quotes = list(qs.visible_quotes(rnd)) if rnd else []
     adopted = qs.adopted_quote(c)
     adopted_d = None
     if adopted:
