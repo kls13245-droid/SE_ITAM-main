@@ -8,6 +8,8 @@
   부품 이름   : 선택 목록 표기 그대로 (메모리 'DDR5 32' 등 이름 관리자 규칙상 단위 없음, 화면·문서에서 단위를 붙임).
                 GPU는 모델만 ('L4 24GB' → 'L4')
   SAN Spec    : 활성 포트 수 '(24Active)'는 라이선스라 Spec에서 떼어 구매 사양 'active' 칸에 둔다
+  Rack Spec   : 함께 공급하는 PDU '/32A PDU * 4ea'는 Spec에서 떼어 'pdu_amp'·'pdu_qty' 칸에 둔다 (2026-12-22)
+                문서(엑셀·PPT)·랙 실장도·납품 비교에는 doc_spec()으로 다시 이어 쓴 글자를 쓴다
 
 norm_model()은 (표준 표기, 메모)를 돌려준다. 표준을 정할 수 없으면 표기는 그대로 두고 메모에 '확인 필요' 사유.
 """
@@ -137,3 +139,48 @@ def join_active(spec, active):
     except (TypeError, ValueError):
         return s
     return f'{s} ({n}Active)' if s and n > 0 else s
+
+
+_PDU = re.compile(r'\s*/\s*(\d+)\s*A\s*PDU(?:\s*[*x×]\s*(\d+)\s*(?:ea)?)?\s*$', re.I)
+
+
+def split_pdu(spec):
+    """Rack Spec 끝의 PDU 구성을 뗀다: '42U/600mm x 1075mm/32A PDU * 4ea' → ('42U/600mm x 1075mm', 32, 4)"""
+    s = _squash(spec)
+    m = _PDU.search(s)
+    if not m:
+        return s, None, None
+    return s[:m.start()].strip(), int(m.group(1)), (int(m.group(2)) if m.group(2) else None)
+
+
+def join_pdu(spec, amp, qty):
+    s = _squash(spec)
+    try:
+        a = int(float(amp))
+    except (TypeError, ValueError):
+        return s
+    if not s or a <= 0:
+        return s
+    try:
+        n = int(float(qty))
+    except (TypeError, ValueError):
+        n = 0
+    return f'{s}/{a}A PDU' + (f' * {n}ea' if n > 0 else '')
+
+
+def split_spec(text):
+    """엑셀·PPT에서 읽은 Spec 글자 → (Spec, 따로 둘 칸 dict). SAN 활성 포트·Rack PDU"""
+    base, active = split_active(text)
+    extra = {'active': active} if active else {}
+    base, amp, qty = split_pdu(base)
+    if amp:
+        extra['pdu_amp'] = amp
+        if qty:
+            extra['pdu_qty'] = qty
+    return base, extra
+
+
+def doc_spec(data):
+    """구매 사양 ETC·NW 줄 data → 문서·계산에 쓰는 Spec 글자 (떼어 둔 칸을 다시 이어 붙임)"""
+    d = data or {}
+    return join_active(join_pdu(d.get('spec'), d.get('pdu_amp'), d.get('pdu_qty')), d.get('active'))

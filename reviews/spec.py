@@ -11,7 +11,7 @@ items는 dict 목록이다. 키: block, kind, name, usage, maker, model, qty, no
 import math
 import re
 
-from catalog.spec_norm import join_active, split_active
+from catalog.spec_norm import doc_spec, split_spec
 
 import openpyxl
 from openpyxl.formatting.rule import FormulaRule
@@ -1267,7 +1267,7 @@ def build_workbook(case_title, items, master=None, cpus=None, dist=False, projec
             c = calc_of[id(it)]
             for col, v in {'B': it.get('kind'), 'C': it.get('name') or c['name'], 'D': it.get('usage') or c['usage'],
                            'E': it.get('maker'), 'F': it.get('model'), 'G': clean_num(num(it.get('qty'))),
-                           'I': join_active((it.get('data') or {}).get('spec'), (it.get('data') or {}).get('active')), 'AE': it.get('note'), 'AN': c['codes']['etc'],
+                           'I': doc_spec(it.get('data')), 'AE': it.get('note'), 'AN': c['codes']['etc'],
                            ORIGIN_COL: ORIGIN_LABEL[c['origin']],
                            PPT_USE_COL: use_of(it)}.items():
                 _put(ws, f'{col}{r}', v)
@@ -2285,8 +2285,8 @@ def read_items(values_wb, formulas_wb=None):
                 it['name'] = ''
             d = text(v(r, 'D'))
             it['usage'] = '' if d == auto_use else d
-            spec_t, active = split_active(text(v(r, 'I')))   # SAN '(24Active)' = 라이선스 칸
-            it['data'] = {'spec': spec_t, **({'active': active} if active else {})}
+            spec_t, extra = split_spec(text(v(r, 'I')))   # SAN '(24Active)' = 라이선스 칸, Rack PDU = PDU 칸
+            it['data'] = {'spec': spec_t, **extra}
         else:
             it['name'] = '' if c == '-' else c
             d = text(v(r, 'D'))
