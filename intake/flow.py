@@ -23,6 +23,7 @@ from django.utils import timezone
 
 from assets.services import ValidationError
 
+from catalog import mem_spec
 from .models import IntakeRack, IntakeServer
 
 TYPE_BY_BLOCK = {'server': 'server', 'storage': 'storage', 'nw': 'switch'}
@@ -265,6 +266,9 @@ def transfer(rack, data, user=None, dry_run=False):
             specs = {'asset_type': RACK_TYPE.get(s.asset_type, 'server'), 'serial_number': sn,
                      'mgmt_ip': _clean_ip(setup.get('bmc')), 'public_ip': _clean_ip(setup.get('ip')),
                      'private_ip': '', 'virtual_ip': '', 'os_version': '', 'power_w': '', 'public_lan': '', 'private_lan': ''}
+            mems = [m.spec() for m in s.memories.all()]
+            if mems:      # 확정한 메모리 → 사이트 현황 장비 '메모리' 칸 (유지보수 때 조회)
+                specs['ram'] = mem_spec.rows_label(mems)
             if fa:
                 specs['field_asset_id'] = fa.id
             macs = [f"{m.port} {m.mac}".strip() for m in s.macs.all()]

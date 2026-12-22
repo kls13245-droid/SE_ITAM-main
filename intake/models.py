@@ -172,3 +172,30 @@ class IntakePart(models.Model):
 
     def __str__(self):
         return f'{self.category} {self.model} x{self.qty}'
+
+
+class IntakeMemory(models.Model):
+    """장비 한 대에 실제로 꽂힌 메모리 (확정 값, 2026-12-22). 규격이 같은 모듈은 한 줄.
+    견적·납품확인서 값을 미리 보여 주고 사람이 확정하면 저장한다. Parts 파일을 다시 올리면 IntakePart 는
+    통째로 바뀌므로 따로 둔다. 유지보수 때 S/N으로 찾아 같은 규격 부품을 요청하는 데 쓴다."""
+    server = models.ForeignKey(IntakeServer, on_delete=models.CASCADE, related_name='memories', verbose_name="장비")
+    order = models.PositiveIntegerField(default=0, verbose_name="순서")
+    gen = models.CharField(max_length=8, blank=True, verbose_name="세대 (DDR4·DDR5)")
+    gb = models.PositiveIntegerField(verbose_name="모듈 용량 (GB)")
+    mts = models.PositiveIntegerField(null=True, blank=True, verbose_name="속도 (MT/s)")
+    rank = models.PositiveSmallIntegerField(null=True, blank=True, verbose_name="랭크")
+    width = models.PositiveSmallIntegerField(null=True, blank=True, verbose_name="칩 폭 (x4·x8)")
+    module_type = models.CharField(max_length=8, blank=True, verbose_name="종류 (RDIMM·UDIMM)")
+    qty = models.PositiveIntegerField(default=1, verbose_name="수량")
+    confirmed_by = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True,
+                                     related_name='+', verbose_name="확정한 사람")
+    confirmed_at = models.DateTimeField(auto_now_add=True, verbose_name="확정 시각")
+    history = HistoricalRecords()
+
+    class Meta:
+        ordering = ['server', 'order', 'id']
+        verbose_name = verbose_name_plural = "사내 입고 장비 메모리"
+
+    def spec(self):
+        return {'gen': self.gen or None, 'gb': self.gb, 'mts': self.mts, 'rank': self.rank, 'width': self.width,
+                'type': self.module_type or None, 'qty': self.qty}

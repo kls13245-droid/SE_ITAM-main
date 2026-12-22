@@ -6,6 +6,7 @@ GET/PUT/DELETE /api/intake/racks/<id>/    랙 자세히(장비·MAC·파일·프
 POST /api/intake/racks/<id>/servers/      장비 올리기
 PUT/DELETE /api/intake/servers/<id>/      장비 고치기 / 지우기 (MAC·Parts 파일도 함께)
 PUT  /api/intake/servers/<id>/macs/       장비 MAC 목록 통째로 저장
+PUT  /api/intake/servers/<id>/memory/     장비 메모리 확정 {rows:[{gen,gb,mts,rank,width,type,qty}]} — 빈 목록이면 확정 풀기
 POST /api/intake/racks/<id>/macs/paste/   붙여넣기 {text, apply, replace} — apply 없으면 미리 보기만
 POST /api/intake/racks/<id>/parts/        Parts 정보: multipart file (+apply, mapping JSON, fill) — apply 없으면 읽어서 미리 보기만
 POST /api/intake/files/                   파일 올리기 (multipart: kind, target, file, note)
@@ -110,6 +111,14 @@ def server_macs(request, server_id):
     s = IntakeServer.objects.select_related('rack').get(id=server_id)
     macs = sv.replace_macs(s, body(request).get('macs'))
     return _rack_response(s.rack, selected=s.id, warnings=sv.mac_warnings(macs, s.id))
+
+
+@api('PUT')
+def server_memory(request, server_id):
+    from .memory import save
+    s = IntakeServer.objects.select_related('rack').get(id=server_id)
+    save(s, body(request).get('rows'), user=request.user)
+    return _rack_response(s.rack, selected=s.id)
 
 
 @api('POST')

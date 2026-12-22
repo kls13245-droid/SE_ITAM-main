@@ -170,7 +170,8 @@ def line_dict(ln):
     return {'id': ln.id, 'row': ln.row, 'group': ln.group_id, 'label': ln.label, 'part_no': ln.part_no, 'desc': ln.desc,
             'qty': ln.qty, 'unit_supply': ln.unit_supply, 'amount_supply': ln.amount_supply, 'per_unit': ln.per_unit,
             'head': ln.head, 'category': ln.category, 'auto_category': ln.auto_category, 'spec_item': ln.spec_item_id,
-            'target_group': ln.target_group_id, 'part_key': ln.part_key, 'warn': ln.warn, 'src_quote': ln.src_quote_id}
+            'target_group': ln.target_group_id, 'part_key': ln.part_key, 'warn': ln.warn, 'src_quote': ln.src_quote_id,
+            'mem': qs.line_mem(ln) if ln.category == 'memory' and not ln.head else None, 'mem_edited': bool(ln.mem)}
 
 
 def group_dict(g):
@@ -198,6 +199,8 @@ def line_update(request, line_id):
         kw['spec_item_id'] = d['spec_item']
     if 'target_group' in d:
         kw['target_group_id'] = d['target_group']
+    if 'mem' in d:
+        kw['mem'] = d['mem']
     qs.set_line(ln, category=d.get('category'), **kw)
     _touch(ln.quote.round.case_id)
     return JsonResponse({'line': line_dict(ln)})
