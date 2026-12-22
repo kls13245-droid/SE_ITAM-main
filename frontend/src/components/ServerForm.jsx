@@ -1,5 +1,5 @@
 import React from 'react';
-import { Edit, Plus, X, Save, Server, Database, Network, Copy, Activity } from 'lucide-react';
+import { Edit, Plus, X, Save, Server, Database, Network, Copy, Activity, Monitor, CheckCircle2, XCircle } from 'lucide-react';
 import ModelPicker from './ModelPicker';
 
 export default function ServerForm({
@@ -17,6 +17,16 @@ export default function ServerForm({
   onPortSave,
   renderSwitchPorts,
 }) {
+  const isKvm = editForm.specs?.asset_type === 'kvm';
+  const set = (field, value, isSpec = false) => onFormChange({ target: { value } }, field, isSpec);
+  // KVM 은 1U 고정, 상태는 가동 중(OPER) / 사용 불가(MAINT) 둘 중 하나 (2026-12-22 강민수)
+  const pickType = (e) => {
+    onFormChange(e, 'asset_type', true);
+    if (e.target.value === 'kvm') {
+      set('size_u', 1);
+      if (!['OPER', 'MAINT'].includes(editForm.status)) set('status', 'OPER');
+    }
+  };
   return (
 <div className="animate-in fade-in slide-in-from-right-4 duration-300">
                     <div className="flex justify-between items-center mb-6 pb-4 border-b border-slate-200">
@@ -27,6 +37,7 @@ export default function ServerForm({
                       </div>
                     </div>
 
+                    {!isKvm && <>
                     <div className="mb-6 p-4 bg-blue-50/50 border border-blue-100 rounded-xl flex justify-between items-center">
                       <div>
                         <span className="text-xs font-bold text-blue-700 uppercase tracking-widest flex items-center mb-1"><Save size={14} className="mr-1"/> 템플릿(프리셋) 관리</span>
@@ -47,24 +58,50 @@ export default function ServerForm({
                         ))}
                       </div>
                     )}
+                    </>}
                     
                     <div className="mb-6 bg-slate-50 p-4 rounded-xl border border-slate-200">
                       <label className="block text-xs font-bold text-slate-700 mb-2">자산 유형 (Asset Type) 선택</label>
                       <div className="flex gap-4">
                         <label className={`flex-1 flex items-center justify-center p-3 rounded-lg border-2 cursor-pointer transition-all ${editForm.specs?.asset_type === 'server' || !editForm.specs?.asset_type ? 'border-blue-500 bg-blue-50 text-blue-700 font-bold shadow-sm' : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-600'}`}>
-                          <input type="radio" name="asset_type" value="server" className="hidden" checked={editForm.specs?.asset_type === 'server' || !editForm.specs?.asset_type} onChange={(e) => onFormChange(e, 'asset_type', true)} />
+                          <input type="radio" name="asset_type" value="server" className="hidden" checked={editForm.specs?.asset_type === 'server' || !editForm.specs?.asset_type} onChange={pickType} />
                           <Server size={18} className="mr-2" /> 서버 (Server)
                         </label>
                         <label className={`flex-1 flex items-center justify-center p-3 rounded-lg border-2 cursor-pointer transition-all ${editForm.specs?.asset_type === 'storage' ? 'border-indigo-500 bg-indigo-50 text-indigo-700 font-bold shadow-sm' : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-600'}`}>
-                          <input type="radio" name="asset_type" value="storage" className="hidden" checked={editForm.specs?.asset_type === 'storage'} onChange={(e) => onFormChange(e, 'asset_type', true)} />
+                          <input type="radio" name="asset_type" value="storage" className="hidden" checked={editForm.specs?.asset_type === 'storage'} onChange={pickType} />
                           <Database size={18} className="mr-2" /> 스토리지 (Storage)
                         </label>
                         <label className={`flex-1 flex items-center justify-center p-3 rounded-lg border-2 cursor-pointer transition-all ${editForm.specs?.asset_type === 'switch' ? 'border-emerald-500 bg-emerald-50 text-emerald-700 font-bold shadow-sm' : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-600'}`}>
-                          <input type="radio" name="asset_type" value="switch" className="hidden" checked={editForm.specs?.asset_type === 'switch'} onChange={(e) => onFormChange(e, 'asset_type', true)} />
+                          <input type="radio" name="asset_type" value="switch" className="hidden" checked={editForm.specs?.asset_type === 'switch'} onChange={pickType} />
                           <Network size={18} className="mr-2" /> 스위치 (Switch)
+                        </label>
+                        <label className={`flex-1 flex items-center justify-center p-3 rounded-lg border-2 cursor-pointer transition-all ${isKvm ? 'border-slate-700 bg-slate-100 text-slate-800 font-bold shadow-sm' : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-600'}`}>
+                          <input type="radio" name="asset_type" value="kvm" className="hidden" checked={isKvm} onChange={pickType} />
+                          <Monitor size={18} className="mr-2" /> KVM
                         </label>
                       </div>
                     </div>
+
+                    {isKvm ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 mb-6">
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">시작 위치 (U) <span className="text-red-500">*</span></label>
+                          <input type="number" min="1" value={editForm.start_u || ''} onChange={(e) => onFormChange(e, 'start_u')} className="w-full border border-slate-300 rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none" placeholder="예: 20" />
+                          <p className="text-[11px] text-slate-500 mt-1">KVM 은 1U 로 실장합니다.</p>
+                        </div>
+                        <div>
+                          <span className="block text-xs font-bold text-slate-700 mb-1">상태 <span className="text-red-500">*</span></span>
+                          <div className="flex gap-2" role="radiogroup" aria-label="KVM 상태">
+                            {[['OPER', '가동 중', CheckCircle2, 'border-emerald-500 bg-emerald-50 text-emerald-700'], ['MAINT', '사용 불가', XCircle, 'border-red-500 bg-red-50 text-red-700']].map(([v, label, Icon, on]) => (
+                              <button key={v} type="button" role="radio" aria-checked={editForm.status === v} onClick={() => set('status', v)}
+                                className={`flex-1 flex items-center justify-center gap-1.5 p-2.5 rounded-lg border-2 text-sm font-bold transition-all ${editForm.status === v ? on : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'}`}>
+                                <Icon size={16} /> {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (<>
 
                     <div className="grid grid-cols-2 gap-5 mb-6">
                       <div className="col-span-2 sm:col-span-1 flex gap-2"><div className="w-1/2"><label className="block text-xs font-bold text-slate-700 mb-1">시작 위치 (U) <span className="text-red-500">*</span></label><input type="number" value={editForm.start_u || ''} onChange={(e) => onFormChange(e, 'start_u')} className="w-full border border-slate-300 rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-shadow" placeholder="예: 32" /></div><div className="w-1/2"><label className="block text-xs font-bold text-slate-700 mb-1">장비 높이 (Size) <span className="text-red-500">*</span></label><input type="number" min="1" value={editForm.size_u || 1} onChange={(e) => onFormChange(e, 'size_u')} className="w-full border border-slate-300 rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-shadow" placeholder="예: 2" /></div></div>
@@ -120,6 +157,7 @@ export default function ServerForm({
                         </div>
                       </>
                     )}
+                    </>)}
                   </div>
   );
 }

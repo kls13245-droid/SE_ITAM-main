@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { matchesSearch } from '../utils/server';
 import { AlignJustify, Copy, Plus, Server, Network, Database, Monitor, Image as ImageIcon } from 'lucide-react';
 import { faceKey, readFacePref, useRackFaces, writeFacePref } from './rackFaces';
+import KvmFace from './KvmFace';
 
 const U_HEIGHT = 20;
 
@@ -143,6 +144,32 @@ export default function RackDiagram({
             };
             const ring = selectedServerId === server.id ? 'ring-2 ring-blue-500 ring-offset-1 ring-offset-slate-800 z-20 scale-[1.02]' : 'z-10';
             const dim = !match && searchTerm ? 'opacity-20 grayscale' : 'opacity-100';
+            if (server.specs?.asset_type === 'kvm') {
+              // KVM 은 늘 KVM 앞면 그림 + 상태(가동 중 / 사용 불가) (2026-12-22)
+              const off = server.status === 'MAINT';
+              return (
+                <div
+                  key={server.id}
+                  onClick={() => onServerClick?.(server)}
+                  draggable
+                  onDragStart={(e) => onDragStart?.(e, server)}
+                  onDragOver={onDragOver}
+                  onDrop={(e) => {
+                    e.stopPropagation();
+                    onDrop?.(e, server.start_u);
+                  }}
+                  className={`absolute left-7 right-1 rounded-[2px] overflow-hidden cursor-pointer transition-all hover:brightness-125 shadow-md bg-slate-900 box-border border-l-4 ${FACE_EDGE[server.status] || 'border-l-slate-500'} ${ring} ${dim}`}
+                  style={pos}
+                  title={`KVM · U${server.start_u} · ${off ? '사용 불가' : server.status === 'OPER' ? '가동 중' : server.status}${server.hostname ? ` · ${server.hostname}` : ''}`}
+                >
+                  <KvmFace status={server.status} className="absolute inset-0 w-full h-full pointer-events-none select-none" />
+                  <div className={`absolute left-1 top-1/2 -translate-y-1/2 flex items-center gap-1 rounded-[3px] px-1 py-0 ${off ? 'bg-red-600/90' : 'bg-black/70'} text-white`}>
+                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${getStatusLED(server.status)}`} />
+                    <span className="font-mono font-bold leading-tight tracking-tight text-[9px]">{off ? 'KVM 사용 불가' : 'KVM'}</span>
+                  </div>
+                </div>
+              );
+            }
             if (face) {
               const label = server.hostname || server.model_name;
               return (

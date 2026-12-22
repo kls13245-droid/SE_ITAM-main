@@ -1545,3 +1545,43 @@ class RackLocationImportTest(BaseTest):
         call_command('import_rack_locations', file=fh.name, apply=True, stdout=StringIO())
         self.daq.refresh_from_db()
         self.assertEqual(self.daq.x, '13')
+
+
+class KvmPlacementTest(BaseTest):
+    """랙에 KVM 실장: 시작 위치와 상태(가동 중 / 사용 불가)만 (2026-12-22 강민수)"""
+
+    def kvm(self, start_u, status='OPER', **kw):
+        return self.post('/api/server/add/', {'rack_id': self.rack.id, 'start_u': start_u, 'status': status,
+                                              'specs': {'asset_type': 'kvm'}, **kw})
+
+    def test_kvm_without_hostname(self):
+        r = self.kvm(20)
+        self.assertEqual(r.status_code, 200, r.content)
+        k = ServerAsset.objects.get(id=r.json()['id'])
+        self.assertEqual((k.hostname, k.start_u, k.size_u, k.status, k.specs['asset_type']), ('', 20, 1, 'OPER', 'kvm'))
+
+    def test_two_kvms_in_same_building_without_hostname(self):
+        rack2 = Rack.objects.create(building=self.building, name='R02', total_u_space=42)
+        self.assertEqual(self.kvm(20).status_code, 200)
+        r = self.post('/api/server/add/', {'rack_id': rack2.id, 'start_u': 20, 'specs': {'asset_type': 'kvm'}})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(ServerAsset.objects.get(id=r.json()['id']).status, 'OPER')  # 상태 없으면 가동 중
+
+    def test_kvm_unusable_and_back(self):
+        sid = self.kvm(20, 'MAINT').json()['id']
+        self.assertEqual(ServerAsset.objects.get(id=sid).status, 'MAINT')
+        r = self.put(f'/api/server/update/{sid}/', {'start_u': 21, 'status': 'OPER', 'specs': {'asset_type': 'kvm'}})
+        self.assertEqual(r.status_code, 200, r.content)
+        k = ServerAsset.objects.get(id=sid)
+        self.assertEqual((k.start_u, k.status), (21, 'OPER'))
+
+    def test_kvm_overlap_rejected(self):
+        self.add('db01', 20, 2)
+        r = self.kvm(21)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('겹칩니다', r.json()['error'])
+
+    def test_server_still_needs_hostname(self):
+        r = self.post('/api/server/add/', {'rack_id': self.rack.id, 'start_u': 5, 'specs': {'asset_type': 'server'}})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('Hostname', r.json()['error'])
