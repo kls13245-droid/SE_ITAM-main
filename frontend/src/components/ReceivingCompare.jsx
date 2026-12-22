@@ -13,6 +13,10 @@ function Badge({ result }) {
   return <span className={`inline-block text-xs font-semibold px-2 py-0.5 rounded-full border whitespace-nowrap ${r.cls}`}>{r.label}</span>;
 }
 
+// 자주 쓰는 사유 (직접 적어도 됨). '상위 대체' = 재고 때문에 SSD 대신 NVMe처럼 상위 규격이 온 것 (2026-12-22)
+const UPGRADE = '상위 대체 (재고)';
+const REASONS = [UPGRADE, '대체 모델', '단종', '고객 요청'];
+
 function ReasonCell({ line, locked, onSaved, showToast }) {
   const [val, setVal] = useState(line.reason || '');
   const [saving, setSaving] = useState(false);
@@ -28,8 +32,9 @@ function ReasonCell({ line, locked, onSaved, showToast }) {
   };
   if (locked) return <span className="text-sm text-slate-700">{line.reason || <span className="text-slate-400">—</span>}</span>;
   return (
+    <div>
     <div className="flex items-center gap-1.5">
-      <input className={`${input} w-full min-w-[180px] ${line.needs_reason ? 'border-amber-400 bg-amber-50/40' : ''}`} value={val}
+      <input list="receiving-reasons" className={`${input} w-full min-w-[180px] ${line.needs_reason ? 'border-amber-400 bg-amber-50/40' : ''}`} value={val}
         placeholder={line.result === 'unsure' ? '보고 판단한 내용' : '사유 (대체 모델, 단종, 고객 요청 …)'}
         onChange={(e) => setVal(e.target.value)} onBlur={() => save(val)}
         onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
@@ -39,7 +44,13 @@ function ReasonCell({ line, locked, onSaved, showToast }) {
           <Check size={12} className="inline" /> 같음 확인
         </button>
       )}
+      {line.upgrade && !line.reason && (
+        <button className="text-xs whitespace-nowrap text-orange-800 border border-orange-300 rounded px-1.5 py-0.5 hover:bg-orange-50"
+          onClick={() => { setVal(UPGRADE); save(UPGRADE); }} title="재고 때문에 심의보다 상위 규격이 납품됨">상위 대체</button>
+      )}
       {saving && <Loader2 size={13} className="animate-spin text-slate-400" />}
+    </div>
+    {line.upgrade && <div className="text-xs text-amber-700 mt-1">디스크 종류가 바뀌었습니다. CIS 코드도 확인해 주세요.</div>}
     </div>
   );
 }
@@ -99,6 +110,7 @@ export default function ReceivingCompare({ roundId, po, onChanged, showToast, on
 
   return (
     <section className="bg-white border border-slate-200 rounded-xl">
+      <datalist id="receiving-reasons">{REASONS.map(r => <option key={r} value={r} />)}</datalist>
       <div className="p-4 border-b border-slate-200">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -154,7 +166,7 @@ export default function ReceivingCompare({ roundId, po, onChanged, showToast, on
                     <td className="px-3 py-1.5 pl-9 text-slate-600">{l.field}</td>
                     <td className="px-3 py-1.5 min-w-[150px]">{l.base_value || <span className="text-slate-400">—</span>}</td>
                     <td className="px-3 py-1.5 min-w-[200px]">{l.target_value || <span className={l.result === 'unsure' ? 'text-amber-700' : 'text-slate-400'}>{l.result === 'unsure' ? '납품확인서에서 못 찾음' : '—'}</span>}</td>
-                    <td className="px-3 py-1.5"><Badge result={l.result} /></td>
+                    <td className="px-3 py-1.5"><Badge result={l.upgrade ? 'upgrade' : l.result} /></td>
                     <td className="px-3 py-1.5"><ReasonCell key={`${l.id}:${l.reason}`} line={l} locked={locked} onSaved={replaceLine} showToast={showToast} /></td>
                   </tr>
                 ))),

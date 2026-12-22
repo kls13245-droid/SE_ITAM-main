@@ -202,6 +202,7 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
                   {uploadCard}
                 </div>
                 {linesOf && <LinesPane qid={linesOf} parts={sum?.quotes.find(q => q.id === linesOf)?.parts || []} showToast={showToast} onChanged={loadSum} />}
+                {sum && sum.quotes.length > 0 && <PartsCheck quotes={sum.quotes} />}
                 {sum && sum.quotes.length > 0 && <CompareTable sum={sum} />}
                 {round && !round.adopted && round.quote_count === 0 && (
                   <div className="text-right"><button onClick={delRound} className="text-xs text-slate-400 hover:text-red-600 inline-flex items-center gap-1"><Trash2 size={12} /> 이 회차 지우기</button></div>
@@ -287,6 +288,44 @@ function QuoteCard({ q, busy, onAdopt, onDelete, onLines, open, others, onMerge,
         <button onClick={onDelete} disabled={!!busy} title="견적서 지우기" className="ml-auto p-1.5 text-slate-400 hover:text-red-600"><Trash2 size={14} /></button>
       </div>
     </div>
+  );
+}
+
+// 견적서 디스크·메모리 확인 (2026-12-22): 요약줄과 상세 품목줄의 디스크 종류가 다른 것, 서버 SSD·RAM의 삼성 제조 근거
+function PartsCheck({ quotes }) {
+  const [all, setAll] = useState(false);
+  const rows = quotes.flatMap(q => (q.disk_check || []).map(r => ({ ...r, quote: `${q.vendor} · ${q.sheet}` })));
+  if (!rows.length) return null;
+  const bad = rows.filter(r => r.differs || r.need_maker);
+  const shown = [...(all ? rows : bad)].sort((x, y) => y.differs - x.differs);   // 종류 다름을 위로
+  return (
+    <section className="bg-white rounded-xl border border-slate-200">
+      <div className="px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+        <h3 className="font-bold text-slate-800">디스크·메모리 확인</h3>
+        <span className="text-slate-600">요약줄과 종류 다름 <b className="text-red-700">{rows.filter(r => r.differs).length}</b></span>
+        <span className="text-slate-600">삼성 제조 확인 필요 <b className="text-amber-700">{rows.filter(r => r.need_maker).length}</b></span>
+        <label className="ml-auto text-xs text-slate-600 flex items-center gap-1.5"><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> 문제 없는 줄도 보기</label>
+      </div>
+      {shown.length > 0 && (
+        <div className="overflow-auto max-h-80 border-t border-slate-100">
+          <table className="w-full text-sm min-w-[860px]">
+            <thead className="bg-slate-50 text-slate-600 text-xs sticky top-0"><tr>
+              <th className="text-left px-3 py-2 w-48">서버</th><th className="text-left px-3 py-2 w-36">요약줄</th><th className="text-left px-3 py-2">상세 품목줄</th>
+              <th className="text-left px-3 py-2 w-20">분류</th><th className="text-left px-3 py-2 w-28">요약줄 비교</th><th className="text-left px-3 py-2 w-32">삼성 제조</th></tr></thead>
+            <tbody>{shown.map(r => (
+              <tr key={r.line} className="border-t border-slate-100">
+                <td className="px-3 py-1.5"><div className="font-medium text-slate-800">{r.server}</div><div className="text-xs text-slate-500">{r.quote}</div></td>
+                <td className="px-3 py-1.5 text-slate-600">{r.head || '-'}</td>
+                <td className="px-3 py-1.5 text-slate-700">{r.desc}</td>
+                <td className="px-3 py-1.5 font-bold text-slate-800">{r.type || '확인'}</td>
+                <td className="px-3 py-1.5">{r.differs ? <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-red-50 text-red-700 whitespace-nowrap">종류 다름</span> : <span className="text-slate-500">{r.head ? '일치' : '-'}</span>}</td>
+                <td className="px-3 py-1.5">{r.need_maker ? <span className="text-amber-700 font-semibold">확인 필요</span> : <span className="text-emerald-700">{r.samsung || '제한 없음'}</span>}</td>
+              </tr>))}</tbody>
+          </table>
+        </div>
+      )}
+      <p className="px-4 py-2 text-xs text-slate-500 border-t border-slate-100">분류는 상세 품목줄을 따릅니다. 서버의 SSD(M.2·NVMe 포함)와 RAM은 삼성 제조만 납품합니다. 스토리지와 HDD는 확인하지 않습니다.</p>
+    </section>
   );
 }
 

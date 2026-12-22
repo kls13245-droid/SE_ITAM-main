@@ -19,6 +19,7 @@ from django.utils import timezone
 from assets.services import ValidationError
 from . import spec
 from .models import PptTemplate, ReviewCase, ReviewOutput, ReviewProject, SpecItem
+from catalog.disk_types import DISK_TYPES
 from catalog.models import CpuSpec, MasterList, PartCode
 
 MAX_EXCEL_SIZE = 20 * 1024 * 1024   # nginx client_max_body_size(20m)와 맞춤
@@ -192,7 +193,7 @@ def _merge(incoming, dry_run):
         return {_norm_key(n) for n in model.history.values_list('name', flat=True).distinct() if n not in current}
 
     # 품목 CIS 코드
-    existing = {_norm_key(p.name): p for p in PartCode.objects.filter(vendor='')}
+    existing = {_norm_key(p.name): p for p in PartCode.objects.filter(vendor='').order_by('-usage')}   # 용도 공통 줄이 우선
     gone = gone_names(PartCode)
     for name, v in codes.items():
         p = existing.get(_norm_key(name))
@@ -281,6 +282,8 @@ def add_list_value(name, value, clock='', cores=''):
         raise ValidationError('목록 이름과 추가할 값을 입력해 주세요.')
     if len(name) > 150 or len(value) > 150:
         raise ValidationError('이름이나 값이 너무 깁니다.')
+    if name.lower() == 'disktype' and value not in DISK_TYPES:
+        raise ValidationError(f"디스크 종류는 {' · '.join(DISK_TYPES)} 중에서만 고릅니다.")
     is_cpu = name.startswith('List_')
     clock, cores = str(clock or '').strip(), str(cores or '').strip()
     if is_cpu and not CpuSpec.objects.filter(name=value).exists() and not (clock and cores):

@@ -18,7 +18,14 @@ class PartCode(models.Model):
     # 벤더(제조사): 같은 품목이라도 벤더마다 CIS가 다를 때 (예: SSD 480 DELL / HPE). 비우면 공통.
     #   PPT·배포용 엑셀은 서버·스토리지 제조사와 같은 벤더 줄을 먼저 찾고, 없으면 공통 줄을 쓴다
     vendor = models.CharField(max_length=50, blank=True, verbose_name="벤더 (비우면 공통)")
+    # 용도 (2026-12-22): 같은 용량이라도 서버용과 스토리지용은 CIS가 다르다. 비우면 공통
+    USAGE_CHOICES = [('server', '서버'), ('storage', '스토리지')]
+    usage = models.CharField(max_length=10, choices=USAGE_CHOICES, blank=True, default='', verbose_name="용도 (비우면 공통)")
     cis_code = models.CharField(max_length=50, blank=True, verbose_name="CIS 코드")
+    # 확인 상태 (2026-12-22): 비우면 아직 확인 안 함. 코드를 바꾸면 다시 비운다
+    VERIFY_CHOICES = [('suspect', '오류 의심'), ('ok', '확정')]
+    verify = models.CharField(max_length=10, choices=VERIFY_CHOICES, blank=True, default='', verbose_name="CIS 확인 상태")
+    customer_name = models.CharField(max_length=150, blank=True, default='', verbose_name="고객사 등록명")
     # 분류: monday 'SE파트 - CIS코드 관리' 보드의 그룹과 같게 나눈다
     CATEGORY_CHOICES = [
         ('server', '서버'), ('storage', '스토리지'), ('cpu', 'CPU'), ('memory', '메모리'), ('gpu', 'GPU'),
@@ -37,8 +44,8 @@ class PartCode(models.Model):
 
     class Meta:
         db_table = 'reviews_partcode'
-        ordering = ['name', 'vendor']
-        unique_together = [('name', 'vendor')]
+        ordering = ['name', 'vendor', 'usage']
+        unique_together = [('name', 'vendor', 'usage')]
         verbose_name = verbose_name_plural = "품목 CIS 코드"
 
     def __str__(self):

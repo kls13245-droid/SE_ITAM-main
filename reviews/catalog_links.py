@@ -26,7 +26,7 @@ class LinkIndex:
 
     def __init__(self):
         self.codes, self.vendor_codes = {}, {}
-        for p in PartCode.objects.exclude(key=''):
+        for p in PartCode.objects.exclude(key='').filter(usage=''):   # 용도별 줄은 디스크뿐이라 장비 모델과 이을 일이 없음
             if p.vendor:
                 self.vendor_codes[(p.key.upper(), spec.norm_vendor(p.vendor))] = p.id
             else:

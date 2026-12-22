@@ -662,13 +662,13 @@ class SpecApiTest(ReviewBase):
         self.assertTrue(MasterList.objects.get(name='모델_스위치_CISCO').history.exists())  # 변경 이력
         # 하나라도 안 되면(새 CPU에 클럭·코어 없음) 아무것도 넣지 않는다
         r = self.json('post', url, {'items': [
-            {'name': 'DiskType', 'value': 'NVMe U.3'},
+            {'name': 'NIC', 'value': '100G 2Port'},
             {'name': 'List_R660', 'value': 'Xeon Gold 9999'},
         ]})
         self.assertEqual(r.status_code, 400)
         self.assertIn('Xeon Gold 9999', r.json()['error'])
-        disk = MasterList.objects.filter(name='DiskType').first()
-        self.assertNotIn('NVMe U.3', disk.values if disk else [])
+        nic = MasterList.objects.filter(name='NIC').first()   # 디스크 종류는 2026-12-22부터 4가지 고정이라 NIC로 확인
+        self.assertNotIn('100G 2Port', nic.values if nic else [])
         r = self.json('post', url, {'items': []})
         self.assertEqual(r.status_code, 400)
 

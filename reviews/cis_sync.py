@@ -260,17 +260,28 @@ VENDOR_CATS = ('disk', 'memory')
 
 def code_dict(p):
     return {'id': p.id, 'name': p.name, 'key': p.key, 'cis_code': p.cis_code, 'category': p.category,
-            'vendor': p.vendor, 'monday_status': p.monday_status}
+            'vendor': p.vendor, 'usage': p.usage, 'monday_status': p.monday_status}
 
 
-def _pick(cands, vendor):
-    """같은 품목 줄들 중: 같은 벤더 줄, 없으면 공통 줄 → (줄, 같은 벤더인지)"""
+def _pick(cands, vendor, usage=''):
+    """같은 품목 줄들 중: 같은 벤더 줄, 없으면 공통 줄 → (줄, 같은 벤더인지).
+    usage: 심의 줄의 용도(server·storage). 그 용도 줄 → 용도 공통 줄 순, 다른 용도 줄은 쓰지 않는다.
+    용도를 모르면(monday 보드) 용도 공통 줄을 먼저 본다"""
     v = norm_vendor(vendor)
-    same = next((p for p in cands if v and norm_vendor(p.vendor) == v), None)
+    if usage:
+        cands = [p for p in cands if p.usage in ('', usage)]
+    order = sorted(cands, key=lambda p: (p.usage != usage, p.usage))
+    same = next((p for p in order if v and norm_vendor(p.vendor) == v), None)
     if same:
         return same, True
-    common = next((p for p in cands if not p.vendor), None)
+    common = next((p for p in order if not p.vendor), None)
     return common, False
+
+
+def _usage_unclear(cur, cands):
+    """monday 보드에는 용도가 없어, 서버용·스토리지용으로 나눈 품목은 어느 줄인지 정할 수 없다"""
+    return bool(cur and cur.usage and
+                sum(1 for p in cands if norm_vendor(p.vendor) == norm_vendor(cur.vendor)) > 1)
 
 
 def _finder():
@@ -346,6 +357,8 @@ def compare_board(rows):
         elif cur:
             e['match'] = code_dict(cur)
             e['action'] = _decide(cur, r['cis'])
+            if _usage_unclear(cur, cands) and e['action'] in ('fill', 'update'):
+                e['action'] = 'conflict'
             e['meta'] = cur.category != cat or cur.monday_status != e['status']
             by_target.setdefault(cur.id, []).append(e)
         else:
@@ -467,12 +480,12 @@ def compare_ppt(case=None, data=None, file_name=''):
         by_key.setdefault(p.key.upper(), []).append(p)
     idx = list_index()
     out, used = [], set()
-    for (k, _v), (name, key, value, vendor) in sorted(master.seen.items()):
+    for (k, _v, usage), (name, key, value, vendor) in sorted(master.seen.items()):
         r = _ppt_match(name, ppt)
         if not r:
             continue
         used.add(id(r))
-        cur, same_vendor = _pick(by_key.get(k, []), vendor)
+        cur, same_vendor = _pick(by_key.get(k, []), vendor, usage)
         cat = cur.category if cur and cur.category else guess_category(name, key, idx)
         e = {'row': len(out), 'name': name, 'key': key, 'cis': r['cis'], 'ppt_text': r['text'], 'ppt_eq': r['eq'],
              'category': cat, 'vendor': vendor, 'target_vendor': '', 'match': code_dict(cur) if cur else None}
@@ -544,6 +557,7 @@ def apply(rows, source, source_note=''):
             code_changed = bool(cis) and clean_cis(p.cis_code) != cis
             if code_changed:
                 p.cis_code = cis
+                p.verify = ''   # 새 코드는 다시 확인
                 p.source, p.source_note, p.source_date = source, note[:255], src_date
                 done['updated'] += 1
             elif source == 'monday' and p.source == 'monday':
@@ -580,18 +594,19 @@ def codes_excel():
     ws.title = 'CIS 코드'
     from .master_edit import unit_name
     head = ['분류', '품목', '벤더', 'CIS 코드', '단위 붙인 이름', '이름 관리자 이름', 'CIS 출처', '출처 메모', '출처 기준일',
-            'monday 상태', '최근 수정']
+            'monday 상태', '최근 수정', '용도', '확인 상태', '고객사 등록명']
     ws.append(head)
     order = {k: i for i, (k, _) in enumerate(PartCode.CATEGORY_CHOICES)}
     for p in sorted(PartCode.objects.all(), key=lambda p: (order.get(p.category, 99), p.name.upper(), p.vendor.upper())):
         ws.append([CATEGORY_LABELS.get(p.category, ''), p.name, p.vendor, p.cis_code, unit_name(p.name, p.category), p.key,
                    SOURCE_LABELS.get(p.source, ''),
                    p.source_note, p.source_date.isoformat() if p.source_date else '', p.monday_status,
-                   timezone.localtime(p.updated_at).strftime('%Y-%m-%d %H:%M') if p.updated_at else ''])
+                   timezone.localtime(p.updated_at).strftime('%Y-%m-%d %H:%M') if p.updated_at else '',
+                   p.get_usage_display() if p.usage else '', p.get_verify_display() if p.verify else '', p.customer_name])
     fill = PatternFill('solid', fgColor='DDEBF7')
     for c in ws[1]:
         c.font, c.fill, c.alignment = Font(bold=True), fill, Alignment(horizontal='center')
-    for col, w in zip('ABCDEFGHIJK', (11, 36, 13, 16, 20, 34, 13, 30, 12, 11, 17)):
+    for col, w in zip('ABCDEFGHIJKLMN', (11, 36, 13, 16, 20, 34, 13, 30, 12, 11, 17, 10, 11, 30)):
         ws.column_dimensions[col].width = w
     ws.freeze_panes = 'A2'
     ws.auto_filter.ref = ws.dimensions
