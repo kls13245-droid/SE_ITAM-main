@@ -41,6 +41,12 @@ def _guard(request, case):
         raise AdminConfirmError(f"심의가 '{case.get_status_display()}' 상태입니다. 견적을 바꾸려면 관리자 확인이 필요합니다.")
 
 
+def _case_of(quote):
+    if not quote.round:
+        raise ValidationError('단가용 견적서입니다. 파츠 단가 화면에서만 다룰 수 있습니다.')
+    return quote.round.case
+
+
 @api('POST')
 def quote_unlock(request, case_id):
     """관리자 확인 {admin_username, admin_password} → 이 심의건의 견적 변경을 10분 동안 허용"""
@@ -127,19 +133,20 @@ def quote_detail(request, quote_id):
     if q.merged_into_id:
         raise ValidationError('합쳐진 견적입니다. 먼저 합치기를 풀어 주세요.')
     rnd = q.round
-    _guard(request, rnd.case)
+    if rnd:
+        _guard(request, rnd.case)
     files = [p.file for p in qs.quote_parts(q) if p.file]   # 합친 원본 파일까지
     q.delete()
     for f in files:
         f.storage.delete(f.name)
-    return _changed(rnd)
+    return _changed(rnd) if rnd else JsonResponse({'success': True})
 
 
 @api('POST')
 def quote_merge(request, quote_id):
     """견적 합치기: body {quotes: [합칠 견적 id…]} → 이 견적으로 합침"""
     q = Quote.objects.select_related('round').get(id=quote_id)
-    _guard(request, q.round.case)
+    _guard(request, _case_of(q))
     qs.merge_quotes(q, body(request).get('quotes') or [])
     return _changed(q.round)
 
@@ -148,7 +155,7 @@ def quote_merge(request, quote_id):
 def quote_unmerge(request, quote_id):
     """합치기 풀기: 합쳐진 견적 id"""
     q = Quote.objects.select_related('round').get(id=quote_id)
-    _guard(request, q.round.case)
+    _guard(request, _case_of(q))
     qs.unmerge_quote(q)
     return _changed(q.round)
 
@@ -162,7 +169,7 @@ def quote_file(request, quote_id):
 @api('POST')
 def quote_adopt(request, quote_id):
     q = Quote.objects.select_related('round').get(id=quote_id)
-    _guard(request, q.round.case)
+    _guard(request, _case_of(q))
     (qs.adopt if body(request).get('adopted', True) else qs.unadopt)(q)
     return _changed(q.round)
 
@@ -184,7 +191,7 @@ def group_dict(g):
 def quote_lines(request, quote_id):
     q = Quote.objects.get(id=quote_id)
     items = [{'id': o.id, 'block': o.block, 'name': o.name, 'model': o.model, 'qty': spec.clean_num(o.qty)}
-             for o in q.round.case.spec_items.order_by('order', 'id')]
+             for o in _case_of(q).spec_items.order_by('order', 'id')]
     return JsonResponse({'quote': q.id, 'groups': [group_dict(g) for g in q.groups.prefetch_related('spec_items')],
                          'lines': [line_dict(ln) for ln in q.lines.all()], 'spec_items': items,
                          'categories': QuoteLine.CATEGORY_CHOICES})
@@ -193,7 +200,7 @@ def quote_lines(request, quote_id):
 @api('PUT')
 def line_update(request, line_id):
     ln = QuoteLine.objects.select_related('quote__round').get(id=line_id)
-    _guard(request, ln.quote.round.case)
+    _guard(request, _case_of(ln.quote))
     d = body(request)
     kw = {}
     if 'spec_item' in d:
@@ -210,7 +217,7 @@ def line_update(request, line_id):
 @api('PUT')
 def group_update(request, group_id):
     g = QuoteGroup.objects.select_related('quote__round').get(id=group_id)
-    _guard(request, g.quote.round.case)
+    _guard(request, _case_of(g.quote))
     qs.set_group(g, body(request).get('spec_items') or [])
     _touch(g.quote.round.case_id)
     return JsonResponse({'group': group_dict(g)})
@@ -312,6 +319,17 @@ def part_prices(request):
     return JsonResponse({'items': qs.part_prices(g.get('q', ''), g.get('category', '')),
                          'categories': [c for c in QuoteLine.CATEGORY_CHOICES if c[0] != 'note'],
                          'quote_count': Quote.objects.count()})
+
+
+@api('GET', 'POST')
+def price_quotes(request):
+    """단가용 견적서 목록 · 올리기 (심의·유지보수 건 없음, 2026-12-22 강재규). 삭제는 quote_detail DELETE"""
+    if request.method == 'POST':
+        f = request.FILES.get('file')
+        check_upload(f, ('.xlsx', '.xlsm'), '견적서 엑셀')
+        return JsonResponse({'added': [qs.price_quote_dict(q) for q in qs.add_price_quotes(f, f.name, request.user)]}, status=201)
+    rows = Quote.objects.filter(round=None).select_related('uploaded_by').order_by('-id')
+    return JsonResponse({'items': [qs.price_quote_dict(q) for q in rows]})
 
 
 @api('PUT')

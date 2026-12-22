@@ -231,7 +231,7 @@ function NewQuoteCase({ onClose, onCreated, showToast, newFor }) {
           <div className="mt-1"><PjtMulti all={isParts} value={f.pjts} onChange={v => set('pjts', v)} onFirst={fromPjt} /></div>
         </label>
         <CaseFields f={f} set={set} pjts={f.pjts} />
-        <p className="text-xs text-slate-500">PJT 코드를 고르면 라인·제품·연도를 코드에서 채웁니다. {isParts ? '등록하면 바로 견적서를 IMPORT할 수 있습니다.' : '등록한 뒤 상세 화면에서 요청 사양을 입력하고 견적서를 IMPORT합니다.'}</p>
+        <p className="text-xs text-slate-500">PJT 코드를 고르면 라인·제품·연도를 코드에서 채웁니다. {isParts ? '등록하면 바로 견적서를 IMPORT할 수 있습니다.' : '등록한 뒤 상세 화면에서 요청 사양을 입력하고 견적서를 IMPORT합니다.'} 단가만 모을 견적서는 등록하지 말고 '파츠 단가' 탭에서 올려 주세요.</p>
         <div className="flex justify-end gap-2">
           <button className={btnGhost} onClick={onClose}>취소</button>
           <button className={btnPrimary} onClick={save} disabled={busy || !f.title.trim()}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />} 등록</button>

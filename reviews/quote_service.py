@@ -93,8 +93,52 @@ def add_quote(rnd, fileobj, file_name, sheet=None, vendor='', user=None):
             category=cat, auto_category=cat,
             part_key=part_key(cat, ln)[:150] if cat and cat != 'note' else '',
             unit_part_price=round(ln['amount_supply'] / qty, 2) if cat and cat != 'note' and qty else ln['unit_supply'])
-    auto_map(quote)
+    if rnd:
+        auto_map(quote)
     return quote
+
+
+# 단가가 있는 파츠 줄 (파츠 단가 화면이 읽는 줄)
+def _priced_lines():
+    return QuoteLine.objects.filter(head=False, unit_part_price__gt=0).exclude(category__in=('', 'note')).exclude(part_key='')
+
+
+def add_price_quotes(fileobj, file_name, user=None):
+    """단가용 견적서 (2026-12-22 강재규): 심의·유지보수 건 없이 파츠 단가에만 넣는다. 견적서로 읽히는 시트는 모두 한 건씩.
+    이미 단가용으로 올린 시트(파일 이름·시트·공급사·합계가 같음)는 건너뛰고, 넣을 시트가 하나도 없으면 오류"""
+    from .quote_read import FORMAT_MSG, quote_sheets
+    sheets = quote_sheets(fileobj)
+    if not sheets:
+        raise ValidationError(FORMAT_MSG)
+    out, dup = [], 0
+    try:
+        with transaction.atomic():
+            for name in sheets:
+                fileobj.seek(0)
+                quote = add_quote(None, fileobj, file_name, sheet=name, user=user)
+                out.append(quote)
+                same = Quote.objects.filter(round=None, file_name=quote.file_name, sheet=quote.sheet, vendor=quote.vendor,
+                                            read_total=quote.read_total).exclude(pk=quote.pk).exists()
+                if same or not _priced_lines().filter(quote=quote).exists():
+                    dup += same
+                    out.pop()
+                    quote.delete()
+                    quote.file.storage.delete(quote.file.name)
+            if not out:
+                raise ValidationError('이미 올린 단가용 견적서입니다.' if dup else '단가가 있는 파츠 줄을 찾지 못했습니다.')
+    except Exception:
+        for quote in out:   # 저장이 취소되면 원본 파일도 남기지 않음
+            quote.file.storage.delete(quote.file.name)
+        raise
+    return out
+
+
+def price_quote_dict(quote):
+    return {'id': quote.id, 'file_name': quote.file_name, 'sheet': quote.sheet, 'vendor': quote.vendor,
+            'date': quote.price_date.isoformat() if quote.price_date else '', 'date_src': quote.get_price_date_src_display(),
+            'parts': _priced_lines().filter(quote=quote).values('category', 'part_key').distinct().count(),
+            'uploaded_by': quote.uploaded_by.username if quote.uploaded_by else '',
+            'uploaded_on': timezone.localdate(quote.uploaded_at).isoformat()}
 
 
 # ---------------------------------------------------------------------------
@@ -826,6 +870,9 @@ def missing_prices(case):
     return out
 
 
+PRICE_ONLY = '단가용'   # 심의건 없이 올린 견적서의 심의건 칸
+
+
 def price_rows(part_key='', vendor='', date_from=None, date_to=None):
     """부품별 단가 목록 (가격 추이용, 규칙은 나중에)"""
     qs = QuoteLine.objects.filter(head=False).exclude(category__in=('', 'note')).exclude(part_key='') \
@@ -843,7 +890,7 @@ def price_rows(part_key='', vendor='', date_from=None, date_to=None):
         q = ln.quote
         o = ln.src_quote or q   # 합친 견적이면 줄이 원래 있던 견적서의 날짜·번호
         out.append({'price_date': o.price_date.isoformat() if o.price_date else '', 'quote_date': o.quote_date.isoformat() if o.quote_date else '', 'vendor': o.vendor, 'maker': o.maker,
-                    'quote_no': o.quote_no, 'case': q.round.case.title, 'round': q.round.no,
+                    'quote_no': o.quote_no, 'case': q.round.case.title if q.round else PRICE_ONLY, 'round': q.round.no if q.round else None,
                     'category': ln.get_category_display(), 'part_key': ln.part_key, 'part_no': ln.part_no,
                     'desc': ln.desc, 'qty': ln.qty, 'unit_part_price': ln.unit_part_price, 'adopted': q.adopted})
     return out
@@ -853,20 +900,20 @@ def part_prices(q='', category=''):
     """파츠별 최신 단가 (2026-12-22 강재규). 올린 모든 견적서의 부품 줄을 부품 열쇠로 묶어 단가 기준일(price_date)이
     가장 늦은 것을 최신으로 본다. 같은 날 값이 여럿이면 낮은 단가, 전체 목록은 history.
     증감(prev·diff)은 같은 공급사의 바로 앞 기준일 단가와 비교 (제조사가 다르면 값이 다르므로 섞지 않음)"""
-    rows = QuoteLine.objects.filter(head=False, unit_part_price__gt=0).exclude(category__in=('', 'note')).exclude(part_key='') \
-        .select_related('quote__round__case', 'src_quote')
+    rows = _priced_lines().select_related('quote__round__case', 'src_quote')
     parts = {}
     for ln in rows:
         o = ln.src_quote or ln.quote
-        case = ln.quote.round.case
+        rnd = ln.quote.round   # 단가용 견적서는 없음
         part = parts.setdefault((ln.category, ln.part_key), {})
         key = (o.price_date, o.vendor, ln.unit_part_price)   # 같은 견적을 회차마다 다시 올린 것은 한 번만
         h = {'date': o.price_date.isoformat() if o.price_date else '', 'date_src': o.get_price_date_src_display(),
              'quote_date': o.quote_date.isoformat() if o.quote_date else '', 'vendor': o.vendor, 'maker': o.maker,
              'price': ln.unit_part_price, 'desc': ln.desc, 'part_no': ln.part_no, 'qty': ln.qty, 'quote': o.id,
-             'quote_no': o.quote_no, 'file_name': o.file_name, 'sheet': o.sheet, 'case': case.title, 'case_id': case.id,
-             'round': ln.quote.round.no, 'adopted': ln.quote.adopted, 'category': ln.get_category_display()}
-        if key not in part or (h['adopted'], h['quote']) > (part[key]['adopted'], part[key]['quote']):
+             'quote_no': o.quote_no, 'file_name': o.file_name, 'sheet': o.sheet, 'case': rnd.case.title if rnd else PRICE_ONLY,
+             'case_id': rnd.case_id if rnd else None, 'round': rnd.no if rnd else None, 'adopted': ln.quote.adopted, 'category': ln.get_category_display()}
+        rank = lambda x: (x['adopted'], bool(x['case_id']), x['quote'])   # noqa: E731
+        if key not in part or rank(h) > rank(part[key]):
             part[key] = h
     words = [w for w in str(q or '').upper().split() if w]
     out = []
