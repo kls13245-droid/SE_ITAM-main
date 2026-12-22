@@ -3,9 +3,9 @@ import { X } from 'lucide-react';
 import { apiJson } from '../api/client';
 import { input } from './reviewUi';
 
-// PJT 코드 여러 개 고르기 (monday PJT 표, 끝 01)
+// PJT 코드 여러 개 고르기 (monday PJT 표, 끝 01. all이면 51 유지보수 등 모든 코드 — 유지보수 파츠 견적 2026-12-22)
 // H/W SPEC 산정 › 견적서(2026-12-11)와 ADB 심의(2026-12-15)가 같이 씀
-export default function PjtMulti({ value, onChange, onFirst }) {
+export default function PjtMulti({ value, onChange, onFirst, all = false }) {
   const [q, setQ] = useState('');
   const [list, setList] = useState([]);
   const [open, setOpen] = useState(false);
@@ -14,10 +14,10 @@ export default function PjtMulti({ value, onChange, onFirst }) {
     const w = q.trim();
     if (w.length < 2) return undefined;
     const n = ++seq.current;
-    const t = setTimeout(() => apiJson(`/api/core/pjt-codes/search/?q=${encodeURIComponent(w)}`)
+    const t = setTimeout(() => apiJson(`/api/core/pjt-codes/search/?${all ? 'all=1&' : ''}q=${encodeURIComponent(w)}`)
       .then(r => { if (n === seq.current) { setList(r.codes || []); setOpen(true); } }).catch(() => {}), 200);
     return () => clearTimeout(t);
-  }, [q]);
+  }, [q, all]);
   const pick = (p) => {
     if (!value.some(v => v.toUpperCase() === p.code.toUpperCase())) {
       if (!value.length) onFirst?.(p);

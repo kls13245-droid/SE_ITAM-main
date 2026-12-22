@@ -85,8 +85,8 @@ class PjtSyncTests(TestCase):
     def test_default_group_is_this_years_sales(self):
         with mock.patch.dict('os.environ'):
             os.environ.pop('MONDAY_PJT_GROUPS', None)
-            self.assertEqual(monday.pjt_groups(date(2026, 12, 9)), [G26])
-            self.assertEqual(monday.pjt_groups(date(2027, 1, 2)), ['2027년 매출'])
+            self.assertEqual(monday.pjt_groups(date(2026, 12, 9)), [G26, '2027년 매출'])
+            self.assertEqual(monday.pjt_groups(date(2027, 1, 2)), ['2027년 매출', '2028년 매출'])
 
     def test_year_template_with_fixed_group(self):
         with mock.patch.dict('os.environ', {'MONDAY_PJT_GROUPS': '{year}년 매출, 2025년 매출'}):

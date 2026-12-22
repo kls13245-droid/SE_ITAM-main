@@ -65,6 +65,9 @@ def case_dict(c, outputs=False):
         'pjts': [p.code for p in c.pjts.all()] if c.pk else [],   # PJT 코드 (견적서 메뉴 2026-12-11, ADB 심의 2026-12-15)
     })
     d['passed'] = c.passed
+    from .quote_service import incident_brief, parts_state
+    d['line_code'] = c.line_code
+    d.update(kind=c.kind, parts_state=parts_state(c) if c.pk and c.is_parts else None, incident=incident_brief(c.incident))
     # 견적 상태 (2026-12-22 강재규): 회차·받은 업체·채택 업체와 금액. 상세에는 단가가 비는 줄도
     from .quote_service import missing_prices, quote_brief, unmapped_brief
     d['quote'] = quote_brief(c) if c.pk else {'round': None, 'quotes': [], 'adopted': None}
@@ -163,7 +166,7 @@ def board(items):
 @api('GET', 'POST')
 def cases(request):
     if request.method == 'GET':
-        qs = ReviewCase.objects.select_related('created_by').prefetch_related('projects', 'pjts', 'quote_rounds__quotes').annotate(
+        qs = ReviewCase.objects.reviews().select_related('created_by', 'incident__field_asset').prefetch_related('projects', 'pjts', 'quote_rounds__quotes').annotate(
             output_count=Count('outputs', distinct=True), item_count=Count('spec_items', distinct=True))
         tpl_path, tpl_name = active_template()
         items = [case_dict(c) for c in qs]
@@ -192,6 +195,7 @@ def cases(request):
             save_projects(case, projects)
         if pjt_rows:
             set_pjts(case, None, pjt_rows)
+        apply_line(case, data.get('line_code'))
     notice = _legacy_to_form(case, info) if upload else ''
     return JsonResponse(dict(case_dict(case, outputs=True), notice=notice), status=201)
 
@@ -219,6 +223,11 @@ def _pjt_rows(data):
 def set_pjts(case, codes, rows=None):
     from .quote_service import set_pjts as _set
     return _set(case, codes, rows)
+
+
+def apply_line(case, code=''):
+    from .quote_service import apply_line as _apply
+    return _apply(case, code)
 
 
 def _create_from_ppt(request, case, upload, projects=None, pjt_rows=None, excel=None):
@@ -259,6 +268,7 @@ def _create_from_ppt(request, case, upload, projects=None, pjt_rows=None, excel=
             save_projects(case, projects)   # 줄보다 먼저: 줄 저장 때 과제가 없으면 첫 과제로 들어감
         if pjt_rows:
             set_pjts(case, None, pjt_rows)
+        apply_line(case, request.POST.get('line_code'))
         save_items(case, out['items'])
     case.refresh_from_db()
     warnings = out['warnings'] + _cis_note(cis_sync.auto_fill_from_ppt(case, data, upload.name))
@@ -289,6 +299,11 @@ def case_detail(request, case_id):
                 save_projects(case, projects)
             if pjt_rows is not None:
                 set_pjts(case, None, pjt_rows)
+            if {'pjts', 'line', 'line_code'} & set(data):   # 라인은 PJT 코드에서 (2026-12-22)
+                if 'line_code' in data and not data['line_code'] and case.line_code:   # 라인을 비웠거나 코드 없이 적은 경우
+                    case.line_code = ''
+                    case.save()
+                apply_line(case, data.get('line_code'))
         case.refresh_from_db()
         return JsonResponse(case_dict(case, outputs=True))
     require_admin_confirm(request)
@@ -301,6 +316,9 @@ def case_detail(request, case_id):
         case.source_ppt.delete(save=False)
     if case.base_excel:
         case.base_excel.delete(save=False)
+    from .models import Quote
+    for q in Quote.objects.filter(round__case=case).exclude(file=''):   # 올린 견적서 원본도 (2026-12-22)
+        q.file.delete(save=False)
     case.delete()
     return JsonResponse({'success': True})
 

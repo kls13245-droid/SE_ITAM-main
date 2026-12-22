@@ -132,3 +132,26 @@ class MondaySync(models.Model):
         verbose_name = "monday 가져오기 기록"
         verbose_name_plural = "monday 가져오기 기록"
         ordering = ['-started_at']
+
+
+class CodeName(models.Model):
+    """코드의 우리말 이름 (2026-12-22 강재규 정리). PJT 코드 둘째 구간 = 사업장 3자리 + 라인 3자리 (H26-SECC3W-… → SEC + C3W)
+
+    - 3자리 = 사업장 이름 (SEC → 삼성), 6자리 = 라인명 (SECC3W → 삼성전자 천안사업장 WP C3L). 라인명은 사업장마다 따로라 6자리로 둔다
+    - 화면·심의 문구에는 이 이름을, 파일 이름·hostname에는 코드 3자리를 쓴다. 이름이 없는 코드는 코드 그대로 보인다
+    - 처음 값은 core/code_names.json (정리표 + monday 라인·고객사 보드). 고치는 곳은 관리 화면(/admin)
+    """
+    code = models.CharField(max_length=6, unique=True, verbose_name="코드 (사업장 3자리 또는 사업장+라인 6자리)")
+    name = models.CharField(max_length=100, verbose_name="이름")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="수정 시각")
+
+    class Meta:
+        verbose_name = verbose_name_plural = "사업장·라인 이름"
+        ordering = ['code']
+
+    def __str__(self):
+        return f'{self.code} {self.name}'
+
+    def save(self, *args, **kwargs):
+        self.code = self.code.strip().upper()
+        super().save(*args, **kwargs)

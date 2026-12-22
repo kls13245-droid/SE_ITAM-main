@@ -7,7 +7,18 @@ from simple_history.models import HistoricalRecords
 # ---------------------------------------------------------------------------
 # 심의건과 산출물
 # ---------------------------------------------------------------------------
+class ReviewCaseQuerySet(models.QuerySet):
+    def reviews(self):
+        """심의 대상만 (유지보수 파츠 견적 건 제외). 심의 목록·현황판·발주·셋업 문서처럼 심의를 전제로 하는 곳에서 쓴다"""
+        return self.exclude(kind='PARTS')
+
+
 class ReviewCase(models.Model):
+    objects = ReviewCaseQuerySet.as_manager()
+
+    # 건 구분 (2026-12-22): 유지보수 파츠 = 장비 파츠 불량 등으로 받은 견적. 심의·구매 사양(Spec 산정) 없이 견적만 비교·채택한다.
+    #   견적 화면·파츠 단가를 같이 쓰려고 심의건과 같은 표에 두고 이 값으로 나눈다 (기획: 구매 엔진의 Parts 유형 = 심의 생략)
+    KIND_CHOICES = [('REVIEW', '심의'), ('PARTS', '유지보수 파츠')]
     # DB에는 영문 코드, 화면에는 한글 (서버 장비 표의 WAIT/'입고 대기'와 같은 방식)
     STATUS_CHOICES = [
         ('DRAFT', '작성중'),      # 구매 사양 항목 입력 중
@@ -28,8 +39,14 @@ class ReviewCase(models.Model):
         'RECEIVED': 'DONE', 'DONE': 'DONE',
     }
 
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES, default='REVIEW', db_index=True, verbose_name="건 구분")
+    # 유지보수 파츠 건이 나온 장애·유지보수 건 (선택)
+    incident = models.ForeignKey('incidents.Incident', on_delete=models.SET_NULL, null=True, blank=True,
+                                 related_name='part_cases', verbose_name="장애·유지보수 건")
     title = models.CharField(max_length=200, verbose_name="업무명")
     line = models.CharField(max_length=100, blank=True, verbose_name="라인명")
+    # 라인 코드 = PJT 코드 둘째 구간 6자리 (SECC3W). 라인명(line)은 화면·심의 문구용 우리말 이름, 파일 이름에는 코드의 라인 3자리 (2026-12-22)
+    line_code = models.CharField(max_length=6, blank=True, db_index=True, verbose_name="사업장+라인 코드")
     product = models.CharField(max_length=100, blank=True, verbose_name="제품")
     # 과제 상세 '추진 배경' 끝 문구 (2026-12-17 강재규). 비우면 구매 사양으로 자동 (HW 신규 납품·HW 증설·S/W 업그레이드 …)
     purpose = models.CharField(max_length=100, blank=True, verbose_name="추진 구분")
@@ -69,7 +86,11 @@ class ReviewCase(models.Model):
 
     @property
     def passed(self):
-        return self.status in self.PASSED_STATUSES
+        return not self.is_parts and self.status in self.PASSED_STATUSES
+
+    @property
+    def is_parts(self):
+        return self.kind == 'PARTS'
 
     @property
     def stage(self):

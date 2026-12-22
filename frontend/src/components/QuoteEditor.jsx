@@ -17,6 +17,7 @@ import { memLabel } from './memSpec';
  *  - OS·Oracle은 견적에 OEM 줄이 없으면 '직접 구매 단가'로 넣는다
  *  - 견적 합치기 (2026-12-22 강재규): 같은 업체 견적이 시트·파일 여러 개로 쪼개져 오면 한 건으로 합쳐 채택·비교한다.
  *    원본 파일은 그대로 두고, '풀기'로 되돌린다
+ *  - 유지보수 파츠 건 (2026-12-22): 구매 사양과 짝짓지 않고 견적 줄을 그대로 비교한다
  *  - 심의가 끝난 건 (2026-12-22 강재규): 경고를 띄우고, 견적을 바꾸면 관리자 확인 창 → 확인하면 이 건만 10분 동안 바꿀 수 있음 (서버가 막음)
  */
 const CAT_LABEL = {
@@ -27,7 +28,9 @@ const COND = [['납기', '납기'], ['결제', '결제 조건'], ['유효기간'
 const VAT_LABEL = { incl: 'VAT 포함', excl: 'VAT 별도', mixed: '시트마다 VAT 다름', '': 'VAT 확인 필요' };
 const won = (v) => (v === null || v === undefined ? '' : Math.round(v).toLocaleString('ko-KR'));
 
-export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedded = false }) {
+export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedded = false, onAnyChange }) {
+  const isParts = c.kind === 'PARTS';   // 유지보수 파츠 건: 심의·구매 사양 없이 견적만 비교·채택 (2026-12-22)
+  const canStart = isParts || !!c.item_count;
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
   const [rounds, setRounds] = useState([]);
@@ -44,8 +47,9 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
     const d = await apiJson(`/api/reviews/${c.id}/quote-rounds/`);
     setRounds(d.rounds);
     const last = d.rounds[d.rounds.length - 1];
+    if (pick !== undefined && isParts) onAnyChange?.();   // 머리글의 상태(견적 받음·채택)를 다시 읽음
     setRid(r => pick ?? (d.rounds.some(x => x.id === r) ? r : last?.id ?? null));
-  }, [c.id]);
+  }, [c.id, isParts, onAnyChange]);
   useEffect(() => {
     (async () => {
       try { if (beforeLoad) await beforeLoad(); await loadRounds(); setReady(true); } catch (err) { setError(err.message); }
@@ -77,11 +81,11 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
   const newRound = (stage) => run('round', async () => {
     const d = await apiJson(`/api/reviews/${c.id}/quote-rounds/`, jsonBody('POST', { stage }));
     await loadRounds(d.round.id); setSum(d);
-  }, '새 회차를 만들었습니다. 지금 구매 사양을 사본으로 남겼습니다.');
+  }, isParts ? '새 회차를 만들었습니다.' : '새 회차를 만들었습니다. 지금 구매 사양을 사본으로 남겼습니다.');
   const delRound = () => {
     const r = rounds.find(x => x.id === rid);
     if (!r || !window.confirm(`${r.no}차 회차와 올린 견적서를 모두 지울까요?`)) return;
-    run('round', async () => { await apiJson(`/api/reviews/quote-rounds/${rid}/`, { method: 'DELETE' }); setRid(null); setSum(null); await loadRounds(); }, '회차를 지웠습니다.');
+    run('round', async () => { await apiJson(`/api/reviews/quote-rounds/${rid}/`, { method: 'DELETE' }); setRid(null); setSum(null); await loadRounds(null); }, '회차를 지웠습니다.');
   };
   const pickFile = (file) => run('sheets', async () => {
     const d = await upload('/api/reviews/quote-sheets/', file);
@@ -91,14 +95,14 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
   const sendFile = () => run('upload', async () => {
     const d = await upload(`/api/reviews/${c.id}/quotes/import/`, pending.file, { sheet: pending.sheet, vendor: pending.vendor, round: rid || '' });
     setPending(null); setSum(d); await loadRounds(d.round.id);
-  }, '견적서를 IMPORT해 심의 구조로 나눴습니다.');
+  }, isParts ? '견적서를 IMPORT했습니다.' : '견적서를 IMPORT해 심의 구조로 나눴습니다.');
   const adopt = (q) => run(`adopt${q.id}`, async () => {
     setSum(await apiJson(`/api/reviews/quotes/${q.id}/adopt/`, jsonBody('POST', { adopted: !q.adopted })));
     await loadRounds(rid);
-  }, q.adopted ? '채택을 해제했습니다.' : `${q.vendor} 견적을 채택했습니다. PPT 비용 표 단가·금액에 들어갑니다.`);
+  }, q.adopted ? '채택을 해제했습니다.' : `${q.vendor} 견적을 채택했습니다.${isParts ? '' : ' PPT 비용 표 단가·금액에 들어갑니다.'}`);
   const merge = (q, ids) => run(`merge${q.id}`, async () => {
     setSum(await apiJson(`/api/reviews/quotes/${q.id}/merge/`, jsonBody('POST', { quotes: ids }))); setLinesOf(null); await loadRounds(rid);
-  }, `견적 ${ids.length + 1}건을 한 건으로 합쳤습니다. 채택하면 합친 금액이 모두 PPT 비용 표에 들어갑니다.`);
+  }, `견적 ${ids.length + 1}건을 한 건으로 합쳤습니다.${isParts ? '' : ' 채택하면 합친 금액이 모두 PPT 비용 표에 들어갑니다.'}`);
   const unmerge = (p) => {
     if (!window.confirm(`${p.vendor} · ${p.sheet} 견적을 합치기에서 풀까요? 줄·묶음을 원래 견적으로 되돌립니다.`)) return;
     run(`unmerge${p.id}`, async () => {
@@ -169,8 +173,8 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
                 {r.adopted && <CheckCircle2 size={14} className="text-emerald-600" aria-label="채택 있음" />}
               </button>
             ))}
-            <button onClick={() => newRound(round?.stage === 'REVIEW' ? 'REVIEW' : 'SPEC')} disabled={!!busy || !ready}
-              className="inline-flex items-center gap-1 px-3 py-2 text-sm text-slate-500 hover:text-violet-700" title="지금 구매 사양으로 새 견적요청 회차를 만듭니다">
+            <button onClick={() => newRound(round?.stage === 'REVIEW' ? 'REVIEW' : 'SPEC')} disabled={!!busy || !ready || !canStart}
+              className="inline-flex items-center gap-1 px-3 py-2 text-sm text-slate-500 hover:text-violet-700 disabled:opacity-40" title={canStart ? '새 견적요청 회차를 만듭니다' : '요청 사양을 먼저 입력해 주세요'}>
               <Plus size={14} /> 새 회차
             </button>
           </div>
@@ -178,7 +182,7 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
             href={`${API_BASE_URL}/api/reviews/quote-rounds/${rid}/export/`} download title="이 회차 견적을 우리 기준(CIS 부품 + Mainboard)으로 정리한 엑셀">
             <FileSpreadsheet size={14} /> EXPORT
           </a>}
-          <Btn onClick={() => setPrices(true)}><Wallet size={14} /> 직접 구매 단가</Btn>
+          {!isParts && <Btn onClick={() => setPrices(true)}><Wallet size={14} /> 직접 구매 단가</Btn>}
           <a className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm border border-slate-200 text-slate-600 hover:bg-slate-50"
             href={`${API_BASE_URL}/api/reviews/quote-prices/excel/`} download title="올린 모든 견적서의 부품별 단가 (가격 추이용)">
             <FileSpreadsheet size={14} /> 부품 단가 엑셀
@@ -191,21 +195,21 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
           </div>
         )}
         {error ? <Center><Warn>{error}</Warn></Center>
-          : !ready ? <Center><Loader2 className="animate-spin text-violet-500" /> 구매 사양을 저장하는 중입니다…</Center>
+          : !ready ? <Center><Loader2 className="animate-spin text-violet-500" /> 불러오는 중입니다…</Center>
             : !rounds.length && pending ? (
               <Center><div className="w-[340px] text-left">{uploadCard}</div></Center>
             ) : !rounds.length ? (
               <Center>
                 <div className="space-y-3">
-                  <div>아직 견적이 없습니다. 견적서를 IMPORT하면 지금 요청 사양으로 1차 회차가 만들어집니다.</div>
-                  {!c.item_count && <div className="text-amber-700">요청 사양(구매 사양)을 먼저 입력해 주세요.</div>}
+                  <div>{isParts ? '아직 견적이 없습니다. 받은 견적서를 바로 IMPORT해 주세요.' : '아직 견적이 없습니다. 견적서를 IMPORT하면 지금 요청 사양으로 1차 회차가 만들어집니다.'}</div>
+                  {!canStart && <div className="text-amber-700">요청 사양(구매 사양)을 먼저 입력해 주세요.</div>}
                   <div className="flex gap-2 justify-center">
-                    <FileButton accept=".xlsx,.xlsm" onPick={pickFile} disabled={!!busy || !c.item_count}
+                    <FileButton accept=".xlsx,.xlsm" onPick={pickFile} disabled={!!busy || !canStart}
                       className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-600 text-white font-bold text-sm disabled:opacity-50">
                       {busy === 'sheets' ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} IMPORT (견적서 올리기)
                     </FileButton>
-                    <button onClick={() => newRound('SPEC')} disabled={!c.item_count} className="px-4 py-2 rounded-lg border border-violet-300 text-violet-700 text-sm disabled:opacity-50">빈 1차 회차만 만들기</button>
-                    <button onClick={() => newRound('REVIEW')} disabled={!c.item_count} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 text-sm disabled:opacity-50">심의 중 견적 변경</button>
+                    {!isParts && <button onClick={() => newRound('SPEC')} disabled={!canStart} className="px-4 py-2 rounded-lg border border-violet-300 text-violet-700 text-sm disabled:opacity-50">빈 1차 회차만 만들기</button>}
+                    {!isParts && <button onClick={() => newRound('REVIEW')} disabled={!canStart} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 text-sm disabled:opacity-50">심의 중 견적 변경</button>}
                   </div>
                 </div>
               </Center>
@@ -226,9 +230,9 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
                   ))}
                   {uploadCard}
                 </div>
-                {linesOf && <LinesPane key={linesOf} qid={linesOf} only={pairOnly ? sum?.unmapped?.[linesOf] || [] : null} onAll={() => setPairOnly(false)} parts={sum?.quotes.find(q => q.id === linesOf)?.parts || []} showToast={showToast} onChanged={loadSum} onAdmin={(retry) => setAdminAsk({ retry })} />}
+                {linesOf && <LinesPane key={linesOf} noPair={isParts} qid={linesOf} only={pairOnly ? sum?.unmapped?.[linesOf] || [] : null} onAll={() => setPairOnly(false)} parts={sum?.quotes.find(q => q.id === linesOf)?.parts || []} showToast={showToast} onChanged={loadSum} onAdmin={(retry) => setAdminAsk({ retry })} />}
                 {sum && sum.quotes.length > 0 && <PartsCheck quotes={sum.quotes} />}
-                {sum && sum.quotes.length > 0 && <CompareTable sum={sum} />}
+                {sum && sum.quotes.length > 0 && <CompareTable sum={sum} isParts={isParts} />}
                 {round && !round.adopted && round.quote_count === 0 && (
                   <div className="text-right"><button onClick={delRound} className="text-xs text-slate-400 hover:text-red-600 inline-flex items-center gap-1"><Trash2 size={12} /> 이 회차 지우기</button></div>
                 )}
@@ -373,7 +377,7 @@ function PartsCheck({ quotes }) {
   );
 }
 
-function CompareTable({ sum }) {
+function CompareTable({ sum, isParts }) {
   const qs = sum.quotes;
   const two = qs.length >= 2;
   const rowKey = (r) => `${r.spec_item}-${r.name}`;
@@ -382,10 +386,10 @@ function CompareTable({ sum }) {
   return (
     <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
       <table className="w-full text-sm table-fixed">
-        <colgroup><col className="w-56" /><col />{qs.map(q => <col key={q.id} className="w-44" />)}{two && <col className="w-48" />}</colgroup>
+        <colgroup><col className={isParts ? '' : 'w-56'} /><col className={isParts ? 'w-32' : ''} />{qs.map(q => <col key={q.id} className="w-44" />)}{two && <col className="w-48" />}</colgroup>
         <thead className="bg-slate-100 text-slate-600 text-xs">
           <tr>
-            <th className="text-left px-3 py-2">요청 장비 (회차 사양)</th><th className="text-left px-3 py-2">항목 · 요청과 다른 점</th>
+            <th className="text-left px-3 py-2">{isParts ? '견적 품목' : '요청 장비 (회차 사양)'}</th><th className="text-left px-3 py-2">{isParts ? '분류' : '항목 · 요청과 다른 점'}</th>
             {qs.map(q => <th key={q.id} className={`text-right px-3 py-2 truncate ${q.adopted ? 'text-emerald-700' : ''}`} title={name(q)}>{name(q)}{q.adopted && ' ✓'}<div className="font-normal text-slate-500">원, VAT 별도</div></th>)}
             {two && <th className="text-right px-3 py-2 truncate" title={`${name(qs[1])} − ${name(qs[0])}`}>차액 (오른쪽 − 왼쪽)</th>}
           </tr>
@@ -397,7 +401,7 @@ function CompareTable({ sum }) {
             return (
               <tr key={i} className={`${first ? 'border-t border-slate-200' : ''} ${r.category === 'unmapped' ? 'bg-amber-50' : ''}`}>
                 <td className="px-3 py-1.5 align-top truncate">{first && <><div className="font-medium text-slate-800 truncate" title={r.name}>{r.name}</div>
-                  <div className="text-xs text-slate-400">{r.model}{r.qty != null && ` × ${r.qty}`}{r.spec_item === null && r.category !== 'unmapped' && ' (지워짐)'}</div></>}</td>
+                  <div className="text-xs text-slate-400">{r.model}{r.qty != null && ` × ${r.qty}`}{r.spec_item === null && r.category !== 'unmapped' && !isParts && ' (지워짐)'}</div></>}</td>
                 <td className="px-3 py-1.5 text-slate-600 align-top">{CAT_LABEL[r.category] || r.category}
                   {qs.filter(q => r.diffs?.[q.id]).map(q => <SpecDiff key={q.id} d={r.diffs[q.id]} vendor={two ? name(q) : ''} />)}</td>
                 {qs.map(q => {
@@ -466,7 +470,7 @@ function MemCell({ ln, onSave }) {
   );
 }
 
-function LinesPane({ qid, only = null, onAll, parts: srcParts = [], showToast, onChanged, onAdmin }) {
+function LinesPane({ qid, noPair = false, only = null, onAll, parts: srcParts = [], showToast, onChanged, onAdmin }) {
   const merged = srcParts.length > 1;   // 합친 견적이면 줄마다 원래 견적서(시트) 표시
   const srcName = Object.fromEntries(srcParts.map(p => [p.id, p.sheet || p.file_name]));
   const src = (x) => (merged ? srcName[x.src_quote ?? qid] || '' : '');
@@ -487,7 +491,7 @@ function LinesPane({ qid, only = null, onAll, parts: srcParts = [], showToast, o
       {only && <div className="flex flex-wrap items-center gap-2 text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
         <AlertTriangle size={14} className="text-amber-600" /> {only.length ? `짝 없는 줄 ${only.length}개만 보는 중입니다. 오른쪽 '짝' 칸에서 구매 사양 줄을 골라 주세요. 맞는 줄이 없으면 요청 사양에 먼저 추가하고 새 회차를 만들어 주세요.` : '모든 줄에 짝이 생겼습니다.'}
         <button onClick={onAll} className="ml-auto underline underline-offset-2">전체 줄 보기</button></div>}
-      <div>
+      {!noPair && <div>
         <div className="text-sm font-bold text-slate-700 mb-1">서버 묶음 ↔ 구매 사양 서버 줄</div>
         <p className="text-xs text-slate-500 mb-2">같은 사양 서버가 여러 줄이면 묶음 수량만큼 고릅니다. 고른 줄마다 대당 금액이 들어갑니다.</p>
         {serverGroups.map(g => (
@@ -504,13 +508,13 @@ function LinesPane({ qid, only = null, onAll, parts: srcParts = [], showToast, o
             {g.spec_items.length !== g.qty && <span className="text-xs text-amber-700">⚠ {g.spec_items.length}/{g.qty}</span>}
           </div>
         ))}
-      </div>
+      </div>}
       <div className="overflow-x-auto">
         <table className="w-full text-xs">
           <thead className="bg-slate-100 text-slate-600"><tr>
             {merged && <th className="px-2 py-1.5 text-left">원본</th>}<th className="px-2 py-1.5 text-left">행</th><th className="px-2 py-1.5 text-left">묶음</th><th className="px-2 py-1.5 text-left">A열·P/N</th>
             <th className="px-2 py-1.5 text-left">내역</th><th className="px-2 py-1.5 text-left">메모리 규격</th><th className="px-2 py-1.5 text-right">수량</th><th className="px-2 py-1.5 text-right">공급 금액 (VAT 별도)</th>
-            <th className="px-2 py-1.5 text-left">분류</th><th className="px-2 py-1.5 text-left">짝 (구매 사양 / 교체 대상)</th>
+            <th className="px-2 py-1.5 text-left">분류</th>{!noPair && <th className="px-2 py-1.5 text-left">짝 (구매 사양 / 교체 대상)</th>}
           </tr></thead>
           <tbody>
             {(only ? d.lines.filter(ln => only.includes(ln.id)) : d.lines).map(ln => {
@@ -532,7 +536,7 @@ function LinesPane({ qid, only = null, onAll, parts: srcParts = [], showToast, o
                       className={`border rounded px-1 py-0.5 ${ln.category !== ln.auto_category ? 'border-amber-400 bg-amber-50' : 'border-slate-200'}`}>
                       {d.categories.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
                     </select>)}</td>
-                  <td className="px-2 py-1">
+                  {!noPair && <td className="px-2 py-1">
                     {ln.head || ln.category === 'note' ? null : inServer ? <span className="text-slate-400">서버 묶음</span> : parts ? (
                       <select value={ln.target_group || ''} onChange={e => save(`/api/reviews/quote-lines/${ln.id}/`, { target_group: e.target.value || null })}
                         className={`border rounded px-1 py-0.5 ${ln.warn ? 'border-amber-400 bg-amber-50' : 'border-slate-200'}`}>
@@ -547,7 +551,7 @@ function LinesPane({ qid, only = null, onAll, parts: srcParts = [], showToast, o
                       </select>
                     )}
                     {ln.warn && <span className="ml-1 text-amber-700">{ln.warn}</span>}
-                  </td>
+                  </td>}
                 </tr>
               );
             })}

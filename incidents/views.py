@@ -43,6 +43,9 @@ def incident_dict(inc, logs=True):
     }
     if logs:
         d['logs'] = [log_dict(l) for l in inc.logs.all()]
+        from reviews.quote_service import parts_state, quote_brief   # 이 건으로 받은 파츠 견적 (2026-12-22)
+        d['part_quotes'] = [{'id': c.id, 'title': c.title, 'state': parts_state(c), **quote_brief(c)}
+                            for c in inc.part_cases.prefetch_related('quote_rounds__quotes').order_by('id')]
     else:
         d['log_count'] = getattr(inc, 'log_count', None)
         d['last_log_date'] = _dt(getattr(inc, 'last_log_date', None))

@@ -266,7 +266,8 @@ def _name_version(case, file_name, need_head):
     if not m:
         return ''
     head = doc_name(case, version='x').split('_vx_')[0]
-    if need_head and not stem.startswith(head + '_v'):
+    old = '_'.join(p for p in (case.line, case.product) if p)   # 라인명으로 만들던 예전 파일 이름도 (2026-12-22)
+    if need_head and not stem.startswith((head + '_v', old + '_v')):
         return ''
     return m.group(1)
 

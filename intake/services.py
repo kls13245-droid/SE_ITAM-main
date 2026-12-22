@@ -707,7 +707,7 @@ def linked_reviews(code):
     from django.db.models import Count, Q
 
     from reviews.models import ReviewCase
-    qs = (ReviewCase.objects.filter(pjts__code__iexact=code).distinct()
+    qs = (ReviewCase.objects.reviews().filter(pjts__code__iexact=code).distinct()
           .annotate(n_server=Count('spec_items', filter=Q(spec_items__block='server'), distinct=True),
                     n_storage=Count('spec_items', filter=Q(spec_items__block='storage'), distinct=True),
                     n_nw=Count('spec_items', filter=Q(spec_items__block='nw'), distinct=True))

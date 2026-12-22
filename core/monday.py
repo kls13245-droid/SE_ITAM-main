@@ -5,8 +5,8 @@
   토큰은 코드·저장소에 넣지 않는다.
 - 보드·그룹 (환경변수 또는 /etc/itam/monday.env 로 바꿀 수 있음):
     MONDAY_PJT_BOARD_ID        '프로젝트 코드' 보드 (기본 5143996341)
-    MONDAY_PJT_GROUPS          가져올 그룹 이름, 쉼표로 여러 개 (기본 '{year}년 매출' = 올해 매출 그룹).
-                               {year}는 가져오는 날의 연도(한국 시간)로 바뀐다. 예: '{year}년 매출, 2025년 매출'.
+    MONDAY_PJT_GROUPS          가져올 그룹 이름, 쉼표로 여러 개 (기본 '{year}년 매출, {next}년 매출' = 올해·내년 매출 그룹).
+                               {year}는 가져오는 날의 연도(한국 시간), {next}는 그 다음 해로 바뀐다. 예: '{year}년 매출, 2025년 매출'.
                                비우면 전체
     MONDAY_CUSTOMER_BOARD_ID   '고객사 코드' 보드 (기본 5560608175)
 - 서버가 api.monday.com 에 접속할 수 있어야 한다. monday에는 읽기만 한다.
@@ -28,7 +28,7 @@ from .models import CustomerCode, MondaySync, PjtCode
 API_URL = 'https://api.monday.com/v2'
 API_VERSION = '2024-10'
 DEFAULT_PJT_BOARD_ID = '5143996341'
-DEFAULT_PJT_GROUPS = '{year}년 매출'
+DEFAULT_PJT_GROUPS = '{year}년 매출, {next}년 매출'   # 내년 코드를 연말에 미리 씀 (2026-12-22)
 DEFAULT_CUSTOMER_BOARD_ID = '5560608175'
 CONF_FILE = Path('/etc/itam/monday.env')
 PAGE_SIZE = 500
@@ -74,9 +74,9 @@ def pjt_board_id():
 
 
 def pjt_groups(today=None):
-    """가져올 그룹 이름 목록. 빈 목록 = 전체. '{year}'는 오늘(settings.TIME_ZONE, 한국 시간)의 연도로 바꾼다."""
+    """가져올 그룹 이름 목록. 빈 목록 = 전체. '{year}'는 오늘(settings.TIME_ZONE, 한국 시간)의 연도, '{next}'는 다음 해로 바꾼다."""
     year = (today or timezone.localdate()).year
-    return [g.strip().replace('{year}', str(year))
+    return [g.strip().replace('{year}', str(year)).replace('{next}', str(year + 1))
             for g in get_setting('MONDAY_PJT_GROUPS', DEFAULT_PJT_GROUPS).split(',') if g.strip()]
 
 
@@ -270,7 +270,7 @@ def build_customer_rows(items):
 def sync_pjt_codes(user=None, fetch=None, groups=None):
     """'프로젝트 코드' 보드 → PjtCode. groups(그룹 이름 목록)에 든 항목만 가져온다 (빈 목록 = 전체).
 
-    기본 그룹은 올해 매출 그룹('{year}년 매출'). 가져오지 않은 그룹의 코드는 건드리지 않고,
+    기본 그룹은 올해·내년 매출 그룹. 가져오지 않은 그룹의 코드는 건드리지 않고,
     monday 보드에서 지워진 코드만 is_active=False가 된다. fetch는 테스트용.
     """
     groups = pjt_groups() if groups is None else groups

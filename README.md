@@ -115,7 +115,7 @@ python manage.py place_field_assets             # 실제 배치
    ```
    MONDAY_API_TOKEN=monday에서 받은 API 토큰
    # 필요할 때만 (기본값)
-   # MONDAY_PJT_GROUPS={year}년 매출        ({year}=올해, 쉼표로 여러 그룹. 예: {year}년 매출, 2025년 매출. 비우면 전체)
+   # MONDAY_PJT_GROUPS={year}년 매출, {next}년 매출        ({year}=올해, {next}=내년, 쉼표로 여러 그룹. 예: {year}년 매출, 2025년 매출. 비우면 전체)
    # MONDAY_PJT_BOARD_ID=5143996341
    # MONDAY_CUSTOMER_BOARD_ID=5560608175
    ```

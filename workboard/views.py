@@ -142,7 +142,7 @@ def _setup(today):
 def _reviews():
     labels = dict(ReviewCase.STATUS_CHOICES)
     tasks = []
-    for c in ReviewCase.objects.select_related('created_by'):
+    for c in ReviewCase.objects.reviews().select_related('created_by'):
         stage = ReviewCase.STATUS_STAGE.get(c.status, 'PROGRESS')
         tasks.append({
             'id': f'rev-{c.id}', 'type': 'review', 'type_label': '심의',
@@ -263,7 +263,7 @@ def move(request):
                 srv.status = target
                 srv.save()
         else:
-            case = ReviewCase.objects.select_for_update().get(id=int(pk))
+            case = ReviewCase.objects.reviews().select_for_update().get(id=int(pk))
             stage = ReviewCase.STATUS_STAGE.get(case.status, 'PROGRESS')
             if REVIEW_COL.get(stage) != col:   # 같은 칸 안(예: 검토중 → 진행)은 그대로 둔다
                 case.status = target
