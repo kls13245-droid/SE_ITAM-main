@@ -1285,12 +1285,16 @@ class RackFacesTest(BaseTest):
         ('HPE', 'DL360 Gen10 8SFF front', 'front', 1, 'server', ''),
         ('HPE', 'DL360 Gen10 Plus 8SFF front', 'front', 1, 'server', ''),
         ('HPE', 'DL380 Gen10 SFF front', 'front', 2, 'server', ''),
+        ('HPE', 'DL20 Gen10 4SFF front', 'front', 1, 'server', ''),
+        ('HPE', 'DL20 Gen10 Plus 6SFF front', 'front', 1, 'server', ''),
         ('Dell EMC', '25x 2.5" DPE Front', 'front', 2, 'storage', 'UNITY'),
         ('Pure Storage', 'FlashArray//X Bezel', 'bezel', 3, 'storage', 'PURE'),
         ('Pure Storage', 'FlashArray//X front', 'front', 3, 'storage', 'PURE'),
         ('Pure Storage', 'FlashArray//C front', 'front', 3, 'storage', 'PURE'),
         ('NVIDIA Mellanox', 'SN2410_Front', 'front', 1, 'network', 'MELLANOX'),
         ('Brocade', 'Brocade 300', 'front', 1, 'network', 'BROCADE'),
+        ('Cisco', 'DS-C9148S Front', 'front', 1, 'network', 'CISCO'),
+        ('Cisco', 'DS-C9132T Front', 'front', 1, 'network', 'CISCO'),
         ('NetApp', 'AFF A400 front.20', 'front', 4, 'storage', 'NETAPP'),
     ]
 
@@ -1336,8 +1340,25 @@ class RackFacesTest(BaseTest):
         self.assertEqual(self.name('Unity XT 480', 'Dell'), '25x 2.5" DPE Front')
         self.assertEqual(self.name('Pure FlashArray X20'), 'FlashArray//X front')
         self.assertEqual(self.name('X70R3', 'Pure Storage'), 'FlashArray//X front')
+        self.assertEqual(self.name('X20', 'PureStorage'), 'FlashArray//X front')   # 심의 제조사 표기 (붙여 쓰기)
         self.assertEqual(self.name('MSN2410-CB2F'), 'SN2410_Front')
         self.assertEqual(self.name('AFF A400', 'NetApp'), 'AFF A400 front.20')
+
+    def test_hpe_generation_spelling(self):
+        """저장 표기 'Gen10+'와 줄인 표기 G10·G11도 같은 그림. DL20 Gen11은 Gen10 Plus 그림 (2026-12-23)"""
+        for m in ('DL20 Gen11', 'DL20 G11', 'DL20Gen11', 'DL20 Gen 11', 'DL20 Gen10 Plus', 'DL20 Gen10+', 'DL20 G10+', 'DL20 Gen10plus'):
+            self.assertEqual(self.name(m, 'HPE', 1), 'DL20 Gen10 Plus 6SFF front', m)
+        self.assertEqual(self.name('DL20 Gen10', 'HPE', 1), 'DL20 Gen10 4SFF front')
+        self.assertEqual(self.name('DL360 Gen10+', 'HPE', 1), 'DL360 Gen10 Plus 8SFF front')
+        self.assertEqual(self.name('DL360 G10', 'HPE', 1), 'DL360 Gen10 8SFF front')
+        self.assertEqual(self.name('DL380 G10', 'HPE', 2), 'DL380 Gen10 SFF front')
+
+    def test_cisco_mds(self):
+        """장비는 MDS9148S, 그림은 DS-C9148S. 9148T는 그림이 없어 같은 1U 48포트인 9148S로 (2026-12-23)"""
+        for m in ('MDS9148S', 'MDS 9148S', 'DS-C9148S-K9', 'MDS9148T', 'Cisco MDS 9148T', 'DS-C9148T-24EK9'):
+            self.assertEqual(self.name(m, u=1, t='switch'), 'DS-C9148S Front', m)
+        self.assertEqual(self.name('MDS 9132T', 'Cisco', 1, 'switch'), 'DS-C9132T Front')
+        self.assertIsNone(self.name('MDS 9396T', 'Cisco', 2, 'switch'))
 
     def test_no_false_match(self):
         self.assertIsNone(self.name('Avocent KVM', 'Dell', 1, 'kvm'))
@@ -1392,6 +1413,40 @@ class RackFacesTest(BaseTest):
             self.assertIsNone(self.name(m), m)
         e = self.rf.match('PowerEdge R360 Server', '', 1, 'server')
         self.assertEqual((e['name'], e['generic']), ('1U 16G Bezel', True))
+
+
+    def test_check_lists_what_is_missing(self):
+        """그림 점검 (2026-12-23): 없는 그림이 먼저, 유지보수·입고·심의를 모델별로 묶음"""
+        from intake.models import IntakeRack, IntakeServer
+        from reviews.models import ReviewCase, SpecItem
+        from .models import Building, Campus, Rack, ServerAsset
+        rack = Rack.objects.create(building=Building.objects.create(campus=Campus.objects.create(name='C1'), name='B1'), name='점검랙')
+        def add(host, model, u, size=1, **specs):
+            ServerAsset.objects.create(rack=rack, hostname=host, model_name=model, start_u=u, size_u=size, specs=specs)
+        add('ok1', 'DL360 Gen10', 1); add('gen1', 'PowerEdge R770', 2, 2, maker='Dell')
+        add('no1', 'Synology RS3621', 4, asset_type='storage'); add('no2', 'synology  RS3621', 5, asset_type='storage')
+        add('kvm1', 'CL5716M', 6, asset_type='kvm')
+        ServerAsset.objects.create(hostname='loose', model_name='Synology RS9999', size_u=1)   # 랙에 없는 장비는 빼기
+        IntakeServer.objects.create(rack=IntakeRack.objects.create(name='셋업랙'), start_u=1, hostname='in1', model_name='')
+        case = ReviewCase.objects.create(title='점검 심의')
+        SpecItem.objects.create(case=case, block='storage', name='ST-1', maker='Pure', model='X20', qty=1)
+        SpecItem.objects.create(case=case, block='nw', name='SW-1', model='ZZ9000', qty=2)
+        d = self.c.get('/api/rack-faces/check/').json()
+        self.assertTrue(d['enabled'])
+        mine = {(r['model'], r['status']): r for r in d['rows']}
+        self.assertEqual(len([r for r in d['rows'] if r['model'].upper() == 'SYNOLOGY RS3621']), 1)   # 대소문자·띄어쓰기만 다르면 한 줄
+        syn = next(r for r in d['rows'] if r['model'].upper() == 'SYNOLOGY RS3621')
+        self.assertEqual((syn['status'], syn['count'], syn['by']['site'], syn['places'][0]['where']), ('missing', 2, 2, 'C1 › B1 › 점검랙'))
+        self.assertEqual(mine[('ZZ9000', 'missing')]['by']['review'], 2)
+        self.assertEqual(next(r for r in d['rows'] if r['status'] == 'generic')['face']['name'], '2U 16G Bezel w/LCD')
+        self.assertIn(('X20', 'ok'), mine)
+        self.assertEqual(mine[('', 'nomodel')]['by']['intake'], 1)
+        self.assertFalse([r for r in d['rows'] if r['model'] in ('CL5716M', 'Synology RS9999')])
+        order = [r['status'] for r in d['rows']]
+        self.assertEqual(order, sorted(order, key=['missing', 'nofile', 'nomodel', 'generic', 'ok'].index))
+        (self.root / mine[('X20', 'ok')]['face']['file']).unlink()   # 목록에는 있는데 파일이 없음
+        self.assertIn(('X20', 'nofile'), {(r['model'], r['status']) for r in self.c.get('/api/rack-faces/check/').json()['rows']})
+        self.assertEqual(Client().get('/api/rack-faces/check/').status_code, 401)
 
 
 class ModelChoicesTest(BaseTest):

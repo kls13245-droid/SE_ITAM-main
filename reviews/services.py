@@ -1829,12 +1829,15 @@ def save_ppt(case, raw, user=None):
 
 
 def rack_layout(case, data):
-    """편집 화면용 배치 결과. 장비마다 Product 칸 글(과제가 여럿이면 과제명, 아니면 제품)을 붙인다"""
+    """편집 화면용 배치 결과. 장비마다 Product 칸 글(과제가 여럿이면 과제명, 아니면 제품)과
+    앞면 그림(face: 유지보수 랙 실장도와 같은 Visio 스텐실, 없으면 None — 심의 PPT·셋업 문서와 같은 규칙, 2026-12-23)을 붙인다"""
+    from assets import rack_faces
     from . import rack
     lay = rack.layout(case_items(case), data, rack_product(case))
     names = {p['id']: p['name'] for p in ppt_projects(case)}
     for d in lay['devices']:   # Product 칸은 서버만 (원본 실장도처럼 스위치·스토리지·KVM·CTR은 비움)
         d['product'] = (names.get(d.get('project')) or rack_product(case)) if d['kind'] in ('server', 'gpu') else ''
+        d['face'] = rack_faces.public(rack_faces.for_rack_device(d.get('model'), d.get('maker'), d['size'], d['kind']))
     return lay
 
 

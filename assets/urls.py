@@ -10,6 +10,7 @@ urlpatterns = [
     path('api/rear-face/', rear_views.rear_face, name='rear_face'),
     path('api/rear-face/img/', rear_views.rear_face_image, name='rear_face_image'),
     path('api/rack-faces/resolve/', rack_face_views.resolve, name='rack_faces_resolve'),
+    path('api/rack-faces/check/', rack_face_views.check, name='rack_faces_check'),
     path('api/rack-faces/img/<path:path>', rack_face_views.image, name='rack_faces_image'),
     path('api/models/', rack_face_views.model_choices, name='model_choices'),
     # ⭐️ 프론트엔드 로그인 인증 API

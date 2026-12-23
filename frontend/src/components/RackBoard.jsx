@@ -5,6 +5,7 @@ import { faceKey, readFacePref, useRackFaces, writeFacePref } from './rackFaces'
 import RackMoveModal from './RackMoveModal';
 import { apiJson, jsonBody } from '../api/client';
 import MenuIcon from './MenuIcon';
+import FaceCheckButton from './FaceCheck';
 import RackFloorMap from './RackFloorMap';
 import { findBuilding, rackPlace } from './rackShared';
 
@@ -193,11 +194,14 @@ export default function RackBoard({ building, siteData = [], shown = [], onShowR
           ))}
         </div>
         {mode === 'rack' && (
+          <>
           <button onClick={toggleFaces} aria-pressed={showFaces}
             className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-sm ${showFaces ? 'border-blue-300 bg-blue-50 text-blue-700 font-semibold' : 'border-slate-200 text-slate-500 hover:text-slate-700'}`}
             title="장비 앞면 그림(Visio 스텐실)을 모델별로 보여 줍니다. 맞는 그림이 없는 모델은 지금처럼 이름만">
             <ImageIcon size={14} /> 장비 그림
           </button>
+          <FaceCheckButton className="-ml-1.5" />
+          </>
         )}
         <span className="text-sm text-slate-500">고른 랙 {racks.length}개{groups.length > 1 ? ` (건물 ${groups.length}곳)` : ''} · 장비 {count}대 · 서버를 다른 랙의 빈 U로 끌어 놓으면 옮깁니다</span>
         <span className="flex-1" />

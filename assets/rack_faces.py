@@ -32,6 +32,8 @@ ALIASES = [
     (r'\bDS212', r'^DS212C front$'),
     (r'\bNS224', r'^DS224C front$'),
     (r'\bDL20 GEN11\b', r'^DL20 Gen10 Plus 6SFF front$'),  # DL20 Gen11 스텐실 없음
+    (r'(\bMDS[\s-]*|\bC)9148T', r'^DS-C9148T.*Front'),       # 9148T 그림이 생기면 그것부터
+    (r'(\bMDS[\s-]*|\bC)9148T', r'^DS-C9148S Front$'),      # 9148T 스텐실 없음 → 9148S (같은 1U 48포트)
     (r'INSTANT ON 1830 48G', r'Instant On 1830 48G 4SFP Switch$'),
 ]
 VENDOR_HINTS = [
@@ -75,8 +77,15 @@ def overrides():
         return {}
 
 
+def std_gen(text):
+    """HPE 세대 표기 맞춤 (대문자 글): G11·GEN 11·GEN11 → GEN11, GEN10+·GEN10PLUS → GEN10 PLUS
+    (2026-12-23: 저장 표기는 'DL360 Gen10+'인데 그림 이름은 'Gen10 Plus'라 일반 Gen10 그림이 나오던 것)"""
+    t = re.sub(r'(?<![A-Z])G(?:EN)?[ -]?([5-9]|1\d)(?=\+|PLUS|[^0-9A-Z]|$)', r' GEN\1', text)
+    return re.sub(r'(GEN\d+) ?(?:\+(?!\d)|PLUS)', r'\1 PLUS', t)
+
+
 def tokens(text):
-    t = (text or '').upper().replace('//', ' ')
+    t = std_gen((text or '').upper().replace('//', ' '))
     t = re.sub(r'\.\d+$', '', t)  # "AFF A400 front.20" 같은 스텐실 일련번호
     t = re.sub(r'(?<=\d)(?=GEN\d)', ' ', t)  # DL380GEN9 → DL380 GEN9
     return [x for x in re.split(r'[^A-Z0-9]+', t) if x]
@@ -102,11 +111,18 @@ def _model_tokens(model, maker=''):
     for a, b in zip(lst, lst[1:]):  # FA-420 → FA420 (그림 이름은 붙여 씀)
         if a == 'FA' and b.isdigit():
             toks.add('FA' + b)
+    if 'PURESTORAGE' in toks:  # 심의 제조사 칸은 붙여 쓰기도 함 (2026-12-23)
+        toks |= {'PURE', 'STORAGE'}
     for t in list(toks):
         m = re.match(r'^([XC])\d{2,3}(R\d)?$', t)
         if m and (({'PURE', 'FLASHARRAY', 'FA'} & toks) or m.group(2)):
             toks.add(m.group(1))
             toks.add('FLASHARRAY')
+        m = re.match(r'^MDS(9\d{3}[A-Z]?)$', t)   # Cisco MDS9148S → C9148S (그림 이름은 DS-C9148S)
+        if m:
+            toks.add('C' + m.group(1))
+        if 'MDS' in toks and re.match(r'^9\d{3}[A-Z]?$', t):   # 'MDS 9148S' (띄어 씀)
+            toks.add('C' + t)
         # MSN2410-CB2F → SN2410 (Mellanox 주문 코드 앞 M)
         m = re.match(r'^M(S[NBX]\d{4})', t)
         if m:
@@ -136,7 +152,7 @@ def match(model, maker='', size_u=None, asset_type='', pool=None):
             return None
         return next((e for e in all_faces if e.get('file') == ov), None)
 
-    text = f'{maker} {model}'.upper().strip()
+    text = re.sub(r'\s+', ' ', std_gen(f'{maker} {model}'.upper())).strip()
     for model_re, face_re in ALIASES:
         if re.search(model_re, text):
             hit = [e for e in all_faces if re.search(face_re, e.get('name', ''), re.I)]
