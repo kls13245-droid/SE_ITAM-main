@@ -1291,6 +1291,8 @@ class RackFacesTest(BaseTest):
         ('Pure Storage', 'FlashArray//C front', 'front', 3, 'storage', 'PURE'),
         ('NVIDIA Mellanox', 'SN2410_Front', 'front', 1, 'network', 'MELLANOX'),
         ('Brocade', 'Brocade 300', 'front', 1, 'network', 'BROCADE'),
+        ('Cisco', 'DS-C9148S Front', 'front', 1, 'network', 'CISCO'),
+        ('Cisco', 'DS-C9132T Front', 'front', 1, 'network', 'CISCO'),
         ('NetApp', 'AFF A400 front.20', 'front', 4, 'storage', 'NETAPP'),
     ]
 
@@ -1339,6 +1341,13 @@ class RackFacesTest(BaseTest):
         self.assertEqual(self.name('X20', 'PureStorage'), 'FlashArray//X front')   # 심의 제조사 표기 (붙여 쓰기)
         self.assertEqual(self.name('MSN2410-CB2F'), 'SN2410_Front')
         self.assertEqual(self.name('AFF A400', 'NetApp'), 'AFF A400 front.20')
+
+    def test_cisco_mds(self):
+        """장비는 MDS9148S, 그림은 DS-C9148S. 9148T는 그림이 없어 같은 1U 48포트인 9148S로 (2026-12-23)"""
+        for m in ('MDS9148S', 'MDS 9148S', 'DS-C9148S-K9', 'MDS9148T', 'Cisco MDS 9148T', 'DS-C9148T-24EK9'):
+            self.assertEqual(self.name(m, u=1, t='switch'), 'DS-C9148S Front', m)
+        self.assertEqual(self.name('MDS 9132T', 'Cisco', 1, 'switch'), 'DS-C9132T Front')
+        self.assertIsNone(self.name('MDS 9396T', 'Cisco', 2, 'switch'))
 
     def test_no_false_match(self):
         self.assertIsNone(self.name('Avocent KVM', 'Dell', 1, 'kvm'))

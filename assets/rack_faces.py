@@ -32,6 +32,8 @@ ALIASES = [
     (r'\bDS212', r'^DS212C front$'),
     (r'\bNS224', r'^DS224C front$'),
     (r'\bDL20 GEN11\b', r'^DL20 Gen10 Plus 6SFF front$'),  # DL20 Gen11 스텐실 없음
+    (r'(\bMDS[\s-]*|\bC)9148T', r'^DS-C9148T.*Front'),       # 9148T 그림이 생기면 그것부터
+    (r'(\bMDS[\s-]*|\bC)9148T', r'^DS-C9148S Front$'),      # 9148T 스텐실 없음 → 9148S (같은 1U 48포트)
     (r'INSTANT ON 1830 48G', r'Instant On 1830 48G 4SFP Switch$'),
 ]
 VENDOR_HINTS = [
@@ -109,6 +111,11 @@ def _model_tokens(model, maker=''):
         if m and (({'PURE', 'FLASHARRAY', 'FA'} & toks) or m.group(2)):
             toks.add(m.group(1))
             toks.add('FLASHARRAY')
+        m = re.match(r'^MDS(9\d{3}[A-Z]?)$', t)   # Cisco MDS9148S → C9148S (그림 이름은 DS-C9148S)
+        if m:
+            toks.add('C' + m.group(1))
+        if 'MDS' in toks and re.match(r'^9\d{3}[A-Z]?$', t):   # 'MDS 9148S' (띄어 씀)
+            toks.add('C' + t)
         # MSN2410-CB2F → SN2410 (Mellanox 주문 코드 앞 M)
         m = re.match(r'^M(S[NBX]\d{4})', t)
         if m:
