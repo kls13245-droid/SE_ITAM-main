@@ -671,7 +671,7 @@ function RackTable({ rk, hover, setHover, urls }) {
         <td className={`${cell} text-slate-400 w-8`}>{u}</td>
         {(!d || start) && (
           <td rowSpan={start ? d.size : 1} className="relative p-0 border-x-[3px] border-slate-700" style={{ width: 230, background: '#F4F5F8', borderTop: '1px solid #E2E5EA', outline: on ? '2px solid #2563EB' : undefined, outlineOffset: -2 }} {...ev}
-            title={d ? `${d.host} · ${d.vendor_label || '제조사 모름'} ${d.model} · Rack ${d.rack} ${d.position}${d.sn ? ` · S/N ${d.sn}` : ''}${d.face && urls[d.face.file] ? `\n그림: ${d.face.name}${d.face.generic ? ' (같은 제조사 기본 베젤)' : ''}` : ''}` : undefined}>
+            title={d ? `${d.host} · ${d.vendor_label || '제조사 모름'} ${d.model} · Rack ${d.rack} ${d.position}${d.sn ? ` · S/N ${d.sn}` : ''}${d.face && urls[d.face.file] ? `\n그림: ${d.face.name}${d.face.generic ? ' (같은 제조사 기본 베젤)' : d.face.similar ? ' (비슷한 모델 그림)' : ''}` : ''}` : undefined}>
             {d && <RackFace d={d} url={d.face ? urls[d.face.file] : null} />}
           </td>
         )}

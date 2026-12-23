@@ -13,10 +13,11 @@ const STATUS = {
   nofile: ['파일 없음', 'bg-red-50 text-red-700 border-red-200', '그림 목록에는 있으나 서버에 파일이 없음 — 다시 올리기'],
   nomodel: ['모델명 없음', 'bg-amber-50 text-amber-800 border-amber-200', '장비의 모델명부터 입력'],
   generic: ['기본 베젤', 'bg-amber-50 text-amber-800 border-amber-200', '같은 제조사 덮개로 대신함 — 모델 스텐실을 구하면 바뀜'],
+  similar: ['비슷한 그림', 'bg-sky-50 text-sky-700 border-sky-200', '스텐실이 없는 모델이라 모양이 비슷한 모델로 대신함'],
   ok: ['있음', 'bg-emerald-50 text-emerald-700 border-emerald-200', ''],
 };
-const FILTERS = [['need', '부족한 것'], ['missing', '그림 없음'], ['nomodel', '모델명 없음'], ['generic', '기본 베젤'], ['ok', '있음'], ['all', '전체']];
-const pass = (f, s) => f === 'all' || (f === 'need' ? s !== 'ok' : f === 'missing' ? s === 'missing' || s === 'nofile' : f === s);
+const FILTERS = [['need', '부족한 것'], ['missing', '그림 없음'], ['nomodel', '모델명 없음'], ['generic', '기본 베젤'], ['similar', '비슷한 그림'], ['ok', '있음'], ['all', '전체']];
+const pass = (f, s) => f === 'all' || (f === 'need' ? s !== 'ok' && s !== 'similar' : f === 'missing' ? s === 'missing' || s === 'nofile' : f === s);
 
 export default function FaceCheckButton({ source = '', className = '' }) {
   const [open, setOpen] = useState(false);

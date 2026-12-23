@@ -1296,6 +1296,13 @@ class RackFacesTest(BaseTest):
         ('Cisco', 'DS-C9148S Front', 'front', 1, 'network', 'CISCO'),
         ('Cisco', 'DS-C9132T Front', 'front', 1, 'network', 'CISCO'),
         ('NetApp', 'AFF A400 front.20', 'front', 4, 'storage', 'NETAPP'),
+        ('Pure Storage', 'FA M70 front', 'front', 3, 'storage', 'PURE'),
+        ('HPE', 'DL360 Gen11 8SFF Front', 'front', 1, 'server', ''),
+        ('HPE', 'Gen11 2U Bezel', 'bezel', 2, 'server', ''),
+        ('Dell', 'R350 8D 2.5 Front', 'front', 1, 'server', ''),
+        ('Dell', 'S4048-ON Front View', 'front', 1, 'network', 'NETWORKING'),
+        ('HPE Aruba', 'Aruba Instant On 1830 48G 24p Class 4 PoE 4SFP 370W Switch', 'front', 1, 'network', 'ARUBA JL815A'),
+        ('HPE Aruba', 'Aruba Instant On 1830 48G 4SFP Switch', 'front', 1, 'network', 'ARUBA JL814A'),
     ]
 
     def setUp(self):
@@ -1343,6 +1350,32 @@ class RackFacesTest(BaseTest):
         self.assertEqual(self.name('X20', 'PureStorage'), 'FlashArray//X front')   # 심의 제조사 표기 (붙여 쓰기)
         self.assertEqual(self.name('MSN2410-CB2F'), 'SN2410_Front')
         self.assertEqual(self.name('AFF A400', 'NetApp'), 'AFF A400 front.20')
+
+    def test_face_check_list_20261223(self):
+        """운영 서버 '그림 점검' 목록에서 나온 표기"""
+        for m in ('M10R2', 'M20R2', 'M20R4'):
+            self.assertEqual(self.name(m, '', 3, 'storage'), 'FA M70 front', m)
+        self.assertEqual(self.name('X20', '', 3, 'storage'), 'FlashArray//X front')
+        self.assertIsNone(self.name('X20', '', 1, 'server'))
+        self.assertEqual(self.name('AFF-400', '', 4, 'storage'), 'AFF A400 front.20')
+        self.assertEqual(self.name('JL814A InstantON 1830', 'ARUBA', 1, 'switch'), 'Aruba Instant On 1830 48G 4SFP Switch')
+        self.assertIn('24p Class 4', self.name('JL815A InstantOn 1830', 'ARUBA', 1, 'switch'))
+
+    def test_similar_faces(self):
+        """스텐실 없는 신모델은 비슷한 모델로, 크기가 다르면 쓰지 않음, 제 그림이 생기면 그것부터"""
+        e = self.rf.match('DL360 Gen12', 'HPE', 1, 'server')
+        self.assertEqual((e['name'], e['similar'], self.rf.public(e)['similar']), ('DL360 Gen11 8SFF Front', True, True))
+        e = self.rf.match('DL360 Gen12', 'HPE', 2, 'server')   # 1U 장비를 2U로 넣은 것 → 기본 베젤
+        self.assertEqual((e['name'], e.get('generic')), ('Gen11 2U Bezel', True))
+        for m, k, want in (('R360', 'DELL', 'R350 8D 2.5 Front'), ('R350XE', '', 'R350 8D 2.5 Front'), ('R470', '', 'R660 10D 2.5 Front')):
+            self.assertEqual(self.rf.match(m, k, 1, 'server').get('similar') and self.name(m, k, 1, 'server'), want, m)
+        self.assertEqual(self.name('S4148F ON', 'DELL', 1, 'switch'), 'S4048-ON Front View')
+        self.assertNotIn('similar', self.rf.match('R350', 'Dell', 1, 'server'))
+        idx = json.loads((self.root / 'index.json').read_text(encoding='utf-8'))
+        own = dict(idx[0], name='DL360 Gen12 8SFF front', vendor='HPE', u=1)
+        self.assertEqual(self.rf.match('DL360 Gen12', 'HPE', 1, 'server', pool=[
+            {**x, '_primary': self.rf.face_keys(x['name'])[0], '_words': self.rf.face_keys(x['name'])[1]} for x in idx + [own]])['name'],
+            'DL360 Gen12 8SFF front')
 
     def test_hpe_generation_spelling(self):
         """저장 표기 'Gen10+'와 줄인 표기 G10·G11도 같은 그림. DL20 Gen11은 Gen10 Plus 그림 (2026-12-23)"""
@@ -1411,7 +1444,9 @@ class RackFacesTest(BaseTest):
             self.assertEqual(self.name(m), '25x 2.5" DPE Front', m)
         for m in ('조립 PC', 'VM', 'Gen10', 'ML350 Gen10', '42U 600x1075mm Adv G2 Kit Pllt Rack', 'NETAPP Storage'):
             self.assertIsNone(self.name(m), m)
-        e = self.rf.match('PowerEdge R360 Server', '', 1, 'server')
+        e = self.rf.match('PowerEdge R360 Server', '', 1, 'server')   # 2026-12-23: 기본 베젤 → 비슷한 모델(R350) 그림
+        self.assertEqual((e['name'], e['similar']), ('R350 8D 2.5 Front', True))
+        e = self.rf.match('PowerEdge R570 Server', '', 1, 'server')
         self.assertEqual((e['name'], e['generic']), ('1U 16G Bezel', True))
 
 
@@ -1443,7 +1478,7 @@ class RackFacesTest(BaseTest):
         self.assertEqual(mine[('', 'nomodel')]['by']['intake'], 1)
         self.assertFalse([r for r in d['rows'] if r['model'] in ('CL5716M', 'Synology RS9999')])
         order = [r['status'] for r in d['rows']]
-        self.assertEqual(order, sorted(order, key=['missing', 'nofile', 'nomodel', 'generic', 'ok'].index))
+        self.assertEqual(order, sorted(order, key=['missing', 'nofile', 'nomodel', 'generic', 'similar', 'ok'].index))
         (self.root / mine[('X20', 'ok')]['face']['file']).unlink()   # 목록에는 있는데 파일이 없음
         self.assertIn(('X20', 'nofile'), {(r['model'], r['status']) for r in self.c.get('/api/rack-faces/check/').json()['rows']})
         self.assertEqual(Client().get('/api/rack-faces/check/').status_code, 401)

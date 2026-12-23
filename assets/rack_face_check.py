@@ -2,7 +2,7 @@
 
 어떤 스텐실을 더 구해야 하는지 보려는 것. 그림은 화면과 같은 규칙(rack_faces.match)으로 찾는다.
   상태: missing 그림 없음 / nofile 목록에는 있는데 파일이 없음 / nomodel 모델명이 비어 있음 /
-        generic 같은 제조사 기본 베젤로 대신함 / ok 모델에 맞는 그림
+        generic 같은 제조사 기본 베젤로 대신함 / similar 비슷한 모델 그림으로 대신함 / ok 모델에 맞는 그림
   대상: 유지보수(사이트 현황) · 사내 입고 · 사내 전산 랙 장비, 심의 랙 실장도 장비
   뺀 것: KVM(늘 KVM 그림), 심의 디스크 선반(그림 없이 무늬), 랙에 없는 장비
 """
@@ -11,7 +11,7 @@ from collections import Counter
 from . import rack_faces
 
 SOURCES = (('site', '유지보수'), ('intake', '사내 입고'), ('corp', '사내 전산'), ('review', '심의'))
-STATUS_ORDER = ('missing', 'nofile', 'nomodel', 'generic', 'ok')
+STATUS_ORDER = ('missing', 'nofile', 'nomodel', 'generic', 'similar', 'ok')
 TYPE_LABEL = {'server': '서버', 'storage': '스토리지', 'switch': '스위치', 'etc': '기타'}
 MAX_PLACES = 30   # 모델·메뉴마다
 
@@ -64,7 +64,7 @@ def _face(model, maker, size_u, asset_type):
         return 'missing', None
     if not rack_faces.image_path(e['file']):
         return 'nofile', rack_faces.public(e)
-    return ('generic' if e.get('generic') else 'ok'), rack_faces.public(e)
+    return ('generic' if e.get('generic') else 'similar' if e.get('similar') else 'ok'), rack_faces.public(e)
 
 
 def check():
