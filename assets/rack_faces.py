@@ -27,6 +27,11 @@ DESCRIPTOR = re.compile(r'^(\d+(D|SFF|LFF|X|XPCI|PCI|P|G|GB|GBE|T|TB|U|W)|\d{1,2
 ALIASES = [
     (r'UNITY', r'^25x 2\.5"* DPE Front$'),
     (r'\bFA-?\s?M\d{2}', r'^FA M70 front$'),            # FlashArray//M10·M20 → 같은 섀시 M70
+    (r'\bM(10|20|50|70)R\d\b', r'^FA M70 front$'),       # 'M10R2'처럼 제조사 없이 적은 것
+    (r'\bAFF[ -]?400\b', r'^AFF A400 front(\.\d+)?$'),   # 'AFF-400' (A 빠짐)
+    (r'\bJL814A\b', r'Instant On 1830 48G 4SFP Switch$'),   # 품번으로 (InstantON·InstantOn 붙여 쓴 표기)
+    (r'\bJL815A\b', r'Instant On 1830 48G 24p Class 4 ?PoE 4SFP 370W Switch$'),
+    (r'\bJL815A\b', r'Instant On 1830 48G 4SFP Switch$'),
     (r'^PURE( STORAGE)?$', r'^FlashArray//X front$'),
     (r'\bMSA\s?20[56]\d', r'^MSA 2050 SFF front$'),       # MSA 2060 은 스텐실 없음 → 2050 (같은 2U 24SFF)
     (r'\bDS212', r'^DS212C front$'),
@@ -35,6 +40,18 @@ ALIASES = [
     (r'(\bMDS[\s-]*|\bC)9148T', r'^DS-C9148T.*Front'),       # 9148T 그림이 생기면 그것부터
     (r'(\bMDS[\s-]*|\bC)9148T', r'^DS-C9148S Front$'),      # 9148T 스텐실 없음 → 9148S (같은 1U 48포트)
     (r'INSTANT ON 1830 48G', r'Instant On 1830 48G 4SFP Switch$'),
+]
+# 스텐실이 없는 신모델 → 모양이 비슷한 다른 모델 그림 (2026-12-23 '그림 점검' 목록 기준, 화면에 '비슷한 그림'으로 표시).
+#   그 모델의 그림이 생기면 그것부터 쓰고, 크기(U)가 다르면 쓰지 않는다 (→ 기본 베젤)
+SIMILAR = [
+    (r'\bDL320 GEN12\b', r'^DL320 Gen11 8SFF Front$'),
+    (r'\bDL360 GEN12\b', r'^DL360 Gen11 8SFF Front$'),
+    (r'\bDL380 GEN12\b', r'^DL380 Gen11 8SFF Front$'),
+    (r'\bDL340 GEN12\b', r'^DL345 Gen11 8SFF Front$'),       # 둘 다 2U 1소켓
+    (r'\bR3[56]0(XE)?\b', r'^R350 8D 2\.5 Front$'),
+    (r'\bR470\b', r'^R660 10D 2\.5 Front$'),
+    (r'\bS4148F\b', r'^S4048-ON Front View$'),              # 10G 48포트
+    (r'\bS5224F\b', r'^N4032F Front View$'),                # SFP 24포트
 ]
 VENDOR_HINTS = [
     ('Dell', r'\bDELL\b|POWEREDGE|^R\d{3}|\bR\d{3}[A-Z]{0,2}\b'),
@@ -146,6 +163,8 @@ def match(model, maker='', size_u=None, asset_type='', pool=None):
     all_faces = faces() if pool is None else pool
     if not all_faces:
         return None
+    if asset_type == 'storage' and not (maker or '').strip() and re.fullmatch(r'(?i)[XC]\d{2}(R\d)?', model):
+        maker = 'PURE'   # 제조사 없이 'X20'만 적은 스토리지 = FlashArray
     ov = overrides().get(model.upper()) if pool is None else None
     if ov is not None:
         if not ov:
@@ -182,6 +201,13 @@ def match(model, maker='', size_u=None, asset_type='', pool=None):
     if best:
         return best
 
+    if pool is None:   # 후면 그림에는 쓰지 않음
+        for model_re, face_re in SIMILAR:
+            if re.search(model_re, text):
+                hit = [e for e in all_faces if re.search(face_re, e.get('name', ''), re.I) and (not size_u or e.get('u') == size_u)]
+                if hit:
+                    return dict(hit[0], similar=True)
+
     # 모르는 신모델: 같은 제조사·같은 높이의 베젤 그림
     if (asset_type or 'server') == 'server' and size_u:
         for vendor, pat in VENDOR_HINTS:
@@ -199,7 +225,7 @@ def match(model, maker='', size_u=None, asset_type='', pool=None):
 def public(e):
     if not e:
         return None
-    return {k: e[k] for k in ('file', 'name', 'vendor', 'kind', 'u', 'ratio', 'generic') if k in e}
+    return {k: e[k] for k in ('file', 'name', 'vendor', 'kind', 'u', 'ratio', 'generic', 'similar') if k in e}
 
 
 def image_path(rel):

@@ -185,7 +185,7 @@ export default function RackDiagram({
                   }}
                   className={`absolute left-7 right-1 rounded-[2px] overflow-hidden cursor-pointer transition-all hover:brightness-125 shadow-md bg-slate-900 box-border border-l-4 ${FACE_EDGE[server.status] || 'border-l-slate-500'} ${ring} ${dim}`}
                   style={pos}
-                  title={`${label}${server.hostname && server.model_name ? ` · ${server.model_name}` : ''}\n그림: ${face.name}${face.generic ? ' (같은 제조사 기본 베젤)' : ''}`}
+                  title={`${label}${server.hostname && server.model_name ? ` · ${server.model_name}` : ''}\n그림: ${face.name}${face.generic ? ' (같은 제조사 기본 베젤)' : face.similar ? ' (비슷한 모델 그림)' : ''}`}
                 >
                   <img src={face.url} alt="" draggable={false} className="absolute inset-0 w-full h-full object-fill pointer-events-none select-none" />
                   <div className={`absolute left-1 top-1/2 -translate-y-1/2 max-w-[78%] flex items-center gap-1 bg-black/70 text-white rounded-[3px] px-1 ${(server.size_u || 1) === 1 ? 'py-0' : 'py-0.5'}`}>

@@ -272,7 +272,7 @@ export default function RackBoard({ building, siteData = [], shown = [], onShowR
                     if (face) {
                       const h = size * PX - 2;
                       return (
-                        <button key={s.id} draggable title={`${s.hostname} · U${s.start_u}${size > 1 ? `~U${s.start_u + size - 1}` : ''} · ${s.model_name || ''}\n그림: ${face.name}${face.generic ? ' (같은 제조사 기본 베젤)' : ''}`}
+                        <button key={s.id} draggable title={`${s.hostname} · U${s.start_u}${size > 1 ? `~U${s.start_u + size - 1}` : ''} · ${s.model_name || ''}\n그림: ${face.name}${face.generic ? ' (같은 제조사 기본 베젤)' : face.similar ? ' (비슷한 모델 그림)' : ''}`}
                           onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(s.id)); setDrag({ server: s, rack, where: x }); }}
                           onDragEnd={() => { setDrag(null); setHover(null); }}
                           onClick={() => onOpenServer(rack, s, x.b, x.c)}

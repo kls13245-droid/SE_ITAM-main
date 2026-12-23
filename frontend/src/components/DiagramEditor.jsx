@@ -461,7 +461,7 @@ function RackSheet({ rack, devs, sel, setSel, moveTo, edit, showFaces, faceUrls 
             style={{ position: 'absolute', left: 8, width: 164, top: 30 + (n - d.top) * ROW + 1 + shift, height: d.size * ROW - 2, touchAction: 'none' }}
             className={`${pictured ? 'bg-slate-900 overflow-hidden' : `${KIND_STYLE[d.kind] || KIND_STYLE.server} justify-center`} rounded-sm flex items-center cursor-grab select-none shadow-inner
               ${sel === d.key ? 'outline outline-[3px] outline-yellow-400 z-10' : ''} ${isDrag ? 'opacity-80 z-20 cursor-grabbing' : ''}`}
-            title={`${d.host} · ${d.model} · U${d.u}${d.size > 1 ? `–${d.top}` : ''} (끌어서 옮기기)${faceUrl && !kvm ? `\n그림: ${d.face.name}${d.face.generic ? ' (같은 제조사 기본 베젤)' : ''}` : ''}`}>
+            title={`${d.host} · ${d.model} · U${d.u}${d.size > 1 ? `–${d.top}` : ''} (끌어서 옮기기)${faceUrl && !kvm ? `\n그림: ${d.face.name}${d.face.generic ? ' (같은 제조사 기본 베젤)' : d.face.similar ? ' (비슷한 모델 그림)' : ''}` : ''}`}>
             {pictured ? (
               <>
                 {kvm ? <KvmFace className="absolute inset-0 w-full h-full pointer-events-none select-none" />
