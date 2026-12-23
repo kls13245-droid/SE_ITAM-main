@@ -12,6 +12,7 @@ import DbmsPane from './DbmsPane';
 import PreviewPanel from './ReviewPreview';
 import PagePreview from './PagePreview';
 import KvmFace from './KvmFace';
+import FaceCheckButton from './FaceCheck';
 import { readFacePref, useFaceUrls, writeFacePref } from './rackFaces';
 
 /**
@@ -324,6 +325,7 @@ function RackPane({ c, showToast, onDirty, onDraft, bindRef }) {
             title="장비 앞면 그림(Visio 스텐실)을 모델별로 보여 줍니다. 유지보수 랙 실장도와 같은 그림·같은 설정이고, 맞는 그림이 없는 모델은 기본 무늬로 그립니다">
             <ImageIcon size={14} /> 장비 그림
           </button>
+          <FaceCheckButton source="review" className="py-1.5" />
           <Btn onClick={back} disabled={!undo.length}><Undo2 size={14} /> 한 단계 되돌리기</Btn>
           <Btn onClick={addExtra} disabled={!lay} title="구매 사양에 없는 장비(기존 장비·부속 등)를 랙에 직접 넣습니다"><Plus size={14} /> 장비 직접 추가</Btn>
           <Btn onClick={autoPlace} disabled={!lay}><Wand2 size={14} /> 자동 배치 다시</Btn>

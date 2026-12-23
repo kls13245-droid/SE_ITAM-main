@@ -1395,6 +1395,40 @@ class RackFacesTest(BaseTest):
         self.assertEqual((e['name'], e['generic']), ('1U 16G Bezel', True))
 
 
+    def test_check_lists_what_is_missing(self):
+        """그림 점검 (2026-12-23): 없는 그림이 먼저, 유지보수·입고·심의를 모델별로 묶음"""
+        from intake.models import IntakeRack, IntakeServer
+        from reviews.models import ReviewCase, SpecItem
+        from .models import Building, Campus, Rack, ServerAsset
+        rack = Rack.objects.create(building=Building.objects.create(campus=Campus.objects.create(name='C1'), name='B1'), name='점검랙')
+        def add(host, model, u, size=1, **specs):
+            ServerAsset.objects.create(rack=rack, hostname=host, model_name=model, start_u=u, size_u=size, specs=specs)
+        add('ok1', 'DL360 Gen10', 1); add('gen1', 'PowerEdge R770', 2, 2, maker='Dell')
+        add('no1', 'Synology RS3621', 4, asset_type='storage'); add('no2', 'synology  RS3621', 5, asset_type='storage')
+        add('kvm1', 'CL5716M', 6, asset_type='kvm')
+        ServerAsset.objects.create(hostname='loose', model_name='Synology RS9999', size_u=1)   # 랙에 없는 장비는 빼기
+        IntakeServer.objects.create(rack=IntakeRack.objects.create(name='셋업랙'), start_u=1, hostname='in1', model_name='')
+        case = ReviewCase.objects.create(title='점검 심의')
+        SpecItem.objects.create(case=case, block='storage', name='ST-1', maker='Pure', model='X20', qty=1)
+        SpecItem.objects.create(case=case, block='nw', name='SW-1', model='ZZ9000', qty=2)
+        d = self.c.get('/api/rack-faces/check/').json()
+        self.assertTrue(d['enabled'])
+        mine = {(r['model'], r['status']): r for r in d['rows']}
+        self.assertEqual(len([r for r in d['rows'] if r['model'].upper() == 'SYNOLOGY RS3621']), 1)   # 대소문자·띄어쓰기만 다르면 한 줄
+        syn = next(r for r in d['rows'] if r['model'].upper() == 'SYNOLOGY RS3621')
+        self.assertEqual((syn['status'], syn['count'], syn['by']['site'], syn['places'][0]['where']), ('missing', 2, 2, 'C1 › B1 › 점검랙'))
+        self.assertEqual(mine[('ZZ9000', 'missing')]['by']['review'], 2)
+        self.assertEqual(next(r for r in d['rows'] if r['status'] == 'generic')['face']['name'], '2U 16G Bezel w/LCD')
+        self.assertIn(('X20', 'ok'), mine)
+        self.assertEqual(mine[('', 'nomodel')]['by']['intake'], 1)
+        self.assertFalse([r for r in d['rows'] if r['model'] in ('CL5716M', 'Synology RS9999')])
+        order = [r['status'] for r in d['rows']]
+        self.assertEqual(order, sorted(order, key=['missing', 'nofile', 'nomodel', 'generic', 'ok'].index))
+        (self.root / mine[('X20', 'ok')]['face']['file']).unlink()   # 목록에는 있는데 파일이 없음
+        self.assertIn(('X20', 'nofile'), {(r['model'], r['status']) for r in self.c.get('/api/rack-faces/check/').json()['rows']})
+        self.assertEqual(Client().get('/api/rack-faces/check/').status_code, 401)
+
+
 class ModelChoicesTest(BaseTest):
     """모델 고르기 목록 (2026-12-18): 등록된 모델 많이 쓴 순, 표기만 다른 것 묶기, 종류별"""
     def test_list(self):

@@ -40,6 +40,13 @@ def image(request, path):
 
 
 @api('GET')
+def check(request):
+    """GET /api/rack-faces/check/ — 랙 장비 모델별 그림 유무 (그림 점검 창, 2026-12-23)"""
+    from . import rack_face_check
+    return JsonResponse(rack_face_check.check())
+
+
+@api('GET')
 def model_choices(request):
     """GET /api/models/?type=server|storage|switch|kvm — 등록된 모델명 목록 (많이 쓴 순). 모델 고르기 창에서 씀 (2026-12-18)
 
