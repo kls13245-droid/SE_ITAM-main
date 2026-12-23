@@ -77,8 +77,15 @@ def overrides():
         return {}
 
 
+def std_gen(text):
+    """HPE 세대 표기 맞춤 (대문자 글): G11·GEN 11·GEN11 → GEN11, GEN10+·GEN10PLUS → GEN10 PLUS
+    (2026-12-23: 저장 표기는 'DL360 Gen10+'인데 그림 이름은 'Gen10 Plus'라 일반 Gen10 그림이 나오던 것)"""
+    t = re.sub(r'(?<![A-Z])G(?:EN)?[ -]?([5-9]|1\d)(?=\+|PLUS|[^0-9A-Z]|$)', r' GEN\1', text)
+    return re.sub(r'(GEN\d+) ?(?:\+(?!\d)|PLUS)', r'\1 PLUS', t)
+
+
 def tokens(text):
-    t = (text or '').upper().replace('//', ' ')
+    t = std_gen((text or '').upper().replace('//', ' '))
     t = re.sub(r'\.\d+$', '', t)  # "AFF A400 front.20" 같은 스텐실 일련번호
     t = re.sub(r'(?<=\d)(?=GEN\d)', ' ', t)  # DL380GEN9 → DL380 GEN9
     return [x for x in re.split(r'[^A-Z0-9]+', t) if x]
@@ -145,7 +152,7 @@ def match(model, maker='', size_u=None, asset_type='', pool=None):
             return None
         return next((e for e in all_faces if e.get('file') == ov), None)
 
-    text = f'{maker} {model}'.upper().strip()
+    text = re.sub(r'\s+', ' ', std_gen(f'{maker} {model}'.upper())).strip()
     for model_re, face_re in ALIASES:
         if re.search(model_re, text):
             hit = [e for e in all_faces if re.search(face_re, e.get('name', ''), re.I)]

@@ -1285,6 +1285,8 @@ class RackFacesTest(BaseTest):
         ('HPE', 'DL360 Gen10 8SFF front', 'front', 1, 'server', ''),
         ('HPE', 'DL360 Gen10 Plus 8SFF front', 'front', 1, 'server', ''),
         ('HPE', 'DL380 Gen10 SFF front', 'front', 2, 'server', ''),
+        ('HPE', 'DL20 Gen10 4SFF front', 'front', 1, 'server', ''),
+        ('HPE', 'DL20 Gen10 Plus 6SFF front', 'front', 1, 'server', ''),
         ('Dell EMC', '25x 2.5" DPE Front', 'front', 2, 'storage', 'UNITY'),
         ('Pure Storage', 'FlashArray//X Bezel', 'bezel', 3, 'storage', 'PURE'),
         ('Pure Storage', 'FlashArray//X front', 'front', 3, 'storage', 'PURE'),
@@ -1341,6 +1343,15 @@ class RackFacesTest(BaseTest):
         self.assertEqual(self.name('X20', 'PureStorage'), 'FlashArray//X front')   # 심의 제조사 표기 (붙여 쓰기)
         self.assertEqual(self.name('MSN2410-CB2F'), 'SN2410_Front')
         self.assertEqual(self.name('AFF A400', 'NetApp'), 'AFF A400 front.20')
+
+    def test_hpe_generation_spelling(self):
+        """저장 표기 'Gen10+'와 줄인 표기 G10·G11도 같은 그림. DL20 Gen11은 Gen10 Plus 그림 (2026-12-23)"""
+        for m in ('DL20 Gen11', 'DL20 G11', 'DL20Gen11', 'DL20 Gen 11', 'DL20 Gen10 Plus', 'DL20 Gen10+', 'DL20 G10+', 'DL20 Gen10plus'):
+            self.assertEqual(self.name(m, 'HPE', 1), 'DL20 Gen10 Plus 6SFF front', m)
+        self.assertEqual(self.name('DL20 Gen10', 'HPE', 1), 'DL20 Gen10 4SFF front')
+        self.assertEqual(self.name('DL360 Gen10+', 'HPE', 1), 'DL360 Gen10 Plus 8SFF front')
+        self.assertEqual(self.name('DL360 G10', 'HPE', 1), 'DL360 Gen10 8SFF front')
+        self.assertEqual(self.name('DL380 G10', 'HPE', 2), 'DL380 Gen10 SFF front')
 
     def test_cisco_mds(self):
         """장비는 MDS9148S, 그림은 DS-C9148S. 9148T는 그림이 없어 같은 1U 48포트인 9148S로 (2026-12-23)"""
