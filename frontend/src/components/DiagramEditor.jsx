@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, Save, Wand2, Eraser, Undo2, ChevronUp, ChevronDown, Server, Cpu, Boxes, Network, Type, Database, FileSearch, ArrowLeft, Eye, Plus, Trash2 } from 'lucide-react';
+import { X, Loader2, Save, Wand2, Eraser, Undo2, ChevronUp, ChevronDown, Server, Cpu, Boxes, Network, Type, Database, FileSearch, ArrowLeft, Eye, Plus, Trash2, Image as ImageIcon } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 import { Btn, Center, Warn, Versions } from './diagramUi';
 import { clone, EDIT_CELL } from './diagramUtil';
@@ -11,6 +11,8 @@ import PptPane from './PptPane';
 import DbmsPane from './DbmsPane';
 import PreviewPanel from './ReviewPreview';
 import PagePreview from './PagePreview';
+import KvmFace from './KvmFace';
+import { readFacePref, useFaceUrls, writeFacePref } from './rackFaces';
 
 /**
  * 구성도 편집 (전체 화면 창, 2026-12-16 개편 — 시안 'MiSM 구성도 편집 화면 개편 시안')
@@ -208,6 +210,10 @@ function RackPane({ c, showToast, onDirty, onDraft, bindRef }) {
   const [undo, setUndo] = useState([]);
   const [sel, setSel] = useState(null);
   const [rackNo, setRackNo] = useState(1);
+  // 장비 앞면 그림 (2026-12-23): 유지보수 랙 실장도와 같은 Visio 스텐실. 켜고 끄기도 유지보수 화면과 같은 설정
+  const [showFaces, setShowFaces] = useState(readFacePref);
+  const faceUrls = useFaceUrls((lay?.devices || []).map(d => d.face?.file), showFaces);
+  const toggleFaces = () => { writeFacePref(!showFaces); setShowFaces(!showFaces); };
   const reqRef = useRef(0);
 
   const url = `/api/reviews/${c.id}/diagrams/rack/`;
@@ -313,6 +319,11 @@ function RackPane({ c, showToast, onDirty, onDraft, bindRef }) {
           <div className="min-w-0 mr-auto">
             <div className="text-xs text-slate-500">✥ 장비 = 끌어서 U 위치 이동 · 노란 점선 칸 = 눌러서 바로 입력(비우면 자동값) · 합계·요약표 = 자동 집계(고칠 수 없음)</div>
           </div>
+          <button onClick={toggleFaces} aria-pressed={showFaces}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-sm ${showFaces ? 'border-blue-300 bg-blue-50 text-blue-700 font-semibold' : 'border-slate-200 text-slate-500 hover:text-slate-700'}`}
+            title="장비 앞면 그림(Visio 스텐실)을 모델별로 보여 줍니다. 유지보수 랙 실장도와 같은 그림·같은 설정이고, 맞는 그림이 없는 모델은 기본 무늬로 그립니다">
+            <ImageIcon size={14} /> 장비 그림
+          </button>
           <Btn onClick={back} disabled={!undo.length}><Undo2 size={14} /> 한 단계 되돌리기</Btn>
           <Btn onClick={addExtra} disabled={!lay} title="구매 사양에 없는 장비(기존 장비·부속 등)를 랙에 직접 넣습니다"><Plus size={14} /> 장비 직접 추가</Btn>
           <Btn onClick={autoPlace} disabled={!lay}><Wand2 size={14} /> 자동 배치 다시</Btn>
@@ -343,7 +354,7 @@ function RackPane({ c, showToast, onDirty, onDraft, bindRef }) {
                           ))}
                         </div>
                       )}
-                      <RackSheet rack={rack} devs={devs} sel={sel} setSel={setSel} moveTo={moveTo} edit={edit} />
+                      <RackSheet rack={rack} devs={devs} sel={sel} setSel={setSel} moveTo={moveTo} edit={edit} showFaces={showFaces} faceUrls={faceUrls} />
                     </div>
                     <div className="flex-1 min-w-[340px] max-w-[520px] space-y-4">
                       <Detail dev={selDev} racks={lay.racks} edit={edit} moveTo={moveTo} editExtra={editExtra} removeExtra={removeExtra} />
@@ -370,7 +381,7 @@ function RackPane({ c, showToast, onDirty, onDraft, bindRef }) {
 }
 
 // 랙 그림 + 실장 표 (U 한 줄 = ROW px, 그림과 표가 같은 줄 높이)
-function RackSheet({ rack, devs, sel, setSel, moveTo, edit }) {
+function RackSheet({ rack, devs, sel, setSel, moveTo, edit, showFaces, faceUrls }) {
   const n = rack.u;
   const [drag, setDrag] = useState(null);
   const rowOf = (u) => n - u + 2;   // 1행 = 머리글
@@ -439,13 +450,23 @@ function RackSheet({ rack, devs, sel, setSel, moveTo, edit }) {
       {byTop.map(d => {
         const isDrag = drag?.key === d.key && drag.moved;
         const shift = isDrag ? -drag.du * ROW : 0;
+        const faceUrl = d.face ? faceUrls[d.face.file] : null;
+        const kvm = showFaces && d.kind === 'kvm';   // KVM은 유지보수처럼 늘 KVM 앞면 그림
+        const pictured = kvm || !!faceUrl;
+        const host = d.host.replace(/^P4M-/, '');
         return (
           <div key={`r${d.key}`} onPointerDown={(e) => onDown(e, d)} onPointerMove={onMove} onPointerUp={() => onUp(d)}
             style={{ position: 'absolute', left: 8, width: 164, top: 30 + (n - d.top) * ROW + 1 + shift, height: d.size * ROW - 2, touchAction: 'none' }}
-            className={`${KIND_STYLE[d.kind] || KIND_STYLE.server} rounded-sm flex items-center justify-center cursor-grab select-none shadow-inner
+            className={`${pictured ? 'bg-slate-900 overflow-hidden' : `${KIND_STYLE[d.kind] || KIND_STYLE.server} justify-center`} rounded-sm flex items-center cursor-grab select-none shadow-inner
               ${sel === d.key ? 'outline outline-[3px] outline-yellow-400 z-10' : ''} ${isDrag ? 'opacity-80 z-20 cursor-grabbing' : ''}`}
-            title={`${d.host} · ${d.model} · U${d.u}${d.size > 1 ? `–${d.top}` : ''} (끌어서 옮기기)`}>
-            <span className="text-[11px] font-bold text-white bg-black/35 px-1.5 rounded truncate max-w-[150px]">✥ {d.host.replace(/^P4M-/, '')}</span>
+            title={`${d.host} · ${d.model} · U${d.u}${d.size > 1 ? `–${d.top}` : ''} (끌어서 옮기기)${faceUrl && !kvm ? `\n그림: ${d.face.name}${d.face.generic ? ' (같은 제조사 기본 베젤)' : ''}` : ''}`}>
+            {pictured ? (
+              <>
+                {kvm ? <KvmFace className="absolute inset-0 w-full h-full pointer-events-none select-none" />
+                  : <img src={faceUrl} alt="" draggable={false} className="absolute inset-0 w-full h-full object-fill pointer-events-none select-none" />}
+                <span className={`absolute left-1 top-1/2 -translate-y-1/2 max-w-[78%] truncate rounded-[3px] bg-black/70 text-white font-mono font-bold tracking-tight leading-tight px-1 ${d.size === 1 ? 'text-[9px]' : 'text-[10px] py-0.5'}`}>{host}{d.existing ? ' (기존)' : ''}</span>
+              </>
+            ) : <span className="text-[11px] font-bold text-white bg-black/35 px-1.5 rounded truncate max-w-[150px]">✥ {host}</span>}
           </div>
         );
       })}

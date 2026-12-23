@@ -102,6 +102,8 @@ def _model_tokens(model, maker=''):
     for a, b in zip(lst, lst[1:]):  # FA-420 → FA420 (그림 이름은 붙여 씀)
         if a == 'FA' and b.isdigit():
             toks.add('FA' + b)
+    if 'PURESTORAGE' in toks:  # 심의 제조사 칸은 붙여 쓰기도 함 (2026-12-23)
+        toks |= {'PURE', 'STORAGE'}
     for t in list(toks):
         m = re.match(r'^([XC])\d{2,3}(R\d)?$', t)
         if m and (({'PURE', 'FLASHARRAY', 'FA'} & toks) or m.group(2)):

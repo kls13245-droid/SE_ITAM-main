@@ -3151,6 +3151,25 @@ class RackApiTest(ReviewBase):
             rows = [r for r in ws.iter_rows(values_only=True) if r[0] == 'DEV']
             self.assertIn((30, 1, 'AGS', 'P4M-AGS-DB-A', 330, 2, 2), [r[1:8] for r in rows])
 
+    def test_devices_have_stencil_face_like_maintenance(self):
+        """편집 화면 랙 그림도 유지보수 랙 실장도와 같은 스텐실 그림 (2026-12-23). 그림 폴더가 없거나 맞는 그림이 없으면 None"""
+        from django.test import override_settings
+        from assets import rack_faces
+        self.addCleanup(rack_faces._cache.update, mtime=None, faces=[])
+        with tempfile.TemporaryDirectory() as tmp, override_settings(DATA_DIR=Path(tmp)):
+            rack_faces._cache.update(mtime=None, faces=[])
+            devs = self.c.get(self.url).json()['layout']['devices']
+            self.assertTrue(devs and all(d['face'] is None for d in devs))
+            rack_faces.root().mkdir()
+            (rack_faces.root() / 'index.json').write_text(json.dumps([
+                {'vendor': 'HPE', 'name': 'DL360 Gen11 8SFF front', 'kind': 'front', 'u': 1, 'ratio': 10, 'file': 'HPE/dl360.webp',
+                 'group': 'server', 'family': 'PROLIANT'}]), encoding='utf-8')
+            for r in (self.c.get(self.url), self.json('post', self.url + 'calc/', {'data': {}})):   # 끌어 옮긴 뒤(calc)에도 그대로
+                for d in r.json()['layout']['devices']:
+                    want = rack_faces.for_rack_device(d['model'], d['maker'], d['size'], d['kind'])
+                    self.assertEqual(d['face'], rack_faces.public(want), d['host'])
+                self.assertTrue(any(d['face'] and d['face']['file'] == 'HPE/dl360.webp' for d in r.json()['layout']['devices']))
+
     def test_bad_data_is_ignored(self):
         r = self.json('put', self.url, {'data': {'units': {'zz': {'u': 1}, '1#0': {'u': 'abc'}}}})
         self.assertEqual(r.status_code, 200)

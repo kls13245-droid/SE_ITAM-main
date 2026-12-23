@@ -1336,6 +1336,7 @@ class RackFacesTest(BaseTest):
         self.assertEqual(self.name('Unity XT 480', 'Dell'), '25x 2.5" DPE Front')
         self.assertEqual(self.name('Pure FlashArray X20'), 'FlashArray//X front')
         self.assertEqual(self.name('X70R3', 'Pure Storage'), 'FlashArray//X front')
+        self.assertEqual(self.name('X20', 'PureStorage'), 'FlashArray//X front')   # 심의 제조사 표기 (붙여 쓰기)
         self.assertEqual(self.name('MSN2410-CB2F'), 'SN2410_Front')
         self.assertEqual(self.name('AFF A400', 'NetApp'), 'AFF A400 front.20')
 
