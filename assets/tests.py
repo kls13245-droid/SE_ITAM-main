@@ -1781,3 +1781,26 @@ class HwSiteFillFromRackTest(BaseTest):
         call_command('link_rack_hw', apply=True, stdout=StringIO())
         b.refresh_from_db()
         self.assertEqual(b.site_group, f'{self.rack.building.name} DAQ')
+
+
+class ModelSizeTest(TestCase):
+    """모델명 → 높이(U) 자동 (2026-12-24 강민수)"""
+
+    def setUp(self):
+        from django.contrib.auth.models import User
+        User.objects.create_user('ms', password='pw')
+        self.client.login(username='ms', password='pw')
+
+    def test_known_sizes(self):
+        from .services import known_size_u, guess_size_u
+        for name, u in [('DL360 Gen10', 1), ('ProLiant DL380 Gen10 Plus 8SFF CTO Svr', 2), ('PowerEdge R750 Server', 2),
+                        ('FA-X10R2', 3), ('FA-M20R2', 3), ('Pure Storage', 3), ('FA X20 R4', 3),
+                        ('MSA 2060 FC', 2), ('MSA Storage', 2), ('DS212-12', 2), ('NS224NSM8E', 2), ('Unity 380H', 2)]:
+            self.assertEqual(known_size_u(name), u, name)
+        self.assertIsNone(known_size_u('조립 PC'))
+        self.assertIsNone(known_size_u(''))
+        self.assertEqual(guess_size_u('조립 PC'), 1)
+
+    def test_api(self):
+        self.assertEqual(self.client.get('/api/model-size/', {'model': 'DL380 Gen11'}).json(), {'size_u': 2})
+        self.assertEqual(self.client.get('/api/model-size/', {'model': 'VM'}).json(), {'size_u': None})

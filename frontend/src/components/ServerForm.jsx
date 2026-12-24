@@ -1,6 +1,7 @@
 import React from 'react';
 import { Edit, Plus, X, Save, Server, Database, Network, Copy, Activity, Monitor, CheckCircle2, XCircle } from 'lucide-react';
 import ModelPicker from './ModelPicker';
+import { useAutoSize, sizeHint } from './modelChoices';
 
 export default function ServerForm({
   editForm,
@@ -19,6 +20,9 @@ export default function ServerForm({
 }) {
   const isKvm = editForm.specs?.asset_type === 'kvm';
   const set = (field, value, isSpec = false) => onFormChange({ target: { value } }, field, isSpec);
+  // 모델을 고르면 그 모델 높이로 크기 자동 입력 (2026-12-24 강민수)
+  const autoSize = useAutoSize(editForm.model_name || '', (u) => { if (!isKvm) set('size_u', u); });
+  const hint = sizeHint(autoSize.size, editForm.size_u || 1);
   // KVM 은 1U 고정, 상태는 가동 중(OPER) / 사용 불가(MAINT) 둘 중 하나 (2026-12-22 강민수)
   const pickType = (e) => {
     onFormChange(e, 'asset_type', true);
@@ -104,9 +108,9 @@ export default function ServerForm({
                     ) : (<>
 
                     <div className="grid grid-cols-2 gap-5 mb-6">
-                      <div className="col-span-2 sm:col-span-1 flex gap-2"><div className="w-1/2"><label className="block text-xs font-bold text-slate-700 mb-1">시작 위치 (U) <span className="text-red-500">*</span></label><input type="number" value={editForm.start_u || ''} onChange={(e) => onFormChange(e, 'start_u')} className="w-full border border-slate-300 rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-shadow" placeholder="예: 32" /></div><div className="w-1/2"><label className="block text-xs font-bold text-slate-700 mb-1">장비 높이 (Size) <span className="text-red-500">*</span></label><input type="number" min="1" value={editForm.size_u || 1} onChange={(e) => onFormChange(e, 'size_u')} className="w-full border border-slate-300 rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-shadow" placeholder="예: 2" /></div></div>
+                      <div className="col-span-2 sm:col-span-1 flex gap-2"><div className="w-1/2"><label className="block text-xs font-bold text-slate-700 mb-1">시작 위치 (U) <span className="text-red-500">*</span></label><input type="number" value={editForm.start_u || ''} onChange={(e) => onFormChange(e, 'start_u')} className="w-full border border-slate-300 rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-shadow" placeholder="예: 32" /></div><div className="w-1/2"><label className="block text-xs font-bold text-slate-700 mb-1">장비 높이 (Size) <span className="text-red-500">*</span></label><input type="number" min="1" value={editForm.size_u || 1} onChange={(e) => onFormChange(e, 'size_u')} className="w-full border border-slate-300 rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-shadow" placeholder="예: 2" />{hint && <div className="mt-1 text-[11px] text-slate-500">{hint}</div>}</div></div>
                       <div className="col-span-2 sm:col-span-1"><label className="block text-xs font-bold text-slate-700 mb-1">Hostname <span className="text-red-500">*</span></label><input type="text" value={editForm.hostname || ''} onChange={(e) => onFormChange(e, 'hostname')} className="w-full border border-slate-300 rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-shadow" placeholder="예: kr-gh-nrdk-db01" /></div>
-                      <div className="col-span-2 sm:col-span-1"><label className="block text-xs font-bold text-slate-700 mb-1">모델명 (Model)</label><ModelPicker value={editForm.model_name || ''} onChange={(v) => onFormChange({ target: { value: v } }, 'model_name')} type={editForm.specs?.asset_type || 'server'} className="w-full border border-slate-300 rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-shadow" placeholder="검색 또는 입력 (예: Dell PowerEdge R650)" /></div>
+                      <div className="col-span-2 sm:col-span-1"><label className="block text-xs font-bold text-slate-700 mb-1">모델명 (Model)</label><ModelPicker value={editForm.model_name || ''} onChange={(v) => { autoSize.onModel(); onFormChange({ target: { value: v } }, 'model_name'); }} type={editForm.specs?.asset_type || 'server'} className="w-full border border-slate-300 rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-shadow" placeholder="검색 또는 입력 (예: Dell PowerEdge R650)" /></div>
                       
                       {/* ⭐️ OS Version을 무적의 specs 로 저장 */}
                       <div className="col-span-2 sm:col-span-1"><label className="block text-xs font-bold text-slate-700 mb-1">OS Version</label><input type="text" value={editForm.specs?.os_version || editForm.os_version || ''} onChange={(e) => onFormChange(e, 'os_version', true)} className="w-full border border-slate-300 rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-shadow" placeholder="예: Ubuntu 22.04 LTS" /></div>
