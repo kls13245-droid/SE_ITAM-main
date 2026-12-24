@@ -1734,3 +1734,50 @@ class RackAddCreatesHwTest(BaseTest):
         call_command('link_rack_hw', apply=True, stdout=StringIO())
         self.assertTrue(ServerAsset.objects.get(hostname='old-b').field_asset_id)
         self.assertFalse(FieldAsset.objects.filter(hostname='old-sw').exists())
+
+
+class HwSiteFillFromRackTest(BaseTest):
+    """랙과 연결된 H/W 장비의 빈 단지·현장·제품을 랙 위치로 (2026-12-24 강민수: 랙 정보가 있는데 H/W 현장이 빈칸)"""
+    def setUp(self):
+        super().setUp()
+        self.rack.name = 'DAQ-RACK-01'
+        self.rack.save()
+
+    def test_link_existing_fills_empty_site(self):
+        old = FieldAsset.objects.create(hostname='srd-daq-01', serial_number='SNFILL1', site_group='', complex='', product='')
+        r = self.post('/api/server/add/', {'rack_id': self.rack.id, 'hostname': 'srd-daq-01', 'start_u': 3, 'size_u': 1,
+                                           'status': 'OPER', 'specs': {'asset_type': 'server', 'serial_number': 'SNFILL1'}})
+        self.assertEqual(r.json()['field_asset']['how'], 'linked')
+        old.refresh_from_db()
+        self.assertEqual((old.complex, old.site_group, old.product),
+                         (self.rack.building.campus.name, f'{self.rack.building.name} DAQ', 'DAQ'))
+        self.assertIn('위치로 빈 칸 채움', old.history.first().history_change_reason)
+
+    def test_existing_values_kept_and_neighbor_used(self):
+        nb = FieldAsset.objects.create(hostname='nb', site_group='SRD DAQ', product='DAQ', complex='화성')
+        ServerAsset.objects.create(rack=self.rack, hostname='nb', start_u=30, field_asset=nb)
+        keep = FieldAsset.objects.create(hostname='k1', serial_number='SNK1', site_group='내가 쓴 현장', complex='', product='')
+        self.post('/api/server/add/', {'rack_id': self.rack.id, 'hostname': 'k1', 'start_u': 5, 'size_u': 1,
+                                       'specs': {'asset_type': 'server', 'serial_number': 'SNK1'}})
+        keep.refresh_from_db()
+        self.assertEqual((keep.site_group, keep.product), ('내가 쓴 현장', 'DAQ'))   # 있던 현장은 그대로, 빈 제품만
+
+    def test_manual_place_fills_and_command_backfills(self):
+        from io import StringIO
+        from django.core.management import call_command
+        a = FieldAsset.objects.create(hostname='mp1', model_name='R650', site_group='', complex='')
+        r = self.post('/api/field-assets/place-manual/', {'items': [{'id': a.id, 'rack_id': self.rack.id, 'start_u': 8}]})
+        self.assertEqual(r.status_code, 200, r.content)
+        a.refresh_from_db()
+        self.assertEqual(a.site_group, f'{self.rack.building.name} DAQ')
+        # 예전 데이터: 연결은 됐는데 현장이 빈 H/W 장비 → link_rack_hw 로 채움
+        b = FieldAsset.objects.create(hostname='legacy', site_group='', complex='', product='')
+        ServerAsset.objects.create(rack=self.rack, hostname='legacy', start_u=12, field_asset=b)
+        out = StringIO()
+        call_command('link_rack_hw', stdout=out)
+        self.assertIn('legacy: 단지 →', out.getvalue())
+        b.refresh_from_db()
+        self.assertEqual(b.site_group, '')                                 # 확인만
+        call_command('link_rack_hw', apply=True, stdout=StringIO())
+        b.refresh_from_db()
+        self.assertEqual(b.site_group, f'{self.rack.building.name} DAQ')
