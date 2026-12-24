@@ -471,7 +471,6 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
                     </td>
                     <td className="px-2 py-1.5 font-mono font-bold text-blue-700 whitespace-nowrap">
                       {a.hostname}
-                      {a.locally_modified && <span className="ml-1.5 font-sans text-[9px] font-bold text-violet-600 bg-violet-50 border border-violet-200 rounded px-1 py-px align-middle" title="ITAM에서 직접 수정했거나 PM 기록이 있는 장비입니다. monday CSV를 다시 가져와도 덮어쓰지 않습니다.">ITAM</span>}
                     </td>
                     <td className="px-2 py-1.5 whitespace-nowrap group/site">
                       {a.site_group}
@@ -577,7 +576,6 @@ function DetailPanel({ asset: a, onClose, onEdit, onDelete, onAssetChanged, show
             <p className="text-xs text-slate-500">{a.complex} · {a.site_group}</p>
             <h3 className="text-xl font-bold font-mono text-slate-800 break-all">{a.hostname}</h3>
             {a.status && <span className={`inline-block mt-1 px-2 py-0.5 rounded border text-xs font-bold ${STATUS_STYLE[a.status] || 'bg-slate-100 border-slate-200'}`}>{a.status}</span>}
-            {a.locally_modified && <span className="inline-block mt-1 ml-1 px-2 py-0.5 rounded border text-xs font-bold text-violet-700 bg-violet-50 border-violet-200">ITAM에서 수정됨</span>}
           </div>
           <div className="flex items-center gap-1 shrink-0">
             <button onClick={onEdit} className="p-2 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg" title="정보 수정"><Pencil size={16} /></button>
