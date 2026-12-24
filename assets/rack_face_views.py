@@ -87,3 +87,10 @@ def model_choices(request):
         out.append({'name': name, 'count': sum(spellings.values()), 'face': face['name'] if face else ''})
     out.sort(key=lambda x: (-x['count'], x['name'].upper()))
     return JsonResponse({'models': out})
+
+
+@api('GET')
+def model_size(request):
+    """GET /api/model-size/?model= — 모델명으로 정해지는 높이(U). 모르면 size_u: null (2026-12-24 강민수)"""
+    from .services import known_size_u
+    return JsonResponse({'size_u': known_size_u(request.GET.get('model'))})

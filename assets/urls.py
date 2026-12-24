@@ -13,6 +13,7 @@ urlpatterns = [
     path('api/rack-faces/check/', rack_face_views.check, name='rack_faces_check'),
     path('api/rack-faces/img/<path:path>', rack_face_views.image, name='rack_faces_image'),
     path('api/models/', rack_face_views.model_choices, name='model_choices'),
+    path('api/model-size/', rack_face_views.model_size, name='model_size'),
     # ⭐️ 프론트엔드 로그인 인증 API
     path('api/csrf/', views.api_csrf, name='api_csrf'),
     path('api/login/', views.api_login, name='api_login'),

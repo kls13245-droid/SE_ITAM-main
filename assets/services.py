@@ -22,15 +22,25 @@ MODEL_SIZE_MAP = [
     ("MDS9148", 1), ("MDS9132", 1), ("S5148", 1), ("S4148", 1), ("S5248", 1), ("S3248", 1),
     ("JL814A", 1), ("7010TX", 1), ("7050SX", 1), ("THUNDER", 1), ("CL5716", 1),
     ("R650", 1), ("R750", 2), ("R2500", 1), ("EF300", 2), ("KVM", 1),
+    # 2026-12-24 강민수: 쓰는 모델 중 1U 로 잘못 잡히던 것
+    ("FAX10", 3), ("FAM10", 3), ("FAM20", 3), ("PURESTORAGE", 3),
+    ("MSA2050", 2), ("MSA2060", 2), ("MSASTORAGE", 2), ("DS212", 2), ("NS224", 2),
 ]
 
 
-def guess_size_u(model_name):
+def known_size_u(model_name):
+    """모델명으로 알 수 있는 높이(U). 모르는 모델이면 None."""
     name = (model_name or "").upper().replace(" ", "").replace("-", "").replace("_", "")
+    if not name:
+        return None
     for key, size in MODEL_SIZE_MAP:
         if key in name:
             return size
-    return 1
+    return None
+
+
+def guess_size_u(model_name):
+    return known_size_u(model_name) or 1
 
 
 STATUS_CODES = {code for code, _ in ServerAsset.STATUS_CHOICES}
