@@ -552,6 +552,38 @@ class FieldAssetBulkTest(BaseTest):
         self.assertFalse(PMRecord.objects.exists())
 
 
+    def test_bulk_per_asset_hostname(self):
+        """장비별 표에서 호스트명도 줄마다 고쳐 저장 (2026-12-24 강민수)"""
+        url = '/api/field-assets/bulk/'
+        r = self.post(url, {'ids': [self.a.id, self.b.id], 'per_asset': {
+            str(self.a.id): {'hostname': ' NEW-1 ', 'ipmi_ip': '10.0.0.11', 'public_ip': '192.168.1.11'},
+            str(self.b.id): {'hostname': 'NEW-2', 'status': '확인 필요', 'private_ip': '172.16.0.12'}}})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.a.refresh_from_db(); self.b.refresh_from_db()
+        self.assertEqual((self.a.hostname, self.b.hostname, self.b.status), ('NEW-1', 'NEW-2', '확인 필요'))
+        self.assertEqual((self.a.ipmi_ip, self.a.public_ip, self.b.private_ip), ('10.0.0.11', '192.168.1.11', '172.16.0.12'))
+        self.assertTrue(self.a.locally_modified)
+        # 빈 이름 · 한 번에 같은 이름 두 대 → 전부 취소
+        self.assertEqual(self.post(url, {'ids': [self.a.id], 'per_asset': {str(self.a.id): {'hostname': ' '}}}).status_code, 400)
+        r = self.post(url, {'ids': [self.a.id, self.b.id], 'per_asset': {
+            str(self.a.id): {'hostname': 'SAME'}, str(self.b.id): {'hostname': 'same'}}})
+        self.assertEqual(r.status_code, 400)
+        self.a.refresh_from_db()
+        self.assertEqual(self.a.hostname, 'NEW-1')
+
+    def test_bulk_hostname_follows_rack(self):
+        """랙에 있는 장비면 사이트 현황 랙 장비 이름도 같이 바뀜"""
+        from .services import ensure_field_asset
+        c = Campus.objects.create(name='BH캠'); b = Building.objects.create(campus=c, name='BH동')
+        rack = Rack.objects.create(building=b, name='BH-R1')
+        srv = ServerAsset.objects.create(rack=rack, hostname='RK-OLD', start_u=1, size_u=1, status='ACTIVE')
+        fa = ensure_field_asset(srv)[1]
+        r = self.post('/api/field-assets/bulk/', {'ids': [fa.id], 'per_asset': {str(fa.id): {'hostname': 'RK-NEW'}}})
+        self.assertEqual(r.status_code, 200, r.content)
+        srv.refresh_from_db()
+        self.assertEqual(srv.hostname, 'RK-NEW')
+
+
 class SidebarLayoutTest(BaseTest):
     def test_save_and_reset(self):
         self.assertIsNone(self.c.get('/api/me/sidebar/').json()['layout'])
