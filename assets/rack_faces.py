@@ -37,7 +37,6 @@ ALIASES = [
     (r'\bMSA\s?20[56]\d', r'^MSA 2050 SFF front$'),       # MSA 2060 은 스텐실 없음 → 2050 (같은 2U 24SFF)
     (r'\bDS212', r'^DS212C front$'),
     (r'\bNS224', r'^DS224C front$'),
-    (r'\bDL20 GEN11\b', r'^DL20 Gen10 Plus 6SFF front$'),  # DL20 Gen11 스텐실 없음
     (r'(\bMDS[\s-]*|\bC)9148T', r'^DS-C9148T.*Front'),       # 9148T 그림이 생기면 그것부터
     (r'(\bMDS[\s-]*|\bC)9148T', r'^DS-C9148S Front$'),      # 9148T 스텐실 없음 → 9148S (같은 1U 48포트)
     (r'INSTANT ON 1830 48G', r'Instant On 1830 48G 4SFP Switch$'),
@@ -45,6 +44,7 @@ ALIASES = [
 # 스텐실이 없는 신모델 → 모양이 비슷한 다른 모델 그림 (2026-12-23 '그림 점검' 목록 기준, 화면에 '비슷한 그림'으로 표시).
 #   그 모델의 그림이 생기면 그것부터 쓰고, 크기(U)가 다르면 쓰지 않는다 (→ 기본 베젤)
 SIMILAR = [
+    (r'\bDL20 GEN11\b', r'^DL20 Gen10 Plus 6SFF front$'),  # (2026-12-24 ALIASES→SIMILAR) DL20 Gen11 그림이 들어오면 그것부터
     (r'\bDL320 GEN12\b', r'^DL320 Gen11 8SFF Front$'),
     (r'\bDL360 GEN12\b', r'^DL360 Gen11 8SFF Front$'),
     (r'\bDL380 GEN12\b', r'^DL380 Gen11 8SFF Front$'),

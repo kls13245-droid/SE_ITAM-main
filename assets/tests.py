@@ -1515,7 +1515,10 @@ class RackFacesTest(BaseTest):
         (self.root / 'Dell' / 'r7715.webp').write_bytes(b'RIFF0000WEBP')
         (self.root / 'index-2026-12-24.json').write_text(json.dumps([
             {'vendor': 'Dell', 'name': 'R7715 8D 2.5 Front', 'kind': 'front', 'u': 2, 'ratio': 5.5,
+             'file': 'Dell/r7715.webp', 'group': 'server', 'family': ''},
+            {'vendor': 'HPE', 'name': 'DL20 Gen11 6SFF Front', 'kind': 'front', 'u': 1, 'ratio': 11,
              'file': 'Dell/r7715.webp', 'group': 'server', 'family': ''}]), encoding='utf-8')
+        self.assertEqual(self.name('DL20 Gen11', u=1), 'DL20 Gen11 6SFF Front')   # 비슷한 그림(Gen10 Plus)보다 제 그림
         e = self.rf.match('PowerEdge R7715', 'Dell', 2, 'server')
         self.assertEqual((e['name'], e.get('generic')), ('R7715 8D 2.5 Front', None))
         self.assertEqual(self.name('DL360 Gen11'), 'DL360 Gen11 8SFF Front')    # 원래 목록도 그대로
