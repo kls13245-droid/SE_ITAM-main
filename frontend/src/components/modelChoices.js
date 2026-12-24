@@ -1,4 +1,5 @@
 // 모델 목록 캐시 (ModelPicker 가 씀) — GET /api/models/?type=
+// → { models: 지금 쓰는 모델, more: 아직 안 쓰는 모델(기준정보·랙 그림, 검색할 때만 보임) }
 import { apiJson } from '../api/client';
 import { useEffect, useRef, useState } from 'react';
 
@@ -6,8 +7,8 @@ const cache = new Map(); // type → Promise<models[]>
 export const loadModels = (type) => {
   if (!cache.has(type)) {
     cache.set(type, apiJson(`/api/models/?type=${encodeURIComponent(type || '')}`)
-      .then((d) => d.models || [])
-      .catch(() => { cache.delete(type); return []; }));
+      .then((d) => ({ models: d.models || [], more: d.more || [] }))
+      .catch(() => { cache.delete(type); return { models: [], more: [] }; }));
   }
   return cache.get(type);
 };

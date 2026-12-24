@@ -222,6 +222,55 @@ def match(model, maker='', size_u=None, asset_type='', pool=None):
     return None
 
 
+_STOP = re.compile(r'^(FRONT|REAR|VIEW|OPEN|BEZEL|W/LCD|LCD|WITH|W/|RACK|TOWER|SWITCH|SERVER|STORAGE|CHASSIS|\(.*|-)$')
+
+
+def face_model_name(name):
+    """그림 이름 → 모델 이름 (검색 목록용, 2026-12-24): 'DL360 Gen11 8SFF Front' → 'DL360 Gen11',
+    'R660 8D 2.5 SF Front' → 'R660', 'MSA 2050 SFF front' → 'MSA 2050'. 모델로 볼 수 없으면 ''."""
+    words = re.sub(r'\.\d+$', '', (name or '').strip()).split()
+    while words and words[0].upper() in ('POWEREDGE', 'PROLIANT', 'DELL', 'HPE', 'HP', 'EMC'):
+        words = words[1:]          # 'PowerEdge R7715' → 'R7715' (지금 쓰는 표기와 같게)
+    out = []
+    for w in words:
+        u = w.upper()
+        if _STOP.match(u) or (out and u in ('SFF', 'LFF', 'SF', 'LP')):
+            break
+        has_model = any(re.search(r'[A-Z]', x.upper()) and re.search(r'\d', x) for x in out)
+        if (DESCRIPTOR.match(u) or re.fullmatch(r'\d+(\.\d+)?"?|SFF|LFF|SF|LP|\d+X\w*', u)) and (has_model or not out):
+            if not out:
+                return ''          # '25x 2.5" DPE Front' 처럼 구성부터 시작하면 모델 이름이 아님
+            if has_model or u in ('SFF', 'LFF', 'SF', 'LP'):
+                break
+        out.append(w)
+    name = ' '.join(out).strip()
+    if all(re.fullmatch(r'GEN\d+|\d+U', x.upper()) for x in out):
+        return ''                  # 'Gen11 1U Bezel' 처럼 세대·높이만 있는 이름
+    if not re.search(r'\d', name) and '//' not in name:
+        return ''                  # 'Gen11 1U Bezel', 'Storage' 처럼 숫자 없는 이름은 빼고 (FlashArray//X 는 둠)
+    return name
+
+
+GROUP_OF = {'switch': 'network'}   # 그림 목록의 group 이름 (스위치는 network)
+
+
+def catalog_models(kind=''):
+    """랙 앞면 그림(스텐실)에 있는 모델 이름 → [{name, vendor, face}] (그림 이름 순서 유지, 같은 이름은 한 번)"""
+    seen, out = set(), []
+    for e in faces():
+        if e.get('kind') == 'bezel' or e.get('generic'):
+            continue
+        if kind and e.get('group') and e.get('group') != GROUP_OF.get(kind, kind):
+            continue
+        n = face_model_name(e.get('name', ''))
+        key = re.sub(r'\s+', ' ', std_gen(n.upper())).strip()
+        if not n or key in seen:
+            continue
+        seen.add(key)
+        out.append({'name': n, 'vendor': e.get('vendor', ''), 'face': e.get('name', '')})
+    return out
+
+
 def public(e):
     if not e:
         return None

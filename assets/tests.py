@@ -1486,6 +1486,38 @@ class RackFacesTest(BaseTest):
         self.assertEqual(Client().get('/api/rack-faces/check/').status_code, 401)
 
 
+    def test_model_choices_more(self):
+        """(2026-12-24) 지금 쓰는 모델은 models, 아직 안 쓰는 모델(기준정보·랙 그림)은 more 로 따로"""
+        from catalog.models import ServerSlotSpec
+        ServerSlotSpec.objects.create(model='R7715', maker='Dell')
+        ServerAsset.objects.create(rack=self.rack, hostname='a1', model_name='DL360 Gen11', start_u=10)
+        ServerAsset.objects.create(rack=self.rack, hostname='a2', model_name='R350', start_u=12)
+        d = self.c.get('/api/models/', {'type': 'server'}).json()
+        self.assertEqual({m['name'] for m in d['models']}, {'DL360 Gen11', 'R350'})
+        more = {m['name']: m for m in d['more']}
+        self.assertIn('R7715', more)                     # 기준정보 서버 모델
+        self.assertEqual(more['R7715']['source'], '기준정보')
+        self.assertIn('R660', more)                      # 그림 이름 'R660 10D 2.5 Front' → 'R660'
+        self.assertEqual(more['R660']['source'], '그림')
+        self.assertIn('DL360 Gen10 Plus', more)
+        self.assertNotIn('DL360 Gen11', more)            # 이미 쓰는 모델은 빠짐
+        self.assertNotIn('R350', more)
+        self.assertNotIn('Gen11', more)                  # 덮개(bezel) 그림은 모델이 아님
+        self.assertFalse([n for n in more if 'AFF' in n or 'S4048' in n])   # 다른 종류 그림은 안 섞임
+        st = {m['name'] for m in self.c.get('/api/models/', {'type': 'storage'}).json()['more']}
+        self.assertIn('AFF A400', st)
+        sw = {m['name'] for m in self.c.get('/api/models/', {'type': 'switch'}).json()['more']}
+        self.assertIn('S4048-ON', sw)
+
+    def test_face_model_name(self):
+        f = self.rf.face_model_name
+        for name, want in [('DL360 Gen11 8SFF Front', 'DL360 Gen11'), ('R660 8D 2.5 SF Front', 'R660'),
+                           ('MSA 2050 SFF front', 'MSA 2050'), ('25x 2.5" DPE Front', ''), ('FlashArray//X front', 'FlashArray//X'),
+                           ('AFF A400 front.20', 'AFF A400'), ('Gen11 2U Bezel', ''), ('PowerEdge R7715 Front', 'R7715'),
+                           ('DL20 Gen10 Plus 6SFF front', 'DL20 Gen10 Plus'), ('S4048-ON Front View', 'S4048-ON')]:
+            self.assertEqual(f(name), want, name)
+
+
 class ModelChoicesTest(BaseTest):
     """모델 고르기 목록 (2026-12-18): 등록된 모델 많이 쓴 순, 표기만 다른 것 묶기, 종류별"""
     def test_list(self):
