@@ -6,6 +6,7 @@ Visio 스텐실에서 뽑은 장비 앞면 그림을 랙 실장도에 쓴다.
     <DATA_DIR>/rack_faces/index.json        그림 목록 (tools/visio_faces.py 가 만든다)
     <DATA_DIR>/rack_faces/<제조사>/<이름>.webp
     <DATA_DIR>/rack_faces/overrides.json     (선택) {"모델명": "제조사/파일.webp" 또는 ""} 수동 지정
+    <DATA_DIR>/rack_faces/index-*.json       (선택) 덧붙인 그림 목록 — index.json 뒤에 이어 붙여 읽음 (2026-12-24)
 
 폴더가 없으면 기능이 꺼진 것처럼 동작한다 (지금처럼 기본 그림).
 """
@@ -67,19 +68,37 @@ def root():
 _cache = {'mtime': None, 'faces': []}
 
 
+def index_files(folder):
+    """index.json + 덧붙인 목록 index-*.json (2026-12-24: 새 스텐실 그림을 기존 목록을 건드리지 않고 추가)"""
+    main = folder / 'index.json'
+    extra = sorted(folder.glob('index-*.json')) if folder.is_dir() else []
+    return ([main] if main.is_file() else []) + extra
+
+
+def read_index(files):
+    data = []
+    for f in files:
+        try:
+            part = json.loads(f.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if isinstance(part, list):
+            data.extend(e for e in part if isinstance(e, dict))
+    return data
+
+
 def faces():
-    """index.json 을 읽어 둔다 (파일이 바뀌면 다시 읽음)"""
-    f = root() / 'index.json'
+    """index.json (+ index-*.json) 을 읽어 둔다 (파일이 바뀌면 다시 읽음)"""
+    files = index_files(root())
     try:
-        mtime = f.stat().st_mtime
+        mtime = tuple((f.name, f.stat().st_mtime) for f in files)
     except OSError:
+        mtime = None
+    if not files or mtime is None:
         _cache.update(mtime=None, faces=[])
         return []
     if _cache['mtime'] != mtime:
-        try:
-            data = json.loads(f.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            data = []
+        data = read_index(files)
         for e in data:
             e['_primary'], e['_words'] = face_keys(e.get('name', ''), e.get('family', ''))
         _cache.update(mtime=mtime, faces=data)

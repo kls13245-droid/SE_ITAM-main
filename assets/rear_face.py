@@ -13,6 +13,7 @@
 (2026-12-22 강민수) 모델별 후면 그림 — Visio 스텐실에서 뽑은 그림과 모델마다 잰 슬롯 위치:
     <DATA_DIR>/rear_faces/models/index.json     [{name: 'DL360 Gen10', file: 'HPE/…webp', stencil, layout: {risers, mgmt}}]
     <DATA_DIR>/rear_faces/models/<제조사>/<파일>.webp
+    <DATA_DIR>/rear_faces/models/index-*.json   (선택) 덧붙인 목록 (2026-12-24). 같은 그림 파일을 다른 모델 이름으로 다시 써도 됨
 장비 모델명으로 맞는 그림이 있으면 그 그림·슬롯 위치를, 없으면 위의 공용 사진을 쓴다 (매칭 규칙은 rack_faces.match 와 같음).
 SLOTS: 사진 크기에 대한 % (x, y, 너비, 높이). 기본값은 올린 사진(850×162, HPE DL380 계열 2U)을 재서 정함.
 Riser 아이디·슬롯은 후면 구성(rear.py)과 같다: r1 = 왼쪽 Riser(3슬롯), r2 = 가운데 Riser(3슬롯), r3 = 아래 슬롯 2개.
@@ -69,18 +70,17 @@ _models = {'mtime': None, 'items': []}
 
 
 def model_faces():
-    f = folder() / 'models' / 'index.json'
+    from .rack_faces import face_keys, index_files, read_index
+    files = index_files(folder() / 'models')   # index.json + 덧붙인 index-*.json (2026-12-24)
     try:
-        mtime = f.stat().st_mtime
+        mtime = tuple((f.name, f.stat().st_mtime) for f in files)
     except OSError:
+        mtime = None
+    if not files or mtime is None:
         _models.update(mtime=None, items=[])
         return []
     if _models['mtime'] != mtime:
-        from .rack_faces import face_keys
-        try:
-            items = [e for e in json.loads(f.read_text(encoding='utf-8')) if isinstance(e, dict) and e.get('file')]
-        except ValueError:
-            items = []
+        items = [e for e in read_index(files) if e.get('file')]
         for e in items:
             e['_primary'], e['_words'] = face_keys(e.get('name', ''))
         _models.update(mtime=mtime, items=items)

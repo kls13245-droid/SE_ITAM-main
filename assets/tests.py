@@ -1509,6 +1509,19 @@ class RackFacesTest(BaseTest):
         sw = {m['name'] for m in self.c.get('/api/models/', {'type': 'switch'}).json()['more']}
         self.assertIn('S4048-ON', sw)
 
+    def test_extra_index(self):
+        """(2026-12-24) index-*.json 을 index.json 뒤에 이어 읽음 — 새 스텐실 그림을 원래 목록을 건드리지 않고 추가"""
+        self.assertTrue(self.rf.match('R7715', '', 2, 'server').get('generic'))   # 그림 없을 땐 Dell 덮개
+        (self.root / 'Dell' / 'r7715.webp').write_bytes(b'RIFF0000WEBP')
+        (self.root / 'index-2026-12-24.json').write_text(json.dumps([
+            {'vendor': 'Dell', 'name': 'R7715 8D 2.5 Front', 'kind': 'front', 'u': 2, 'ratio': 5.5,
+             'file': 'Dell/r7715.webp', 'group': 'server', 'family': ''}]), encoding='utf-8')
+        e = self.rf.match('PowerEdge R7715', 'Dell', 2, 'server')
+        self.assertEqual((e['name'], e.get('generic')), ('R7715 8D 2.5 Front', None))
+        self.assertEqual(self.name('DL360 Gen11'), 'DL360 Gen11 8SFF Front')    # 원래 목록도 그대로
+        (self.root / 'index-broken.json').write_text('{깨진', encoding='utf-8')   # 깨진 파일은 건너뜀
+        self.assertEqual(self.rf.match('R7715', '', 2, 'server')['name'], 'R7715 8D 2.5 Front')
+
     def test_face_model_name(self):
         f = self.rf.face_model_name
         for name, want in [('DL360 Gen11 8SFF Front', 'DL360 Gen11'), ('R660 8D 2.5 SF Front', 'R660'),
