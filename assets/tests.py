@@ -996,7 +996,9 @@ class MoveRackTest(BaseTest):
         self.assertEqual(d['servers'], 2)
         self.assertEqual(d['from'], '기흥 › S1')
         self.assertEqual(d['to'], '평택 › P2 F동')
-        self.assertEqual(d['field_changes'], [{'hostname': 'SVC01', 'from': '기흥 › S1 MMS', 'to': '평택 › P2 F동 MMS'}])
+        # (2026-12-24) 랙에 직접 추가한 DB01 도 H/W 현황에 자동 등록돼 있어 함께 바뀜
+        self.assertIn({'hostname': 'SVC01', 'from': '기흥 › S1 MMS', 'to': '평택 › P2 F동 MMS'}, d['field_changes'])
+        self.assertEqual(sorted(x['hostname'] for x in d['field_changes']), ['DB01', 'SVC01'])
         self.rack.refresh_from_db(); self.fa.refresh_from_db()
         self.assertEqual(self.rack.building_id, self.building.id)             # 저장 안 함
         self.assertEqual(self.fa.complex, '기흥')
@@ -1008,7 +1010,7 @@ class MoveRackTest(BaseTest):
         self.assertEqual(self.rack.building_id, self.other_b.id)
         self.assertEqual((self.a.rack_id, self.a.start_u, self.b.start_u), (self.rack.id, 24, 30))   # 자리 그대로
         self.assertEqual((self.fa.complex, self.fa.site_group), ('평택', 'P2 F동 MMS'))
-        self.assertEqual(r.json()['field_changed'], 1)
+        self.assertEqual(r.json()['field_changed'], 2)   # SVC01 + 랙 추가 때 자동 등록된 DB01 (2026-12-24)
         self.assertEqual(self.a.history.first().history_change_reason, '랙 이동: 기흥 › S1 › R01 → 평택 › P2 F동 › R01')
         self.assertIn('랙 R01 이동에 따라 위치 변경', self.fa.history.first().history_change_reason)
 
@@ -1230,7 +1232,7 @@ class PlaceManualTest(BaseTest):
         d = self.post(self.URL, {'items': items, 'dry_run': True}).json()
         self.assertEqual(len(d['problems']), 2, d)
         self.assertEqual(self.post(self.URL, {'items': items}).status_code, 400)
-        self.assertEqual(ServerAsset.objects.filter(field_asset__isnull=False).count(), 0)
+        self.assertEqual(ServerAsset.objects.filter(field_asset__in=[self.a, self.b]).count(), 0)
         d = self.post(self.URL, {'items': [{'id': self.a.id, 'rack_id': self.rack.id, 'start_u': 1},
                                            {'id': self.b.id, 'rack_id': self.rack.id, 'start_u': 1}], 'dry_run': True}).json()
         self.assertTrue(any('겹칩니다' in p for p in d['problems']), d)
@@ -1247,7 +1249,7 @@ class PlaceManualTest(BaseTest):
     def test_auto_place_still_works(self):
         r = self.post('/api/field-assets/place/', {})
         self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(ServerAsset.objects.filter(field_asset__isnull=False).count(), 2)
+        self.assertEqual(ServerAsset.objects.filter(field_asset__in=[self.a, self.b]).count(), 2)
 
 
 class CampusRegionTest(BaseTest):
@@ -1675,3 +1677,60 @@ class KvmPlacementTest(BaseTest):
         r = self.post('/api/server/add/', {'rack_id': self.rack.id, 'start_u': 5, 'specs': {'asset_type': 'server'}})
         self.assertEqual(r.status_code, 400)
         self.assertIn('Hostname', r.json()['error'])
+
+
+class RackAddCreatesHwTest(BaseTest):
+    """사이트 현황 랙에 직접 추가한 서버·스토리지 → H/W 현황에도 (2026-12-24 강민수)"""
+    def add(self, **kw):
+        data = {'rack_id': self.rack.id, 'hostname': kw.pop('hostname', 'new01'), 'start_u': kw.pop('start_u', 1),
+                'size_u': 1, 'status': kw.pop('status', 'OPER'), 'model_name': kw.pop('model_name', 'PowerEdge R650'),
+                'specs': {'asset_type': kw.pop('asset_type', 'server'), 'serial_number': kw.pop('sn', ''),
+                          'mgmt_ip': kw.pop('mgmt_ip', ''), **kw}}
+        r = self.post('/api/server/add/', data)
+        self.assertEqual(r.status_code, 200, r.content)
+        return r.json()
+
+    def test_server_creates_hw_with_neighbor_site_group(self):
+        nb = FieldAsset.objects.create(hostname='nb', site_group='S1 MiDEWS', product='MiDEWS', complex='기흥')
+        ServerAsset.objects.create(rack=self.rack, hostname='nb', start_u=30, field_asset=nb)
+        d = self.add(hostname='mid-07', sn='SNNEW001', mgmt_ip='10.0.0.7', status='SETUP')
+        self.assertEqual(d['field_asset']['how'], 'created')
+        fa = FieldAsset.objects.get(id=d['field_asset']['id'])
+        self.assertEqual((fa.hostname, fa.hw_type, fa.serial_number, fa.site_group, fa.product, fa.status, fa.ipmi_ip),
+                         ('mid-07', 'server', 'SNNEW001', 'S1 MiDEWS', 'MiDEWS', 'Setup 전', '10.0.0.7'))
+        self.assertEqual(fa.complex, self.rack.building.campus.name)
+        sv = ServerAsset.objects.get(hostname='mid-07')
+        self.assertEqual((sv.field_asset_id, sv.specs['field_asset_id']), (fa.id, fa.id))
+        self.assertIn('H/W 현황에 자동 등록', fa.history.first().history_change_reason)
+
+    def test_storage_links_existing_same_serial(self):
+        old = FieldAsset.objects.create(hostname='pure01', hw_type='storage', serial_number='pf-123', site_group='S1 MMS')
+        d = self.add(hostname='pure01', sn='PF123', asset_type='storage', model_name='FA-X20R4')
+        self.assertEqual((d['field_asset']['how'], d['field_asset']['id']), ('linked', old.id))
+        self.assertEqual(FieldAsset.objects.count(), 1)
+
+    def test_switch_not_added_and_rack_name_fallback(self):
+        d = self.add(hostname='sw01', asset_type='switch', model_name='S5248F-ON')
+        self.assertIsNone(d['field_asset'])
+        self.assertFalse(FieldAsset.objects.filter(hostname='sw01').exists())
+        self.rack.name = 'DAQ-RACK-01'
+        self.rack.save()
+        d = self.add(hostname='daq01', start_u=5)
+        fa = FieldAsset.objects.get(id=d['field_asset']['id'])
+        self.assertEqual((fa.site_group, fa.product), (f'{self.rack.building.name} DAQ', 'DAQ'))
+
+    def test_update_links_old_unlinked_and_backfill_command(self):
+        from io import StringIO
+        from django.core.management import call_command
+        a = ServerAsset.objects.create(rack=self.rack, hostname='old-a', start_u=10)
+        ServerAsset.objects.create(rack=self.rack, hostname='old-b', start_u=12)
+        ServerAsset.objects.create(rack=self.rack, hostname='old-sw', start_u=14, specs={'asset_type': 'switch'})
+        r = self.put(f'/api/server/update/{a.id}/', {'hostname': 'old-a', 'start_u': 10})
+        self.assertEqual(r.json()['field_asset']['how'], 'created')
+        out = StringIO()
+        call_command('link_rack_hw', stdout=out)
+        self.assertIn('1대', out.getvalue())                       # old-b 만 (스위치 제외, old-a 는 이미 연결)
+        self.assertFalse(FieldAsset.objects.filter(hostname='old-b').exists())
+        call_command('link_rack_hw', apply=True, stdout=StringIO())
+        self.assertTrue(ServerAsset.objects.get(hostname='old-b').field_asset_id)
+        self.assertFalse(FieldAsset.objects.filter(hostname='old-sw').exists())

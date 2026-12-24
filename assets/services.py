@@ -1243,3 +1243,65 @@ def delete_with_reason(objs, reason):
     for o in objs:
         o._change_reason = reason
         o.delete()
+
+
+# ---------------------------------------------------------------------------
+# 사이트 현황 랙에 직접 추가한 서버·스토리지 → H/W 현황에도 (2026-12-24 강민수)
+#   사내 입고에서 넘길 때와 같은 규칙: 같은 S/N 장비가 있으면 연결, 없으면 새로 만듦. 스위치·KVM 은 안 넣음.
+# ---------------------------------------------------------------------------
+RACK_TO_FIELD_STATUS = {"OPER": "가동", "SETUP": "Setup 전", "WAIT": "Setup 전", "MAINT": "확인 필요",
+                        "HOLD": "확인 필요", "IDLE": "유휴 서버 전환"}
+
+
+def _site_group_for(server):
+    """같은 랙 → 같은 건물의 H/W 장비에서 현장/그룹·제품을 가져오고, 없으면 '건물 제품'(랙 이름 앞부분)"""
+    from collections import Counter
+    from .models import FieldAsset
+    rack = server.rack
+    for qs in (FieldAsset.objects.filter(rack_servers__rack=rack),
+               FieldAsset.objects.filter(rack_servers__rack__building=rack.building)):
+        c = Counter((a.site_group, a.product) for a in qs.exclude(site_group="").distinct())
+        if c:
+            return c.most_common(1)[0][0]
+    product = re.split(r"[-_ ]RACK", rack.name, flags=re.I)[0].strip() if re.search(r"RACK", rack.name, re.I) else ""
+    return f"{rack.building.name} {product}".strip(), product
+
+
+def ensure_field_asset(server, dry_run=False):
+    """랙 장비에 연결된 H/W 현황 장비가 없으면 연결(같은 S/N)하거나 새로 만든다.
+    반환: ('linked'|'created'|None, FieldAsset 또는 계획 dict)"""
+    from django.utils import timezone
+    from .models import FieldAsset
+    specs = server.specs or {}
+    hw = {"server": "server", "storage": "storage"}.get(specs.get("asset_type") or "server")
+    if not hw or server.field_asset_id or server.rack_id is None:
+        return None, None
+    sn = (server.serial_number or specs.get("serial_number") or "").strip()
+    fa = None
+    if sn:
+        hit = [a for a in FieldAsset.objects.exclude(serial_number="") if _sn(a.serial_number) == _sn(sn)]
+        fa = hit[0] if len(hit) == 1 else None
+        if fa and ServerAsset.objects.filter(field_asset=fa, rack__isnull=False).exclude(id=server.id).exists():
+            fa = None  # 이미 다른 랙 장비와 연결된 H/W 장비 → 새로 만듦
+    site_group, product = _site_group_for(server)
+    if dry_run:
+        return ("linked" if fa else "created"), {
+            "hostname": server.hostname, "hw_type": hw, "serial_number": sn,
+            "complex": server.rack.building.campus.name, "site_group": fa.site_group if fa else site_group,
+            "existing": fa.hostname if fa else ""}
+    how = "linked" if fa else "created"
+    if not fa:
+        fa = FieldAsset(serial_number=sn, hostname=server.hostname, hw_type=hw, model_name=server.model_name or "",
+                        complex=server.rack.building.campus.name, site_group=site_group, product=product,
+                        status=RACK_TO_FIELD_STATUS.get(server.status, "가동"),
+                        ipmi_ip=specs.get("mgmt_ip") or "", public_ip=specs.get("public_ip") or "",
+                        private_ip=specs.get("private_ip") or "",
+                        note=f"[사이트 현황 랙에서 추가 {timezone.localdate():%Y-%m-%d}] {rack_label(server.rack)} · {server.start_u}U")
+        fa.locally_modified = True
+        fa._change_reason = f"사이트 현황 랙 {server.rack.name}에 추가 → H/W 현황에 자동 등록"
+        fa.save()
+    ServerAsset.objects.filter(id=server.id).update(
+        field_asset=fa, specs={**specs, "field_asset_id": fa.id})
+    server.field_asset = fa
+    server.specs = {**specs, "field_asset_id": fa.id}
+    return how, fa

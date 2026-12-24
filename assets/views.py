@@ -18,6 +18,7 @@ from .services import (
     place_field_assets, rack_link, rack_servers_by_field_asset, refresh_asset_pm, sync_rack_server,
     template_csv, to_int, validate_import, validate_server_payload, _parse_date, ip_warnings,
     move_check, rack_label, guess_size_u, linked_field_asset, linked_rack_servers, delete_with_reason,
+    ensure_field_asset,
 )
 from .services import move_server as move_server_to
 
@@ -385,7 +386,9 @@ def add_server(request):
             setup_year=data.get('setup_year', ''), description=data.get('description', ''),
             **clean,
         )
-    return JsonResponse({**server_dict(server), 'message': 'Success', 'warnings': ip_warnings(server.specs, server.id)})
+        how, fa = ensure_field_asset(server)  # H/W 현황에도 (2026-12-24)
+    return JsonResponse({**server_dict(server), 'message': 'Success', 'warnings': ip_warnings(server.specs, server.id),
+                         'field_asset': how and {'how': how, 'id': fa.id, 'hostname': fa.hostname, 'site_group': fa.site_group}})
 
 
 @api('PUT')
@@ -421,8 +424,10 @@ def update_server(request, server_id):
         server.setup_year = data.get('setup_year', server.setup_year)
         server.description = data.get('description', server.description)
         server.save()
+        how, fa = ensure_field_asset(server)  # 예전에 연결 없이 추가된 장비도 수정할 때 H/W 현황에 (2026-12-24)
     return JsonResponse({**server_dict(server), 'message': 'Updated successfully',
-                         'warnings': ip_warnings(server.specs, server.id)})
+                         'warnings': ip_warnings(server.specs, server.id),
+                         'field_asset': how and {'how': how, 'id': fa.id, 'hostname': fa.hostname, 'site_group': fa.site_group}})
 
 
 @api('POST')
