@@ -624,13 +624,15 @@ def update_field_asset(request, asset_id):
 # 여러 대를 한 번에 바꿀 수 있는 항목 (호스트명·S/N·IP처럼 장비마다 다른 값은 제외)
 BULK_FIELDS = ('status', 'ipmi_status', 'warranty_end', 'site_group', 'complex', 'product', 'model_name', 'note', 'hw_type')
 BULK_LIMIT = 500
+# 장비별 표에서 줄마다 바꿀 수 있는 항목 (호스트명·IP 는 2026-12-24 강민수)
+PER_ASSET_FIELDS = ('hostname', 'ipmi_ip', 'public_ip', 'private_ip', 'status', 'ipmi_status')
 
 
 @api('POST')
 def bulk_update_field_assets(request):
     """고른 장비 여러 대에 PM 점검 기록을 한꺼번에 넣고/넣거나 정보를 한꺼번에 바꾼다.
 
-    body: {ids: [..], fields: {status: '가동', ...}, per_asset: {id: {status, ipmi_status, health: {disk: 'Fault'}}},
+    body: {ids: [..], fields: {status: '가동', ...}, per_asset: {id: {hostname, ipmi_ip, public_ip, private_ip, status, ipmi_status, health: {disk: 'Fault'}}},
            pm: {pm_date, pm_status, worker, note, health: {cpu: '정상', ...}}}
       - fields: 보낸 항목만 고른 장비 모두 같은 값으로
       - per_asset: 장비마다 다른 상태·IPMI·부품 상태 (2026-12-17 강민수: 고른 장비마다 상태가 다를 수 있음)
@@ -656,8 +658,20 @@ def bulk_update_field_assets(request):
             per_asset[int(k)] = v or {}
         except (TypeError, ValueError):
             raise ValidationError('장비별 값이 올바르지 않습니다.')
-    if any(set(v) - {'status', 'ipmi_status', 'health'} for v in per_asset.values()):
-        raise ValidationError('장비별로는 상태·IPMI 상태·부품 상태만 바꿀 수 있습니다.')
+    if any(set(v) - set(PER_ASSET_FIELDS) - {'health'} for v in per_asset.values()):
+        raise ValidationError('장비별로는 호스트명·IP·상태·IPMI 상태·부품 상태만 바꿀 수 있습니다.')
+    # 호스트명도 줄마다 고칠 수 있음 (2026-12-24 강민수). 빈 이름·한 번에 같은 이름 두 번은 막는다.
+    new_names = {}
+    for aid, v in per_asset.items():
+        if 'hostname' in v:
+            name = str(v['hostname'] or '').strip()
+            if not name:
+                raise ValidationError('호스트명은 비워 둘 수 없습니다.')
+            v['hostname'] = name
+            new_names.setdefault(name.upper(), []).append(aid)
+    twice = [n for n, a in new_names.items() if len(a) > 1]
+    if twice:
+        raise ValidationError(f"같은 호스트명을 두 대에 넣을 수 없습니다: {', '.join(twice)}")
     if not fields and not pm and not per_asset:
         raise ValidationError('바꿀 내용이 없습니다.')
 
@@ -685,7 +699,7 @@ def bulk_update_field_assets(request):
         for asset in assets:
             before = snapshot(asset)
             mine = per_asset.get(asset.id, {})
-            row_fields = {**fields, **{k: mine[k] for k in ('status', 'ipmi_status') if k in mine}}
+            row_fields = {**fields, **{k: mine[k] for k in PER_ASSET_FIELDS if k in mine}}
             row_health = {k: v for k, v in (mine.get('health') or {}).items() if v}
             if any(k not in FieldAsset.HEALTH_PARTS for k in row_health):
                 raise ValidationError(f"{asset.hostname}: 알 수 없는 부품")

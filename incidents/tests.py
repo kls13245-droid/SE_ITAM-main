@@ -257,7 +257,7 @@ class HwLinkTest(TestCase):
         self.assertEqual((inc.field_asset_id, inc.kind), (self.b.id, 'PM'))
 
     def test_bulk_per_asset_rejects_other_fields(self):
-        r = self.j('post', '/api/field-assets/bulk/', {'ids': [self.a.id], 'per_asset': {str(self.a.id): {'hostname': 'x'}}})
+        r = self.j('post', '/api/field-assets/bulk/', {'ids': [self.a.id], 'per_asset': {str(self.a.id): {'serial_number': 'x'}}})
         self.assertEqual(r.status_code, 400)
 
     def test_filter_by_field_asset(self):
