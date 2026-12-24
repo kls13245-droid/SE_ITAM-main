@@ -190,7 +190,7 @@ export function PMRecordForm({ asset, onCancel, onSave }) {
 export function PMRecordList({ records, onDelete }) {
   if (records === null) return <p className="text-sm text-slate-400">불러오는 중...</p>;
   if (records.length === 0) {
-    return <p className="text-sm text-slate-400 bg-slate-50 rounded-lg p-3 border border-slate-100">아직 ITAM에 입력한 점검 기록이 없습니다. (monday에서 가져온 PM 날짜는 위 '현재 PM 상태'에 있습니다)</p>;
+    return <p className="text-sm text-slate-400 bg-slate-50 rounded-lg p-3 border border-slate-100">아직 MiSM에 입력한 점검 기록이 없습니다. (monday에서 가져온 PM 날짜는 위 '현재 PM 상태'에 있습니다)</p>;
   }
   return (
     <ol className="space-y-2">
