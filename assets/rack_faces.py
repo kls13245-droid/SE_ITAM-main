@@ -6,6 +6,7 @@ Visio 스텐실에서 뽑은 장비 앞면 그림을 랙 실장도에 쓴다.
     <DATA_DIR>/rack_faces/index.json        그림 목록 (tools/visio_faces.py 가 만든다)
     <DATA_DIR>/rack_faces/<제조사>/<이름>.webp
     <DATA_DIR>/rack_faces/overrides.json     (선택) {"모델명": "제조사/파일.webp" 또는 ""} 수동 지정
+    <DATA_DIR>/rack_faces/index-*.json       (선택) 덧붙인 그림 목록 — index.json 뒤에 이어 붙여 읽음 (2026-12-24)
 
 폴더가 없으면 기능이 꺼진 것처럼 동작한다 (지금처럼 기본 그림).
 """
@@ -36,7 +37,6 @@ ALIASES = [
     (r'\bMSA\s?20[56]\d', r'^MSA 2050 SFF front$'),       # MSA 2060 은 스텐실 없음 → 2050 (같은 2U 24SFF)
     (r'\bDS212', r'^DS212C front$'),
     (r'\bNS224', r'^DS224C front$'),
-    (r'\bDL20 GEN11\b', r'^DL20 Gen10 Plus 6SFF front$'),  # DL20 Gen11 스텐실 없음
     (r'(\bMDS[\s-]*|\bC)9148T', r'^DS-C9148T.*Front'),       # 9148T 그림이 생기면 그것부터
     (r'(\bMDS[\s-]*|\bC)9148T', r'^DS-C9148S Front$'),      # 9148T 스텐실 없음 → 9148S (같은 1U 48포트)
     (r'INSTANT ON 1830 48G', r'Instant On 1830 48G 4SFP Switch$'),
@@ -44,6 +44,7 @@ ALIASES = [
 # 스텐실이 없는 신모델 → 모양이 비슷한 다른 모델 그림 (2026-12-23 '그림 점검' 목록 기준, 화면에 '비슷한 그림'으로 표시).
 #   그 모델의 그림이 생기면 그것부터 쓰고, 크기(U)가 다르면 쓰지 않는다 (→ 기본 베젤)
 SIMILAR = [
+    (r'\bDL20 GEN11\b', r'^DL20 Gen10 Plus 6SFF front$'),  # (2026-12-24 ALIASES→SIMILAR) DL20 Gen11 그림이 들어오면 그것부터
     (r'\bDL320 GEN12\b', r'^DL320 Gen11 8SFF Front$'),
     (r'\bDL360 GEN12\b', r'^DL360 Gen11 8SFF Front$'),
     (r'\bDL380 GEN12\b', r'^DL380 Gen11 8SFF Front$'),
@@ -67,19 +68,37 @@ def root():
 _cache = {'mtime': None, 'faces': []}
 
 
+def index_files(folder):
+    """index.json + 덧붙인 목록 index-*.json (2026-12-24: 새 스텐실 그림을 기존 목록을 건드리지 않고 추가)"""
+    main = folder / 'index.json'
+    extra = sorted(folder.glob('index-*.json')) if folder.is_dir() else []
+    return ([main] if main.is_file() else []) + extra
+
+
+def read_index(files):
+    data = []
+    for f in files:
+        try:
+            part = json.loads(f.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if isinstance(part, list):
+            data.extend(e for e in part if isinstance(e, dict))
+    return data
+
+
 def faces():
-    """index.json 을 읽어 둔다 (파일이 바뀌면 다시 읽음)"""
-    f = root() / 'index.json'
+    """index.json (+ index-*.json) 을 읽어 둔다 (파일이 바뀌면 다시 읽음)"""
+    files = index_files(root())
     try:
-        mtime = f.stat().st_mtime
+        mtime = tuple((f.name, f.stat().st_mtime) for f in files)
     except OSError:
+        mtime = None
+    if not files or mtime is None:
         _cache.update(mtime=None, faces=[])
         return []
     if _cache['mtime'] != mtime:
-        try:
-            data = json.loads(f.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            data = []
+        data = read_index(files)
         for e in data:
             e['_primary'], e['_words'] = face_keys(e.get('name', ''), e.get('family', ''))
         _cache.update(mtime=mtime, faces=data)
@@ -220,6 +239,55 @@ def match(model, maker='', size_u=None, asset_type='', pool=None):
                 if bezels:
                     return dict(bezels[0], generic=True)
     return None
+
+
+_STOP = re.compile(r'^(FRONT|REAR|VIEW|OPEN|BEZEL|W/LCD|LCD|WITH|W/|RACK|TOWER|SWITCH|SERVER|STORAGE|CHASSIS|\(.*|-)$')
+
+
+def face_model_name(name):
+    """그림 이름 → 모델 이름 (검색 목록용, 2026-12-24): 'DL360 Gen11 8SFF Front' → 'DL360 Gen11',
+    'R660 8D 2.5 SF Front' → 'R660', 'MSA 2050 SFF front' → 'MSA 2050'. 모델로 볼 수 없으면 ''."""
+    words = re.sub(r'\.\d+$', '', (name or '').strip()).split()
+    while words and words[0].upper() in ('POWEREDGE', 'PROLIANT', 'DELL', 'HPE', 'HP', 'EMC'):
+        words = words[1:]          # 'PowerEdge R7715' → 'R7715' (지금 쓰는 표기와 같게)
+    out = []
+    for w in words:
+        u = w.upper()
+        if _STOP.match(u) or (out and u in ('SFF', 'LFF', 'SF', 'LP')):
+            break
+        has_model = any(re.search(r'[A-Z]', x.upper()) and re.search(r'\d', x) for x in out)
+        if (DESCRIPTOR.match(u) or re.fullmatch(r'\d+(\.\d+)?"?|SFF|LFF|SF|LP|\d+X\w*', u)) and (has_model or not out):
+            if not out:
+                return ''          # '25x 2.5" DPE Front' 처럼 구성부터 시작하면 모델 이름이 아님
+            if has_model or u in ('SFF', 'LFF', 'SF', 'LP'):
+                break
+        out.append(w)
+    name = ' '.join(out).strip()
+    if all(re.fullmatch(r'GEN\d+|\d+U', x.upper()) for x in out):
+        return ''                  # 'Gen11 1U Bezel' 처럼 세대·높이만 있는 이름
+    if not re.search(r'\d', name) and '//' not in name:
+        return ''                  # 'Gen11 1U Bezel', 'Storage' 처럼 숫자 없는 이름은 빼고 (FlashArray//X 는 둠)
+    return name
+
+
+GROUP_OF = {'switch': 'network'}   # 그림 목록의 group 이름 (스위치는 network)
+
+
+def catalog_models(kind=''):
+    """랙 앞면 그림(스텐실)에 있는 모델 이름 → [{name, vendor, face}] (그림 이름 순서 유지, 같은 이름은 한 번)"""
+    seen, out = set(), []
+    for e in faces():
+        if e.get('kind') == 'bezel' or e.get('generic'):
+            continue
+        if kind and e.get('group') and e.get('group') != GROUP_OF.get(kind, kind):
+            continue
+        n = face_model_name(e.get('name', ''))
+        key = re.sub(r'\s+', ' ', std_gen(n.upper())).strip()
+        if not n or key in seen:
+            continue
+        seen.add(key)
+        out.append({'name': n, 'vendor': e.get('vendor', ''), 'face': e.get('name', '')})
+    return out
 
 
 def public(e):

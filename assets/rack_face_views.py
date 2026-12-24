@@ -51,6 +51,7 @@ def model_choices(request):
     """GET /api/models/?type=server|storage|switch|kvm — 등록된 모델명 목록 (많이 쓴 순). 모델 고르기 창에서 씀 (2026-12-18)
 
     대소문자·띄어쓰기만 다른 표기는 한 줄로 묶고, 가장 많이 쓴 표기를 보여 준다. face: 랙 그림이 있으면 그림 이름.
+    more (2026-12-24): 아직 장비에 안 쓰인 모델 (기준정보 모델 + 랙 앞면 그림의 모델). 화면은 검색할 때만 보여 준다.
     """
     import re
     from collections import Counter, defaultdict
@@ -86,7 +87,33 @@ def model_choices(request):
         face = rack_faces.match(name, '', None, kind) if use_faces else None
         out.append({'name': name, 'count': sum(spellings.values()), 'face': face['name'] if face else ''})
     out.sort(key=lambda x: (-x['count'], x['name'].upper()))
-    return JsonResponse({'models': out})
+
+    # (2026-12-24 강민수) 아직 안 쓰는 모델은 검색할 때만: 기준정보 서버 모델·스위치 모델 + 랙 앞면 그림(스텐실)의 모델
+    key = lambda n: re.sub(r'\s+', ' ', rack_faces.std_gen((n or '').upper())).strip()
+    used = {key(m['name']) for m in out}
+    more, seen = [], set(used)
+
+    def add(name, vendor, face, src):
+        k = key(name)
+        if name and k not in seen:
+            seen.add(k)
+            more.append({'name': name.strip(), 'vendor': vendor or '', 'face': face or '', 'source': src})
+
+    from catalog.models import ModelSpecLink, ServerSlotSpec
+    if kind in ('', 'server'):
+        for m, maker in ServerSlotSpec.objects.values_list('model', 'maker'):
+            f = rack_faces.match(m, maker, None, 'server') if use_faces else None
+            add(m, maker, f['name'] if f and not f.get('generic') else '', '기준정보')
+    if kind in ('', 'switch', 'kvm'):
+        grp = {'switch': '스위치', 'kvm': 'KVM'}.get(kind)
+        qs = ModelSpecLink.objects.all() if not grp else ModelSpecLink.objects.filter(group__icontains=grp)
+        for m, maker in qs.values_list('model', 'maker').distinct():
+            add(m, maker, '', '기준정보')
+    if use_faces and kind != 'kvm':
+        for c in rack_faces.catalog_models(kind):
+            add(c['name'], c['vendor'], c['face'], '그림')
+    more.sort(key=lambda x: x['name'].upper())
+    return JsonResponse({'models': out, 'more': more})
 
 
 @api('GET')

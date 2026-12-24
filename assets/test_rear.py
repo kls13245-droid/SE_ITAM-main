@@ -180,3 +180,12 @@ class RearFacePhotoTest(TestCase):
         self.assertEqual(self.c.get('/api/rear-face/img/', {'file': '../models/index.json'}).status_code, 404)
         self.assertEqual(self.c.get('/api/rear-face/img/', {'file': '../../etc/passwd'}).status_code, 404)
         self.assertEqual(Client().get('/api/rear-face/', {'model': 'R650'}).status_code, 401)
+        # 2026-12-24: 덧붙인 목록 index-*.json — 새 모델 추가, 있는 그림을 비슷한 모델 이름으로 다시 쓰기
+        (base / 'Dell' / 'r470.webp').write_bytes(b'RIFF0000WEBPVP8 ')
+        (base / 'index-2026-12-24.json').write_text(_json.dumps([
+            {'name': 'R470', 'file': 'Dell/r470.webp', 'stencil': 'R470 2xPCI FH Rear', 'layout': lay(2)},
+            {'name': 'R360', 'file': 'Dell/r650.webp', 'stencil': 'R650 (R360 대신)', 'layout': lay(1)},
+        ]), encoding='utf-8')
+        self.assertEqual(get('PowerEdge R470')['file'], 'Dell/r470.webp')
+        self.assertEqual((get('R360')['file'], len(get('R360')['layout']['risers'][0]['slots'])), ('Dell/r650.webp', 1))
+        self.assertEqual(get('R650')['model_face'], 'R650')              # 원래 목록은 그대로
