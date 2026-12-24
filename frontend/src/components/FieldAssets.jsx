@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   MapPin, Search, Upload, Download, X, ExternalLink, AlertTriangle, CheckCircle,
@@ -26,13 +26,17 @@ const faultParts = (a) => PARTS.filter(([k]) => a.health?.[k] === 'Fault').map((
 // 줄 왼쪽 상태 표시등 (랙 앞 LED처럼): 부품 Fault > 점검 필요·PM 미완료 > 미사용 > 정상
 const NO_SITE = '__no_site__'; // '현장 전체 선택'에서 현장이 비어 있는 서버
 const OFF_STATUSES = ['유휴 서버 전환', '폐기'];
+// MiSM에서 새로 등록해 PM을 한 번도 안 한 장비 (랙에 추가·사내 입고 등) — 'PM 미완료'로 치지 않음 (2026-12-24 강민수)
+//   monday에서 온 장비는 PM 상태가 비어 있으면 지금처럼 PM 미완료
+const pmNone = (a) => !a.monday_item_id && !(a.pm_status || '').trim() && !a.pm_date;
+const pmUndone = (a) => a.pm_status !== '완료' && !pmNone(a);
 const ledOf = (a) => {
   const faults = faultParts(a);
   if (faults.length) return { color: '#D9362B', label: `부품 Fault: ${faults.join(', ')}` };
   if (OFF_STATUSES.includes(a.status) || a.pm_status === '미사용') return { color: '#9AA5B1', label: '미사용' };
   if (ATTENTION_STATUSES.includes(a.status)) return { color: '#E0A100', label: `점검 필요: ${a.status}` };
-  if (a.pm_status !== '완료') return { color: '#E0A100', label: 'PM 미완료' };
-  return { color: '#2F9E6E', label: '정상' };
+  if (pmUndone(a)) return { color: '#E0A100', label: 'PM 미완료' };
+  return { color: '#2F9E6E', label: pmNone(a) ? '정상 · PM 기록 없음 (새로 등록)' : '정상' };
 };
 const LED_LEGEND = [['#2F9E6E', '정상'], ['#E0A100', 'PM 미완료·점검 필요'], ['#D9362B', '부품 Fault'], ['#9AA5B1', '미사용']];
 
@@ -42,7 +46,7 @@ const QUICK_FILTERS = {
   attention: { label: '점검 필요', icon: AlertTriangle, test: a => ATTENTION_STATUSES.includes(a.status), tone: 'text-red-600', hint: '확인 필요 · Parts 교체 · 사용불가' },
   fault: { label: '부품 Fault', icon: Wrench, test: a => faultParts(a).length > 0, tone: 'text-pink-600' },
   ipmi: { label: 'IPMI 접속 불가', icon: Wifi, test: a => a.ipmi_status === '접속 불가', tone: 'text-amber-600' },
-  pm: { label: 'PM 미완료', icon: ClipboardList, test: a => a.pm_status !== '완료', tone: 'text-blue-600', hint: 'PM 상태가 완료가 아닌 장비' },
+  pm: { label: 'PM 미완료', icon: ClipboardList, test: pmUndone, tone: 'text-blue-600', hint: 'PM 상태가 완료가 아닌 장비 (새로 등록해 PM 기록이 없는 장비는 빼고)' },
 };
 
 const COLUMNS = [
@@ -172,11 +176,23 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
       })
       .catch(err => showToast(err.message, 'error'));
   };
-  const toggleCheck = (id) => setChecked(prev => {
-    const next = new Set(prev);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    return next;
-  });
+  // Shift 누르고 클릭하면 마지막으로 누른 줄부터 지금 줄까지 한 번에 (2026-12-24 강민수)
+  //   범위 전체를 마지막으로 누른 줄과 같은 상태(선택/해제)로 맞춘다. 순서는 지금 화면(필터·정렬) 기준.
+  const lastCheckRef = useRef(null);
+  const toggleCheck = (id, e, list) => {
+    const anchor = lastCheckRef.current;
+    const from = list && e?.shiftKey && anchor != null ? list.findIndex(a => a.id === anchor) : -1;
+    const to = from >= 0 ? list.findIndex(a => a.id === id) : -1;
+    setChecked(prev => {
+      const next = new Set(prev);
+      if (from >= 0 && to >= 0) {
+        const on = prev.has(anchor);
+        list.slice(Math.min(from, to), Math.max(from, to) + 1).forEach(a => (on ? next.add(a.id) : next.delete(a.id)));
+      } else if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+    if (from < 0) lastCheckRef.current = id;
+  };
   // 한 대 삭제: 사이트 현황 랙의 같은 장비도 함께 지워지므로 먼저 세어(dry_run) 경고에 보여 준다 (2026-12-21)
   const deleteAsset = (asset) => apiJson('/api/field-assets/bulk-delete/', jsonBody('POST', { ids: [asset.id], dry_run: true }))
     .then(sum => askDelete({
@@ -445,7 +461,9 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
                 return (
                   <tr key={a.id} onClick={() => setSelectedId(a.id)}
                     className={`cursor-pointer border-b border-slate-100 hover:bg-blue-50 ${selected?.id === a.id || checked.has(a.id) ? 'bg-blue-50' : ''}`}>
-                    <td className="px-2 py-1.5" onClick={(e) => { e.stopPropagation(); toggleCheck(a.id); }}>
+                    <td className="px-2 py-1.5" title="Shift를 누르고 누르면 범위 선택"
+                      onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}
+                      onClick={(e) => { e.stopPropagation(); toggleCheck(a.id, e, rows); }}>
                       <input type="checkbox" checked={checked.has(a.id)} readOnly className="pointer-events-none" />
                     </td>
                     <td className="px-1 py-1.5" title={led.label}>

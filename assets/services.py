@@ -843,6 +843,7 @@ def rack_server_from_field(a, rack, start_u, size, placed_serials=None, summary=
                      status=FIELD_STATUS_MAP.get(a.status, "WAIT"), description=desc, specs=specs)
     if save:
         sv.save()
+        fill_location_from_rack(a, sv)  # H/W 장비의 빈 단지·현장·제품을 랙 위치로 (2026-12-24)
     return sv, notes
 
 
@@ -1267,6 +1268,28 @@ def _site_group_for(server):
     return f"{rack.building.name} {product}".strip(), product
 
 
+def fill_location_from_rack(fa, server, dry_run=False):
+    """랙과 연결된 H/W 장비의 빈 단지·현장/그룹·제품을 랙 위치로 채운다 (값이 있으면 그대로) (2026-12-24 강민수)
+    반환: 바꾼(바꿀) 칸 {칸: (전, 후)}"""
+    if not fa or not server or server.rack_id is None:
+        return {}
+    site_group, product = _site_group_for(server)
+    b = server.rack.building
+    want = {"complex": b.campus.name, "site_group": site_group, "product": product}
+    if "미지정" in b.name:   # '현장 미지정' 같은 임시 건물이면 현장·제품은 채우지 않음
+        want.update(site_group="", product="")
+    if "미지정" in b.campus.name:
+        want["complex"] = ""
+    diff = {f: ((getattr(fa, f) or ""), v) for f, v in want.items() if v and not (getattr(fa, f) or "").strip()}
+    if diff and not dry_run:
+        for f, (_, v) in diff.items():
+            setattr(fa, f, v)
+        fa._change_reason = (f"랙 {rack_label(server.rack)} 위치로 빈 칸 채움: "
+                             + ", ".join(f"{ {'complex': '단지', 'site_group': '현장', 'product': '제품'}[f]} {v}" for f, (_, v) in diff.items()))
+        fa.save()
+    return diff
+
+
 def ensure_field_asset(server, dry_run=False):
     """랙 장비에 연결된 H/W 현황 장비가 없으면 연결(같은 S/N)하거나 새로 만든다.
     반환: ('linked'|'created'|None, FieldAsset 또는 계획 dict)"""
@@ -1287,10 +1310,12 @@ def ensure_field_asset(server, dry_run=False):
     if dry_run:
         return ("linked" if fa else "created"), {
             "hostname": server.hostname, "hw_type": hw, "serial_number": sn,
-            "complex": server.rack.building.campus.name, "site_group": fa.site_group if fa else site_group,
+            "complex": server.rack.building.campus.name, "site_group": (fa.site_group or site_group) if fa else site_group,
             "existing": fa.hostname if fa else ""}
     how = "linked" if fa else "created"
-    if not fa:
+    if fa:
+        fill_location_from_rack(fa, server)  # 연결한 기존 H/W 장비의 빈 현장 등 채움
+    else:
         fa = FieldAsset(serial_number=sn, hostname=server.hostname, hw_type=hw, model_name=server.model_name or "",
                         complex=server.rack.building.campus.name, site_group=site_group, product=product,
                         status=RACK_TO_FIELD_STATUS.get(server.status, "가동"),
