@@ -309,11 +309,11 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
   });
 
   return (
-    <div className="flex-1 flex flex-col gap-4 min-w-0 w-full max-w-[1800px] mx-auto">
+    <div className="flex-1 flex flex-col gap-3 min-w-0 w-full">
       {/* 제목 */}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold text-slate-800 tracking-tight flex items-center gap-3">
+          <h2 className="text-xl font-bold text-slate-800 tracking-tight flex items-center gap-3">
             <span className="flex items-center">{hwType === 'storage' && HW_NAV === 'tabs'
               ? <HardDrive size={22} strokeWidth={2.1} className="mr-2 text-amber-600" aria-hidden="true" />
               : <MenuIcon view="field" size={22} className="mr-2" />} {HW_NAV === 'switch' ? 'H/W 현황' : `${HW_LABEL[hwType]} H/W`}</span>
@@ -329,8 +329,8 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
               </span>
             )}
           </h2>
-          <p className="text-slate-500 text-sm mt-1">
-            고객사 현장에 설치된 {HW_LABEL[hwType]}와 PM 현황입니다. 여러 대를 체크하면 한꺼번에 PM 기록·정보를 바꿀 수 있습니다. · 마지막 CSV 등록 <b>{fmtDateTime(data.last_imported_at)}</b>
+          <p className="text-slate-500 text-xs mt-0.5" title={`고객사 현장에 설치된 ${HW_LABEL[hwType]}와 PM 현황입니다. 여러 대를 체크하면 한꺼번에 PM 기록·정보를 바꿀 수 있습니다.`}>
+            마지막 CSV 등록 <b>{fmtDateTime(data.last_imported_at)}</b> · 여러 대를 체크하면 한꺼번에 PM 기록·정보를 바꿀 수 있습니다
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -358,36 +358,36 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
       </div>
 
       {/* 요약 카드 (누르면 해당 장비만 보기) */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2">
         {Object.entries(QUICK_FILTERS).map(([key, f]) => {
           const Icon = f.icon;
           return (
             <button key={key} onClick={() => setQuick(key)} title={f.hint || ''}
-              className={`text-left bg-white p-4 rounded-xl border shadow-sm transition-all ${quick === key ? 'border-blue-500 ring-2 ring-blue-100' : 'border-slate-200 hover:border-slate-300'}`}>
-              <div className="text-slate-500 text-xs font-bold flex items-center"><Icon size={14} className={`mr-1.5 ${f.tone}`} />{f.label}</div>
-              <div className={`text-3xl font-black mt-1 ${f.tone}`}>{counts[key] ?? 0}<span className="text-sm font-medium text-slate-400 ml-1">대</span></div>
+              className={`flex items-center justify-between gap-2 text-left bg-white px-3.5 py-2 rounded-xl border shadow-sm transition-all ${quick === key ? 'border-blue-500 ring-2 ring-blue-100' : 'border-slate-200 hover:border-slate-300'}`}>
+              <div className="text-slate-500 text-xs font-bold flex items-center whitespace-nowrap"><Icon size={14} className={`mr-1.5 ${f.tone}`} />{f.label}</div>
+              <div className={`text-2xl font-black leading-none ${f.tone}`}>{counts[key] ?? 0}<span className="text-xs font-medium text-slate-400 ml-1">대</span></div>
             </button>
           );
         })}
       </div>
 
       {/* 필터 */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-3 flex flex-wrap items-center gap-2">
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-2 flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-[240px]">
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <input value={filters.q} onChange={(e) => setFilter('q', e.target.value)} placeholder="Hostname, IP, S/N, 모델, 비고 검색"
-            className="w-full bg-slate-50 border border-slate-200 rounded-lg py-2 pl-9 pr-3 text-sm outline-none focus:ring-2 focus:ring-blue-500" />
+            className="w-full bg-slate-50 border border-slate-200 rounded-lg py-1.5 pl-9 pr-3 text-sm outline-none focus:ring-2 focus:ring-blue-500" />
         </div>
         {[['complex', '단지'], ['site_group', '현장'], ['product', '제품'], ['status', '상태']].map(([k, label]) => (
           <select key={k} value={filters[k]} onChange={(e) => setFilter(k, e.target.value)}
-            className={`border rounded-lg py-2 px-2 text-sm outline-none max-w-[200px] ${filters[k] ? 'border-blue-400 bg-blue-50 text-blue-800 font-bold' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
+            className={`border rounded-lg py-1.5 px-2 text-sm outline-none max-w-[200px] ${filters[k] ? 'border-blue-400 bg-blue-50 text-blue-800 font-bold' : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
             <option value="">{label} 전체</option>
             {options[k].map(v => <option key={v} value={v}>{v}</option>)}
           </select>
         ))}
         <select value="" onChange={(e) => { if (e.target.value !== '') toggleSite(e.target.value === NO_SITE ? '' : e.target.value); }}
           aria-label="현장 단위로 서버 선택" title="고른 현장의 서버를 모두 체크합니다 (다시 고르면 해제)"
-          className="border border-blue-300 bg-blue-50 text-blue-800 font-bold rounded-lg py-2 px-2 text-sm outline-none max-w-[220px]">
+          className="border border-blue-300 bg-blue-50 text-blue-800 font-bold rounded-lg py-1.5 px-2 text-sm outline-none max-w-[220px]">
           <option value="">현장 전체 선택…</option>
           {options.site_group.map(v => (
             <option key={v} value={v}>{siteAllChecked(v) ? '✓ ' : ''}{v} ({siteCounts[v] || 0}대)</option>
@@ -441,10 +441,10 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
           <table className="w-full text-xs border-collapse" style={{ fontFamily: "'IBM Plex Sans KR', sans-serif" }}>
             <thead className="sticky top-0 z-10">
               <tr className="bg-white text-slate-500">
-                <th className="border-b border-slate-200 px-2 py-2.5 w-8">
+                <th className="border-b border-slate-200 px-2 py-2 w-8">
                   <input type="checkbox" checked={allRowsChecked} onChange={toggleAllRows} title="보이는 목록 전체 선택/해제" />
                 </th>
-                <th className="border-b border-slate-200 px-1 py-2.5 w-3"><span className="sr-only">상태 표시</span></th>
+                <th className="border-b border-slate-200 px-1 py-2 w-3"><span className="sr-only">상태 표시</span></th>
                 {COLUMNS.map(([k, label]) => (
                   <th key={k} onClick={() => toggleSort(k)} className="border-b border-slate-200 px-2 py-2.5 text-left font-medium whitespace-nowrap cursor-pointer select-none hover:text-slate-800 hover:bg-slate-50">
                     <span className="inline-flex items-center">{label}
@@ -461,18 +461,18 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
                 return (
                   <tr key={a.id} onClick={() => setSelectedId(a.id)}
                     className={`cursor-pointer border-b border-slate-100 hover:bg-blue-50 ${selected?.id === a.id || checked.has(a.id) ? 'bg-blue-50' : ''}`}>
-                    <td className="px-2 py-1.5" title="Shift를 누르고 누르면 범위 선택"
+                    <td className="px-2 py-1" title="Shift를 누르고 누르면 범위 선택"
                       onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}
                       onClick={(e) => { e.stopPropagation(); toggleCheck(a.id, e, rows); }}>
                       <input type="checkbox" checked={checked.has(a.id)} readOnly className="pointer-events-none" />
                     </td>
-                    <td className="px-1 py-1.5" title={led.label}>
-                      <span className="block w-1.5 h-5 rounded-sm" style={{ background: led.color }} aria-label={led.label} role="img" />
+                    <td className="px-1 py-1" title={led.label}>
+                      <span className="block w-1.5 h-4 rounded-sm" style={{ background: led.color }} aria-label={led.label} role="img" />
                     </td>
-                    <td className="px-2 py-1.5 font-mono font-bold text-blue-700 whitespace-nowrap">
+                    <td className="px-2 py-1 font-mono font-bold text-blue-700 whitespace-nowrap">
                       {a.hostname}
                     </td>
-                    <td className="px-2 py-1.5 whitespace-nowrap group/site">
+                    <td className="px-2 py-1 whitespace-nowrap group/site">
                       {a.site_group}
                       {a.site_group && (
                         <button type="button" onClick={(e) => { e.stopPropagation(); toggleSite(a.site_group); }}
@@ -482,27 +482,27 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
                         </button>
                       )}
                     </td>
-                    <td className="px-2 py-1.5 whitespace-nowrap">{a.complex}</td>
-                    <td className="px-2 py-1.5 whitespace-nowrap">{a.product}</td>
-                    <td className="px-2 py-1.5 whitespace-nowrap">
-                      {a.status && <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${STATUS_STYLE[a.status] || 'bg-slate-100 text-slate-600 border-slate-200'}`}>{a.status}</span>}
+                    <td className="px-2 py-1 whitespace-nowrap">{a.complex}</td>
+                    <td className="px-2 py-1 whitespace-nowrap">{a.product}</td>
+                    <td className="px-2 py-1 whitespace-nowrap">
+                      {a.status && <span className={`px-1.5 py-0 rounded border text-[10px] leading-4 font-bold ${STATUS_STYLE[a.status] || 'bg-slate-100 text-slate-600 border-slate-200'}`}>{a.status}</span>}
                       {a.open_incidents?.length > 0 && <span className="ml-1 px-1 py-0.5 rounded text-[10px] font-bold text-red-700 bg-red-50 border border-red-200" title={a.open_incidents.map(i => `#${i.id} ${i.title}`).join('\n')}>장애 {a.open_incidents.length}</span>}
                     </td>
-                    <td className="px-2 py-1.5 whitespace-nowrap">{a.model_name}
+                    <td className="px-2 py-1 whitespace-nowrap">{a.model_name}
                       {a.model_check && <span className="ml-1 px-1 py-0.5 rounded text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-300" title={`${a.model_check}\n모델명을 확인한 뒤 '장비 정보 수정'에서 고쳐 주세요.`}>확인 필요</span>}
                     </td>
-                    <td className="px-2 py-1.5 font-mono whitespace-nowrap">{a.serial_number}</td>
-                    <td className="px-2 py-1.5 font-mono whitespace-nowrap">{a.ipmi_ip}</td>
-                    <td className="px-2 py-1.5 font-mono whitespace-nowrap">{a.public_ip}</td>
-                    <td className="px-2 py-1.5 font-mono whitespace-nowrap">{a.private_ip}</td>
-                    <td className={`px-2 py-1.5 whitespace-nowrap font-bold ${IPMI_STYLE[a.ipmi_status] || ''}`}>{a.ipmi_status}</td>
-                    <td className="px-2 py-1.5 font-mono whitespace-nowrap">{a.pm_date}</td>
-                    <td className="px-2 py-1.5 whitespace-nowrap">
+                    <td className="px-2 py-1 font-mono whitespace-nowrap">{a.serial_number}</td>
+                    <td className="px-2 py-1 font-mono whitespace-nowrap">{a.ipmi_ip}</td>
+                    <td className="px-2 py-1 font-mono whitespace-nowrap">{a.public_ip}</td>
+                    <td className="px-2 py-1 font-mono whitespace-nowrap">{a.private_ip}</td>
+                    <td className={`px-2 py-1 whitespace-nowrap font-bold ${IPMI_STYLE[a.ipmi_status] || ''}`}>{a.ipmi_status}</td>
+                    <td className="px-2 py-1 font-mono whitespace-nowrap">{a.pm_date}</td>
+                    <td className="px-2 py-1 whitespace-nowrap">
                       {faults.length
                         ? <span className="text-red-600 font-bold">⚠ {faults.join(', ')}</span>
                         : <span className="text-slate-300">정상</span>}
                     </td>
-                    <td className="px-2 py-1.5 text-slate-600 max-w-[260px] truncate" title={a.note}>{a.note}</td>
+                    <td className="px-2 py-1 text-slate-600 w-full max-w-0" title={a.note}><div className="truncate min-w-[8rem]">{a.note}</div></td>
                   </tr>
                 );
               })}
