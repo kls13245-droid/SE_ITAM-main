@@ -61,7 +61,7 @@ function BuildingAdd({ setValue, onSave, onCancel }) {
 const rackCount = (b) => (b.racks || []).length;
 
 export default function SiteSidebar({
-  siteData, loading, selectedBuilding, shownIds, onToggleRack, onShowRacks,
+  siteData, loading, selectedBuilding, shownIds, onToggleRack, onShowRacks, openRackId,
   isAddingCampus, newCampusName, setNewCampusName, newCampusRegion = '국내', setNewCampusRegion, onSetCampusRegion,
   isAddingBuilding, setNewBuildingName, targetCampusId,
   onRefresh, onStartAddCampus, onSaveCampus, onCancelCampus,
@@ -126,10 +126,11 @@ export default function SiteSidebar({
                 <ul aria-label={`${b.name} 랙`}>
                   {racks.map(r => {
                     const on = shown.has(r.id);
+                    const open = openRackId === r.id;   // 지금 크게 보는 랙
                     return (
                       <li key={r.id}>
-                        <button role="checkbox" aria-checked={on} onClick={() => onToggleRack(r.id)} title={rackPlace(r) ? `${r.name} · ${rackPlace(r)}` : r.name}
-                          className={`w-full flex items-center gap-2 pl-1 pr-1.5 py-1 rounded-md text-left ${on ? 'text-slate-900' : 'text-slate-500 hover:bg-slate-50'}`}>
+                        <button role="checkbox" aria-checked={on} aria-current={open || undefined} onClick={() => onToggleRack(r.id)} title={rackPlace(r) ? `${r.name} · ${rackPlace(r)}` : r.name}
+                          className={`w-full flex items-center gap-2 pl-1 pr-1.5 py-1 rounded-md text-left ${open ? 'bg-blue-50 ring-1 ring-blue-200 text-slate-900' : on ? 'text-slate-900' : 'text-slate-500 hover:bg-slate-50'}`}>
                           <span className={`w-3.5 h-3.5 rounded-[4px] border flex items-center justify-center shrink-0 ${on ? 'bg-blue-600 border-blue-600 text-white' : 'border-slate-300 bg-white'}`}>
                             {on && <Check size={11} strokeWidth={3} />}
                           </span>

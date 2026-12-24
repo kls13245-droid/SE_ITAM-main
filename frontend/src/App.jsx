@@ -435,6 +435,14 @@ export default function App() {
   const shownRacks = useMemo(() => buildingGroups(siteData).flatMap((g) => g.items).flatMap(({ b, c }) => (b.racks || [])
     .filter((r) => shownRackIds.includes(r.id)).map((rack) => ({ rack, b, c }))), [siteData, shownRackIds]);
   const openRackIn = (rack, b, c) => { if (b) { lastBuildingId.current = b.id; setSelectedBuilding({ ...b, campusName: c.name }); } handleRackClick(rack); };
+  // 랙 하나 크게 보는 중에 왼쪽 목록에서 다른 랙을 누르면 체크는 건드리지 않고 그 랙으로 넘어가기만 한다 (2026-12-24 강민수)
+  const pickSidebarRack = (id) => {
+    if (!selectedRack) { toggleShownRack(id); return; }
+    if (id === selectedRack.id) return;
+    const hit = siteData.flatMap((c) => (c.buildings || []).flatMap((b) => (b.racks || []).map((r) => ({ r, b, c })))).find((x) => x.r.id === id);
+    if (!hit) { toggleShownRack(id); return; }
+    openRackIn(hit.r, hit.b, hit.c);
+  };
   const handleRackClick = (rack) => { setSelectedRack(rack); setSelectedServer(null); setIsEditing(false); setActivePort(null); };
   const handleRackNameClick = () => { setSelectedServer(null); setIsEditing(false); setActivePort(null); };
   const handleServerClick = (server) => { setSelectedServer(server); setIsEditing(false); setActivePort(null); };
@@ -1128,7 +1136,8 @@ export default function App() {
             loading={loading}
             selectedBuilding={selectedBuilding}
             shownIds={shownRacks.map((x) => x.rack.id)}
-            onToggleRack={toggleShownRack}
+            onToggleRack={pickSidebarRack}
+            openRackId={selectedRack?.id || null}
             onShowRacks={showRacks}
             isAddingCampus={isAddingCampus}
             newCampusName={newCampusName}
