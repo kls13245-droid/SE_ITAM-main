@@ -727,7 +727,10 @@ export default function App() {
       updateLocalState(completeData, isNew);
       const warn = (savedData.warnings || []).join(' ');
       // IP 중복은 막지 않고 알려만 준다 (S/N 중복은 서버가 저장을 막음)
-      showToast((isNew ? "새 장비 실장 완료" : "업데이트 완료") + (warn ? ` · 확인: ${warn}` : ''), warn ? "error" : "success");
+      // 서버·스토리지는 H/W 현황에도 연결·등록 (2026-12-24)
+      const fa = savedData.field_asset;
+      const hw = fa ? ` · ${fa.how === 'linked' ? 'H/W 현황의 같은 S/N 장비와 연결' : 'H/W 현황에도 등록'} (${fa.site_group || fa.hostname})` : '';
+      showToast((isNew ? "새 장비 실장 완료" : "업데이트 완료") + hw + (warn ? ` · 확인: ${warn}` : ''), warn ? "error" : "success");
     }).catch(err => showToast(err.message, 'error'));
   };
 
