@@ -125,4 +125,5 @@ class MarkLostTest(ReviewBase):
         from .ppt_read import _nw_kind
         self.assertEqual(_nw_kind('1G L2 스위치', 'RJ45(10/100/1000)*48 & SFP(1/10/25GbE)*4'), '1G L2 Switch')
         self.assertEqual(_nw_kind('10G L2 Switch', 'SFP(1/10/25G)*48'), '10G L2 Switch')
-        self.assertEqual(_nw_kind('Private Switch', 'SFP(1/10/25G)*48'), '25G L3 Switch')
+        self.assertEqual(_nw_kind('Private Switch', 'SFP(1/10/25G)*48'), '25G L2 Switch')
+        self.assertEqual(_nw_kind('25G L3 스위치', 'SFP(1/10/25G)*48'), '25G L3 Switch')   # 적혀 있으면 그대로

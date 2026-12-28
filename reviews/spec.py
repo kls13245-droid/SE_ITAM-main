@@ -102,7 +102,8 @@ def origin_of(item):
 
 
 ETC_KINDS = ['SAN', 'Rack', 'PDU', 'KVM']
-NW_KINDS = ['1G L2 Switch', '10G L2 Switch', '25G L3 Switch']
+# 유형은 제품 기능이 아니라 이번 구성에서 맡는 역할로 적는다. 25G도 기본은 L2, L3는 실제로 라우팅에 쓸 때만 고름 (2026-12-28)
+NW_KINDS = ['1G L2 Switch', '10G L2 Switch', '25G L2 Switch', '25G L3 Switch']
 # SW: OS·HyperVisor·HA·DBMS가 아닌 S/W (미래로 제품 DM·MMS·MiDEWS 등 포함). 제조사 목록 '제조사_SW', 제품 목록 'SW_<제조사>'
 #   예전 유형 '자사SW'(2026-12-09)는 'SW'로 합침 (2026-12-15). 자사 제품인지는 제조사(미래로시스템)로 판단
 SW_KIND = 'SW'
@@ -327,7 +328,8 @@ def default_name(item):
                 return name, use
         return '_', '_'
     if item['block'] == 'nw':
-        for k, name, use in (('1G', '1G L2 스위치', '1G Private용 스위치'), ('25G', '25G L3 스위치', '25G Private용 스위치'),
+        for k, name, use in (('1G', '1G L2 스위치', '1G Private용 스위치'),
+                             ('25G', '25G L3 스위치' if 'L3' in kind.upper() else '25G L2 스위치', '25G Private용 스위치'),
                              ('10G', '10G L2 스위치', '10G Private용 스위치')):
             if k in kind.upper():
                 return name, use
@@ -1576,7 +1578,7 @@ def _size_gb(size, unit):
 
 
 def _host_name(it):
-    return it.get('name') or default_name(it)
+    return it.get('name') or default_name(it)[0]   # default_name은 (이름, 용도)
 
 
 def _pair_label(names):
@@ -2164,7 +2166,7 @@ def _legacy_license(it, usage):
 
 
 _LEGACY_NW = re.compile(r'^\s*(1|10|25)\s*G\s*스위치\s*$', re.I)
-NW_KIND_BY_SPEED = {'1': '1G L2 Switch', '10': '10G L2 Switch', '25': '25G L3 Switch'}
+NW_KIND_BY_SPEED = {'1': '1G L2 Switch', '10': '10G L2 Switch', '25': '25G L2 Switch'}
 
 
 def _legacy_switch(it):

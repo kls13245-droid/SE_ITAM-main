@@ -295,7 +295,11 @@ def _nw_kind(eq, spec_text):
     # 장비 이름의 속도가 먼저. Spec 글자에는 업링크 속도(25GbE)도 있어 '1G L2 스위치'가 25G로 읽혔다 (2026-12-28)
     for src, k in [(name, k) for k in ('25G', '10G', '1G')] + [(u, k) for k in ('25G', '10G', '1G')]:
         if k in src:
-            return {'25G': '25G L3 Switch', '10G': '10G L2 Switch', '1G': '1G L2 Switch'}[k] if ('SWITCH' in u or '스위치' in u) else eq
+            if 'SWITCH' not in u and '스위치' not in u:
+                return eq
+            if k == '25G':   # 문서에 L3라고 적혀 있을 때만 L3 (2026-12-28)
+                return '25G L3 Switch' if 'L3' in name else '25G L2 Switch'
+            return {'10G': '10G L2 Switch', '1G': '1G L2 Switch'}[k]
     return eq or 'NW'
 
 
