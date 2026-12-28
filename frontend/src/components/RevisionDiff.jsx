@@ -199,6 +199,30 @@ export default function RevisionDiff({ caseId, output = {}, initialReport = null
                 </section>
               )}
 
+              {(report.standard || []).length > 0 && (
+                <section>
+                  <h3 className="text-sm font-bold text-slate-700">표준 표기로 나오는 장비 {report.standard.length}대</h3>
+                  <p className="text-sm text-slate-500 mt-0.5 mb-2">같은 모델인데 PPT에 다르게 적혀 있습니다. 문서 표기는 쓰지 않고, 다음 PPT·엑셀에는 아래 초록색 값으로 나옵니다.</p>
+                  <div className="border border-slate-200 rounded-xl divide-y divide-slate-100">
+                    {report.standard.map(s => (
+                      <div key={s.target} className="px-4 py-3 sm:grid sm:grid-cols-[14rem_minmax(0,1fr)] gap-4 text-sm">
+                        <div className="font-semibold text-slate-800">{s.target}
+                          <span className="ml-2 text-xs font-medium bg-teal-50 text-teal-700 border border-teal-200 rounded px-1.5 py-0.5 whitespace-nowrap">{s.standard ? '기준정보 표준' : 'ITAM 값'}</span></div>
+                        <div className="space-y-1.5 mt-1 sm:mt-0">
+                          {s.items.map(i => (
+                            <div key={i.label} className="flex gap-2">
+                              <span className="w-12 shrink-0 text-slate-500">{i.label}</span>
+                              <span className="min-w-0"><span className="block text-slate-400 line-through break-words">{i.doc}</span>
+                                <span className="block font-semibold text-teal-700 break-words">{i.value}</span></span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
               {!report.changes.length && !report.need_version && (
                 <div className="py-6 text-center text-sm text-slate-500"><CheckCircle2 className="inline mr-1 text-emerald-500" size={16} />ITAM 값과 다른 내용이 없습니다.</div>
               )}

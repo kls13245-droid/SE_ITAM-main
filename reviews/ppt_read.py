@@ -291,8 +291,10 @@ def _etc_kind(eq, model):
 
 def _nw_kind(eq, spec_text):
     u = squash(f'{eq} {spec_text}')
-    for k in ('25G', '10G', '1G'):
-        if k in u:
+    name = squash(eq)
+    # 장비 이름의 속도가 먼저. Spec 글자에는 업링크 속도(25GbE)도 있어 '1G L2 스위치'가 25G로 읽혔다 (2026-12-28)
+    for src, k in [(name, k) for k in ('25G', '10G', '1G')] + [(u, k) for k in ('25G', '10G', '1G')]:
+        if k in src:
             return {'25G': '25G L3 Switch', '10G': '10G L2 Switch', '1G': '1G L2 Switch'}[k] if ('SWITCH' in u or '스위치' in u) else eq
     return eq or 'NW'
 
@@ -668,7 +670,7 @@ def read_ppt(data, lists=None, cpu_names=None, file_name='', hidden=None):
         m = ppt_embed.add_existing(items, hidden, {squash(r['host']) for r in hw if r['host']} | set(hw_by_host))
         if m:
             warnings.append(f'기존 장비 {m}줄은 PPT 표에 사양이 없어, ITAM이 PPT에 넣어 둔 구매 사양에서 가져왔습니다.')
-    return {'info': info, 'items': items, 'warnings': warnings}
+    return {'info': info, 'items': items, 'warnings': warnings, 'hw': hw}
 
 
 def _hw_item(r):

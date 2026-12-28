@@ -124,7 +124,11 @@ def add_existing(items, data, hw_hosts):
     표에서 못 읽은 것은 HW 자원 현황 표에 그 장비명이 아직 있을 때만 더함 (표에서 지운 장비는 되살리지 않음). 고친 줄 수"""
     hidden = [it for it in (data or {}).get('items') or []
               if isinstance(it, dict) and it.get('origin') == 'existing' and it.get('block') in ('server', 'storage', 'etc', 'nw')]
-    by = {_key(it.get('name')): it for it in hidden if _key(it.get('name'))}
+    from .spec import default_name
+
+    def name_of(it):   # 이름을 비워 둔 스위치·Rack 등은 PPT에 자동 이름('1G L2 스위치')으로 적힌다 (2026-12-28)
+        return it.get('name') or (default_name(it)[0].strip('_') if it.get('block') in ('etc', 'nw') else '')
+    by = {_key(name_of(it)): it for it in hidden if _key(name_of(it))}
     n = 0
     # 표(HW 자원 현황)에서 읽은 기존 장비 줄은 사양이 거의 없음(서버도 스토리지로 읽힘) → 같은 장비명의 숨긴 줄로 바꿈
     for i, it in enumerate(items):
@@ -134,8 +138,8 @@ def add_existing(items, data, hw_hosts):
             n += 1
     have = {_key(it.get('name')) for it in items}
     for it in hidden:
-        names = [it.get('name')] + str(it.get('name') or '').split('/')
-        k = _key(it.get('name'))
+        names = [name_of(it)] + str(it.get('name') or '').split('/')
+        k = _key(name_of(it))
         if not k or k in have or not any(_key(x) in hw_hosts for x in names if _key(x)):
             continue
         items.append({f: it.get(f) for f in ITEM_FIELDS} | {'data': dict(it.get('data') or {})})
