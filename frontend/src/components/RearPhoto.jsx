@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { ImagePlus, Loader2, X } from 'lucide-react';
-import { useRearCards, boardForm, faceVendor } from './rearFace';
+import { useRearCards, boardForm, faceVendor, pickCardArt } from './rearFace';
 
 /*
  * 서버 후면 사진 (2026-12-21 박동인) — 모든 서버 공통 2U 후면 사진 위에 카드·포트를 얹는다.
@@ -9,7 +9,7 @@ import { useRearCards, boardForm, faceVendor } from './rearFace';
  *  포트 모양(RJ45·SFP·FC)과 꽂힌 케이블은 사진에 어울리게 직접 그린 SVG (외부 그림 안 씀).
  *  (2026-12-28 강민수) 서버 데이터 폴더에 스텐실 카드 그림(rear_faces/cards)이 있으면
  *   - 보드 카드 슬롯(FLOM·OCP·NDC)에 맞는 카드: 스텐실 실물 카드 그림 + 그 위 포트 자리에 누르는 칸
- *   - Riser(PCIe) 카드: 몸체는 그리고 포트 칸만 스텐실에서 잘라 낸 실제 포트 그림 (FC 는 주황 테두리)
+ *   - Riser(PCIe) 카드: IO-Cards 스텐실 실물 카드(브래킷) 그림. 그 카드 그림이 없으면 몸체는 그리고 포트 칸만 스텐실 포트 그림
  */
 
 const CABLE = (c) => (
@@ -92,11 +92,13 @@ export default function RearPhoto({ face, risers, cat, ports, links, pick, setPi
   const L = face.layout;
   const art = useRearCards();
   const vendor = faceVendor(face);
+  const [imgSize, setImgSize] = useState(null);   // 후면 그림 원래 크기 → 슬롯 모양(가로÷세로)
   const dragData = (e) => { try { return JSON.parse(e.dataTransfer.getData('text/plain')); } catch { return null; } };
   return (
     <div className="flex-1 min-w-0">
       <div className="relative w-full select-none rounded-lg overflow-hidden border border-slate-300 bg-slate-200 shadow-inner">
-        <img src={face.url} alt="서버 후면" className="w-full h-auto block pointer-events-none" draggable={false} />
+        <img src={face.url} alt="서버 후면" className="w-full h-auto block pointer-events-none" draggable={false}
+          onLoad={(e) => setImgSize({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })} />
         {L.risers.map((t, ri) => t.slots.map((rect, si) => {
           const r = risers[ri];
           const c = r?.cards?.[si];
@@ -105,10 +107,11 @@ export default function RearPhoto({ face, risers, cat, ports, links, pick, setPi
           const slotNo = t.nums?.[si] || L.risers.slice(0, ri).reduce((a, x, k) => a + Math.max(x.slots.length, risers[k]?.cards.length || 0), 0) + si + 1;
           const slotName = typeof slotNo === 'number' ? `S${slotNo}` : slotNo;  // OCP·FLOM 처럼 이름 있는 슬롯 (모델별 그림)
           const form = card && r ? boardForm(slotName, t.label) : null;
-          const real = form && art.items.find((x) => x.vendor === vendor && x.form === form && x.card === card.key && x.ports.length === card.ports);
-          if (real) {   // 보드 카드 슬롯: 스텐실 실물 카드 그림 (2026-12-28)
+          const slotRatio = imgSize ? (rect[2] * imgSize.w) / (rect[3] * imgSize.h) : null;
+          const real = card && r ? pickCardArt(art.items, { vendor, form, card, slotRatio }) : null;
+          if (real) {   // 스텐실 실물 카드 그림 — 보드 카드(FLOM·OCP·NDC)와 Riser(PCIe) 카드 (2026-12-28)
             return (
-              <div key={key} style={pos(rect)} className="absolute group" title={`${slotName} · ${real.name} (${card.label})`}>
+              <div key={key} style={pos(rect)} className="absolute group" title={`${slotName} · ${real.vendor === 'Generic' ? card.label : `${real.name} (${card.label})`}`}>
                 <img src={real.url} alt={real.name} draggable={false} className="absolute inset-0 w-full h-full pointer-events-none drop-shadow-[0_1px_1px_rgba(15,23,42,.45)]" />
                 {real.ports.map((pr, pi) => {
                   const pid = `${r.id}s${si + 1}p${pi + 1}`;
@@ -123,7 +126,7 @@ export default function RearPhoto({ face, risers, cat, ports, links, pick, setPi
                     </button>
                   );
                 })}
-                <span className={`absolute left-0 -top-[11px] text-[9px] leading-none font-bold text-white px-1 py-[2px] rounded whitespace-nowrap shadow ${KIND_TAG[card.kind] || KIND_TAG.rj45}`}>{real.name} · {card.label}</span>
+                <span className={`absolute left-0 ${rect[1] < 6 ? 'top-0' : '-top-[11px]'} text-[9px] leading-none font-bold text-white px-1 py-[2px] rounded whitespace-nowrap shadow ${KIND_TAG[card.kind] || KIND_TAG.rj45}`}>{real.vendor === 'Generic' ? card.label : `${real.name} · ${card.label}`}</span>
                 <button type="button" onClick={() => onRemoveCard(ri, si)} disabled={busy} aria-label="카드 빼기"
                   className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-slate-800 text-white items-center justify-center hidden group-hover:flex z-10"><X size={10} /></button>
               </div>

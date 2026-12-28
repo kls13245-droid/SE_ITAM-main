@@ -205,11 +205,13 @@ class RearFacePhotoTest(TestCase):
             {'vendor': 'HPE', 'form': 'flr', 'card': 'nic1g4', 'name': '366FLR', 'file': 'HPE/366FLR.webp',
              'ports': [[1, 5, 20, 75], [27, 5, 20, 75], [52, 5, 20, 75], [78, 5, 20, 75]]},
             {'vendor': 'HPE', 'form': 'flr', 'card': 'nic10g2', 'name': '560FLR', 'file': 'HPE/없음.webp', 'ports': [[1, 1, 1, 1]]},
-            {'vendor': 'HPE', 'form': 'pcie', 'card': 'nic1g4', 'name': '이상한 종류', 'file': 'HPE/366FLR.webp', 'ports': [[1, 1, 1, 1]]},
+            {'vendor': 'HPE', 'form': 'riser', 'card': 'nic1g4', 'name': '이상한 종류', 'file': 'HPE/366FLR.webp', 'ports': [[1, 1, 1, 1]]},
+            {'vendor': 'HPE', 'form': 'pcie', 'card': 'nic1g4', 'name': 'NC365T', 'file': 'HPE/366FLR.webp', 'ratio': 7.5, 'ports': [[1, 1, 1, 1]] * 4},
             {'vendor': 'HPE', 'form': 'flr', 'card': 'nic1g2', 'name': '포트 없음', 'file': 'HPE/366FLR.webp', 'ports': []},
         ]), encoding='utf-8')
         m = self.c.get('/api/rear-face/cards/').json()
-        self.assertEqual([e['name'] for e in m['items']], ['366FLR'])
+        self.assertEqual([e['name'] for e in m['items']], ['366FLR', 'NC365T'])
+        self.assertEqual(m['items'][1]['ratio'], 7.5)
         self.assertEqual(m['ports'], {'rj45': 'ports/rj45.webp'})
         self.assertGreater(m['version'], 0)
         img = self.c.get('/api/rear-face/img/', {'card': 'HPE/366FLR.webp'})
