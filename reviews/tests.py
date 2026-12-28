@@ -5104,7 +5104,7 @@ class RevisionTest(ReviewBase):
         r = self.upload(f'/api/reviews/{cid}/revision/', data, name='아무이름.pptx')
         self.assertEqual(r.json()['report']['changes'], [])
         self.assertTrue(any('어느 버전' in n for n in r.json()['report']['notes']))
-        # 표시가 없는 파일도 이 심의건 이름 규칙이면 비교 (충돌은 확인 못 함)
+        # 표시가 없는 파일도 이 심의건 이름 규칙이면 비교 (2026-12-28: 원본의 숨긴 값으로 채워 충돌도 확인)
         prs2 = Presentation(io.BytesIO(_dl(self.c, o1['id'], 'pptx')))
         _set_cost_qty(prs2, 'Memory', 6)
         for rel in [r_ for r_ in prs2.part.rels.values() if r_.reltype == ppt_embed.CUSTOM_XML_REL]:
@@ -5114,7 +5114,7 @@ class RevisionTest(ReviewBase):
         r = self.upload(f'/api/reviews/{cid}/revision/', raw, name='P3L_DMS_v0.1_20261211_고침.pptx')
         d = r.json()
         self.assertEqual([c['path'] for c in d['report']['changes']], ['data.mem_qty'])
-        self.assertTrue(any('양쪽 변경' in n for n in d['report']['notes']))
+        self.assertTrue(any('숨겨 둔 구매 사양이 없어' in n for n in d['report']['notes']))
 
     def test_storage_inputs_in_base_excel_reach_engine(self):
         """배포용 엑셀 수정본에 채운 스토리지 필요량·여유율 → PPT 엔진 엑셀 → 수량 산정 근거 스토리지 줄 (2026-12-11)"""
@@ -5310,7 +5310,7 @@ class RevisionUnitTest(TestCase):
         lic = {'block': 'license', 'kind': 'OS', 'name': '', 'maker': 'RedHat', 'model': 'RHEL', 'qty': 1, 'data': {}}
         cur = [dict(a, id=1), dict(nw, id=2), dict(lic, id=3)]
         orig = [a, nw, lic]
-        edit = [a, dict(lic, qty=3), dict(nw, name='SW2')]   # SW1 지움, SW2 더함, License 수량
+        edit = [a, dict(lic, qty=3), dict(nw, name='SW2', model='S5248F')]   # SW1 지움, SW2(다른 모델) 더함, License 수량
         out = {(c['type'], c['target'], c['label']): c for c in _diff_items(orig, edit, cur, cur, 'xlsx')}
         self.assertIn(('remove', 'SW1', '줄 삭제'), out)
         self.assertIn(('add', 'SW2', '줄 추가'), out)

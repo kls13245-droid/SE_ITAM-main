@@ -440,7 +440,8 @@ def _info(prs, file_name=''):
     return info
 
 
-def read_ppt(data, lists=None, cpu_names=None, file_name=''):
+def read_ppt(data, lists=None, cpu_names=None, file_name='', hidden=None):
+    """hidden: PPT 안에 숨긴 구매 사양이 없을 때 대신 쓸 값 (수정본 비교에서 원본 PPT의 숨긴 값, 2026-12-28)"""
     try:
         prs = Presentation(io.BytesIO(data))
     except Exception as e:
@@ -659,7 +660,7 @@ def read_ppt(data, lists=None, cpu_names=None, file_name=''):
         warnings.append('기준정보 목록이 비어 있어 모델·CPU 이름을 PPT 글자 그대로 넣었어요.')
     # ITAM이 만든 PPT면 숨겨 넣은 구매 사양으로 표에 없는 NIC·HBA를 채움 (2026-12-09, ppt_embed)
     from . import ppt_embed
-    hidden = ppt_embed.read(data)
+    hidden = ppt_embed.read(data) or hidden
     if hidden:
         n = ppt_embed.fill_parts(items, hidden)
         if n:

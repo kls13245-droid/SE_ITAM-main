@@ -631,14 +631,18 @@ def _show(path, v):
     return str(v)
 
 
-def _read_items(data, kind):
-    """파일 → 구매 사양 줄 (PPT는 표에서, 엑셀은 '구매 사양' 시트에서). 읽지 못하면 None"""
+def _read_items(data, kind, hidden=None):
+    """파일 → 구매 사양 줄 (PPT는 표에서, 엑셀은 '구매 사양' 시트에서). 읽지 못하면 None
+    hidden: PPT에 숨긴 값이 없을 때 대신 쓸 원본의 숨긴 값"""
     try:
         if kind == 'pptx':
             from . import ppt_read
-            return ppt_read.read_ppt(data, ppt_read.master_lists())['items']
-        from .services import load_workbook
-        items, _ = spec.read_items(load_workbook(data), _open_xlsx(data))
+            return ppt_read.read_ppt(data, ppt_read.master_lists(), hidden=hidden)['items']
+        from .services import _fill_formula_values, load_workbook
+        # 만든 원본은 수식 결과가 저장돼 있지 않아 Core·License 합계가 비어 읽히고, 엑셀에서 저장한 수정본과 달라 보였다
+        # → 비어 있으면 계산한 값으로 (2026-12-28)
+        formulas = _open_xlsx(data)
+        items, _ = spec.read_items(_fill_formula_values(load_workbook(data), formulas), formulas)
         return items
     except Exception:
         return None
@@ -693,36 +697,93 @@ def _add_text(it):
     return ' · '.join(p for p in (f"{spec.BLOCK_LABEL.get(it.get('block'), '')} {_text(it.get('model'))}".strip(), qty) if p)
 
 
+_PPT_TAIL = re.compile(r'\s*\([^()]*(?:core|코어|ghz)[^()]*\)\s*$', re.I)
+_GB_TAIL = re.compile(r'\s*\d+\s*GB\s*$', re.I)
+
+
+def _same_part(a, b):
+    """부품 이름의 표기만 다른지: 'Xeon 6515P (16코어, 2.3GHz)' = 'Xeon 6515P', 'RTX PRO 6000 96GB' = 'RTX PRO6000'.
+    용량은 한쪽에만 적혀 있을 때만 무시 (A100 40GB와 80GB는 다른 부품)"""
+    a, b = _PPT_TAIL.sub('', _text(a)), _PPT_TAIL.sub('', _text(b))
+    if bool(_GB_TAIL.search(a)) != bool(_GB_TAIL.search(b)):
+        a, b = _GB_TAIL.sub('', a), _GB_TAIL.sub('', b)
+    return bool(a) and _squash(a) == _squash(b)
+
+
+def _same_notation(path, a, b):
+    """PPT에서 읽은 값이 지금 ITAM 값과 표기만 다른지 (2026-12-28: 반영하면 기준정보 이름과 어긋나 CIS 코드를 못 찾음)"""
+    if path == 'data.cpu':
+        return _same_part(a, b)
+    if path in ('data.gpus', 'data.nics', 'data.hbas') and isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+        return bool(a) and all(_same_part(x.get('model'), y.get('model')) and _text(x.get('qty')) == _text(y.get('qty'))
+                               for x, y in zip(a, b))
+    return False
+
+
+def _clean_host(s):
+    """PPT 칸에서 줄이 바뀌며 끼어든 빈칸 정리: 'P4M-AGS- VDB' → 'P4M-AGS-VDB'"""
+    return re.sub(r'(?<=[-_])\s+(?=\S)', '', _text(s))
+
+
+def _renamed_hosts(O, E, C):
+    """장비명만 바뀐 줄 {새 키: 앞 키} (2026-12-28). 사라진 줄과 새로 생긴 줄의 구역·제조사·모델이 같고
+    짝이 하나뿐일 때만 (여럿이면 어느 것이 바뀐 것인지 알 수 없어 추가·삭제로 둠)"""
+    def sig(it):
+        return it.get('block'), _squash(it.get('maker')), _squash(it.get('model'))
+    gone, new = {}, {}
+    for k in O:
+        if k not in E and k[0] == 'HW' and k in C and _text(O[k].get('name')):
+            gone.setdefault(sig(O[k]), []).append(k)
+    for k in E:
+        if k not in O and k[0] == 'HW' and k not in C and _text(E[k].get('name')):
+            new.setdefault(sig(E[k]), []).append(k)
+    return {new[s][0]: gone[s][0] for s in new if s[2] and len(new[s]) == 1 and len(gone.get(s, [])) == 1}
+
+
 def _diff_items(orig, edit, sent, cur, kind):
     """사람이 바꾼 줄·칸 목록 (원본 읽은 값 ↔ 수정본 읽은 값), 지금 DB·숨긴 값과 맞대어 상태를 붙임"""
     O, E, C = _keyed(orig), _keyed(edit), _keyed(cur)
     S_id = {s['id']: s for s in sent if isinstance(s, dict) and s.get('id')}
     S = _keyed([s for s in sent if isinstance(s, dict)])
     out = []
-    for k in [k for k in O if k in E]:
-        fo, fe = _flat(O[k]), _flat(E[k])
+    if kind == 'pptx':
+        for it in E.values():
+            if it.get('block') != 'license' and it.get('name'):
+                it['name'] = _clean_host(it['name'])
+    hosts = _renamed_hosts(O, E, C)
+    for k, ek in [(k, k) for k in O if k in E] + [(o, n) for n, o in hosts.items()]:
+        fo, fe = _flat(O[k]), _flat(E[ek])
         now = C.get(k)
+        if ek != k and kind == 'pptx':   # 숨긴 값은 앞 이름이라 NIC·HBA를 채우지 못함 → 지운 것으로 보지 않음
+            for p in ('data.nics', 'data.hbas'):
+                if not fe.get(p):
+                    fe[p] = fo.get(p, '')
         for path in sorted(set(fo) | set(fe), key=lambda p: (p.startswith('data.'), p)):
             if kind == 'pptx' and path in PPT_SKIP:
                 continue
             if fo.get(path, '') == fe.get(path, ''):
                 continue
             ch = {'key': f"field|{'/'.join(map(str, k))}|{path}", 'group': '구매 사양', 'type': 'field', 'path': path,
-                  'target': _target(E[k]), 'label': LABELS.get(path, path),
-                  'before': _show(path, _get(O[k], path)), 'after': _show(path, _get(E[k], path)),
-                  'value': _get(E[k], path)}
+                  'target': _target(E[ek]), 'label': LABELS.get(path, path),
+                  'before': _show(path, _get(O[k], path)), 'after': _show(path, _get(E[ek], path)),
+                  'value': _get(E[ek], path)}
             if now is None:
                 out.append(ch | {'status': 'gone', 'current': '(지금 구매 사양에 없음)', 'can_apply': False})
                 continue
             fc = _flat(now).get(path, '')
             if fc == fe.get(path, ''):
                 continue   # 이미 같은 값 (ITAM에서도 같게 고침)
+            if kind == 'pptx' and _same_notation(path, _get(now, path), _get(E[ek], path)):
+                continue
             s = S_id.get(now.get('id')) or S.get(k)
             changed = s is not None and _flat(s).get(path, '') != fc
             caution = ''
             if kind == 'xlsx' and now.get('block') == 'license' and path == 'qty':
                 caution = '배포용 엑셀의 License 수량은 보유+구매 합계입니다. 구매 수량이 맞는지 확인 후 반영하세요.'
-            out.append(ch | {'status': 'conflict' if changed else 'ok', 'current': _show(path, _get(now, path)),
+            erase = fe.get(path, '') == '' and fc != ''   # 수정본에 값이 없음 → 반영하면 ITAM 값이 지워짐 (2026-12-28)
+            if erase:
+                caution = '수정본에서 값을 찾지 못했습니다. 반영하면 지금 ITAM 값이 지워집니다. 일부러 지운 것이 맞을 때만 체크하세요.'
+            out.append(ch | {'erase': erase, 'status': 'conflict' if changed else 'ok', 'current': _show(path, _get(now, path)),
                              'item_id': now['id'], 'caution': caution, 'can_apply': True})
     # 제조사가 같고 제품명만 바뀐 라이선스 줄 (예: Oracle 'Oracle' → 'Oracle Database', 2026-12-15) → 줄 추가·삭제 대신 '제품명' 변경
     renamed = {}
@@ -731,7 +792,7 @@ def _diff_items(orig, edit, sent, cur, kind):
         old = next((o for o in gone_lic if o[1] == k[1] and o not in renamed.values()), None)
         if old is not None:
             renamed[k] = old
-    for k in [k for k in E if k not in O]:
+    for k in [k for k in E if k not in O and k not in hosts]:
         if k in C:
             continue
         old = renamed.get(k)
@@ -758,7 +819,7 @@ def _diff_items(orig, edit, sent, cur, kind):
                     'current': '(없음)', 'value': E[k], 'status': 'ok', 'can_apply': True, 'caution': caution})
     for k in [k for k in O if k not in E]:
         now = C.get(k)
-        if now is None or k in renamed.values():
+        if now is None or k in renamed.values() or k in hosts.values():
             continue
         out.append({'key': f"remove|{'/'.join(map(str, k))}", 'group': '구매 사양', 'type': 'remove', 'path': '',
                     'target': _target(now), 'label': '줄 삭제', 'before': '있음', 'after': '(수정본에서 지움)',
@@ -880,6 +941,17 @@ def compare(case, edit, kinds=None, base=None):
                                    '아래에서 원본 버전을 골라 주세요.')
             continue
         report['version'] = version
+        # PPT의 숨긴 값이 사라진 수정본 (다른 이름의 PPT에 옮겨 붙임·보안 프로그램·변환 등, 2026-12-28)
+        # 기존 장비 사양과 NIC·HBA는 PPT 비용 표에 없어 숨긴 값으로 채워 읽는다. 원본에만 숨긴 값이 있으면
+        # 수정본 쪽만 비어 '(없음)'으로 바뀐 것처럼 보이고, 반영하면 ITAM 사양이 지워졌다 → 원본의 숨긴 값으로 똑같이 채워 읽음
+        hidden = None
+        if kind == 'pptx' and not mark:
+            with orig.pptx.open('rb') as f:
+                hidden = read_mark(f.read(), kind)
+            if hidden:
+                mark = hidden
+                report['notes'].append('PPT: 파일 안에 ITAM이 숨겨 둔 구매 사양이 없어(다른 PPT에 옮겨 붙였거나 저장할 때 지워짐), '
+                                       f'v{version} 원본의 값으로 채워 비교했습니다.')
         mark = mark or {}
         if src == 'legacy':
             report['notes'].append(f"{label}: 파일 안에 버전 표시가 없어 "
@@ -899,7 +971,7 @@ def compare(case, edit, kinds=None, base=None):
             basis.append(f"{label} v{orig.version} ({timezone.localtime(orig.created_at).strftime('%m-%d %H:%M')})")
         with getattr(orig, kind).open('rb') as f:
             odata = f.read()
-        o_items, e_items = _read_items(odata, kind), _read_items(data, kind)
+        o_items, e_items = _read_items(odata, kind, hidden), _read_items(data, kind, hidden)
         if kind == 'pptx' and o_items is not None and e_items is not None:
             _keep_ppt_ratio(o_items, e_items, cur)
         rows = []
@@ -924,8 +996,14 @@ def compare(case, edit, kinds=None, base=None):
         if len({_norm(c.get('value')) for c in same}) == 1:
             same[0]['src'] = 'PPT·엑셀'
             drop.update(c['key'] for c in same[1:])
+        elif all(c['type'] == 'add' for c in same):
+            # 같은 줄을 PPT·엑셀에 모두 더함 → NIC·HBA까지 있는 엑셀 줄을 씀 (2026-12-28)
+            keep = next((c for c in same if c['src'] == KIND_LABEL['xlsx']), same[0])
+            keep['src'] = 'PPT·엑셀'
+            drop.update(c['key'] for c in same if c is not keep)
         else:
             for c in same:
+                c['split'] = True
                 c['caution'] = (c.get('caution') + ' ' if c.get('caution') else '') + 'PPT와 엑셀에서 다르게 고친 칸입니다. 하나만 골라 반영하세요.'
     report['changes'] = [c for c in report['changes'] if c['key'] not in drop]
     # 반영할 수 없는 줄(만든 뒤 ITAM에서 장비명이 바뀌었거나 지운 장비)은 표에서 빼고 '참고'로 (2026-12-14)
@@ -933,7 +1011,11 @@ def compare(case, edit, kinds=None, base=None):
                       for c in report['changes'] if c['status'] == 'gone']
     report['changes'] = [c for c in report['changes'] if c['status'] != 'gone']
     for c in report['changes']:
-        c['pick'] = c['can_apply'] and c['status'] == 'ok' and not c.get('caution')
+        # 수정본이 다음 기준이므로 바뀐 값은 기본으로 적용하고, 사람이 정해야 하는 것만 ask (2026-12-28):
+        # ITAM에서도 바뀜 / 값·줄이 지워짐 / PPT와 엑셀이 다름 / 엑셀 License 합계 수량. 줄 추가의 안내(caution)는 알림일 뿐
+        c['ask'] = c['status'] != 'ok' or (bool(c.get('caution')) and (c['type'] != 'add' or bool(c.get('split'))))
+        c['pick'] = c['can_apply'] and not c['ask']
+    report['total'] = len(cur)
     if not report['changes'] and not report['need_version'] and basis:
         report['notes'].append(f"{report['base_label'] or '원본'}과 비교해 ITAM에 반영할 값이 없습니다"
                                + (' (앞 버전에서 반영하지 않은 값은 원본과 비교해 보세요).' if report['base'] == 'edit'
