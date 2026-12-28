@@ -690,7 +690,7 @@ function VendorTable({ rows, setRows, showToast }) {
                 <td className={`${cell} font-mono text-xs whitespace-nowrap`}>{v.maint_phone}</td>
                 <td className={`${cell} text-xs text-slate-500 border-l border-slate-100`}>{v.note}</td>
                 <td className={`${cell} text-right whitespace-nowrap`}>
-                  <span className="text-[11px] text-slate-400 mr-2 hidden xl:inline" title="마지막 수정">{v.updated_by}{v.updated_at ? ` · ${v.updated_at.slice(0, 10)}` : ''}</span>
+                  <span className="text-[11px] text-slate-400 mr-2 hidden xl:inline" title="마지막 수정">{[v.updated_by, v.updated_on].filter(Boolean).join(' · ')}</span>
                   <button className="p-1.5 text-slate-400 hover:text-slate-700 disabled:opacity-30" disabled={i === 0} onClick={() => move(v, 'up')} title="위로"><ArrowUp size={14} /></button>
                   <button className="p-1.5 text-slate-400 hover:text-slate-700 disabled:opacity-30" disabled={i === rows.length - 1} onClick={() => move(v, 'down')} title="아래로"><ArrowDown size={14} /></button>
                   <button className="p-1.5 text-slate-400 hover:text-teal-700" onClick={() => setEdit({ ...v })} title="고치기"><Pencil size={14} /></button>

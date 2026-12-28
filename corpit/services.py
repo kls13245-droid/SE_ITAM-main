@@ -518,7 +518,7 @@ VENDOR_FIELDS = ('company', 'sales_name', 'sales_phone', 'maint_name', 'maint_ph
 
 def vendor_dict(v):
     d = {f: getattr(v, f) for f in ('id', 'category', *VENDOR_FIELDS, 'order')}
-    d['updated_at'] = v.updated_at.isoformat() if v.updated_at else None
+    d['updated_on'] = timezone.localtime(v.updated_at).date().isoformat() if v.updated_at else ''   # 한국 시각 날짜
     d['updated_by'] = _name(v.updated_by) if v.updated_by else ''
     return d
 
