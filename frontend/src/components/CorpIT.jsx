@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Plus, Upload, Download, MapPin, X, ArrowRightLeft, Undo2, UserRoundCog, Wrench, Trash2, Pencil, Search,
+  ArrowUp, ArrowDown, Check, AlertTriangle, Phone,
 } from 'lucide-react';
 import { apiFetch, apiJson, jsonBody } from '../api/client';
 import { btnGhost, btnPrimary, input } from './receivingUi';
@@ -609,6 +610,182 @@ function PMView({ meta, tick, open, refresh, showToast }) {
 }
 
 // ---------------------------------------------------------------------------
+// 현황 (2026-12-29 박정식) — 상단 '사내 전산'을 바로 누르면 여는 화면
+//  H/W 경고는 자리만: 수집 방식(제조사 관리 도구 API — iLO·iDRAC 등 / SNMP)이 정해지면 /api/corpit/home/ 의 alerts 로 채운다
+//  alerts 한 줄 = { id, asset, mgmt_no, where, severity: 'critical'|'warning'|'info', message, collected_at, source }
+// ---------------------------------------------------------------------------
+const SEV = { critical: ['심각', 'bg-red-50 text-red-700 border-red-200'], warning: ['경고', 'bg-amber-50 text-amber-700 border-amber-200'], info: ['정보', 'bg-slate-50 text-slate-600 border-slate-200'] };
+const VENDOR_COLS = [['company', '업체명'], ['sales_name', '영업 담당'], ['sales_phone', '영업 전화'], ['maint_name', '유지보수 담당'], ['maint_phone', '유지보수 전화'], ['note', '메모']];
+
+function Stat({ label, value, sub, tone }) {
+  return (
+    <div className="bg-white rounded-2xl border border-slate-200 px-5 py-4">
+      <div className="text-xs text-slate-500">{label}</div>
+      <div className={`text-3xl font-bold mt-1 ${tone || 'text-slate-800'}`}>{value}</div>
+      {sub && <div className="text-xs text-slate-500 mt-1">{sub}</div>}
+    </div>
+  );
+}
+
+function VendorTable({ rows, setRows, showToast }) {
+  const [edit, setEdit] = useState(null);       // { id | 'new', ...값 }
+  const call = (url, method, payload) => apiJson(url, jsonBody(method, payload)).then((d) => { setRows(d.vendors); return d; });
+  const save = () => {
+    const isNew = edit.id === 'new';
+    call(isNew ? `${API}/vendors/` : `${API}/vendors/${edit.id}/`, isNew ? 'POST' : 'PUT', edit)
+      .then(() => { showToast(`${edit.category} 연락처를 저장했습니다.`); setEdit(null); })
+      .catch((e) => showToast(e.message, 'error'));
+  };
+  const [confirmDel, setConfirmDel] = useState(null);
+  const del = (v) => {
+    setConfirmDel(null);
+    call(`${API}/vendors/${v.id}/`, 'DELETE', {}).then(() => showToast(`${v.category} 항목을 지웠습니다.`)).catch((e) => showToast(e.message, 'error'));
+  };
+  const move = (v, dir) => call(`${API}/vendors/${v.id}/move/`, 'POST', { dir }).catch((e) => showToast(e.message, 'error'));
+  const cell = 'px-3 py-2 align-middle';
+  const editRow = (
+    <tr className="bg-teal-50/40 border-b border-slate-100">
+      <td className={cell}><input autoFocus className={`${input} w-28 font-bold`} placeholder="항목" value={edit?.category || ''} onChange={(e) => setEdit({ ...edit, category: e.target.value })} /></td>
+      {VENDOR_COLS.map(([k, l]) => (
+        <td key={k} className={cell}><input className={`${input} w-full`} placeholder={l} value={edit?.[k] || ''} onChange={(e) => setEdit({ ...edit, [k]: e.target.value })}
+          onKeyDown={(e) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') setEdit(null); }} /></td>
+      ))}
+      <td className={`${cell} text-right whitespace-nowrap`}>
+        <button className={btnPrimary} onClick={save}><Check size={14} /> 저장</button>
+        <button className="p-2 text-slate-400 hover:text-slate-700" onClick={() => setEdit(null)} title="취소"><X size={14} /></button>
+      </td>
+    </tr>
+  );
+  return (
+    <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+      <div className="flex items-center justify-between px-5 py-3 border-b border-slate-200">
+        <div>
+          <h3 className="font-bold text-slate-800 flex items-center gap-2"><Phone size={16} className="text-teal-600" /> 외주 업체 연락처</h3>
+          <p className="text-xs text-slate-500 mt-0.5">회사 전산 시스템의 외주 항목별 대표 연락처입니다. 연필을 눌러 고치고, 화살표로 순서를 바꿉니다.</p>
+        </div>
+        <button className={btnGhost} onClick={() => setEdit({ id: 'new', category: '' })}><Plus size={14} /> 항목 추가</button>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-slate-50">
+            <tr className="text-left text-xs text-slate-500 border-b border-slate-200">
+              <th className="px-3 py-2 font-medium" rowSpan={2}>항목</th><th className="px-3 py-2 font-medium" rowSpan={2}>업체명</th>
+              <th className="px-3 pt-2 font-medium text-center border-l border-slate-200" colSpan={2}>영업</th>
+              <th className="px-3 pt-2 font-medium text-center border-l border-slate-200" colSpan={2}>유지보수</th>
+              <th className="px-3 py-2 font-medium border-l border-slate-200" rowSpan={2}>메모</th><th rowSpan={2} />
+            </tr>
+            <tr className="text-left text-xs text-slate-400 border-b border-slate-200">
+              <th className="px-3 pb-2 font-normal border-l border-slate-200">이름</th><th className="px-3 pb-2 font-normal">전화</th>
+              <th className="px-3 pb-2 font-normal border-l border-slate-200">이름</th><th className="px-3 pb-2 font-normal">전화</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((v, i) => edit?.id === v.id ? <Fragment key={v.id}>{editRow}</Fragment> : (
+              <tr key={v.id} className="border-b border-slate-100 hover:bg-slate-50 group">
+                <td className={`${cell} font-bold text-slate-800 whitespace-nowrap`}>{v.category}</td>
+                <td className={cell}>{v.company || <span className="text-slate-300">-</span>}</td>
+                <td className={`${cell} border-l border-slate-100`}>{v.sales_name || <span className="text-slate-300">-</span>}</td>
+                <td className={`${cell} font-mono text-xs whitespace-nowrap`}>{v.sales_phone}</td>
+                <td className={`${cell} border-l border-slate-100`}>{v.maint_name || <span className="text-slate-300">-</span>}</td>
+                <td className={`${cell} font-mono text-xs whitespace-nowrap`}>{v.maint_phone}</td>
+                <td className={`${cell} text-xs text-slate-500 border-l border-slate-100`}>{v.note}</td>
+                <td className={`${cell} text-right whitespace-nowrap`}>
+                  <span className="text-[11px] text-slate-400 mr-2 hidden xl:inline" title="마지막 수정">{v.updated_by}{v.updated_at ? ` · ${v.updated_at.slice(0, 10)}` : ''}</span>
+                  <button className="p-1.5 text-slate-400 hover:text-slate-700 disabled:opacity-30" disabled={i === 0} onClick={() => move(v, 'up')} title="위로"><ArrowUp size={14} /></button>
+                  <button className="p-1.5 text-slate-400 hover:text-slate-700 disabled:opacity-30" disabled={i === rows.length - 1} onClick={() => move(v, 'down')} title="아래로"><ArrowDown size={14} /></button>
+                  <button className="p-1.5 text-slate-400 hover:text-teal-700" onClick={() => setEdit({ ...v })} title="고치기"><Pencil size={14} /></button>
+                  <button className="p-1.5 text-slate-400 hover:text-red-600" onClick={() => (v.company || v.sales_name || v.maint_name ? setConfirmDel(v) : del(v))} title="지우기"><Trash2 size={14} /></button>
+                </td>
+              </tr>
+            ))}
+            {edit?.id === 'new' && editRow}
+            {!rows.length && edit?.id !== 'new' && <tr><td colSpan={8} className="text-center text-sm text-slate-400 py-8">항목이 없습니다. [항목 추가]로 서버·NETWORK·GW 등을 넣어 주세요.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      {confirmDel && (
+        <Modal title="외주 연락처 지우기" onClose={() => setConfirmDel(null)}>
+          <p className="text-sm text-slate-700"><b>{confirmDel.category}</b> 항목과 연락처({confirmDel.company || '업체명 없음'})를 지웁니다. 변경 이력에는 남습니다.</p>
+          <div className="flex justify-end gap-2 mt-5">
+            <button className={btnGhost} onClick={() => setConfirmDel(null)}>취소</button>
+            <button className={`${btnPrimary} !bg-red-600`} onClick={() => del(confirmDel)}>지우기</button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function HomeView({ tick, open, showToast }) {
+  const [d, setD] = useState(null);
+  const [vendorRows, setVendorRows] = useState([]);
+  useEffect(() => {
+    apiJson(`${API}/home/`).then((x) => { setD(x); setVendorRows(x.vendors); }).catch((e) => showToast(e.message, 'error'));
+  }, [tick, showToast]);
+  if (!d) return <div className="flex-1 flex items-center justify-center text-sm text-slate-400">불러오는 중…</div>;
+  const c = d.counts;
+  const group = (kinds) => d.places.filter((p) => kinds.includes(p.kind));
+  const place = (p, main, sub) => (
+    <div key={p.id} className="flex items-center justify-between py-2 border-b border-slate-100 last:border-0 text-sm">
+      <span className="text-slate-700">{p.name}<span className="text-xs text-slate-400 ml-1.5">{p.kind_label}</span></span>
+      <span className="text-slate-800 font-semibold">{main}{sub && <span className="text-xs text-slate-400 font-normal ml-1.5">{sub}</span>}</span>
+    </div>
+  );
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-4 pb-6">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Stat label="사내 서버 운영" value={c.INSERVICE} sub="사내 전산실·외부 IDC" tone="text-violet-700" />
+        <Stat label="개인 지급 PC" value={c.ASSIGNED} sub="사무실" tone="text-blue-700" />
+        <Stat label="재고" value={c.STOCK} sub="창고" tone="text-orange-700" />
+        <Stat label="PM 지남 · 30일 이내" value={<>{d.pm.over}<span className="text-slate-300 mx-1">·</span><span className="text-orange-600">{d.pm.due}</span></>}
+          sub="사내 전산 › PM에서 기록" tone={d.pm.over ? 'text-red-600' : 'text-slate-800'} />
+      </div>
+
+      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-3 border-b border-slate-200">
+          <h3 className="font-bold text-slate-800 flex items-center gap-2"><AlertTriangle size={16} className="text-red-500" /> H/W 경고</h3>
+          {!d.alerts_ready && <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200">수집 준비 중</span>}
+        </div>
+        <table className="w-full text-sm">
+          <thead className="bg-slate-50"><tr className="text-left text-xs text-slate-500 border-b border-slate-200">
+            {['장비', '위치·랙', '심각도', '내용', '수집 시각', '출처'].map((h) => <th key={h} className="px-3 py-2 font-medium">{h}</th>)}
+          </tr></thead>
+          <tbody>
+            {d.alerts.map((a) => (
+              <tr key={a.id} className="border-b border-slate-100 hover:bg-slate-50 cursor-pointer" onClick={() => a.asset && open(a.asset)}>
+                <td className="px-3 py-2 font-mono font-bold">{a.mgmt_no}</td><td className="px-3 text-xs">{a.where}</td>
+                <td className="px-3"><span className={`px-2 py-0.5 rounded-full border text-xs ${(SEV[a.severity] || SEV.info)[1]}`}>{(SEV[a.severity] || SEV.info)[0]}</span></td>
+                <td className="px-3">{a.message}</td><td className="px-3 text-xs">{a.collected_at}</td><td className="px-3 text-xs">{a.source}</td>
+              </tr>
+            ))}
+            {!d.alerts.length && (
+              <tr><td colSpan={6} className="text-center py-10">
+                <div className="text-sm text-slate-500">{d.alerts_ready ? '지금 경고가 없습니다.' : '서버 경고 수집은 아직 연결되지 않았습니다.'}</div>
+                {!d.alerts_ready && <div className="text-xs text-slate-400 mt-1">제조사 관리 도구(HPE iLO · Dell iDRAC 등) API 또는 SNMP로 받도록 연결하면 여기에 표시됩니다.</div>}
+              </td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+        {[[['ROOM', 'IDC'], '사내 전산실 · 외부 IDC', (p) => place(p, `서버 ${p.servers}`, `랙 실장 ${p.racked}`)],
+          [['OFFICE'], '사무실', (p) => place(p, `PC ${p.pcs}`)],
+          [['WAREHOUSE'], '창고', (p) => place(p, `재고 ${p.stock}`)]].map(([kinds, title, row]) => (
+          <div key={title} className="bg-white rounded-2xl border border-slate-200 px-5 py-3">
+            <h3 className="font-bold text-sm text-slate-700 mb-1">{title}</h3>
+            {group(kinds).map(row)}
+            {!group(kinds).length && <p className="text-xs text-slate-400 py-2">위치가 없습니다. [위치 관리]에서 추가해 주세요.</p>}
+          </div>
+        ))}
+      </div>
+
+      <VendorTable rows={vendorRows} setRows={setVendorRows} showToast={showToast} />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // 사내 입고 → 재고로 돌리기 (Intake.jsx 에서 씀)
 // ---------------------------------------------------------------------------
 export function ToCorpStockModal({ server, onClose, onDone, showToast: rawToast }) {
@@ -644,7 +821,7 @@ export function ToCorpStockModal({ server, onClose, onDone, showToast: rawToast 
 }
 
 // ---------------------------------------------------------------------------
-const TITLES = { corpstock: '입출고·재고', stock: '사내 재고 (입출고·재고)', corpops: '사내 운영', corprack: '랙 레이아웃', corppm: 'PM' };
+const TITLES = { corphome: '사내 전산 현황', corpstock: '입출고·재고', stock: '사내 재고 (입출고·재고)', corpops: '사내 운영', corprack: '랙 레이아웃', corppm: 'PM' };
 const EMPTY_META = { locations: [], racks: [], teams: [], people: [], counts: {} };
 
 export default function CorpIT({ view, showToast: rawToast, askDelete }) {
@@ -673,6 +850,7 @@ export default function CorpIT({ view, showToast: rawToast, askDelete }) {
           창고 위치가 없습니다. [위치 관리]에서 창고·사무실·사내 전산실·외부 IDC를 먼저 추가해 주세요.
         </div>
       )}
+      {kind === 'corphome' && <HomeView {...props} />}
       {kind === 'corpstock' && <StockView {...props} />}
       {kind === 'corpops' && <OpsView {...props} />}
       {kind === 'corprack' && <RackView {...props} />}

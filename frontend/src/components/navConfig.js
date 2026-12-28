@@ -1,7 +1,7 @@
 import {
   ServerCog, Gavel, FileCheck2, ShoppingCart, PackagePlus, Warehouse, Truck, Wrench, Tags, Hourglass, KeyRound,
   Receipt, CircleDollarSign, GitCompareArrows, Server, HardDrive, Building2, TriangleAlert,
-  House, SquareKanban, PencilRuler, HardHat, Database, Building, ArrowLeftRight, Laptop, CalendarCheck,
+  House, SquareKanban, PencilRuler, HardHat, Database, Building, ArrowLeftRight, Laptop, CalendarCheck, LayoutDashboard,
   Calculator, ClipboardList, LayoutTemplate, Gauge,
 } from 'lucide-react';
 
@@ -54,7 +54,9 @@ export const NAV = [
     ],
   },
   {
-    key: 'corpit', icon: Building, label: '사내 전산', subs: [
+    // home: 상단 '사내 전산'을 바로 누르면 여는 화면 (2026-12-29 박정식) — 다른 상단 메뉴는 펼침 메뉴만 연다
+    key: 'corpit', icon: Building, label: '사내 전산', home: 'corphome', subs: [
+      { key: 'corphome', icon: LayoutDashboard, tone: 'teal', label: '현황', desc: '운영 현황·H/W 경고·외주 업체 연락처', tabs: [{ view: 'corphome' }] },
       { key: 'corpstock', icon: ArrowLeftRight, tone: 'orange', label: '입출고·재고', desc: '창고 재고·입고·출고(지급·투입·공급·폐기)', tabs: [{ view: 'corpstock' }] },
       { key: 'corpops', icon: Laptop, tone: 'blue', label: '사내 운영', desc: '개인 지급 PC·사내 서버', tabs: [{ view: 'corpops' }] },
       { key: 'corprack', icon: Server, tone: 'violet', label: '랙 레이아웃', desc: '사내 전산실·외부 IDC 랙', tabs: [{ view: 'corprack' }] },
