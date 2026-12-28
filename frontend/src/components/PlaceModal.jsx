@@ -27,7 +27,12 @@ function guessBuilding(siteData, siteGroup) {
   return best;
 }
 
-export default function PlaceModal({ assets, hwType, siteData, onClose, onDone, onAuto, showToast }) {
+// 종류 탭. 납품에서 쓸 때는 스위치도 (2026-12-28: endpoint·title·types 를 바꿔 납품 › 입고 장비 배치에도 씀)
+const DEFAULT_TYPES = [['server', '서버', Server], ['storage', '스토리지', HardDrive]];
+const typeOf = (a) => (a.hw_type === 'storage' || a.hw_type === 'switch' ? a.hw_type : 'server');
+
+export default function PlaceModal({ assets, hwType, siteData, onClose, onDone, onAuto, showToast,
+  endpoint = '/api/field-assets/place-manual/', title = '랙에 배치', types = DEFAULT_TYPES }) {
   const [type, setType] = useState(hwType);
   const [q, setQ] = useState('');
   const [sizes, setSizes] = useState({});        // 장비 id → 높이(U) 바꾼 값
@@ -47,10 +52,10 @@ export default function PlaceModal({ assets, hwType, siteData, onClose, onDone, 
   const sizeOf = (a) => sizes[a.id] || a.size_u_guess || 1;
   const byId = useMemo(() => Object.fromEntries(assets.map(a => [a.id, a])), [assets]);
   const pendingOf = (id) => pending.find(p => p.id === id);
-  const counts = { server: assets.filter(a => a.hw_type !== 'storage').length, storage: assets.filter(a => a.hw_type === 'storage').length };
+  const counts = Object.fromEntries(types.map(([t]) => [t, assets.filter(a => typeOf(a) === t).length]));
   const list = useMemo(() => {
     const t = q.trim().toLowerCase();
-    return assets.filter(a => (type === 'storage' ? a.hw_type === 'storage' : a.hw_type !== 'storage'))
+    return assets.filter(a => typeOf(a) === type)
       .filter(a => !t || [a.hostname, a.site_group, a.model_name, a.complex].some(v => (v || '').toLowerCase().includes(t)))
       .sort((x, y) => (x.site_group || '').localeCompare(y.site_group || '', 'ko', { numeric: true }) || x.hostname.localeCompare(y.hostname, 'ko', { numeric: true }));
   }, [assets, type, q]);
@@ -100,16 +105,16 @@ export default function PlaceModal({ assets, hwType, siteData, onClose, onDone, 
     if (!pending.length) return undefined;
     let live = true;
     const t = setTimeout(() => {
-      apiJson('/api/field-assets/place-manual/', jsonBody('POST', { items: pending, dry_run: true }))
+      apiJson(endpoint, jsonBody('POST', { items: pending, dry_run: true }))
         .then(r => live && setCheck({ ...r, key: pendingKey }))
         .catch(e => live && setCheck({ problems: [e.message], items: [], key: pendingKey }));
     }, 250);
     return () => { live = false; clearTimeout(t); };
-  }, [pending, pendingKey]);
+  }, [pending, pendingKey, endpoint]);
 
   const run = () => {
     setSaving(true);
-    apiJson('/api/field-assets/place-manual/', jsonBody('POST', { items: pending }))
+    apiJson(endpoint, jsonBody('POST', { items: pending }))
       .then(r => { showToast(`${r.placed}대를 랙에 배치했습니다.`); setPending([]); onDone?.(r); })
       .catch(e => showToast(e.message, 'error'))
       .finally(() => setSaving(false));
@@ -132,10 +137,10 @@ export default function PlaceModal({ assets, hwType, siteData, onClose, onDone, 
   return createPortal(
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-2 sm:p-5">
       <div className="absolute inset-0 bg-slate-900/45 backdrop-blur-[2px]" onClick={() => !saving && onClose()} />
-      <div role="dialog" aria-modal="true" aria-label="랙에 배치" className="relative w-full max-w-[1280px] h-[min(940px,96vh)] bg-white rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+      <div role="dialog" aria-modal="true" aria-label={title} className="relative w-full max-w-[1280px] h-[min(940px,96vh)] bg-white rounded-2xl shadow-2xl flex flex-col overflow-hidden">
         <div className="px-5 py-3 border-b border-slate-200 flex items-center gap-3">
           <LayoutGrid className="text-violet-600" size={20} />
-          <h2 className="text-base font-bold text-slate-900">랙에 배치</h2>
+          <h2 className="text-base font-bold text-slate-900">{title}</h2>
           <p className="hidden lg:block text-xs text-slate-500">왼쪽 장비를 오른쪽 랙의 빈 U로 끌어 놓으세요 (또는 장비를 누르고 빈 U를 누르기). 여러 대를 놓은 뒤 아래에서 한 번에 배치합니다.</p>
           <button onClick={onClose} disabled={saving} className="ml-auto p-2 rounded-xl text-slate-400 hover:text-slate-800 hover:bg-slate-100" aria-label="닫기"><X size={20} /></button>
         </div>
@@ -145,7 +150,7 @@ export default function PlaceModal({ assets, hwType, siteData, onClose, onDone, 
           <section aria-label="미배치 장비" className="min-h-0 flex flex-col bg-slate-50 border-r border-slate-200">
             <div className="p-3 space-y-2 border-b border-slate-200">
               <div role="tablist" aria-label="종류" className="inline-flex p-0.5 bg-slate-200/70 rounded-lg text-sm">
-                {[['server', '서버', Server], ['storage', '스토리지', HardDrive]].map(([t, l, Icon]) => (
+                {types.map(([t, l, Icon]) => (
                   <button key={t} role="tab" aria-selected={type === t} onClick={() => setType(t)}
                     className={`px-3 py-1 rounded-md inline-flex items-center gap-1.5 ${type === t ? 'bg-white shadow-sm font-semibold text-slate-900' : 'text-slate-500'}`}>
                     <Icon size={14} /> {l} <span className="text-xs text-slate-400">{counts[t]}</span>
@@ -245,9 +250,9 @@ export default function PlaceModal({ assets, hwType, siteData, onClose, onDone, 
               </>
             )}
           </div>
-          <button onClick={onAuto} disabled={saving} className="text-xs text-slate-500 hover:text-slate-800 inline-flex items-center gap-1" title="예전 방식: 단지 › 현장 › 제품별 랙을 만들어 아래부터 차례로 넣습니다">
+          {onAuto && <button onClick={onAuto} disabled={saving} className="text-xs text-slate-500 hover:text-slate-800 inline-flex items-center gap-1" title="예전 방식: 단지 › 현장 › 제품별 랙을 만들어 아래부터 차례로 넣습니다">
             <Wand2 size={13} /> 남은 장비 자동 배치(예전 방식)
-          </button>
+          </button>}
           {pending.length > 0 && <button onClick={() => setPending([])} disabled={saving} className="px-3 py-2 rounded-xl border border-slate-200 text-sm text-slate-600 hover:bg-slate-50">예정 비우기</button>}
           <button onClick={run} disabled={saving || !ok} className="px-5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:bg-slate-300 text-white text-sm font-bold inline-flex items-center gap-1.5">
             {saving && <Loader2 size={14} className="animate-spin" />} {pending.length || ''}대 배치

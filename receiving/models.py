@@ -199,3 +199,26 @@ class ReceivingUnit(models.Model):
 
     def __str__(self):
         return f"{self.model} #{self.seq} ({self.serial_number or 'S/N 없음'})"
+
+
+class DeliveryAttachment(models.Model):
+    """랙 화면에서 첨부한 납품확인서 원본 (2026-12-28 강민수)
+    비교 자료(SourceDoc)와 따로 둔다: 비교·확정에는 쓰지 않고 보기만 한다.
+    rack: 첨부한 랙 (그 랙에서는 늘 보임) / project: 고른 프로젝트 (그 프로젝트 장비가 있는 다른 랙에서도 보임)"""
+    project = models.ForeignKey(Project, on_delete=models.SET_NULL, null=True, blank=True,
+                                related_name='attachments', verbose_name="프로젝트")
+    rack = models.ForeignKey('assets.Rack', on_delete=models.SET_NULL, null=True, blank=True,
+                             related_name='delivery_attachments', verbose_name="첨부한 랙")
+    file = models.FileField(upload_to='receiving/attach/%Y/', verbose_name="파일 (PDF·엑셀·스캔 그림)")
+    file_name = models.CharField(max_length=255, verbose_name="원본 파일 이름")
+    note = models.CharField(max_length=200, blank=True, verbose_name="메모")
+    uploaded_by = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='+', verbose_name="올린 사람")
+    uploaded_at = models.DateTimeField(auto_now_add=True, verbose_name="올린 시각")
+
+    class Meta:
+        ordering = ['-uploaded_at']
+        verbose_name = verbose_name_plural = "납품확인서 첨부"
+
+    def __str__(self):
+        return f"{self.project_id or '-'} {self.file_name}"
