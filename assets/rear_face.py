@@ -22,6 +22,8 @@
     <DATA_DIR>/rear_faces/cards/ports/rj45.webp, sfp.webp   PCIe 카드(Riser) 포트 칸에 쓰는 실제 포트 그림
   보드 카드 슬롯(이름이 FLOM·OCP·NDC)에 맞는 카드가 들어가면 그 그림을, Riser 카드는 몸체를 그리고 포트만 이 그림으로.
   없으면 지금처럼 그린 그림.
+  (같은 날) Riser 카드도 IO-Cards 스텐실(HP·Dell·Generic) 실물 그림: form 'pcie', ratio = 그림 가로÷세로.
+  같은 카드의 전체 높이·LP 그림 중 슬롯 모양(가로÷세로)에 가까운 것을 쓰고, 제조사 그림이 없으면 Generic.
 SLOTS: 사진 크기에 대한 % (x, y, 너비, 높이). 기본값은 올린 사진(850×162, HPE DL380 계열 2U)을 재서 정함.
 Riser 아이디·슬롯은 후면 구성(rear.py)과 같다: r1 = 왼쪽 Riser(3슬롯), r2 = 가운데 Riser(3슬롯), r3 = 아래 슬롯 2개.
 """
@@ -144,7 +146,7 @@ def save_photo(upload):
 # 카드 실물 그림 (2026-12-28 강민수)
 # ---------------------------------------------------------------------------
 _cards = {'mtime': None, 'items': []}
-CARD_FORMS = ('flr', 'ocp3', 'ndc')
+CARD_FORMS = ('flr', 'ocp3', 'ndc', 'pcie')   # pcie = Riser 카드 (IO-Cards 스텐실, 2026-12-28)
 
 
 def card_folder():
@@ -168,7 +170,7 @@ def card_items():
             ports = e.get('ports')
             if (e.get('form') in CARD_FORMS and e.get('card') and isinstance(ports, list) and ports
                     and all(isinstance(p, list) and len(p) == 4 for p in ports) and card_image_path(e.get('file'))):
-                items.append({k: e.get(k) for k in ('vendor', 'form', 'card', 'name', 'file', 'ports', 'stencil')})
+                items.append({k: e.get(k) for k in ('vendor', 'form', 'card', 'name', 'file', 'ports', 'stencil', 'ratio')})
         _cards.update(mtime=mtime, items=items)
     return _cards['items']
 

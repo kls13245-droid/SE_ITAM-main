@@ -99,3 +99,16 @@ export function faceVendor(face) {
   if (/^Dell\/|\bR\d{3}\b|POWEREDGE|\bC\d{4}\b/i.test(f)) return 'Dell';
   return '';
 }
+
+// 슬롯에 들어간 카드의 실물 그림 고르기 (2026-12-28)
+//  보드 카드 슬롯: 제조사·슬롯 종류·카드가 같은 것 / Riser(PCIe): 제조사 그림 → 없으면 Generic, 전체 높이·LP 중 슬롯 모양에 가까운 것
+export function pickCardArt(items, { vendor, form, card, slotRatio }) {
+  if (!card) return null;
+  const same = (x) => x.card === card.key && x.ports.length === card.ports;
+  if (form) return items.find((x) => x.form === form && x.vendor === vendor && same(x)) || null;
+  const pcie = items.filter((x) => x.form === 'pcie' && same(x));
+  const pool = pcie.filter((x) => x.vendor === vendor).length ? pcie.filter((x) => x.vendor === vendor) : pcie.filter((x) => x.vendor === 'Generic');
+  if (!pool.length) return null;
+  if (!slotRatio) return pool[0];
+  return pool.reduce((a, b) => (Math.abs(Math.log((b.ratio || 1) / slotRatio)) < Math.abs(Math.log((a.ratio || 1) / slotRatio)) ? b : a));
+}
