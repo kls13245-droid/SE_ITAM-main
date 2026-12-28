@@ -1,11 +1,15 @@
 import { useRef, useState } from 'react';
 import { ImagePlus, Loader2, X } from 'lucide-react';
+import { useRearCards, boardForm, faceVendor } from './rearFace';
 
 /*
  * 서버 후면 사진 (2026-12-21 박동인) — 모든 서버 공통 2U 후면 사진 위에 카드·포트를 얹는다.
  *  사진은 제조사 저작물이라 Git에 넣지 않고 서버 데이터 폴더에 둔다 (assets/rear_face.py). 없으면 RearPanel이 그림으로 그림.
  *  슬롯 자리: layout.risers 의 순서 = 사진 위치 (1번째 = 왼쪽 Riser 3슬롯, 2번째 = 가운데 Riser 3슬롯, 3번째 = 아래 슬롯 2개).
  *  포트 모양(RJ45·SFP·FC)과 꽂힌 케이블은 사진에 어울리게 직접 그린 SVG (외부 그림 안 씀).
+ *  (2026-12-28 강민수) 서버 데이터 폴더에 스텐실 카드 그림(rear_faces/cards)이 있으면
+ *   - 보드 카드 슬롯(FLOM·OCP·NDC)에 맞는 카드: 스텐실 실물 카드 그림 + 그 위 포트 자리에 누르는 칸
+ *   - Riser(PCIe) 카드: 몸체는 그리고 포트 칸만 스텐실에서 잘라 낸 실제 포트 그림 (FC 는 주황 테두리)
  */
 
 const CABLE = (c) => (
@@ -46,8 +50,27 @@ function Sfp({ link, fc }) {
   );
 }
 
-function PortArt({ p, link }) {
-  if (p.kind === 'rj45' || p.kind === 'mgmt') return <Rj45 link={link} />;
+// 꽂힌 케이블 (실물 포트 그림 위에 얹음)
+function Plug({ link, copper }) {
+  if (!link) return null;
+  const c = CABLE(link.cable || (copper ? 'UTP' : 'DAC'));
+  return copper
+    ? <span className="absolute left-[16%] right-[16%] top-[30%] bottom-[6%] rounded-[2px] shadow" style={{ background: c }}><span className="absolute left-[25%] right-[25%] top-[25%] h-[14%] rounded bg-white/40" /></span>
+    : <span className="absolute left-[12%] right-[12%] top-[22%] bottom-[22%] rounded-[2px] bg-slate-200 border border-slate-500 shadow"><span className="absolute left-[22%] right-[22%] top-[30%] bottom-[30%] rounded" style={{ background: c }} /></span>;
+}
+
+function PortArt({ p, link, art }) {
+  const copper = p.kind === 'rj45' || p.kind === 'mgmt';
+  const img = copper ? art?.rj45 : art?.sfp;
+  if (img) {   // 스텐실 포트 그림 (2026-12-28)
+    return (
+      <span className={`relative h-full block ${p.kind === 'fc' ? 'ring-2 ring-orange-500 rounded-[2px]' : ''}`}>
+        <img src={img} alt="" draggable={false} className="h-full w-auto block pointer-events-none" />
+        <Plug link={link} copper={copper} />
+      </span>
+    );
+  }
+  if (copper) return <Rj45 link={link} />;
   return <Sfp link={link} fc={p.kind === 'fc'} />;
 }
 
@@ -67,6 +90,8 @@ export default function RearPhoto({ face, risers, cat, ports, links, pick, setPi
   const fileRef = useRef(null);
   const byId = Object.fromEntries(ports.map((p) => [p.id, p]));
   const L = face.layout;
+  const art = useRearCards();
+  const vendor = faceVendor(face);
   const dragData = (e) => { try { return JSON.parse(e.dataTransfer.getData('text/plain')); } catch { return null; } };
   return (
     <div className="flex-1 min-w-0">
@@ -79,6 +104,31 @@ export default function RearPhoto({ face, risers, cat, ports, links, pick, setPi
           const key = `${ri}-${si}`;
           const slotNo = t.nums?.[si] || L.risers.slice(0, ri).reduce((a, x, k) => a + Math.max(x.slots.length, risers[k]?.cards.length || 0), 0) + si + 1;
           const slotName = typeof slotNo === 'number' ? `S${slotNo}` : slotNo;  // OCP·FLOM 처럼 이름 있는 슬롯 (모델별 그림)
+          const form = card && r ? boardForm(slotName, t.label) : null;
+          const real = form && art.items.find((x) => x.vendor === vendor && x.form === form && x.card === card.key && x.ports.length === card.ports);
+          if (real) {   // 보드 카드 슬롯: 스텐실 실물 카드 그림 (2026-12-28)
+            return (
+              <div key={key} style={pos(rect)} className="absolute group" title={`${slotName} · ${real.name} (${card.label})`}>
+                <img src={real.url} alt={real.name} draggable={false} className="absolute inset-0 w-full h-full pointer-events-none drop-shadow-[0_1px_1px_rgba(15,23,42,.45)]" />
+                {real.ports.map((pr, pi) => {
+                  const pid = `${r.id}s${si + 1}p${pi + 1}`;
+                  const p = byId[pid];
+                  if (!p) return null;
+                  return (
+                    <button key={pid} type="button" style={pos(pr)} onClick={() => setPick(pid)}
+                      title={`${p.label}${p.speed ? ` · ${p.speed}` : ''}${links[pid] ? ` → ${links[pid].peer}${links[pid].cable ? ` (${links[pid].cable})` : ''}` : ' · 비어 있음'}`}
+                      className={`absolute rounded-[2px] ${pick === pid ? 'ring-2 ring-blue-500 ring-offset-1' : links[pid] ? 'ring-2 ring-emerald-400 shadow-[0_0_6px_#34d399]' : 'hover:ring-2 hover:ring-blue-300'}`}>
+                      <Plug link={links[pid]} copper={p.kind === 'rj45'} />
+                      <span className={`absolute -top-[5px] left-1/2 -translate-x-1/2 w-[6px] h-[6px] rounded-full border border-white ${links[pid] ? 'bg-emerald-400 shadow-[0_0_4px_#34d399]' : 'bg-slate-400'}`} />
+                    </button>
+                  );
+                })}
+                <span className={`absolute left-0 -top-[11px] text-[9px] leading-none font-bold text-white px-1 py-[2px] rounded whitespace-nowrap shadow ${KIND_TAG[card.kind] || KIND_TAG.rj45}`}>{real.name} · {card.label}</span>
+                <button type="button" onClick={() => onRemoveCard(ri, si)} disabled={busy} aria-label="카드 빼기"
+                  className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-slate-800 text-white items-center justify-center hidden group-hover:flex z-10"><X size={10} /></button>
+              </div>
+            );
+          }
           if (card && r) {
             return (
               <div key={key} style={{ ...pos(rect), ...BRACKET }} className={`absolute group rounded-[3px] border-2 flex items-center pl-[2.5%] pr-[1.5%] ${KIND_BORDER[card.kind] || KIND_BORDER.rj45}`}
@@ -91,7 +141,7 @@ export default function RearPhoto({ face, risers, cat, ports, links, pick, setPi
                     return (
                       <button key={pid} type="button" onClick={() => setPick(pid)} title={`${p.label}${p.speed ? ` · ${p.speed}` : ''}${links[pid] ? ` → ${links[pid].peer}${links[pid].cable ? ` (${links[pid].cable})` : ''}` : ' · 비어 있음'}`}
                         className={`h-full relative rounded-[2px] ${pick === pid ? 'ring-2 ring-blue-500 ring-offset-1' : links[pid] ? 'ring-2 ring-emerald-400 shadow-[0_0_6px_#34d399]' : 'hover:ring-2 hover:ring-blue-300'}`}>
-                        <PortArt p={p} link={links[pid]} />
+                        <PortArt p={p} link={links[pid]} art={art.ports} />
                         <span className={`absolute -top-[5px] left-1/2 -translate-x-1/2 w-[6px] h-[6px] rounded-full border border-white ${links[pid] ? 'bg-emerald-400 shadow-[0_0_4px_#34d399]' : 'bg-slate-400'}`} />
                       </button>
                     );

@@ -56,9 +56,19 @@ def rear_face(request):
 
 
 @api('GET')
+def rear_face_cards(request):
+    """보드 카드(FlexLOM·OCP3·NDC) 실물 그림 목록 + PCIe 카드 포트 그림 (2026-12-28 강민수)"""
+    from . import rear_face as rf
+    return JsonResponse(rf.cards_meta())
+
+
+@api('GET')
 def rear_face_image(request):
     from . import rear_face as rf
-    p = rf.model_image_path(request.GET['file']) if request.GET.get('file') else rf.photo_path()
+    if request.GET.get('card'):      # 카드 실물 그림 (2026-12-28)
+        p = rf.card_image_path(request.GET['card'])
+    else:
+        p = rf.model_image_path(request.GET['file']) if request.GET.get('file') else rf.photo_path()
     if not p:
         return error('후면 사진이 아직 없습니다.', 404)
     types = {'.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp'}

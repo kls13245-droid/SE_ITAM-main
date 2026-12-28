@@ -55,3 +55,47 @@ export function useRearFace(model = '') {
   };
   return [face, upload];
 }
+
+// (2026-12-28 강민수) 카드 실물 그림 — Visio 스텐실의 보드 카드(FlexLOM·OCP3·NDC)와 PCIe 카드 포트 그림
+//  서버 데이터 폴더 rear_faces/cards 에 있을 때만 오고, 없으면 빈 목록 → 지금처럼 그린 그림
+let cardsPromise = null;
+export function loadRearCards() {
+  if (!cardsPromise) {
+    cardsPromise = apiJson('/api/rear-face/cards/').then(async (m) => {
+      const files = [...new Set([...m.items.map((e) => e.file), ...Object.values(m.ports || {})])];
+      const urls = {};
+      await Promise.all(files.map(async (f) => {
+        const r = await apiFetch(`/api/rear-face/img/?card=${encodeURIComponent(f)}&v=${m.version}`);
+        if (r.ok) urls[f] = URL.createObjectURL(await r.blob());
+      }));
+      return {
+        items: m.items.filter((e) => urls[e.file]).map((e) => ({ ...e, url: urls[e.file] })),
+        ports: Object.fromEntries(Object.entries(m.ports || {}).filter(([, f]) => urls[f]).map(([k, f]) => [k, urls[f]])),
+      };
+    }).catch(() => ({ items: [], ports: {} }));
+  }
+  return cardsPromise;
+}
+
+export function useRearCards() {
+  const [cards, setCards] = useState({ items: [], ports: {} });
+  useEffect(() => { let live = true; loadRearCards().then((c) => { if (live) setCards(c); }); return () => { live = false; }; }, []);
+  return cards;
+}
+
+// 보드 카드 슬롯 종류: 슬롯 이름(FLOM·OCP1·NDC) 또는 Riser 이름(FlexibleLOM·OCP)으로
+export function boardForm(slotName, riserLabel) {
+  const t = `${slotName || ''} ${riserLabel || ''}`;
+  if (/FLOM|FLEXIBLE ?LOM|FLR/i.test(t)) return 'flr';
+  if (/OCP/i.test(t)) return 'ocp3';
+  if (/NDC/i.test(t)) return 'ndc';
+  return null;
+}
+
+// 그림 파일 경로(HPE/…, Dell/…) 또는 모델 이름으로 제조사
+export function faceVendor(face) {
+  const f = `${face?.file || ''} ${face?.model_face || ''}`;
+  if (/^HPE\/|\bDL\d{2,3}\b|PROLIANT/i.test(f)) return 'HPE';
+  if (/^Dell\/|\bR\d{3}\b|POWEREDGE|\bC\d{4}\b/i.test(f)) return 'Dell';
+  return '';
+}
