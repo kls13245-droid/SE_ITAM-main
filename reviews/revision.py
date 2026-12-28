@@ -734,17 +734,30 @@ def _clean_host(s):
     return re.sub(r'(?<=[-_])\s+(?=\S)', '', _text(s))
 
 
+def _alias_l3(C, *docs):
+    """ITAM에서 25G 스위치를 L3 → L2로 고친 뒤 올린 예전 문서의 '25G L3 스위치'도 같은 줄로 (2026-12-28).
+    문서에 L2 줄이 따로 있으면 다른 장비이므로 그대로 둔다"""
+    for k in {k for d in docs for k in d}:
+        alt = tuple(re.sub(r'25GL3(?=SWITCH|스위치)', '25GL2', x) if isinstance(x, str) else x for x in k)
+        if alt != k and k not in C and alt in C and not any(alt in d for d in docs):
+            C[k] = C[alt]
+    return C
+
+
 def _renamed_hosts(O, E, C):
     """장비명만 바뀐 줄 {새 키: 앞 키} (2026-12-28). 사라진 줄과 새로 생긴 줄의 구역·제조사·모델이 같고
     짝이 하나뿐일 때만 (여럿이면 어느 것이 바뀐 것인지 알 수 없어 추가·삭제로 둠)"""
     def sig(it):
         return it.get('block'), _squash(it.get('maker')), _squash(it.get('model'))
+
+    def named(it):   # 스위치·Rack 등은 이름을 비워도 자동 이름이 유형을 따라 바뀜 ('25G L3 스위치' → '25G L2 스위치')
+        return bool(_text(it.get('name'))) or it.get('block') in ('nw', 'etc')
     gone, new = {}, {}
     for k in O:
-        if k not in E and k[0] == 'HW' and k in C and _text(O[k].get('name')):
+        if k not in E and k[0] == 'HW' and k in C and named(O[k]):
             gone.setdefault(sig(O[k]), []).append(k)
     for k in E:
-        if k not in O and k[0] == 'HW' and k not in C and _text(E[k].get('name')):
+        if k not in O and k[0] == 'HW' and k not in C and named(E[k]):
             new.setdefault(sig(E[k]), []).append(k)
     return {new[s][0]: gone[s][0] for s in new if s[2] and len(new[s]) == 1 and len(gone.get(s, [])) == 1}
 
@@ -793,7 +806,8 @@ def _diff_hw_table(o_hw, e_hw, cur, std):
     → (변경, 표준 표기로 나올 것). 용도를 고친 것은 변경, 스위치·Rack 등의 모델·Spec은 표기를 ITAM 하나로 맞추므로
     문서에 어떻게 적혔고 무엇으로 나오는지 알려 주기만 한다. 아예 다른 모델로 고친 것은 '확인할 것'"""
     from catalog.spec_norm import doc_spec, split_spec
-    O, C = {_squash(r['host']): r for r in o_hw if r['host']}, _keyed(cur)
+    O = {_squash(r['host']): r for r in o_hw if r['host']}
+    C = _alias_l3(_keyed(cur), {('HW', h): 1 for h in O}, {('HW', _squash(r['host'])): 1 for r in e_hw})
     changes, notes, seen = [], [], set()
     for r in e_hw:
         h = _squash(r['host'])
@@ -832,6 +846,7 @@ def _diff_hw_table(o_hw, e_hw, cur, std):
 def _diff_items(orig, edit, sent, cur, kind, std=None):
     """사람이 바꾼 줄·칸 목록 (원본 읽은 값 ↔ 수정본 읽은 값), 지금 DB·숨긴 값과 맞대어 상태를 붙임"""
     O, E, C = _keyed(orig), _keyed(edit), _keyed(cur)
+    _alias_l3(C, O, E)
     S_id = {s['id']: s for s in sent if isinstance(s, dict) and s.get('id')}
     S = _keyed([s for s in sent if isinstance(s, dict)])
     out = []
