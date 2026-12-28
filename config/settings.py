@@ -77,6 +77,7 @@ INSTALLED_APPS = [
     'lifecycle',
     'intake',
     'setupdocs',
+    'presales',
     'corpit',   # 사내 전산 (2026-12-21 박정식)
 ]
 

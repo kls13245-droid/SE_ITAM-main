@@ -37,6 +37,7 @@ import WorkBoard from './components/WorkBoard';
 import Lifecycle from './components/Lifecycle';
 import DeleteConfirmModal from './components/DeleteConfirmModal';
 import PartPrices from './components/PartPrices';
+import PreSpec from './components/PreSpec';
 import { matchesSearch, primaryIp, matchesFieldSearch, fieldIp } from './utils/server';
 import { STATUS_STYLE as FIELD_STATUS_STYLE } from './components/fieldAssetConstants';
 
@@ -1208,6 +1209,8 @@ export default function App() {
               focusId={searchFocus?.view === 'quotes' ? searchFocus.id : null} newFor={searchFocus?.view === 'quotes' ? searchFocus.newFor : null} />
           ) : view === 'partprices' ? (
             <PartPrices showToast={showToast} />
+          ) : ['prespec', 'stdspec', 'sitecapa'].includes(view) ? (
+            <PreSpec key={view} view={view} showToast={showToast} askDelete={askDelete} onOpenQuote={(id) => openFocus({ view: 'quotes', id })} onView={(v) => { setView(v); setSearchTerm(''); }} />
           ) : view === 'reviews' ? (
             <ReviewDocs key={searchFocus?.view === 'reviews' ? searchFocus.n : 'rev'} showToast={showToast} askDelete={askDelete} pick={reviewPick} onPick={setReviewPick}
               focusId={searchFocus?.view === 'reviews' ? searchFocus.id : null} />
