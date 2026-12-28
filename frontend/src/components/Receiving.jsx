@@ -3,6 +3,7 @@ import { Plus, Loader2, X, FileText, AlertTriangle, RefreshCw, ChevronRight, Tra
 import { apiJson, jsonBody } from '../api/client';
 import ReceivingDelivery from './ReceivingDelivery';
 import ReceivingCompare from './ReceivingCompare';
+import ReceivingPlace from './ReceivingPlace';
 import { btnGhost, btnPrimary, input, fmtDate, BLOCK_LABEL } from './receivingUi';
 import MenuIcon from './MenuIcon';
 
@@ -10,6 +11,7 @@ import MenuIcon from './MenuIcon';
  * 입고·셋업 › 발주·납품 비교 (입고 1-2)
  *  프로젝트 → 심의 자료(ADB 심의 최종본을 그 시각 그대로 고정) → 납품확인서(PDF 읽기·확인·저장)
  *  → 비교표(사유·같음 확인) → 확정 (대수만큼 입고 장비가 생겨 사내 셋업으로 넘어감)
+ *  → ④ 확정된 입고 장비를 사이트 현황 랙에 바로 배치 (ReceivingPlace, 2026-12-28)
  *  ADB 심의 최종본(= 최종 견적서)을 '심의 자료'로 부른다 (2026-12-09 '발주서'에서 이름 바꿈)
  *  지우기 (2026-12-09): 프로젝트·심의 자료·납품확인서·비교표. 먼저 delete-check 로 막는 이유와 함께 지워질 것을 보고,
  *  막히면 이유를 보여 주고, 아니면 관리자 확인 삭제 창(askDelete)으로 지운다.
@@ -331,6 +333,7 @@ export default function Receiving({ showToast, askDelete, focusCode = null }) {
             {rounds.length > 0 && (
               <ReceivingCompare key={rounds[0].id} roundId={rounds[0].id} po={po} onChanged={refresh} showToast={showToast} onDelete={startDelete} />
             )}
+            <ReceivingPlace project={detail} onPlaced={refresh} showToast={showToast} />
           </>
         )}
       </div>

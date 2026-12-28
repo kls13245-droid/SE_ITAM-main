@@ -1138,3 +1138,168 @@ class OcrUnavailableTest(SimpleTestCase):
             with self.assertRaises(delivery_ocr.OcrUnavailable) as e:
                 delivery_ocr.pdf_lines(b'%PDF-1.4')
         self.assertIn('tesseract', str(e.exception))
+
+
+class PlaceUnitsTest(UnitTest):
+    """납품 › 확정된 입고 장비를 사이트 현황 랙에 배치 (2026-12-28 강민수)"""
+
+    def setUp(self):
+        super().setUp()
+        b = Building.objects.create(campus=Campus.objects.create(name='평택'), name='P2 D/C')
+        self.rack = Rack.objects.create(building=b, name='P2-R01')
+
+    def test_place_server_storage_switch(self):
+        from assets.models import FieldAsset
+        from .place import place_units
+        services.save_unit(self.a, {'hostname': 'MMS-DB01', 'serial_number': 'SN-A', 'ipmi_ip': '10.0.0.5', 'service_ip': '12.1.1.5, 12.1.1.6'})
+        st = ReceivingUnit.objects.get(block='storage')
+        sw = ReceivingUnit.objects.filter(block='nw').first()
+        items = [{'id': self.a.id, 'rack_id': self.rack.id, 'start_u': 10, 'size_u': 2},
+                 {'id': self.b.id, 'rack_id': self.rack.id, 'start_u': 12},
+                 {'id': st.id, 'rack_id': self.rack.id, 'start_u': 1, 'size_u': 2},
+                 {'id': sw.id, 'rack_id': self.rack.id, 'start_u': 42, 'size_u': 1}]
+        dry = place_units(self.project, items, dry_run=True)
+        self.assertEqual((dry['problems'], dry['placed'], len(dry['items'])), ([], 0, 4))
+        self.assertFalse(ServerAsset.objects.filter(rack=self.rack).exists())   # 검사만
+        r = place_units(self.project, items)
+        self.assertEqual(r['placed'], 4)
+        self.a.refresh_from_db(); self.b.refresh_from_db(); st.refresh_from_db(); sw.refresh_from_db()
+        # 서버: H/W 현황 장비 + 랙 장비 연결, 단계 고객사 셋업
+        self.assertEqual((self.a.server_asset.hostname, self.a.server_asset.start_u, self.a.stage), ('MMS-DB01', 10, 'ONSITE'))
+        fa = self.a.field_asset
+        self.assertEqual((fa.hostname, fa.hw_type, fa.serial_number, fa.ipmi_ip, fa.public_ip, fa.status),
+                         ('MMS-DB01', 'server', 'SN-A', '10.0.0.5', '12.1.1.5', 'Setup 전'))
+        self.assertEqual(self.a.server_asset.field_asset_id, fa.id)
+        self.assertEqual(fa.complex, '평택')   # 빈 단지는 랙 위치로
+        # 호스트명 없는 장비는 '모델 #순번'
+        self.assertEqual(self.b.server_asset.hostname, f"{R760} #{self.b.seq}")
+        self.assertTrue(any('호스트명이 아직 없어' in n for i in r['items'] if i['id'] == self.b.id for n in i['notes']))
+        self.assertEqual(st.field_asset.hw_type, 'storage')
+        self.assertEqual(st.server_asset.specs['asset_type'], 'storage')   # 이름으로 못 알아봐도 납품 구역대로
+        # 스위치: 랙에만
+        self.assertIsNone(sw.field_asset)
+        self.assertEqual(sw.server_asset.specs['asset_type'], 'switch')
+        self.assertEqual(FieldAsset.objects.count(), 3)
+
+    def test_problems_cancel_all(self):
+        from .place import place_units
+        items = [{'id': self.a.id, 'rack_id': self.rack.id, 'start_u': 10, 'size_u': 2},
+                 {'id': self.b.id, 'rack_id': self.rack.id, 'start_u': 11, 'size_u': 1}]     # 겹침
+        r = place_units(self.project, items)
+        self.assertEqual(r['placed'], 0)
+        self.assertTrue(any('겹' in p for p in r['problems']), r['problems'])
+        self.assertFalse(ServerAsset.objects.filter(rack=self.rack).exists())
+        place_units(self.project, items[:1])
+        again = place_units(self.project, [{'id': self.a.id, 'rack_id': self.rack.id, 'start_u': 30}])
+        self.assertIn('이미', again['problems'][0])
+        other = Project.objects.create(project_code='P-OTHER')
+        self.assertIn('찾을 수 없습니다', place_units(other, [{'id': self.b.id, 'rack_id': self.rack.id, 'start_u': 30}])['problems'][0])
+
+    def test_intake_server_marked_transferred(self):
+        from intake.models import IntakeRack, IntakeServer
+        from .place import place_units
+        ir = IntakeRack.objects.create(name='셋업랙-1')
+        s = IntakeServer.objects.create(rack=ir, hostname='x', model_name=R760, start_u=5, receiving_unit=self.a)
+        r = place_units(self.project, [{'id': self.a.id, 'rack_id': self.rack.id, 'start_u': 10, 'size_u': 2}])
+        self.assertEqual(r['placed'], 1)
+        s.refresh_from_db()
+        self.assertIsNone(s.rack)
+        self.assertEqual((s.origin_rack_id, s.transferred_to_id), (ir.id, self.a.__class__.objects.get(id=self.a.id).server_asset_id))
+        self.assertIn('P2-R01 U10', s.transferred_where)
+
+
+class RackDeliveryDocsTest(ApiTest):
+    """랙 화면 납품확인서 보기·첨부 (2026-12-28 강민수)"""
+    test_flow = test_login_required = None      # ApiTest 의 흐름 테스트는 여기서 다시 돌리지 않음
+
+    def setUp(self):
+        super().setUp()
+        import tempfile
+        from django.test import override_settings
+        self._media = tempfile.mkdtemp()
+        self._ov = override_settings(MEDIA_ROOT=self._media)
+        self._ov.enable()
+        b = Building.objects.create(campus=Campus.objects.create(name='화성'), name='15L')
+        self.rack = Rack.objects.create(building=b, name='ADC-RACK-01')
+        self.other_rack = Rack.objects.create(building=b, name='ADC-RACK-02')
+        self.p = Project.objects.create(project_code='P-1', name='15L ADC 증설', case=self.case)
+        sv = ServerAsset.objects.create(rack=self.rack, hostname='MLS-NODE01', model_name='DL360', start_u=1)
+        sv2 = ServerAsset.objects.create(rack=self.other_rack, hostname='MLS-NODE02', model_name='DL360', start_u=1)
+        ReceivingUnit.objects.create(project=self.p, block='server', model='DL360', seq=1, server_asset=sv)
+        ReceivingUnit.objects.create(project=self.p, block='server', model='DL360', seq=2, server_asset=sv2)
+        self.doc = services.add_doc(self.p, 'DELIVERY', [{'block': 'server', 'model': 'DL360', 'qty': 2}], doc_no='DLV-1')
+
+    def tearDown(self):
+        import shutil
+        self._ov.disable()
+        shutil.rmtree(self._media, ignore_errors=True)
+
+    def upload(self, rack, name, data=b'%PDF-1.4 test', **extra):
+        return self.c.post(f'/api/racks/{rack.id}/delivery-docs/', {'file': SimpleUploadedFile(name, data), **extra},
+                           HTTP_X_CSRFTOKEN=self.token)
+
+    def test_find_by_project_and_attach(self):
+        r = self.call('get', f'/api/racks/{self.rack.id}/delivery-docs/').json()
+        self.assertEqual([p['project_code'] for p in r['projects']], ['P-1'])
+        self.assertEqual(r['files'], [])       # 비교 자료에 원본 파일이 없으면 안 보임
+        self.doc.file.save('dl.pdf', SimpleUploadedFile('dl.pdf', b'%PDF-1.4 doc'))
+        self.doc.file_name = '납품확인서.pdf'; self.doc.save()
+        # 이 랙에 프로젝트 골라 첨부 → 같은 프로젝트의 다른 랙에도 보임
+        r = self.upload(self.rack, '스캔.pdf', project_code='P-1', note='고객 서명본')
+        self.assertEqual(r.status_code, 200, r.content)
+        keys = [f['key'] for f in r.json()['files']]
+        self.assertEqual(len(keys), 2)
+        other = self.call('get', f'/api/racks/{self.other_rack.id}/delivery-docs/').json()['files']
+        self.assertEqual({f['source'] for f in other}, {'발주·납품 비교', '같은 프로젝트의 다른 랙에 첨부'})
+        # 프로젝트 없이 첨부하면 그 랙에서만
+        lone = Rack.objects.create(building=self.rack.building, name='OLD-RACK')
+        self.assertEqual(self.upload(lone, 'old.pdf').status_code, 200)
+        self.assertEqual(len(self.call('get', f'/api/racks/{lone.id}/delivery-docs/').json()['files']), 1)
+        self.assertEqual(len(self.call('get', f'/api/racks/{self.other_rack.id}/delivery-docs/').json()['files']), 2)
+
+    def test_view_download_delete(self):
+        from .models import DeliveryAttachment
+        self.upload(self.rack, '납품.pdf', project_code='P-1')
+        a = DeliveryAttachment.objects.get()
+        r = self.c.get(f'/api/receiving/files/att/{a.id}/')
+        self.assertEqual((r.status_code, r['Content-Type']), (200, 'application/pdf'))
+        self.assertIn('inline', r['Content-Disposition'])
+        r = self.c.get(f'/api/receiving/files/att/{a.id}/?download=1')
+        self.assertIn('attachment', r['Content-Disposition'])
+        self.assertEqual(r.content, b'%PDF-1.4 test')
+        # 지우기는 관리자 확인
+        self.assertEqual(self.call('delete', f'/api/receiving/attachments/{a.id}/').status_code, 403)
+        User.objects.create_user('boss', password='bpw', is_staff=True)
+        r = self.call('delete', f'/api/receiving/attachments/{a.id}/', {'admin_username': 'boss', 'admin_password': 'bpw'})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertFalse(DeliveryAttachment.objects.exists())
+
+    def test_reject_bad_file(self):
+        self.assertEqual(self.upload(self.rack, 'run.exe', b'MZ').status_code, 400)
+        self.assertEqual(self.c.get('/api/receiving/files/zzz/1/').status_code, 400)
+
+    def test_excel_shown_as_pdf(self):
+        import io, shutil as sh
+        if not sh.which('soffice'):
+            self.skipTest('LibreOffice 없음')
+        from openpyxl import Workbook
+        from .models import DeliveryAttachment
+        wb = Workbook(); wb.active['A1'] = '납품확인서'; buf = io.BytesIO(); wb.save(buf)
+        self.upload(self.rack, '납품.xlsx', buf.getvalue())
+        a = DeliveryAttachment.objects.get()
+        r = self.c.get(f'/api/receiving/files/att/{a.id}/')
+        self.assertEqual(r['Content-Type'], 'application/pdf')
+        self.assertTrue(r.content.startswith(b'%PDF'))
+
+    def test_place_api(self):
+        u = ReceivingUnit.objects.create(project=self.p, block='server', model='DL380 Gen10', seq=3, hostname='NEW-01')
+        d = self.call('get', '/api/receiving/projects/P-1/').json()
+        info = next(x for x in d['units'] if x['id'] == u.id)
+        self.assertEqual((info['placed_at'], info['size_u_guess'], info['kind']), ('', 2, 'server'))
+        self.assertIn('ADC-RACK-01 U1', next(x for x in d['units'] if x['seq'] == 1)['placed_at'])
+        body = {'items': [{'id': u.id, 'rack_id': self.rack.id, 'start_u': 1}]}
+        self.assertEqual(self.call('post', '/api/receiving/projects/P-1/place/', body).status_code, 400)   # U1 에 이미 장비
+        body['items'][0]['start_u'] = 20
+        r = self.call('post', '/api/receiving/projects/P-1/place/', body)
+        self.assertEqual((r.status_code, r.json()['placed']), (200, 1))
+        self.assertEqual(ServerAsset.objects.get(hostname='NEW-01').start_u, 20)

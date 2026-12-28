@@ -18,4 +18,8 @@ urlpatterns = [
     path('api/receiving/rounds/<int:round_id>/reopen/', views.reopen_round, name='receiving_reopen'),
     path('api/receiving/lines/<int:line_id>/', views.line_reason, name='receiving_line'),
     path('api/receiving/units/<int:unit_id>/', views.update_unit, name='receiving_unit'),
+    path('api/receiving/projects/<str:code>/place/', views.place_units, name='receiving_place_units'),
+    path('api/racks/<int:rack_id>/delivery-docs/', views.rack_delivery_docs, name='rack_delivery_docs'),
+    path('api/receiving/files/<str:kind>/<int:obj_id>/', views.delivery_file, name='receiving_delivery_file'),
+    path('api/receiving/attachments/<int:att_id>/', views.delete_attachment, name='receiving_attachment'),
 ]

@@ -19,7 +19,8 @@ def project_dict(p, detail=False):
         docs = list(p.docs.all())
         out['docs'] = [doc_dict(d) for d in docs]
         out['rounds'] = [round_dict(r) for r in p.rounds.all()]
-        out['units'] = [unit_dict(u) for u in p.units.all()]
+        out['units'] = [unit_dict(u, place=True) for u in p.units.select_related(
+            'server_asset__rack__building__campus', 'intake_server__rack')]
     return out
 
 
@@ -59,11 +60,15 @@ def round_dict(r, lines=False):
     return out
 
 
-def unit_dict(u):
-    return {'id': u.id, 'block': u.block, 'maker': u.maker, 'model': u.model, 'seq': u.seq,
+def unit_dict(u, place=False):
+    out = {'id': u.id, 'block': u.block, 'maker': u.maker, 'model': u.model, 'seq': u.seq,
             'serial_number': u.serial_number or '', 'hostname': u.hostname,
             'ipmi_ip': u.ipmi_ip, 'service_ip': u.service_ip, 'switch_port': u.switch_port, 'stage': u.stage,
             'spec_item_id': u.spec_item_id, 'server_asset_id': u.server_asset_id, 'field_asset_id': u.field_asset_id}
+    if place:      # 랙 배치 정보 (2026-12-28)
+        from .place import unit_place_info
+        out.update(unit_place_info(u))
+    return out
 
 
 # 발주로 넘어갈 수 있는 심의건 = 심의가 끝난 건 (2026-12-18 강민수): 완료 + 예전 상태값 승인·구매중·입고완료
@@ -269,3 +274,63 @@ def attach_doc_file(request, doc_id):
     doc.file.save(f.name, f, save=False)
     doc.save()
     return JsonResponse(doc_dict(doc))
+
+
+# ---------------------------------------------------------------------------
+# 납품 › 확정된 입고 장비를 사이트 현황 랙에 배치 (2026-12-28 강민수)
+# ---------------------------------------------------------------------------
+@api('POST')
+def place_units(request, code):
+    """body: {items: [{id(입고 장비), rack_id, start_u, size_u}], dry_run} — H/W 현황 직접 배치와 같은 모양"""
+    from .place import place_units as run
+    data = body(request)
+    r = run(Project.objects.get(project_code=code), data.get('items') or [], request.user, dry_run=bool(data.get('dry_run')))
+    if r['problems'] and not data.get('dry_run'):
+        raise ValidationError(r['problems'][0] + (f" 외 {len(r['problems']) - 1}건" if len(r['problems']) > 1 else ''))
+    return JsonResponse(r)
+
+
+# ---------------------------------------------------------------------------
+# 랙 화면 납품확인서 보기·첨부 (2026-12-28 강민수, 시안 1)
+# ---------------------------------------------------------------------------
+@api('GET', 'POST')
+def rack_delivery_docs(request, rack_id):
+    from assets.models import Rack
+    from . import rack_docs
+    rack = Rack.objects.get(id=rack_id)
+    if request.method == 'POST':
+        a = rack_docs.attach(rack, request.FILES.get('file'), (request.POST.get('project_code') or '').strip(),
+                             request.POST.get('note', ''), request.user)
+        return JsonResponse({**rack_docs.rack_docs(rack), 'added': f'att-{a.id}'})
+    return JsonResponse(rack_docs.rack_docs(rack))
+
+
+@api('GET')
+def delivery_file(request, kind, obj_id):
+    """창에서 보기(엑셀은 PDF 로 바꿔서) · ?download=1 이면 원본 내려받기"""
+    from urllib.parse import quote
+    from django.http import HttpResponse
+    from . import rack_docs
+    if request.GET.get('download') == '1':
+        f, name = rack_docs.file_of(kind, obj_id)
+        with f.open('rb') as fh:
+            data = fh.read()
+        res = HttpResponse(data, content_type='application/octet-stream')
+        res['Content-Disposition'] = f"attachment; filename*=UTF-8''{quote(name)}"
+        return res
+    data, ctype, name = rack_docs.view_bytes(kind, obj_id)
+    res = HttpResponse(data, content_type=ctype)
+    res['Content-Disposition'] = f"inline; filename*=UTF-8''{quote(name)}"
+    res['X-Content-Type-Options'] = 'nosniff'
+    return res
+
+
+@api('DELETE')
+def delete_attachment(request, att_id):
+    from . import rack_docs
+    from .models import DeliveryAttachment
+    a = DeliveryAttachment.objects.get(id=att_id)
+    admin = require_admin_confirm(request)
+    name = a.file_name
+    rack_docs.delete_attachment(a)
+    return JsonResponse({'message': f"첨부한 납품확인서 {name}을(를) 지웠습니다.", 'approved_by': admin.username})

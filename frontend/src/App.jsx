@@ -4,7 +4,7 @@ import {
   Moon, HardDrive, Cpu, Database, MapPin, RefreshCw, Home, Save, 
   X, Edit, Search, CheckCircle, Info, Clock, ArrowRight, Trash2, 
   Zap, Network, Key, List, Copy, Monitor, AlignJustify, Building, ChevronLeft,
-  LogOut, Lock, User as UserIcon, Loader2
+  LogOut, Lock, User as UserIcon, Loader2, FileText
 } from 'lucide-react';
 import RackDiagram from './components/RackDiagram';
 import Login from './components/Login';
@@ -22,6 +22,7 @@ import ServerForm from './components/ServerForm';
 import KvmFace from './components/KvmFace';
 import { apiFetch, apiJson, jsonBody, loadCsrfToken, setCsrfToken } from './api/client';
 import ImportCsvModal from './components/ImportCsvModal';
+import DeliveryDocsModal from './components/DeliveryDocsModal';
 import FieldAssets from './components/FieldAssets';
 import ReviewDocs from './components/ReviewDocs';
 import QuoteList from './components/QuoteList';
@@ -88,6 +89,8 @@ export default function App() {
 
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [showDelivery, setShowDelivery] = useState(false);   // 랙 명세서 › 납품확인서 창 (2026-12-28)
+  const [deliveryCount, setDeliveryCount] = useState(null);
   const [view, setView] = useState('dashboard'); // 화면 키. 메뉴 위치는 components/navConfig.js (예: 'dashboard' 홈, 'quotes' 견적서, 'receiving' 발주·납품 비교, 'swlicense' S/W 라이선스, 'po'·'intake'·'stock' 준비 중)
   const [fieldAssets, setFieldAssets] = useState([]); // 전체 검색용 현장 장비 목록
   const [fieldFocusId, setFieldFocusId] = useState(null); // 검색에서 고른 현장 장비
@@ -412,6 +415,15 @@ export default function App() {
     }
     return rows;
   }, [selectedRack]);
+
+  // 랙을 열면 납품확인서 개수만 가볍게 (버튼 숫자) (2026-12-28)
+  const deliveryRackId = selectedRack?.id;
+  useEffect(() => {
+    if (!deliveryRackId) return undefined;
+    let live = true;
+    apiJson(`/api/racks/${deliveryRackId}/delivery-docs/`).then((r) => live && setDeliveryCount({ rack: deliveryRackId, n: r.files.length })).catch(() => {});
+    return () => { live = false; };
+  }, [deliveryRackId]);
 
   // 대시보드 (2026-12-09 사이트 현황에서 분리). 로고와 「대시보드」 버튼
   const goHome = () => { setView('dashboard'); setSelectedRack(null); setSelectedServer(null); setIsEditing(false); setSearchTerm(''); setActivePort(null); };
@@ -1251,6 +1263,10 @@ export default function App() {
                     <div className="flex items-center justify-between border-b border-slate-200 pb-3 mb-4 shrink-0">
                       <h2 className="text-xl font-bold text-slate-800 flex items-center"><List className="text-blue-500 mr-2" size={20} /> 랙 자산 및 자원 할당 명세서</h2>
                       <div className="flex items-center gap-2">
+                        <button onClick={() => setShowDelivery(true)} title="이 랙 장비와 연결된 프로젝트의 납품확인서 보기·첨부"
+                          className="px-3 py-1.5 flex items-center bg-red-50 text-red-700 hover:bg-red-100 border border-red-200 rounded-lg text-xs font-bold transition-colors shadow-sm">
+                          <FileText size={14} className="mr-1.5" /> 납품확인서{deliveryCount?.rack === selectedRack.id && deliveryCount.n ? <span className="ml-1.5 bg-red-600 text-white rounded px-1.5">{deliveryCount.n}</span> : null}
+                        </button>
                         <button onClick={() => setShowImport(true)} className="px-3 py-1.5 flex items-center bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200 rounded-lg text-xs font-bold transition-colors shadow-sm">CSV 가져오기</button>
                         <button onClick={handleExportExcel} className="px-3 py-1.5 flex items-center bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 rounded-lg text-xs font-bold transition-colors shadow-sm" title="CSV 다운로드와 엑셀 붙여넣기용 복사를 함께 수행"><Copy size={14} className="mr-1.5" /> 엑셀 내보내기</button>
 <span className="text-xs font-bold text-slate-500 bg-slate-100 px-3 py-1.5 rounded-full shadow-inner border border-slate-200">총 실장 장비: {(selectedRack.servers?.length || 0)}대</span>
@@ -1557,6 +1573,10 @@ export default function App() {
             />
           )}
 
+          {showDelivery && selectedRack && (
+            <DeliveryDocsModal rack={selectedRack} showToast={showToast} askDelete={askDelete}
+              onClose={() => { setShowDelivery(false); const rid = selectedRack.id; apiJson(`/api/racks/${rid}/delivery-docs/`).then((r) => setDeliveryCount({ rack: rid, n: r.files.length })).catch(() => {}); }} />
+          )}
           {showImport && selectedRack && (
             <ImportCsvModal
               rack={selectedRack}
