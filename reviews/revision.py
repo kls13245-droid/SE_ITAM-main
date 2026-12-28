@@ -272,6 +272,7 @@ def _name_version(case, file_name, need_head):
     return m.group(1)
 
 
+STANDARD = '기준정보'
 KIND_LABEL = {'pptx': 'PPT', 'xlsx': '배포용 엑셀'}
 
 
@@ -592,10 +593,15 @@ def _squash(s):
     return squash(s)
 
 
+def _auto_name(it):
+    """이름을 비워 둔 줄의 자동 이름. default_name은 (이름, 용도)를 돌려준다"""
+    return spec.default_name(it)[0].strip('_')
+
+
 def _row_key(it):
     if it.get('block') == 'license':
         return ('License', _squash(it.get('maker')), _squash(it.get('model')))
-    return ('HW', _squash(it.get('name') or spec.default_name(it) or it.get('model')))
+    return ('HW', _squash(it.get('name') or _auto_name(it) or it.get('model')))
 
 
 def _keyed(items):
@@ -611,7 +617,7 @@ def _keyed(items):
 def _target(it):
     if it.get('block') == 'license':   # '제조사 · 제품명' (2026-12-15: 'Oracle Oracle Database'처럼 붙어 보이던 것)
         return ' · '.join(p for p in (_text(it.get('maker')), _text(it.get('model'))) if p) or 'License'
-    return _text(it.get('name')) or spec.default_name(it) or _text(it.get('model'))
+    return _text(it.get('name')) or _auto_name(it) or _text(it.get('model'))
 
 
 def _show(path, v):
@@ -631,13 +637,16 @@ def _show(path, v):
     return str(v)
 
 
-def _read_items(data, kind, hidden=None):
+def _read_items(data, kind, hidden=None, hw=None):
     """파일 → 구매 사양 줄 (PPT는 표에서, 엑셀은 '구매 사양' 시트에서). 읽지 못하면 None
-    hidden: PPT에 숨긴 값이 없을 때 대신 쓸 원본의 숨긴 값"""
+    hidden: PPT에 숨긴 값이 없을 때 대신 쓸 원본의 숨긴 값. hw: 목록을 주면 PPT HW 자원 현황 표의 글자를 담아 줌"""
     try:
         if kind == 'pptx':
             from . import ppt_read
-            return ppt_read.read_ppt(data, ppt_read.master_lists(), hidden=hidden)['items']
+            out = ppt_read.read_ppt(data, ppt_read.master_lists(), hidden=hidden)
+            if hw is not None:
+                hw += out['hw']
+            return out['items']
         from .services import _fill_formula_values, load_workbook
         # 만든 원본은 수식 결과가 저장돼 있지 않아 Core·License 합계가 비어 읽히고, 엑셀에서 저장한 수정본과 달라 보였다
         # → 비어 있으면 계산한 값으로 (2026-12-28)
@@ -740,7 +749,87 @@ def _renamed_hosts(O, E, C):
     return {new[s][0]: gone[s][0] for s in new if s[2] and len(new[s]) == 1 and len(gone.get(s, [])) == 1}
 
 
-def _diff_items(orig, edit, sent, cur, kind):
+def standard_specs(cur):
+    """기준정보 '모델 Spec'에 표준이 있는 스위치·Rack·KVM 줄 {줄 id: 표준 Spec} (2026-12-28)"""
+    from catalog.models import ModelSpecLink
+    from .model_specs import item_group, link_key
+    links = {link_key(o.group, o.maker, o.model): o.spec for o in ModelSpecLink.objects.all()}
+    out = {}
+    for it in cur:
+        g = item_group(it)
+        s = links.get(link_key(g, it.get('maker'), it.get('model'))) if g and it.get('model') else None
+        if s:
+            out[it['id']] = s
+    return out
+
+
+def _same_model(a, b):
+    """같은 모델의 다른 표기인지: 'JL814A InstantON 1830' = '1830 (JL814A)' (품번이 같음)"""
+    from .model_specs import norm_model
+    if norm_model(a) == norm_model(b):
+        return True
+    parts = [{t for t in re.findall(r'[0-9A-Z]+', _text(x).upper()) if len(t) >= 5 and re.search(r'\d', t) and re.search(r'[A-Z]', t)}
+             for x in (a, b)]
+    return bool(parts[0] & parts[1])
+
+
+def _standard_changes(cur, std):
+    """지금 ITAM 줄의 Spec이 기준정보 표준과 다르면 표준으로 고치는 변경"""
+    from catalog.spec_norm import split_spec
+    out = []
+    for it in cur:
+        s, now = std.get(it['id']), _text((it.get('data') or {}).get('spec'))
+        if not s or _squash(split_spec(now)[0]) == _squash(s):
+            continue
+        bk = f"field|{'/'.join(map(str, _row_key(it)))}|data.spec"
+        out.append({'key': f'std:{bk}', 'base_key': bk, 'src': STANDARD, 'group': '구매 사양', 'type': 'field', 'path': 'data.spec',
+                    'target': _target(it), 'label': 'Spec (표준)', 'before': _show('', now), 'after': s, 'current': _show('', now),
+                    'value': s, 'item_id': it['id'], 'status': 'ok', 'caution': '', 'erase': False, 'can_apply': True})
+    return out
+
+
+def _diff_hw_table(o_hw, e_hw, cur, std):
+    """HW 자원 현황 표의 기존 장비 글자 (2026-12-28). 기존 장비 줄은 숨긴 값으로 읽어 표에서 고친 글자가 비교에 안 나왔다
+    → (변경, 표준 표기로 나올 것). 용도를 고친 것은 변경, 스위치·Rack 등의 모델·Spec은 표기를 ITAM 하나로 맞추므로
+    문서에 어떻게 적혔고 무엇으로 나오는지 알려 주기만 한다. 아예 다른 모델로 고친 것은 '확인할 것'"""
+    from catalog.spec_norm import doc_spec, split_spec
+    O, C = {_squash(r['host']): r for r in o_hw if r['host']}, _keyed(cur)
+    changes, notes, seen = [], [], set()
+    for r in e_hw:
+        h = _squash(r['host'])
+        now, o = C.get(('HW', h)), O.get(h)
+        if now is None or h in seen or r['origin'] != 'existing' or now.get('origin') != 'existing':
+            continue
+        seen.add(h)
+        d = now.get('data') or {}
+
+        def change(path, before, value, caution=''):
+            bk = f"field|HW/{h}|{path}"
+            return {'key': bk, 'group': '구매 사양', 'type': 'field', 'path': path, 'target': _target(now),
+                    'label': LABELS[path], 'before': _show(path, before), 'after': _show(path, value),
+                    'current': _show(path, _get(now, path)), 'value': value, 'item_id': now['id'], 'status': 'ok',
+                    'caution': caution, 'erase': False, 'can_apply': True}
+        use = _text(r['use'])
+        if o is not None and use and _squash(use) != _squash(o['use']) and _squash(use) != _squash(d.get('ppt_use')):
+            changes.append(change('data.ppt_use', o['use'], use))
+        if now.get('block') not in ('nw', 'etc'):
+            continue
+        if not _same_model(r['model'], now.get('model')):
+            if o is not None and not _same_model(r['model'], o['model']):
+                changes.append(change('model', o['model'], _text(r['model']), 'PPT에 다른 모델이 적혀 있습니다. 장비가 바뀐 것이 맞는지 확인해 주세요.'))
+            continue
+        row = {'target': _target(now), 'standard': now['id'] in std, 'items': []}
+        if _squash(r['model']) != _squash(now.get('model')):
+            row['items'].append({'label': '모델', 'doc': _text(r['model']), 'value': _text(now.get('model'))})
+        value = doc_spec(dict(d, spec=std[now['id']], **split_spec(d.get('spec'))[1])) if now['id'] in std else doc_spec(d)
+        if _text(r['spec']) and _squash(r['spec']) != _squash(value):
+            row['items'].append({'label': 'Spec', 'doc': _text(r['spec']), 'value': value})
+        if row['items']:
+            notes.append(row)
+    return changes, notes
+
+
+def _diff_items(orig, edit, sent, cur, kind, std=None):
     """사람이 바꾼 줄·칸 목록 (원본 읽은 값 ↔ 수정본 읽은 값), 지금 DB·숨긴 값과 맞대어 상태를 붙임"""
     O, E, C = _keyed(orig), _keyed(edit), _keyed(cur)
     S_id = {s['id']: s for s in sent if isinstance(s, dict) and s.get('id')}
@@ -770,6 +859,10 @@ def _diff_items(orig, edit, sent, cur, kind):
             if now is None:
                 out.append(ch | {'status': 'gone', 'current': '(지금 구매 사양에 없음)', 'can_apply': False})
                 continue
+            if path == 'data.spec' and std and now['id'] in std and _same_model(_get(E[ek], 'model'), now.get('model')):
+                continue   # 표준이 있는 모델의 Spec은 문서 표기와 상관없이 기준정보 값으로 (2026-12-28)
+            if path == 'model' and now.get('block') in ('nw', 'etc') and _same_model(_get(E[ek], path), now.get('model')):
+                continue   # 같은 모델의 다른 표기
             fc = _flat(now).get(path, '')
             if fc == fe.get(path, ''):
                 continue   # 이미 같은 값 (ITAM에서도 같게 고침)
@@ -912,12 +1005,13 @@ def compare(case, edit, kinds=None, base=None):
                     .values_list('version', flat=True))
     report = {'output_id': edit.id, 'file_kind': '+'.join(ks), 'kinds': ks, 'version': edit.version, 'basis': '',
               'changes': [], 'gone': [], 'notes': [], 'need_version': False, 'versions': versions,
-              'file_version': edit.file_version, 'base': 'orig', 'base_label': '', 'prior_label': ''}
+              'standard': [], 'file_version': edit.file_version, 'base': 'orig', 'base_label': '', 'prior_label': ''}
     if case.input_mode != 'FORM':
         report['notes'].append("구매 사양을 엑셀로 올린 심의건이라 바뀐 값은 반영하지 않습니다 (바탕으로만 씀). "
                                "'화면에서 입력'으로 바꾸면 비교할 수 있습니다.")
         return report
     cur = case_items(case)
+    std = standard_specs(cur)
     basis = []
     for kind in ks:
         label = KIND_LABEL[kind]
@@ -971,19 +1065,26 @@ def compare(case, edit, kinds=None, base=None):
             basis.append(f"{label} v{orig.version} ({timezone.localtime(orig.created_at).strftime('%m-%d %H:%M')})")
         with getattr(orig, kind).open('rb') as f:
             odata = f.read()
-        o_items, e_items = _read_items(odata, kind, hidden), _read_items(data, kind, hidden)
+        o_hw, e_hw = [], []
+        o_items, e_items = _read_items(odata, kind, hidden, o_hw), _read_items(data, kind, hidden, e_hw)
         if kind == 'pptx' and o_items is not None and e_items is not None:
             _keep_ppt_ratio(o_items, e_items, cur)
         rows = []
         if o_items is None or e_items is None:
             report['notes'].append(f'{label}: 표를 읽지 못해 구매 사양 비교를 건너뛰었습니다.')
         else:
-            rows += _diff_items(o_items, e_items, mark.get('items') or [], cur, kind)
+            rows += _diff_items(o_items, e_items, mark.get('items') or [], cur, kind, std)
+            if kind == 'pptx':
+                more, report['standard'] = _diff_hw_table(o_hw, e_hw, cur, std)
+                have = {c['key'] for c in rows}
+                rows += [c for c in more if c['key'] not in have]
         if kind == 'xlsx':
             rows += _diff_res(_open_xlsx(odata), _open_xlsx(data), mark.get('res'), diagram_data(case, 'res'), cur, 'res' in mark)
         for c in rows:
             c['base_key'], c['key'], c['src'] = c['key'], f"{kind}:{c['key']}", label
         report['changes'] += rows
+    if basis:
+        report['changes'] += _standard_changes(cur, std)
     report['basis'] = ' · '.join(basis)
     # PPT·엑셀에서 같은 칸을 고친 경우: 값이 같으면 한 줄로, 다르면 둘 다 '확인 필요'로 (하나만 골라 반영)
     by = {}
@@ -1097,7 +1198,7 @@ def pending(case):
         if not ks:
             continue
         rep = compare(case, e, ks, base='orig')   # 앞 버전에서 반영하지 않은 값도 만들면 덮이므로 원본과
-        rows = [c for c in rep['changes'] if c.get('can_apply')]
+        rows = [c for c in rep['changes'] if c.get('can_apply') and c.get('src') != STANDARD]   # 표준 안내는 수정본 값이 아님
         if rows or rep['need_version']:
             out.append({'output_id': e.id, 'version': rep.get('version') or e.version, 'file_kind': '+'.join(ks),
                         'count': len(rows), 'conflicts': sum(1 for c in rows if c['status'] == 'conflict'),

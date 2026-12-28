@@ -94,3 +94,35 @@ class MarkLostTest(ReviewBase):
         self.assertTrue(same('data.gpus', gpu('RTX PRO6000', '2'), gpu('RTX PRO 6000 96GB')))
         self.assertFalse(same('data.gpus', gpu('A100 40GB'), gpu('A100 80GB')))
         self.assertFalse(same('data.gpus', gpu('RTX PRO6000'), gpu('RTX PRO 6000 96GB', 4)))
+
+    def test_standard_spec_wins(self):
+        """같은 모델은 기준정보 표준 표기 하나로: 문서 표기는 변경이 아니라 안내, ITAM이 표준과 다르면 표준으로 고침 (2026-12-28)"""
+        from catalog.models import ModelSpecLink
+        std = 'RJ45(1G)*48 & SFP(1G)*4'
+        ModelSpecLink.objects.create(group='스위치', maker='ARUBA', model='JL814A InstantON 1830', spec=std)
+        sw = {'id': 9, 'block': 'nw', 'kind': '1G L2 Switch', 'name': '', 'maker': 'ARUBA', 'model': 'JL814A InstantON 1830',
+              'qty': 1, 'origin': 'existing', 'data': {'spec': 'RJ45(10/100/1000)*48 & SFP(1/10/25GbE)*4'}}
+        self.assertEqual(revision._row_key(sw), ('HW', '1GL2스위치'))   # 비운 이름은 자동 이름으로 찾음
+        links = revision.standard_specs([sw])
+        self.assertEqual(links, {9: std})
+        self.assertEqual([(c['src'], c['after']) for c in revision._standard_changes([sw], links)], [('기준정보', std)])
+        self.assertEqual(revision._standard_changes([dict(sw, data={'spec': std})], links), [])
+        old = {'host': '1G L2 스위치', 'maker': 'ARUBA', 'model': 'JL814A InstantON 1830', 'spec': sw['data']['spec'],
+               'use': '', 'qty': 1, 'origin': 'existing'}
+        doc = dict(old, model='1830 (JL814A)', spec='10/100/1000 RJ45 ×48, 1G SFP ×4', use='1G 내부망 스위치')
+        ch, notes = revision._diff_hw_table([old], [doc], [sw], links)
+        self.assertEqual([(c['path'], c['after']) for c in ch], [('data.ppt_use', '1G 내부망 스위치')])
+        self.assertEqual([(i['label'], i['value']) for i in notes[0]['items']], [('모델', 'JL814A InstantON 1830'), ('Spec', std)])
+        # 엑셀에서 Spec 표기를 바꿔도 표준이 있으면 변경이 아님
+        self.assertEqual(revision._diff_items([sw], [dict(sw, data={'spec': '1G*48'})], [], [sw], 'xlsx', links), [])
+        # 아예 다른 모델로 고친 것은 확인할 것
+        ch, notes = revision._diff_hw_table([old], [dict(old, model='S5248F-ON')], [sw], links)
+        self.assertEqual([(c['path'], bool(c['caution'])) for c in ch], [('model', True)])
+        self.assertEqual(notes, [])
+
+    def test_switch_kind_from_name(self):
+        """스위치 유형은 장비 이름의 속도로 (Spec의 업링크 25GbE 때문에 1G가 25G L3로 읽히던 것)"""
+        from .ppt_read import _nw_kind
+        self.assertEqual(_nw_kind('1G L2 스위치', 'RJ45(10/100/1000)*48 & SFP(1/10/25GbE)*4'), '1G L2 Switch')
+        self.assertEqual(_nw_kind('10G L2 Switch', 'SFP(1/10/25G)*48'), '10G L2 Switch')
+        self.assertEqual(_nw_kind('Private Switch', 'SFP(1/10/25G)*48'), '25G L3 Switch')
