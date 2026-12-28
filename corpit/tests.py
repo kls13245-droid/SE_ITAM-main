@@ -145,6 +145,14 @@ class AssetRuleTest(Base):
         b.refresh_from_db()
         self.assertEqual(b.status, 'DISPOSED')
 
+    def test_update_with_stale_object_keeps_status(self):
+        a = self.make()
+        stale = CorpAsset.objects.get(id=a.id)
+        self.ev(a, kind='OUT_ASSIGN', location=self.office.id, user_name='홍')
+        sv.update_asset(stale, {'memory': '64GB'}, self.user)
+        a.refresh_from_db()
+        self.assertEqual((a.status, a.location, a.user_name, a.memory), ('ASSIGNED', self.office, '홍', '64GB'))
+
     def test_update_does_not_touch_status(self):
         a = self.make()
         sv.update_asset(a, {'status': 'DISPOSED', 'team': '인프라팀', 'manager_sub': '강민수', 'memory': '32GB'}, self.user)
@@ -239,7 +247,8 @@ class ApiTest(Base):
     def test_flow(self):
         self.c.login(username='js', password='pw')
         r = self.c.post('/api/corpit/assets/', {'kind': 'notebook', 'serial_number': 'NB1', 'team': '전산팀',
-                                                'manager_main': '박정식', 'location': self.wh.id}, content_type='application/json')
+                                                'manager_main': '박정식', 'location': self.wh.id, 'date': '2026-12-01'},
+                   content_type='application/json')
         self.assertEqual(r.status_code, 200, r.content)
         aid = r.json()['asset']['id']
         r = self.c.post(f'/api/corpit/assets/{aid}/events/', {'kind': 'OUT_ASSIGN', 'location': self.office.id,
@@ -311,3 +320,64 @@ class ApiTest(Base):
         self.assertEqual(r.json()['racks'][0]['assets'][0]['start_u'], 4)
         r = self.c.get('/api/corpit/pm/due/')
         self.assertEqual(r.status_code, 200)
+
+
+class HomeVendorTest(Base):
+    """사내 전산 현황 (2026-12-29)"""
+    def setUp(self):
+        super().setUp()
+        self.c = Client()
+        self.c.login(username='js', password='pw')
+
+    def test_default_vendor_rows(self):
+        from .models import CorpVendor
+        self.assertEqual(list(CorpVendor.objects.values_list('category', flat=True)), ['서버', 'NETWORK', 'GW'])
+
+    def test_vendor_crud_and_move(self):
+        url = '/api/corpit/vendors/'
+        r = self.c.post(url, {'category': '보안', 'company': 'A사', 'sales_name': '김영업', 'sales_phone': '010-1111-2222',
+                              'maint_name': '이유지', 'maint_phone': '02-123-4567 (내선 3)'}, content_type='application/json')
+        self.assertEqual(r.status_code, 200, r.content)
+        rows = r.json()['vendors']
+        self.assertEqual([v['category'] for v in rows], ['서버', 'NETWORK', 'GW', '보안'])
+        vid = rows[-1]['id']
+        self.assertEqual(rows[-1]['maint_phone'], '02-123-4567 (내선 3)')
+        r = self.c.post(f'{url}{vid}/move/', {'dir': 'up'}, content_type='application/json')
+        self.assertEqual([v['category'] for v in r.json()['vendors']], ['서버', 'NETWORK', '보안', 'GW'])
+        r = self.c.post(f'/api/corpit/vendors/{rows[0]["id"]}/move/', {'dir': 'up'}, content_type='application/json')
+        self.assertEqual(r.json()['vendors'][0]['category'], '서버')       # 맨 위는 그대로
+        r = self.c.put(f'{url}{vid}/', {'company': 'B사', 'note': '24시간'}, content_type='application/json')
+        v = [x for x in r.json()['vendors'] if x['id'] == vid][0]
+        self.assertEqual((v['company'], v['note'], v['sales_name']), ('B사', '24시간', '김영업'))
+        self.assertEqual(self.c.put(f'{url}{vid}/', {'category': ' '}, content_type='application/json').status_code, 400)
+        self.assertEqual(self.c.post(url, {'category': 'network'}, content_type='application/json').status_code, 400)
+        r = self.c.delete(f'{url}{vid}/')
+        self.assertEqual(len(r.json()['vendors']), 3)
+
+    def test_home_counts(self):
+        a = self.make()
+        self.ev(a, kind='OUT_ASSIGN', location=self.office.id, user_name='홍', date='2026-01-01')
+        sv.update_asset(a, {'pm_cycle_months': 3}, self.user)
+        s = self.make(kind='server', serial_number='S1')
+        self.ev(s, kind='OUT_SERVER', location=self.room.id, rack=self.rack.id, start_u=1)
+        s2 = self.make(kind='server', serial_number='S2')
+        self.ev(s2, kind='OUT_SERVER', location=self.room.id)
+        self.make(serial_number='X9')
+        d = self.c.get('/api/corpit/home/').json()
+        self.assertEqual(d['counts']['INSERVICE'], 2)
+        self.assertEqual(d['counts']['ASSIGNED'], 1)
+        self.assertEqual(d['counts']['STOCK'], 1)
+        self.assertEqual(d['pm']['over'], 1)
+        room = [x for x in d['places'] if x['id'] == self.room.id][0]
+        self.assertEqual((room['servers'], room['racked']), (2, 1))
+        office = [x for x in d['places'] if x['id'] == self.office.id][0]
+        self.assertEqual(office['pcs'], 1)
+        wh = [x for x in d['places'] if x['id'] == self.wh.id][0]
+        self.assertEqual(wh['stock'], 1)
+        self.assertEqual(len(d['vendors']), 3)
+        self.assertEqual(d['alerts'], [])          # 수집 준비 중 — 자리만
+
+    def test_login_required(self):
+        c = Client()
+        self.assertEqual(c.get('/api/corpit/home/').status_code, 401)
+        self.assertEqual(c.get('/api/corpit/vendors/').status_code, 401)

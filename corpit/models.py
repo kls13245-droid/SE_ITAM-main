@@ -134,3 +134,26 @@ class CorpPM(models.Model):
     class Meta:
         ordering = ['-date', '-id']
         verbose_name = verbose_name_plural = "사내 전산 PM"
+
+
+class CorpVendor(models.Model):
+    """사내 전산 외주 항목별 대표 연락처 (2026-12-29 박정식) — 서버 / NETWORK / GW …"""
+    category = models.CharField(max_length=50, unique=True, verbose_name="항목")
+    company = models.CharField(max_length=100, blank=True, verbose_name="업체명")
+    sales_name = models.CharField(max_length=50, blank=True, verbose_name="영업 담당")
+    sales_phone = models.CharField(max_length=100, blank=True, verbose_name="영업 전화")
+    maint_name = models.CharField(max_length=50, blank=True, verbose_name="유지보수 담당")
+    maint_phone = models.CharField(max_length=100, blank=True, verbose_name="유지보수 전화")
+    note = models.CharField(max_length=300, blank=True, verbose_name="메모")
+    order = models.PositiveIntegerField(default=0, verbose_name="순서")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="수정 시각")
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name='+', verbose_name="수정한 사람")
+    history = HistoricalRecords()
+
+    class Meta:
+        ordering = ['order', 'id']
+        verbose_name = verbose_name_plural = "사내 전산 외주 연락처"
+
+    def __str__(self):
+        return self.category

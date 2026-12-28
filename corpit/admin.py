@@ -1,7 +1,7 @@
 from django.contrib import admin
 from simple_history.admin import SimpleHistoryAdmin
 
-from .models import CorpAsset, CorpEvent, CorpLocation, CorpPM, CorpRack
+from .models import CorpAsset, CorpEvent, CorpLocation, CorpPM, CorpRack, CorpVendor
 
 
 @admin.register(CorpAsset)
@@ -15,3 +15,4 @@ admin.site.register(CorpLocation, SimpleHistoryAdmin)
 admin.site.register(CorpRack, SimpleHistoryAdmin)
 admin.site.register(CorpEvent)
 admin.site.register(CorpPM)
+admin.site.register(CorpVendor, SimpleHistoryAdmin)

@@ -10,6 +10,8 @@ GET  /api/corpit/events/                  입출고 이력 (최근 500)
 GET/POST, PUT/DELETE /api/corpit/locations/[<id>/]   위치
 GET/POST, PUT/DELETE /api/corpit/racks/[<id>/]       랙 (?location= 이면 실장 장비 포함)
 POST /api/corpit/import/  ·  GET /api/corpit/import/template/   엑셀 입고
+GET  /api/corpit/home/                    현황: 상태별 수·PM 지남/임박·위치별 현황·H/W 경고(수집 준비 중, 빈 목록)·외주 연락처 (2026-12-29)
+GET/POST, PUT/DELETE /api/corpit/vendors/[<id>/]  외주 항목별 대표 연락처 · POST vendors/<id>/move/ {dir: up|down}
 POST /api/corpit/from-intake/<사내 입고 장비 id>/  납품 미진행 장비 → 재고 {location, team, manager_main, manager_sub, kind}
 """
 from django.db.models import Count, Q
@@ -19,7 +21,7 @@ from assets.views import api, body, require_admin_confirm
 
 from . import excel as xl
 from . import services as sv
-from .models import CorpAsset, CorpEvent, CorpLocation, CorpRack
+from .models import CorpAsset, CorpEvent, CorpLocation, CorpRack, CorpVendor
 
 ASSET_REL = ('location', 'rack', 'rack__location')
 
@@ -173,3 +175,31 @@ def from_intake(request, server_id):
     from intake.models import IntakeServer
     a = sv.from_intake(IntakeServer.objects.get(id=server_id), body(request), request.user)
     return _asset_resp(a)
+
+
+@api('GET')
+def home(request):
+    return JsonResponse(sv.home_summary())
+
+
+@api('GET', 'POST')
+def vendors(request):
+    if request.method == 'POST':
+        sv.save_vendor(None, body(request), request.user)
+    return JsonResponse({'vendors': sv.vendors()})
+
+
+@api('PUT', 'DELETE')
+def vendor_detail(request, vendor_id):
+    v = CorpVendor.objects.get(id=vendor_id)
+    if request.method == 'PUT':
+        sv.save_vendor(v, body(request), request.user)
+    else:
+        v.delete()
+    return JsonResponse({'vendors': sv.vendors()})
+
+
+@api('POST')
+def vendor_move(request, vendor_id):
+    sv.move_vendor(CorpVendor.objects.get(id=vendor_id), (body(request).get('dir') or 'down'))
+    return JsonResponse({'vendors': sv.vendors()})
