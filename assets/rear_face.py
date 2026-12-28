@@ -15,6 +15,13 @@
     <DATA_DIR>/rear_faces/models/<제조사>/<파일>.webp
     <DATA_DIR>/rear_faces/models/index-*.json   (선택) 덧붙인 목록 (2026-12-24). 같은 그림 파일을 다른 모델 이름으로 다시 써도 됨
 장비 모델명으로 맞는 그림이 있으면 그 그림·슬롯 위치를, 없으면 위의 공용 사진을 쓴다 (매칭 규칙은 rack_faces.match 와 같음).
+
+(2026-12-28 강민수) 카드 실물 그림 — Visio 스텐실의 보드 카드(FlexLOM·OCP3·NDC)와 포트 그림:
+    <DATA_DIR>/rear_faces/cards/index.json     [{vendor: 'HPE', form: 'flr|ocp3|ndc', card: 'nic1g4', name: '366FLR', file, ports: [[x,y,w,h]%…]}]
+    <DATA_DIR>/rear_faces/cards/<제조사>/<파일>.webp
+    <DATA_DIR>/rear_faces/cards/ports/rj45.webp, sfp.webp   PCIe 카드(Riser) 포트 칸에 쓰는 실제 포트 그림
+  보드 카드 슬롯(이름이 FLOM·OCP·NDC)에 맞는 카드가 들어가면 그 그림을, Riser 카드는 몸체를 그리고 포트만 이 그림으로.
+  없으면 지금처럼 그린 그림.
 SLOTS: 사진 크기에 대한 % (x, y, 너비, 높이). 기본값은 올린 사진(850×162, HPE DL380 계열 2U)을 재서 정함.
 Riser 아이디·슬롯은 후면 구성(rear.py)과 같다: r1 = 왼쪽 Riser(3슬롯), r2 = 가운데 Riser(3슬롯), r3 = 아래 슬롯 2개.
 """
@@ -131,3 +138,53 @@ def save_photo(upload):
         (folder() / f'server{e}').unlink(missing_ok=True)
     (folder() / f'server{ext}').write_bytes(data)
     return meta()
+
+
+# ---------------------------------------------------------------------------
+# 카드 실물 그림 (2026-12-28 강민수)
+# ---------------------------------------------------------------------------
+_cards = {'mtime': None, 'items': []}
+CARD_FORMS = ('flr', 'ocp3', 'ndc')
+
+
+def card_folder():
+    return folder() / 'cards'
+
+
+def card_items():
+    """보드 카드 그림 목록 (그림 파일이 있는 것만)"""
+    from .rack_faces import index_files, read_index
+    files = index_files(card_folder())
+    try:
+        mtime = tuple((f.name, f.stat().st_mtime) for f in files)
+    except OSError:
+        mtime = None
+    if not files or mtime is None:
+        _cards.update(mtime=None, items=[])
+        return []
+    if _cards['mtime'] != mtime:
+        items = []
+        for e in read_index(files):
+            ports = e.get('ports')
+            if (e.get('form') in CARD_FORMS and e.get('card') and isinstance(ports, list) and ports
+                    and all(isinstance(p, list) and len(p) == 4 for p in ports) and card_image_path(e.get('file'))):
+                items.append({k: e.get(k) for k in ('vendor', 'form', 'card', 'name', 'file', 'ports', 'stencil')})
+        _cards.update(mtime=mtime, items=items)
+    return _cards['items']
+
+
+def card_image_path(rel):
+    base = card_folder().resolve()
+    p = (base / (rel or '')).resolve()
+    if base not in p.parents or p.suffix.lower() not in EXTS or not p.is_file():
+        return None
+    return p
+
+
+def cards_meta():
+    """화면에 보낼 카드 그림 목록 + 포트 그림 (없으면 빈 목록 → 그린 그림)"""
+    items = card_items()
+    ports = {k: f'ports/{k}.webp' for k in ('rj45', 'sfp') if card_image_path(f'ports/{k}.webp')}
+    files = [card_image_path(e['file']) for e in items] + [card_image_path(v) for v in ports.values()]
+    version = int(max((f.stat().st_mtime for f in files if f), default=0))
+    return {'items': items, 'ports': ports, 'version': version}

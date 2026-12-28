@@ -189,3 +189,32 @@ class RearFacePhotoTest(TestCase):
         self.assertEqual(get('PowerEdge R470')['file'], 'Dell/r470.webp')
         self.assertEqual((get('R360')['file'], len(get('R360')['layout']['risers'][0]['slots'])), ('Dell/r650.webp', 1))
         self.assertEqual(get('R650')['model_face'], 'R650')              # 원래 목록은 그대로
+
+    def test_stencil_cards(self):
+        """2026-12-28 강민수: 카드 실물 그림 — 데이터 폴더 rear_faces/cards 에 있을 때만, 그림 파일·포트 위치가 맞는 것만"""
+        import json as _json
+        from assets import rear_face
+        self.assertEqual(self.c.get('/api/rear-face/cards/').json(), {'items': [], 'ports': {}, 'version': 0})
+        base = rear_face.folder() / 'cards'
+        (base / 'HPE').mkdir(parents=True)
+        (base / 'ports').mkdir()
+        webp = b'RIFF0000WEBPVP8 '
+        (base / 'HPE' / '366FLR.webp').write_bytes(webp)
+        (base / 'ports' / 'rj45.webp').write_bytes(webp)
+        (base / 'index.json').write_text(_json.dumps([
+            {'vendor': 'HPE', 'form': 'flr', 'card': 'nic1g4', 'name': '366FLR', 'file': 'HPE/366FLR.webp',
+             'ports': [[1, 5, 20, 75], [27, 5, 20, 75], [52, 5, 20, 75], [78, 5, 20, 75]]},
+            {'vendor': 'HPE', 'form': 'flr', 'card': 'nic10g2', 'name': '560FLR', 'file': 'HPE/없음.webp', 'ports': [[1, 1, 1, 1]]},
+            {'vendor': 'HPE', 'form': 'pcie', 'card': 'nic1g4', 'name': '이상한 종류', 'file': 'HPE/366FLR.webp', 'ports': [[1, 1, 1, 1]]},
+            {'vendor': 'HPE', 'form': 'flr', 'card': 'nic1g2', 'name': '포트 없음', 'file': 'HPE/366FLR.webp', 'ports': []},
+        ]), encoding='utf-8')
+        m = self.c.get('/api/rear-face/cards/').json()
+        self.assertEqual([e['name'] for e in m['items']], ['366FLR'])
+        self.assertEqual(m['ports'], {'rj45': 'ports/rj45.webp'})
+        self.assertGreater(m['version'], 0)
+        img = self.c.get('/api/rear-face/img/', {'card': 'HPE/366FLR.webp'})
+        self.assertEqual((img.status_code, img['Content-Type']), (200, 'image/webp'))
+        # 카드 폴더 밖은 못 받음
+        (rear_face.folder() / 'secret.webp').write_bytes(webp)
+        self.assertEqual(self.c.get('/api/rear-face/img/', {'card': '../secret.webp'}).status_code, 404)
+        self.assertEqual(Client().get('/api/rear-face/cards/').status_code, 401)
