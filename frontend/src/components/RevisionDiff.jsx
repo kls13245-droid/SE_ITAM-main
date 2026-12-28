@@ -1,51 +1,72 @@
 import { useEffect, useMemo, useState } from 'react';
-import { GitCompare, Loader2, X, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { ArrowRight, CheckCircle2, ChevronDown, GitCompare, HelpCircle, Loader2, X } from 'lucide-react';
 import { apiJson, jsonBody } from '../api/client';
 
 /*
- * 수정본 바뀐 값 (2026-12-11, reviews/revision.py)
- *  사람이 고친 PPT·엑셀(수정본)과 같은 버전 원본을 비교한 결과를 보여 주고, 고른 것만 ITAM에 반영한다.
- *   - 원본: 그 버전을 만들 때 값 / 수정본: 사람이 고친 값 / 지금 ITAM: 지금 DB 값
- *   - 파일 버전 수정본(v0.5, 2026-12-15): 기본은 앞 버전 수정본(v0.4)과 비교, '원본과 비교'로 바꿀 수 있음
- *   - 충돌: 만든 뒤 ITAM에서도 그 칸을 바꿈 → 기본 선택 안 함
- *   - 확인 필요: 반영 전 확인할 것이 있는 항목 (배포용 엑셀 License 합계 수량, 줄 삭제 등) → 기본 선택 안 함
- *   - 올리기 전 확인 (2026-12-15, check): 파일을 고르면 아직 올리지 않은 채로 비교만 보여 주고,
- *     '올리기'를 눌러야 기준 파일이 바뀐다. 닫으면 아무것도 바뀌지 않음
+ * 수정본 비교 (2026-12-11, reviews/revision.py · 2026-12-28 장비별 화면으로 바꿈)
+ *  수정본을 올리는 것은 '이제부터 이 버전이 기준'이라는 뜻이므로, 바뀐 값은 기본으로 모두 ITAM에 적용한다.
+ *   - 확인할 것: 사람이 정해야 하는 칸만 위에 모음 (ITAM에서도 바뀜 · 값/줄이 지워짐 · PPT와 엑셀이 다름).
+ *     고르지 않으면 지금 ITAM 값을 유지한다
+ *   - 적용할 변경: 장비마다 한 묶음, '전 → 후'로 보여 줌. 빼고 싶은 것만 체크를 푼다
+ *   - 바뀌지 않은 장비는 개수만 표시
+ *   - 올리기 전 확인 (2026-12-15, check): 적용을 눌러야 기준 파일이 바뀐다. 닫으면 아무것도 바뀌지 않음
  */
-const STATUS = {
-  ok: ['반영 가능', 'bg-emerald-50 text-emerald-700 border-emerald-200'],
-  conflict: ['양쪽 변경', 'bg-red-50 text-red-600 border-red-200'],
-  gone: ['반영 불가', 'bg-slate-100 text-slate-500 border-slate-200'],
+const NONE = '(없음)';
+const picks = (r) => new Set((r?.changes || []).filter(c => c.pick).map(c => c.key));
+
+function Change({ c }) {
+  if (c.type === 'add') return <span className="text-emerald-700 font-medium break-words">{c.after}</span>;
+  if (c.type === 'remove') return <span className="text-red-600 font-medium">이 줄을 삭제</span>;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+      <span className={`break-all ${c.current === NONE ? 'text-slate-400' : 'text-slate-500 line-through decoration-slate-300'}`}>{c.current === NONE ? '비어 있음' : c.current}</span>
+      <ArrowRight size={14} className="text-slate-400 shrink-0" aria-label="바뀜" />
+      <span className={`font-semibold break-all ${c.after === NONE ? 'text-red-600' : 'text-violet-700'}`}>{c.after === NONE ? '값 지움' : c.after}</span>
+    </span>
+  );
+}
+
+const whyOf = (list) => {
+  const c = list[0];
+  if (list.length > 1) return 'PPT와 엑셀에 서로 다른 값이 적혀 있습니다.';
+  if (c.status === 'conflict') return '수정본을 고치는 동안 ITAM에서도 이 칸을 바꿨습니다.';
+  if (c.type === 'remove') return `수정본에 이 장비가 없습니다. ${c.caution || ''}`;
+  if (c.erase) return '수정본에서 값을 찾지 못했습니다. 일부러 지운 것이 맞는지 확인해 주세요.';
+  return c.caution;
 };
 
 export default function RevisionDiff({ caseId, output = {}, initialReport = null, onClose, onApplied, showToast, beforeApply, check = null }) {
   const [report, setReport] = useState(initialReport);
-  const [picked, setPicked] = useState(() => new Set((initialReport?.changes || []).filter(c => c.pick).map(c => c.key)));
+  const [picked, setPicked] = useState(() => picks(initialReport));
   const [busy, setBusy] = useState(false);
   const [base, setBase] = useState(null);   // null = 처음 받은 결과, 'prev' = 앞 버전 수정본(있으면), 'orig' = ITAM이 만든 원본
+  const [ver, setVer] = useState('');       // 원본 버전 고르기 (예전 파일·파일 이름을 바꿔 원본을 못 찾았을 때)
+  const load = (r) => { setReport(r); setPicked(picks(r)); };
 
   useEffect(() => {
     if (initialReport && base === null) return;
     (check ? check.reload(base === 'orig' ? 'orig' : '') : apiJson(`/api/reviews/${caseId}/revision/${output.id}/${base === 'orig' ? '?base=orig' : ''}`))
-      .then(r => { setReport(r); setPicked(new Set(r.changes.filter(c => c.pick).map(c => c.key))); })
+      .then(r => { setReport(r); setPicked(picks(r)); })
       .catch(err => { showToast(err.message, 'error'); onClose(); });
   }, [caseId, output.id, initialReport, showToast, onClose, base, check]);
 
-  const groups = useMemo(() => {
-    const g = {};
-    (report?.changes || []).forEach(c => { (g[c.group] = g[c.group] || []).push(c); });
-    return Object.entries(g);
+  // 확인할 것(같은 칸은 한 묶음)과 장비별 변경
+  const { asks, devices } = useMemo(() => {
+    const a = {}, d = {};
+    (report?.changes || []).forEach(c => {
+      if (c.ask) (a[c.base_key] = a[c.base_key] || []).push(c);
+      else (d[c.item_id ? `i${c.item_id}` : c.key] = d[c.item_id ? `i${c.item_id}` : c.key] || []).push(c);
+    });
+    return { asks: Object.values(a), devices: Object.values(d) };
   }, [report]);
 
   const toggle = (k) => setPicked(s => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
-  // 올리기 전 확인: 올리기만 / 올리고 고른 것 반영
-  // 2026-12-21: 체크하지 않은 값은 ITAM 화면에 들어가지 않아 다음 만들기 때 ITAM 값으로 덮임 → 올리기 전에 한 번 묻는다
+  const choose = (list, key) => setPicked(s => { const n = new Set(s); list.forEach(c => n.delete(c.key)); if (key) n.add(key); return n; });
+
   const commit = async (withKeys) => {
-    const left = (report?.changes || []).filter(c => c.can_apply && !(withKeys && picked.has(c.key)));
-    if (left.length && !window.confirm(
-      `${withKeys ? '체크하지 않은' : '바뀐 값'} ${left.length}건은 ITAM에 반영되지 않습니다.\n`
-      + `구매 사양 화면은 그대로이고, 이대로 'PPT·엑셀 만들기'를 누르면 이 값들은 지금 ITAM 값으로 다시 덮입니다.\n`
-      + `(${left.slice(0, 5).map(c => `${c.target} ${c.label}`).join(', ')}${left.length > 5 ? ` 외 ${left.length - 5}건` : ''})\n\n그래도 올릴까요?`)) return;
+    const n = (report?.changes || []).filter(c => c.can_apply).length;
+    if (!withKeys && n && !window.confirm(
+      `바뀐 값 ${n}건을 ITAM에 적용하지 않고 파일만 올립니다.\n다음 'PPT·엑셀 만들기'에서는 이 값들이 지금 ITAM 값으로 다시 덮입니다.\n\n그래도 파일만 올릴까요?`)) return;
     setBusy(true);
     try {
       if (beforeApply) await beforeApply();
@@ -57,168 +78,166 @@ export default function RevisionDiff({ caseId, output = {}, initialReport = null
     try {
       if (beforeApply) await beforeApply();
       const d = await apiJson(`/api/reviews/${caseId}/revision/${output.id}/apply/`, jsonBody('POST', { keys: [...picked], base: base === 'orig' ? 'orig' : undefined }));
-      showToast(`${d.applied}건을 ITAM에 반영했습니다.`);
-      setReport(d.report);
-      setPicked(new Set(d.report.changes.filter(c => c.pick).map(c => c.key)));
+      showToast(`${d.applied}건을 ITAM에 적용했습니다.`);
+      load(d.report);
       onApplied(d.case);
     } catch (err) { showToast(err.message, 'error'); } finally { setBusy(false); }
   };
-
-  const kinds = report?.kinds || [];
-  const kindLabel = kinds.map(k => (k === 'xlsx' ? '배포용 엑셀' : 'PPT')).join(' + ') || 'PPT';
-  const both = kinds.length > 1;
-  const fileVer = report?.file_version || output.file_version;
-  const plan = check?.plan;
-  const baseLabel = report?.base === 'edit' ? report.base_label : (report?.version ? `v${report.version}` : '');
-  // 원본 버전 고르기 (예전 파일·파일 이름을 바꿔 원본을 못 찾았을 때)
-  const [ver, setVer] = useState('');
   const chooseVersion = async () => {
     if (!ver) return;
     setBusy(true);
     try {
       const d = await apiJson(`/api/reviews/${caseId}/revision/${output.id}/version/`, jsonBody('POST', { version: ver }));
-      setReport(d.report);
-      setPicked(new Set(d.report.changes.filter(c => c.pick).map(c => c.key)));
+      load(d.report);
       onApplied(d.case);
       showToast(`v${ver} 원본과 비교했습니다.`);
     } catch (err) { showToast(err.message, 'error'); } finally { setBusy(false); }
   };
+
+  const plan = check?.plan;
+  const kindLabel = (report?.kinds || []).map(k => (k === 'xlsx' ? '배포용 엑셀' : 'PPT')).join(' + ') || 'PPT';
+  const v = report?.file_version || output.file_version || report?.version || output.version;
+  const name = v ? `v${v} 수정본` : '이 수정본';
+  const baseLabel = report?.base === 'edit' ? report.base_label : (report?.version ? `v${report.version}` : '원본');
+  const kept = asks.filter(l => !l.some(c => picked.has(c.key))).length;
+  const touched = new Set((report?.changes || []).filter(c => c.item_id).map(c => c.item_id)).size;
+  const same = report?.total != null ? report.total - touched : null;
+  const added = (report?.changes || []).filter(c => c.type === 'add').length;
+  const changed = devices.filter(l => l[0].type !== 'add').length;
+  const box = 'text-sm bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-slate-600';
+
   return (
     <div className="fixed inset-0 z-[90] bg-slate-900/40 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={check ? '수정본 올리기 전 확인' : '수정본 바뀐 값'}>
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[90vh] flex flex-col">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col">
         <div className="px-6 py-4 border-b border-slate-100 flex items-start gap-3">
-          <GitCompare size={20} className="text-amber-600 mt-0.5" />
+          <GitCompare size={20} className="text-violet-600 mt-1 shrink-0" />
           <div className="flex-1 min-w-0">
-            <div className="text-lg font-bold text-slate-800">{check ? '수정본 올리기 전 확인' : '수정본 바뀐 값'}{fileVer ? ` · v${fileVer} 수정본` : (report?.version || output.version) ? ` · v${report?.version || output.version}` : ''} {kindLabel}</div>
+            <div className="text-lg font-bold text-slate-800">{check ? `${name}을 새 기준으로 적용합니다` : `${name}에서 바뀐 값`}</div>
             <p className="text-sm text-slate-500 mt-0.5">
-              {check
-                ? <><b className="text-amber-700">아직 올리지 않았습니다.</b> {baseLabel || '원본'}과 비교한 결과를 확인하고 아래 '올리기'를 눌러야 기준 파일이 바뀝니다. 닫으면 아무것도 바뀌지 않습니다.</>
-                : <>{baseLabel || '원본'}과 비교해 사람이 고친 칸입니다. <b className="text-slate-700">체크한 것만 ITAM에 반영</b>하고, 나머지는 수정본 파일에만 남습니다.</>}
-              {report?.basis && <span className="block text-xs text-slate-400 mt-0.5">비교 기준: {report.basis}{check ? '' : ' · 수정본은 다음 만들기의 기준 파일이 됩니다.'}</span>}
+              {check ? `${baseLabel}에서 바뀐 내용을 ITAM에 넣고, 다음 만들기${plan?.next_version ? `(v${plan.next_version})` : ''}부터 이 ${kindLabel}을 바탕으로 씁니다. 아직 올리지 않았습니다.`
+                : `${baseLabel}과 비교해 아직 ITAM과 다른 값입니다.`}
             </p>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100" aria-label="닫기"><X size={18} /></button>
         </div>
-        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+
+        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-5">
           {!report ? <div className="py-10 text-center text-slate-400"><Loader2 className="inline animate-spin" /> 비교하는 중…</div> : (
             <>
-              {plan && (
-                <div className="text-sm bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 space-y-0.5">
-                  <div><span className="text-amber-800 font-medium">올릴 파일</span> · {plan.files.map(f => `${f.name} (${f.label})`).join(', ')}</div>
-                  <div><span className="text-amber-800 font-medium">버전</span> · {plan.file_version ? <>v{plan.file_version} 수정본 (ITAM 원본 v{plan.version || '?'}에서 이어짐)</> : plan.version ? <>v{plan.version} 수정본</> : '알 수 없음 (올린 뒤 원본 버전을 고를 수 있습니다)'}
-                    {plan.low && <span className="text-red-600"> · 이미 있는 v{plan.low}보다 낮은 번호입니다. 파일 이름을 확인해 주세요.</span>}</div>
-                  <div><span className="text-amber-800 font-medium">올리면</span> · 다음 만들기의 기준 {plan.files.map(f => f.label).join('·')}이 이 파일로 바뀌고, 다음 만들기는 v{plan.next_version}입니다.
-                    {plan.paired && <> 먼저 올린 {plan.paired_with} 수정본과 한 세트로 묶습니다.</>}</div>
-                </div>
-              )}
+              {plan?.low && <div className="text-sm bg-red-50 border border-red-200 text-red-700 rounded-lg px-3 py-2">이미 있는 v{plan.low}보다 낮은 번호입니다. 파일 이름의 버전을 확인해 주세요.</div>}
               {report.need_version && !check && (
                 <div className="flex flex-wrap items-center gap-2 text-sm bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                   <span className="text-amber-800 font-medium">어느 버전을 고친 파일인가요?</span>
-                  <select value={ver} onChange={(e) => setVer(e.target.value)} aria-label="원본 버전"
-                    className="border border-amber-300 rounded-md px-2 py-1 bg-white text-sm">
+                  <select value={ver} onChange={(e) => setVer(e.target.value)} aria-label="원본 버전" className="border border-amber-300 rounded-md px-2 py-1 bg-white text-sm">
                     <option value="">원본 버전 고르기</option>
-                    {(report.versions || []).map(v => <option key={v} value={v}>v{v} 만든 자료</option>)}
+                    {(report.versions || []).map(x => <option key={x} value={x}>v{x} 만든 자료</option>)}
                   </select>
-                  <button onClick={chooseVersion} disabled={!ver || busy}
-                    className="px-3 py-1 rounded-md bg-amber-600 text-white text-sm font-medium disabled:opacity-50">이 버전과 비교</button>
+                  <button onClick={chooseVersion} disabled={!ver || busy} className="px-3 py-1 rounded-md bg-amber-600 text-white text-sm font-medium disabled:opacity-50">이 버전과 비교</button>
                 </div>
               )}
-              {report.prior_label && (
-                <div className="flex flex-wrap items-center gap-2 text-sm bg-violet-50 border border-violet-200 rounded-lg px-3 py-2">
-                  <span className="text-violet-800">비교 기준</span>
-                  <div className="inline-flex rounded-md border border-violet-200 bg-white overflow-hidden" role="group" aria-label="비교 기준">
-                    <button onClick={() => setBase('prev')} disabled={busy}
-                      className={`px-2.5 py-1 text-sm ${report.base === 'edit' ? 'bg-violet-600 text-white font-medium' : 'text-violet-700'}`}>앞 버전 ({report.prior_label})</button>
-                    <button onClick={() => setBase('orig')} disabled={busy}
-                      className={`px-2.5 py-1 text-sm ${report.base === 'orig' ? 'bg-violet-600 text-white font-medium' : 'text-violet-700'}`}>ITAM 원본 (v{report.version})</button>
+              {report.need_version && report.notes.map((n, i) => <div key={i} className={box}>{n}</div>)}
+
+              <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-slate-600">
+                <span>바뀐 장비·SW <b className="text-violet-700 text-base">{changed}</b></span>
+                <span>추가 <b className="text-emerald-700 text-base">{added}</b></span>
+                <span>확인할 것 <b className={`text-base ${asks.length ? 'text-amber-700' : 'text-slate-700'}`}>{asks.length}</b></span>
+                {same !== null && <span>그대로 <b className="text-slate-700 text-base">{same}</b></span>}
+              </div>
+
+              {asks.length > 0 && (
+                <section>
+                  <h3 className="text-sm font-bold text-amber-800 mb-2 flex items-center gap-1.5"><HelpCircle size={16} />확인할 것 {asks.length}건</h3>
+                  <div className="space-y-2">
+                    {asks.map(list => {
+                      const c = list[0];
+                      const on = list.find(x => picked.has(x.key));
+                      const btn = (active) => `px-3 py-1.5 rounded-lg border text-sm text-left break-all ${active ? 'border-violet-600 bg-violet-50 text-violet-800 font-semibold' : 'border-slate-300 bg-white text-slate-600'}`;
+                      return (
+                        <div key={c.base_key} className="border border-amber-200 bg-amber-50/50 rounded-xl px-4 py-3">
+                          <div className="text-sm"><b className="text-slate-800">{c.target}</b> <span className="text-slate-500">{c.type === 'remove' ? '삭제' : c.label}</span></div>
+                          <p className="text-sm text-slate-600 mt-0.5">{whyOf(list)}</p>
+                          <div className="flex flex-wrap gap-2 mt-2" role="group" aria-label={`${c.target} ${c.label} 선택`}>
+                            <button aria-pressed={!on} onClick={() => choose(list, null)} className={btn(!on)}>
+                              {c.type === 'remove' ? '지금처럼 두기' : c.type === 'add' ? '추가하지 않음' : `지금 ITAM: ${c.current}`}</button>
+                            {list.map(x => (
+                              <button key={x.key} aria-pressed={on === x} disabled={!x.can_apply} onClick={() => choose(list, x.key)} className={btn(on === x)}>
+                                {x.type === 'remove' ? '수정본대로 삭제' : `${list.length > 1 ? x.src : '수정본'}: ${x.after === NONE ? '값 지움' : x.after}`}</button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
-                  <span className="text-xs text-violet-700/80">{report.base === 'edit' ? '앞 버전 이후 고친 칸만 봅니다. 앞 버전에서 반영하지 않은 값은 원본과 비교해 보세요.' : 'ITAM이 만든 원본 이후 고친 칸을 모두 봅니다.'}</span>
-                </div>
+                </section>
               )}
-              {report.notes.map((n, i) => (
-                <div key={i} className="text-sm text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">{n}</div>
-              ))}
-              {groups.map(([group, rows]) => (
-                <div key={group}>
-                  <div className="text-sm font-bold text-slate-700 mb-2">{group} ({rows.length})</div>
-                  <table className="w-full text-sm border border-slate-200 rounded-lg overflow-hidden">
-                    <thead className="bg-slate-50 text-xs text-slate-500">
-                      <tr>
-                        <th className="w-10 px-2 py-2" />
-                        {both && <th className="px-2 py-2 text-left w-24">파일</th>}
-                        <th className="px-2 py-2 text-left">대상</th>
-                        <th className="px-2 py-2 text-left">항목</th>
-                        <th className="px-2 py-2 text-left">{report.base === 'edit' ? <>앞 버전 <span className="font-normal">({report.base_label})</span></> : <>원본 <span className="font-normal">({report.version ? `v${report.version}` : '처음'} 만들 때)</span></>}</th>
-                        <th className="px-2 py-2 text-left">수정본 <span className="font-normal">(사람이 고친 값)</span></th>
-                        <th className="px-2 py-2 text-left">지금 ITAM</th>
-                        <th className="px-2 py-2 text-left w-24">상태</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {rows.map(c => {
-                        const [label, cls] = c.caution && c.status === 'ok' ? ['확인 필요', 'bg-amber-50 text-amber-700 border-amber-200'] : STATUS[c.status];
-                        return (
-                          <tr key={c.key} className="border-t border-slate-100 align-top">
-                            <td className="px-2 py-2 text-center">
-                              <input type="checkbox" className="w-4 h-4 accent-violet-600" disabled={!c.can_apply}
-                                checked={picked.has(c.key)} onChange={() => toggle(c.key)} aria-label={`${c.target} ${c.label} 반영`} />
-                            </td>
-                            {both && <td className="px-2 py-2 text-xs text-slate-500 whitespace-nowrap">{c.src}</td>}
-                            <td className="px-2 py-2 font-medium text-slate-800">{c.target}</td>
-                            <td className="px-2 py-2 text-slate-600">{c.label}</td>
-                            <td className="px-2 py-2 text-slate-500 break-all">{c.before}</td>
-                            <td className="px-2 py-2 text-violet-700 font-medium break-all">{c.after}</td>
-                            <td className={`px-2 py-2 break-all ${c.status === 'conflict' ? 'text-red-600' : 'text-slate-500'}`}>{c.current}</td>
-                            <td className="px-2 py-2">
-                              <span className={`text-xs border rounded px-1.5 py-0.5 whitespace-nowrap ${cls}`}>{label}</span>
-                              {c.caution && <div className="text-xs text-amber-700 mt-1 flex gap-1"><AlertTriangle size={12} className="shrink-0 mt-0.5" />{c.caution}</div>}
-                              {c.status === 'conflict' && <div className="text-xs text-red-600 mt-1">만든 뒤 ITAM에서도 바뀐 칸입니다.</div>}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              ))}
-              {(report.gone || []).length > 0 && (
-                <details className="text-sm border border-slate-200 rounded-lg px-3 py-2 bg-slate-50">
-                  <summary className="cursor-pointer text-slate-600">참고: 지금 ITAM에 없는 장비라 반영하지 않는 값 {report.gone.length}건</summary>
-                  <p className="text-xs text-slate-500 mt-1">원본을 만든 뒤 ITAM에서 장비명을 바꿨거나 지운 장비입니다. 필요하면 구매 사양 화면에서 지금 장비에 직접 입력해 주세요.</p>
-                  <ul className="mt-1 space-y-0.5 text-slate-600">
-                    {report.gone.map((g, i) => (
-                      <li key={i}>{both && <span className="text-xs text-slate-400 mr-1">[{g.src}]</span>}<b>{g.target}</b> · {g.label}: {g.before} → <span className="text-violet-700">{g.after}</span></li>
+
+              {devices.length > 0 && (
+                <section>
+                  <h3 className="text-sm font-bold text-slate-700 mb-2">적용할 변경 <span className="font-normal text-slate-500">(지금 ITAM → 수정본)</span></h3>
+                  <div className="border border-slate-200 rounded-xl divide-y divide-slate-100">
+                    {devices.map(list => (
+                      <div key={list[0].key} className="px-4 py-3 sm:grid sm:grid-cols-[14rem_minmax(0,1fr)] gap-4">
+                        <div className="text-sm font-semibold text-slate-800 break-words">{list[0].target}
+                          {list[0].type === 'add' && <span className="ml-2 text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 rounded px-1.5 py-0.5">추가</span>}
+                        </div>
+                        <div className="space-y-1.5 mt-1 sm:mt-0">
+                          {list.map(c => (
+                            <label key={c.key} className={`flex items-start gap-2 text-sm cursor-pointer ${picked.has(c.key) ? '' : 'opacity-50'}`} title={`${c.src}에서 바뀜`}>
+                              <input type="checkbox" className="w-4 h-4 mt-0.5 accent-violet-600 shrink-0" disabled={!c.can_apply}
+                                checked={picked.has(c.key)} onChange={() => toggle(c.key)} aria-label={`${c.target} ${c.label} 적용`} />
+                              <span className="min-w-0">
+                                {c.type !== 'add' && <span className="inline-block w-24 text-slate-500 align-top">{c.label}</span>}
+                                <Change c={c} />
+                                {c.caution && <span className="block text-xs text-slate-500 mt-0.5">{c.caution}</span>}
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
                     ))}
-                  </ul>
-                </details>
+                  </div>
+                </section>
               )}
-              {report.changes.length === 0 && report.notes.length === 0 && (
-                <div className="py-8 text-center text-sm text-slate-400"><CheckCircle2 className="inline mr-1 text-emerald-500" size={16} />반영할 값이 없습니다.</div>
+
+              {!report.changes.length && !report.need_version && (
+                <div className="py-6 text-center text-sm text-slate-500"><CheckCircle2 className="inline mr-1 text-emerald-500" size={16} />ITAM 값과 다른 내용이 없습니다.</div>
               )}
+
+              <details className="group text-sm text-slate-600">
+                <summary className="cursor-pointer list-none inline-flex items-center gap-1 text-slate-500"><ChevronDown size={14} className="-rotate-90 group-open:rotate-0" />비교 정보{(report.gone || []).length > 0 ? ` · ITAM에 없는 장비의 값 ${report.gone.length}건` : ''}</summary>
+                <div className="mt-2 space-y-2">
+                  {plan && <div className={box}>올릴 파일: {plan.files.map(f => `${f.name} (${f.label})`).join(', ')}{plan.paired ? ` · 먼저 올린 ${plan.paired_with} 수정본과 한 세트로 묶습니다.` : ''}</div>}
+                  {report.basis && <div className={box}>비교 기준: {report.basis}</div>}
+                  {!report.need_version && report.notes.map((n, i) => <div key={i} className={box}>{n}</div>)}
+                  {report.prior_label && (
+                    <div className={`${box} flex flex-wrap items-center gap-2`}>무엇과 비교할까요?
+                      {[['prev', `앞 버전 (${report.prior_label})`, 'edit'], ['orig', `ITAM 원본 (v${report.version})`, 'orig']].map(([k, l, b]) => (
+                        <button key={k} onClick={() => setBase(k)} disabled={busy} className={`px-2.5 py-1 rounded-md border ${report.base === b ? 'bg-violet-600 border-violet-600 text-white' : 'border-slate-300 bg-white'}`}>{l}</button>
+                      ))}
+                    </div>
+                  )}
+                  {(report.gone || []).length > 0 && (
+                    <div className={box}>지금 ITAM에서 같은 이름의 장비를 찾지 못해 적용하지 않는 값입니다.
+                      <ul className="mt-1 space-y-0.5">{report.gone.map((g, i) => <li key={i}><b>{g.target}</b> · {g.label}: {g.before} → {g.after}</li>)}</ul>
+                    </div>
+                  )}
+                </div>
+              </details>
             </>
           )}
         </div>
-        <div className="px-6 py-4 border-t border-slate-100 flex items-center justify-between gap-3">
-          <p className="text-xs text-slate-500">반영해도 구매 사양 줄은 그대로 두고 값만 고칩니다 (랙 실장도·리소스 산정 등 구성도 편집값 유지).</p>
-          {check ? (
-            <div className="flex gap-2 shrink-0">
-              <button onClick={onClose} disabled={busy} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 text-sm">취소 (올리지 않음)</button>
-              <button onClick={() => commit(false)} disabled={busy || !report}
-                className="px-4 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 text-sm font-medium disabled:opacity-50">올리기만 (반영 없이)</button>
-              <button onClick={() => commit(true)} disabled={busy || !report || picked.size === 0}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 text-white text-sm font-bold disabled:opacity-50">
-                {busy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />} 올리고 고른 {picked.size}건 반영
-              </button>
-            </div>
-          ) : (
-          <div className="flex gap-2 shrink-0">
-            <button onClick={onClose} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 text-sm">닫기</button>
-            <button onClick={apply} disabled={busy || picked.size === 0}
+
+        <div className="px-6 py-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-slate-500">{kept > 0 ? `확인할 것 ${kept}건은 지금 ITAM 값을 유지합니다.` : '랙 실장도·리소스 산정 편집값은 그대로 유지됩니다.'}</p>
+          <div className="flex flex-wrap gap-2 shrink-0">
+            {check && report?.changes.length > 0 && <button onClick={() => commit(false)} disabled={busy} className="px-3 py-2 text-slate-500 text-sm underline underline-offset-2 disabled:opacity-50">파일만 올리기</button>}
+            <button onClick={onClose} disabled={busy} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-600 text-sm">{check ? '취소' : '닫기'}</button>
+            <button onClick={check ? () => commit(true) : apply} disabled={busy || !report || (!check && !picked.size)}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 text-white text-sm font-bold disabled:opacity-50">
-              {busy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />} 고른 {picked.size}건 ITAM에 반영
+              {busy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+              {check ? `${v ? `v${v}` : '수정본'} 기준으로 적용${picked.size ? ` (${picked.size}건)` : ''}` : `${picked.size}건 ITAM에 적용`}
             </button>
           </div>
-          )}
         </div>
       </div>
     </div>
