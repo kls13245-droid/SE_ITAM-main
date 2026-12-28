@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Plus, Edit, Trash2, Loader2, ArrowRight, CheckCircle2, AlertTriangle, MoveRight, MapPin, LayoutGrid, Server, Image as ImageIcon } from 'lucide-react';
 import { faceKey, readFacePref, useRackFaces, writeFacePref } from './rackFaces';
+import KvmFace from './KvmFace';
 import RackMoveModal from './RackMoveModal';
 import { apiJson, jsonBody } from '../api/client';
 import MenuIcon from './MenuIcon';
@@ -268,6 +269,21 @@ export default function RackBoard({ building, siteData = [], shown = [], onShowR
                   {(rack.servers || []).filter((s) => s.start_u != null).map((s) => {
                     const size = s.size_u || 1;
                     const dragging = drag?.server.id === s.id;
+                    if (s.specs?.asset_type === 'kvm') {   // KVM 은 랙 크게 보기와 같은 KVM 콘솔 그림 (2026-12-28)
+                      const h = size * PX - 2;
+                      return (
+                        <button key={s.id} draggable title={`KVM${s.hostname ? ` · ${s.hostname}` : ''} · U${s.start_u}`}
+                          onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(s.id)); setDrag({ server: s, rack, where: x }); }}
+                          onDragEnd={() => { setDrag(null); setHover(null); }}
+                          onClick={() => onOpenServer(rack, s, x.b, x.c)}
+                          className={`absolute left-1 right-1 rounded-[2px] overflow-hidden cursor-grab bg-slate-900 hover:ring-2 hover:ring-blue-400 ${dragging ? 'opacity-35 outline outline-2 outline-dashed outline-slate-400' : ''}`}
+                          style={{ top: (total - (s.start_u + size - 1)) * PX + 1, height: h }}>
+                          <KvmFace status={s.status} className="absolute inset-0 w-full h-full pointer-events-none select-none" />
+                          <span className="absolute left-1 top-1/2 -translate-y-1/2 max-w-[80%] truncate rounded-[3px] bg-black/70 text-white font-semibold px-1 leading-tight"
+                            style={{ fontSize: Math.min(11, Math.max(9, h - 4)) }}>{s.status === 'MAINT' ? 'KVM 사용 불가' : 'KVM'}</span>
+                        </button>
+                      );
+                    }
                     const face = faces[faceKey(s)];
                     if (face) {
                       const h = size * PX - 2;
