@@ -4,6 +4,7 @@
   분류는 상세 품목줄을 따른다 (M.2 480과 SSD 480은 CIS 코드가 다름).
 - 삼성 제조: 서버의 SSD(M.2·NVMe 포함)와 RAM은 삼성 제조만 납품한다. 품명에 근거가 없으면 '확인 필요'.
   스토리지 디스크와 HDD는 보지 않는다.
+- 확인 결과 (2026-12-29): 줄마다 maker_check에 저장. 삼성 확인·예외 인정이면 끝, 교체 요청은 계속 '확인 필요'에 센다.
 """
 import re
 
@@ -11,6 +12,10 @@ from catalog import disk_types
 
 # 요약줄 안의 디스크: '480GB SSD*2' · 'M.2 480GB *2' · '3.84TB Nvme*2'
 _HEAD_DISK = re.compile(r'(M\.2\s*)?(\d+(?:\.\d+)?)\s*(TB|GB)\s*((?:(?:SATA|SAS)\s*)?(?:SSD|HDD|NVMe|NL-?SAS|M\.2))?\s*[*×xX]\s*\d+', re.I)
+
+
+# UDIMM: DL20급 소형 서버용. HPE 견적 품목에 'Samsung … Kit HPE' 표기 제품이 없어 예외 후보로 안내
+_UDIMM = re.compile(r'\bUNBUFFERED\b|\bUDIMM\b', re.I)
 
 
 def head_disks(desc):
@@ -47,5 +52,9 @@ def quote_parts_check(quote):
         if g is None or g.kind != 'server':
             continue
         r = check_line(ln.category, ln.desc, head_disks(g.desc))
+        mc = ln.maker_check or {}
+        r['maker_check'] = mc
+        r['open'] = r['need_maker'] and mc.get('status') not in ('samsung', 'exempt')   # 교체 요청은 새 견적이 올 때까지 남는다
+        r['udimm'] = ln.category == 'memory' and bool(_UDIMM.search(ln.desc))
         out.append({'line': ln.id, 'server': g.label or g.desc[:40], 'desc': ln.desc, 'part_no': ln.part_no or '', **r})
     return out

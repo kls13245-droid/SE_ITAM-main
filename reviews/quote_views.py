@@ -197,6 +197,26 @@ def quote_lines(request, quote_id):
                          'categories': QuoteLine.CATEGORY_CHOICES})
 
 
+@api('POST')
+def quote_refill(request, quote_id):
+    """빈 짝 다시 찾기"""
+    q = Quote.objects.select_related('round').get(id=quote_id)
+    _guard(request, _case_of(q))
+    n = qs.refill(q)
+    _touch(q.round.case_id)
+    return JsonResponse({'filled': n, 'summary': qs.round_summary(q.round)})
+
+
+@api('PUT')
+def line_maker(request, line_id):
+    """삼성 제조 확인 결과 {status, note}"""
+    ln = QuoteLine.objects.select_related('quote__round').get(id=line_id)
+    _guard(request, _case_of(ln.quote))
+    d = body(request)
+    qs.set_maker_check(ln, d.get('status'), d.get('note'), request.user)
+    return _changed(ln.quote.round)
+
+
 @api('PUT')
 def line_update(request, line_id):
     ln = QuoteLine.objects.select_related('quote__round').get(id=line_id)
