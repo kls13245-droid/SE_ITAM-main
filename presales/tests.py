@@ -18,6 +18,7 @@ from reviews.quote_testdata import make_tni_wb
 
 from . import capa as cp
 from . import pricing
+from . import sizing as sz
 from . import services as sv
 from .models import PreSpec, StandardSpec
 
@@ -177,7 +178,7 @@ class FlowTest(TestCase):
         r = self.client.get(f'/api/presales/{p.id}/excel/')
         self.assertEqual(r.status_code, 200)
         wb = load_workbook(io.BytesIO(r.content))
-        self.assertEqual(wb.sheetnames, ['가견적 산출서', '단가 근거', 'capa 확인'])
+        self.assertEqual(wb.sheetnames, ['가견적 산출서', '단가 근거', '설비 capa', '랙·전력 확인'])
 
         # 없는 PJT 코드면 아무것도 만들지 않음
         n = ReviewCase.objects.count()
@@ -236,3 +237,145 @@ class FlowTest(TestCase):
     def test_login_required(self):
         self.client.logout()
         self.assertEqual(self.client.get('/api/presales/').status_code, 401)
+
+
+STO = {'block': 'storage', 'name': 'DM-STO', 'maker': 'Pure', 'model': 'X20', 'qty': 1,
+       'data': {'disks': [{'type': 'NVMe', 'size': 3.84, 'unit': 'TB', 'count': 10}]}}
+WK = {'block': 'server', 'name': 'WK', 'maker': 'DELL', 'model': 'R470', 'qty': 2, 'per_equip': 50, 'base_qty': 2,
+      'data': {'cpu': 'Xeon 6511P', 'cpu_qty': 1}}
+ROWS = [{'name': '계측기 A', 'count': 120, 'daily': 2, 'days': 365},   # 120 × 730GB = 87,600GB
+        {'name': '검사기 B', 'count': 80, 'gb': 100}]                    # 80 × 100GB = 8,000GB
+
+
+class SizingTest(TestCase):
+    def test_totals(self):
+        t = sz.totals(ROWS)
+        self.assertEqual(t['equip'], 200)
+        self.assertEqual(t['gb'], 95600)
+
+    def test_suggest_servers_and_disks(self):
+        res = sz.suggest([WK, {**WK, 'name': 'DB-A/S', 'per_equip': 300, 'per_equip_even': True}, STO, DB], ROWS, margin=20)
+        items = {x['name']: x for x in res['items']}
+        self.assertEqual(items['WK']['suggest'], 4)          # ⌈200 ÷ 50⌉
+        self.assertEqual(items['DB-A/S']['suggest'], 2)      # ⌈200 ÷ 300⌉=1 < 표준 2 → 2
+        # usable = 95.6TB ÷ 0.8 = 119.5TB → 3.84TB × 0.7 = 2.688TB → 45개
+        self.assertEqual(res['need_usable_tb'], 119.5)
+        self.assertEqual(items['DM-STO']['suggest'], 45)
+        self.assertEqual(items['DM-STO']['patch']['data']['disks'][0]['count'], 45)
+
+    def test_even_and_existing_and_ratio(self):
+        res = sz.suggest([{**WK, 'per_equip': 30, 'per_equip_even': True}, {**WK, 'name': 'OLD', 'origin': 'existing'},
+                          {**STO, 'qty': 2, 'data': {'disks': [{'type': 'SSD', 'size': 7680, 'unit': 'GB', 'count': 4, 'ratio': 80}]}}], ROWS, 0)
+        items = {x['name']: x for x in res['items']}
+        self.assertEqual(items['WK']['suggest'], 8)          # ⌈200/30⌉=7 → 짝수 8
+        self.assertNotIn('OLD', items)
+        self.assertEqual(items['DM-STO']['suggest'], 8)      # 95.6 ÷ (7.68 × 0.8) = 15.6 → 16개 ÷ 2대 = 8
+
+    def test_no_capa_or_storage(self):
+        self.assertEqual(sz.suggest([WK], [])['items'], [])
+        res = sz.suggest([WK], ROWS)
+        self.assertTrue(any('스토리지 줄이 없습니다' in n for n in res['notes']))
+
+
+class EquipCapaApiTest(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user('u', password='p')
+        self.client.force_login(self.user)
+
+    def test_flow(self):
+        r = self.client.post('/api/presales/equip-capa/', json.dumps({'title': '테일러 T1 DM 설비', 'site': 'T', 'building': 'T1',
+                                                                      'product': 'DM', 'rows': ROWS + [{'name': '', 'count': ''}]}),
+                             content_type='application/json')
+        self.assertEqual(r.status_code, 201, r.content)
+        e = r.json()['equip_capa']
+        self.assertEqual(len(e['rows']), 2)                  # 빈 줄은 뺌
+        self.assertEqual(e['totals']['equip'], 200)
+        self.assertEqual(e['rows'][0]['gb_each'], 730)
+        bad = self.client.put(f"/api/presales/equip-capa/{e['id']}/", json.dumps({'rows': [{'name': 'x', 'count': -1}]}),
+                              content_type='application/json')
+        self.assertEqual(bad.status_code, 400)
+        # 가SPEC에 연결 → 제안 + 사양 줄의 설비 N대당 값은 넘길 때 빠짐
+        p = sv.create_ps({'title': '가', 'equip_capa': e['id'], 'lines': [WK, STO]})
+        self.assertEqual(p.lines[0]['per_equip'], 50)
+        d = self.client.get(f'/api/presales/{p.id}/').json()['prespec']
+        self.assertEqual(d['equip_capa_title'], '테일러 T1 DM 설비')
+        self.assertEqual({x['name']: x['suggest'] for x in d['sizing']['items']}, {'WK': 4, 'DM-STO': 45})
+        r = self.client.post(f'/api/presales/{p.id}/estimate/', json.dumps({'margin': 0}), content_type='application/json')
+        self.assertEqual(r.json()['sizing']['need_usable_tb'], 95.6)
+        r = self.client.post(f'/api/presales/{p.id}/hand-over/', '{}', content_type='application/json')
+        self.assertEqual(r.status_code, 200, r.content)
+        p.refresh_from_db()
+        item = p.case.spec_items.get(block='server')
+        self.assertEqual(item.qty, 2)
+        # 지우기는 관리자 확인
+        self.assertEqual(self.client.delete(f"/api/presales/equip-capa/{e['id']}/", '{}', content_type='application/json').status_code, 403)
+
+
+class EquipStatsTest(TestCase):
+    """설비 × STEP 실적 → 설비 줄 (12/29 샘플 데이터)"""
+    def setUp(self):
+        self.client.force_login(User.objects.create_user('s', password='p'))
+
+    def test_derive_formula(self):
+        rows, summ = sz.derive([{'equip': 'MDFS01', 'step': 'STP100', 'lots': 5, 'wafers': 105, 'defects': 5691},
+                                {'equip': 'MDFS01', 'step': 'STP200', 'lots': 4, 'wafers': 84, 'defects': 6518}],
+                               {'period_days': 1, 'days': 365, 'types': {'MDFS': {'mb_wafer': 50, 'kb_defect': 200, 'mb_lot': 10}}})
+        r = rows[0]
+        self.assertEqual((r['name'], r['type'], r['steps'], r['wafers'], r['defects']), ('MDFS01', 'MDFS', 2, 189, 12209))
+        # (189×50 + 9×10 + 12209×200/1000) MB = 11,981.8MB → 11.982GB/일
+        self.assertAlmostEqual(r['daily'], 11.982, places=3)
+        self.assertEqual(sz.row_gb(r), r['daily'] * 365)
+        self.assertEqual(sz.equip_type('MRVW04'), 'MRVW')
+        self.assertEqual(sz.equip_type('EQ-12'), 'EQ')
+
+    def test_sample_and_basis_change(self):
+        r = self.client.post('/api/presales/equip-capa/', json.dumps({'sample': True}), content_type='application/json')
+        self.assertEqual(r.status_code, 201, r.content)
+        e = r.json()['equip_capa']
+        self.assertTrue(e['title'].startswith('[샘플]'))
+        self.assertEqual(len(e['stats']), 80)
+        self.assertEqual(e['stat_summary']['equip'], 20)
+        self.assertEqual(e['totals']['equip'], 20)
+        self.assertEqual(sorted(t['type'] for t in e['stat_summary']['types']), ['MDFS', 'MRVW', 'MSBF', 'MSPC'])
+        mdfs = next(t for t in e['stat_summary']['types'] if t['type'] == 'MDFS')
+        self.assertEqual((mdfs['equip'], mdfs['wafers'], mdfs['defects']), (8, 2820, 185891))
+        before = e['totals']['gb']
+        # 직접 넣은 줄은 남고, 기준을 바꾸면 실적 줄만 다시 계산
+        rows = e['rows'] + [{'name': '수동 설비', 'count': 2, 'gb': 100}]
+        r = self.client.put(f"/api/presales/equip-capa/{e['id']}/", json.dumps({'rows': rows, 'basis': {'days': 730, 'types': {'MDFS': {'mb_wafer': 100}}}}),
+                            content_type='application/json')
+        e2 = r.json()['equip_capa']
+        self.assertEqual(e2['totals']['equip'], 22)
+        self.assertGreater(e2['totals']['gb'], before * 2)
+        self.assertEqual(e2['basis']['types']['MDFS']['mb_wafer'], 100)
+        self.assertEqual(e2['basis']['types']['MRVW']['mb_wafer'], 50)     # 바꾸지 않은 종류는 기본값
+        self.assertEqual(len([x for x in e2['rows'] if x.get('src') == 'data']), 20)
+        # 실적 지우기 → 직접 넣은 줄만
+        r = self.client.put(f"/api/presales/equip-capa/{e['id']}/", json.dumps({'stats': []}), content_type='application/json')
+        self.assertEqual(r.json()['equip_capa']['totals']['equip'], 2)
+
+    def test_clean_stats(self):
+        st = sv.clean_stats([['A01', 'S1', '1', '2', '3,000'], {'equip': 'A01', 'step': 'S1', 'lots': 1, 'wafers': 1, 'defects': 1}])
+        self.assertEqual(st, [{'equip': 'A01', 'step': 'S1', 'lots': 2, 'wafers': 3, 'defects': 3001}])
+        with self.assertRaises(ValidationError):
+            sv.clean_stats([['', 'S1', 1, 1, 1]])
+        with self.assertRaises(ValidationError):
+            sv.clean_stats([['A', 'S1', -1, 1, 1]])
+
+
+class HistoryTest(TestCase):
+    def test_history_groups_and_counts(self):
+        case = ReviewCase.objects.create(title='심의 A')
+        for _ in range(2):
+            SpecItem.objects.create(case=case, block='nw', kind='L2', name='SW', maker='Arista', model='DCS-7010TX-48', qty=1, data={'spec': '1G 48P'})
+        SpecItem.objects.create(case=case, block='license', kind='OS', maker='RedHat', model='RHEL', qty=2, data={'version': '9.5', 'edition': 'Premium'})
+        SpecItem.objects.create(case=case, block='storage', name='STO', maker='Pure', model='X20', qty=1,
+                                data={'disks': [{'type': 'NVMe', 'size': 3.84, 'unit': 'TB', 'count': 10}]})
+        StandardSpec.objects.create(product='DM', name='기본', lines=[KVM])
+        h = sv.history()
+        nw = h['nw']
+        self.assertEqual(len(nw), 1)
+        self.assertEqual((nw[0]['maker'], nw[0]['model'], nw[0]['data']['spec'], nw[0]['count']), ('Arista', 'DCS-7010TX-48', '1G 48P', 2))
+        self.assertEqual(h['license'][0]['data']['version'], '9.5')
+        self.assertEqual(h['storage'][0]['data']['disks'][0]['count'], 10)
+        self.assertTrue(h['etc'][0]['src'].startswith('표준사양서'))

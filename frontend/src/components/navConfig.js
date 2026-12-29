@@ -2,7 +2,7 @@ import {
   ServerCog, Gavel, FileCheck2, ShoppingCart, PackagePlus, Warehouse, Truck, Wrench, Tags, Hourglass, KeyRound,
   Receipt, CircleDollarSign, GitCompareArrows, Server, HardDrive, Building2, TriangleAlert,
   House, SquareKanban, PencilRuler, HardHat, Database, Building, ArrowLeftRight, Laptop, CalendarCheck, LayoutDashboard,
-  Calculator, ClipboardList, LayoutTemplate, Gauge,
+  Calculator, ClipboardList, LayoutTemplate, Gauge, Factory,
 } from 'lucide-react';
 
 /*
@@ -32,8 +32,8 @@ export const NAV = [
   { key: 'workboard', icon: SquareKanban, label: '작업 보드', subs: [{ key: 'workboard', tabs: [{ view: 'workboard' }] }] },
   {
     key: 'design', icon: PencilRuler, label: '설계', subs: [
-      // (2026-12-28 박동인) 가SPEC: 고객사·사이트 capa + 표준사양서 + 기존 견적 단가 → 가견적 산출서 → H/W Spec 산정으로 넘김
-      { key: 'prespec', icon: Calculator, tone: 'indigo', label: '가SPEC', desc: '표준사양서·사이트 capa로 가견적 산출', tabs: [{ view: 'prespec', label: '가SPEC · 가견적', icon: ClipboardList }, { view: 'stdspec', label: '표준사양서', icon: LayoutTemplate }, { view: 'sitecapa', label: '사이트 capa', icon: Gauge }] },
+      // (2026-12-28 박동인) 가SPEC: 설비 capa(설비별 대수·필요 용량 → 서버 대수·디스크) + 표준사양서 + 기존 견적 단가 → 가견적 산출서 → H/W Spec 산정으로 넘김
+      { key: 'prespec', icon: Calculator, tone: 'indigo', label: '가SPEC', desc: '설비 capa·표준사양서로 가견적 산출', tabs: [{ view: 'prespec', label: '가SPEC · 가견적', icon: ClipboardList }, { view: 'stdspec', label: '표준사양서', icon: LayoutTemplate }, { view: 'equipcapa', label: '설비 capa', icon: Factory }, { view: 'sitecapa', label: '랙·전력 확인', icon: Gauge }] },
       { key: 'spec', icon: ServerCog, tone: 'blue', label: 'H/W Spec 산정', desc: '견적서 올리기·공급사 비교·파츠 단가', tabs: [{ view: 'quotes', label: '견적서', icon: Receipt }, { view: 'partprices', label: '파츠 단가', icon: CircleDollarSign }] },
       { key: 'review', icon: Gavel, tone: 'green', label: '심의', desc: 'ADB 심의건·구매 사양·PPT', tabs: [{ view: 'reviews' }] },
       { key: 'setup', icon: FileCheck2, tone: 'cyan', label: '셋업 문서', desc: 'hostname·IP·VM·스토리지 계획', tabs: [{ view: 'setupdocs' }] },
