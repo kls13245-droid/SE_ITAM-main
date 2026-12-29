@@ -379,3 +379,37 @@ class HistoryTest(TestCase):
         self.assertEqual(h['license'][0]['data']['version'], '9.5')
         self.assertEqual(h['storage'][0]['data']['disks'][0]['count'], 10)
         self.assertTrue(h['etc'][0]['src'].startswith('표준사양서'))
+
+
+@override_settings(QUOTE_FILES_ROOT=TMP)
+class QuoteLinkTest(TestCase):
+    """가SPEC ↔ 넘긴 심의건 견적 (12/29)"""
+    def setUp(self):
+        self.user = User.objects.create_user('q', password='p')
+        self.client.force_login(self.user)
+
+    def test_diff(self):
+        self.assertEqual(sv.diff(100, 110, 108), {'amount': 8, 'pct': 8.0, 'within': True})
+        self.assertEqual(sv.diff(100, 110, 120)['within'], False)
+        self.assertIsNone(sv.diff(0, 0, 10))
+
+    def test_case_shows_prespec_and_prespec_shows_quotes(self):
+        p = sv.create_ps({'title': '가', 'lines': [DB, KVM]})
+        sv.hand_over(p, {}, user=self.user)
+        p.refresh_from_db()
+        c = self.client.get(f'/api/reviews/{p.case_id}/').json()
+        self.assertEqual(c['prespec']['no'], p.no)
+        self.assertEqual(c['prespec']['supply'], p.estimate['totals']['supply'])
+        d = sv.ps_detail(p)
+        self.assertEqual(d['actual']['quotes'], [])
+        rnd = qs.create_round(p.case, user=self.user)
+        qs.add_quote(rnd, make_tni_wb(), 'tni.xlsx', user=self.user)
+        d = sv.ps_detail(PreSpec.objects.get(id=p.id))
+        self.assertEqual(len(d['actual']['quotes']), 1)
+        q = d['actual']['quotes'][0]
+        self.assertEqual(q['vendor'], '티앤아이')
+        if p.estimate['totals']['supply']:
+            self.assertIn('pct', q['diff'])
+        # 넘기지 않은 심의건은 prespec 없음
+        other = ReviewCase.objects.create(title='직접')
+        self.assertIsNone(self.client.get(f'/api/reviews/{other.id}/').json()['prespec'])

@@ -378,6 +378,31 @@ function SizingPanel({ sizing, capas, capaId, margin, onCapa, onMargin, onApply,
   );
 }
 
+/* ================= 실제 견적 (넘긴 심의건) ================= */
+function ActualPanel({ actual, onOpenQuote }) {
+  if (!actual) return null;
+  return (
+    <div className="bg-white border border-violet-200 rounded-xl p-4">
+      <div className="flex items-center justify-between mb-2">
+        <h4 className="font-bold text-slate-800">실제 견적</h4>
+        <button className="text-xs text-violet-700 hover:underline inline-flex items-center gap-0.5" onClick={() => onOpenQuote(actual.case)}>견적서 열기 <ExternalLink size={11} /></button>
+      </div>
+      {!actual.quotes.length
+        ? <p className="text-xs text-slate-500">아직 받은 견적서가 없습니다. H/W Spec 산정 › 견적서에서 IMPORT하면 여기서 가견적과 비교합니다.</p>
+        : (<>
+          <p className="text-xs text-slate-500 mb-1.5">{actual.round?.no}차 {actual.round?.stage} · 가견적 공급가 {won(actual.supply)} (예비비 포함 {won(actual.total)}) 대비</p>
+          <ul className="space-y-1">{actual.quotes.map((q, i) => (
+            <li key={i} className={`flex items-center gap-2 text-sm rounded-lg px-2 py-1.5 ${q.adopted ? 'bg-emerald-50 ring-1 ring-emerald-200' : 'bg-slate-50'}`}>
+              <span className="font-semibold text-slate-700 truncate">{q.vendor || '공급사 모름'}{q.adopted && <span className="ml-1 text-[10px] font-bold text-emerald-700">채택</span>}</span>
+              <span className="ml-auto tabular-nums">{won(q.total)}</span>
+              {q.diff && <span className={`text-xs font-bold tabular-nums w-16 text-right ${q.diff.within ? 'text-emerald-700' : 'text-rose-700'}`}>{q.diff.pct >= 0 ? '+' : ''}{q.diff.pct}%</span>}
+            </li>))}</ul>
+          <p className="text-[11px] text-slate-400 mt-1.5">초록 = 예비비 포함 가견적 안, 빨강 = 넘음. 견적 합계는 구매 사양과 짝지은 줄 기준(VAT 별도)입니다.</p>
+        </>)}
+    </div>
+  );
+}
+
 /* ================= 가견적 요약 · 랙·전력 ================= */
 function EstimatePanel({ est, capa, basis, contingency, onBasis, onCont, bases, disabled, live }) {
   if (!est) return null;
@@ -658,6 +683,7 @@ function PreSpecDetail({ id, meta, master, onBack, onList, showToast, askDelete,
           {!lines.length && <p className="text-sm text-slate-400 py-6 text-center">사양 줄이 없습니다. 구역마다 '줄 추가'로 넣어 주세요.</p>}
         </div>
         <div className="xl:sticky xl:top-3 space-y-3">
+          <ActualPanel actual={p.actual} onOpenQuote={onOpenQuote} />
           <SizingPanel sizing={sizing} capas={meta?.equip_capas} capaId={form.equip_capa} margin={form.margin} disabled={locked}
             onCapa={(v) => edit('equip_capa', v)} onMargin={(v) => edit('margin', v)} onApply={applySizing} />
           <EstimatePanel est={est} capa={capa} basis={form.price_basis} contingency={form.contingency} bases={meta?.bases || []}
@@ -1114,10 +1140,10 @@ function CapaView({ showToast }) {
 }
 
 /* ================= 진입 ================= */
-export default function PreSpec({ view, showToast, askDelete, onOpenQuote }) {
+export default function PreSpec({ view, showToast, askDelete, onOpenQuote, focusId = null }) {
   const [meta, setMeta] = useState(null);
   const [items, setItems] = useState([]);
-  const [openId, setOpenId] = useState(null);
+  const [openId, setOpenId] = useState(focusId);   // 견적서 화면의 '가SPEC에서 넘김'으로 바로 열기
   const [adding, setAdding] = useState(false);
   const loadMeta = useCallback(() => apiJson('/api/presales/meta/').then(setMeta).catch((e) => showToast(e.message, 'error')), [showToast]);
   // 기준정보 선택 목록 (심의 구매 사양과 같은 목록) — 제조사·모델·Spec 칸 자동완성
