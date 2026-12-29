@@ -174,6 +174,12 @@ class FieldAsset(models.Model):
     ipmi_status = models.CharField(max_length=50, blank=True, verbose_name="IPMI 상태")
     pm_date = models.DateField(null=True, blank=True, verbose_name="PM 날짜")
     pm_status = models.CharField(max_length=50, blank=True, verbose_name="PM 상태")
+    # PM 현황 (2026-12-29 박정식): 비어 있으면 비대상. 완료·미완료는 저장하지 않고 assets/pm.py 에서 계산
+    pm_basis = models.CharField(max_length=10, blank=True, default='', verbose_name="PM 구분",
+                                choices=[('CONTRACT', '유지보수 계약'), ('SALES', '영업 판단')])
+    pm_cycle = models.CharField(max_length=10, blank=True, default='', verbose_name="PM 주기",
+                                choices=[('MONTH', '월별'), ('QUARTER', '분기별'), ('HALF', '반기별'), ('YEAR', '연별')])
+    pm_plan_date = models.DateField(null=True, blank=True, verbose_name="PM 예정일")
     warranty_end = models.DateField(null=True, blank=True, verbose_name="워런티 종료")
     health = models.JSONField(default=dict, blank=True, verbose_name="부품 상태")
     note = models.TextField(blank=True, verbose_name="비고")

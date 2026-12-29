@@ -709,6 +709,18 @@ def clean_field_asset(data, asset=None):
     return out
 
 
+def undo_asset_pm(asset, record):
+    """지울 PM 기록이 하나뿐이면 장비의 PM 날짜·결과를 그 기록을 넣기 전 값으로 되돌린다 (2026-12-29).
+
+    되돌리지 않으면 잘못 넣은 기록을 지워도 PM 현황에 '완료'로 남는다. 이전 값은 변경 이력에서 찾는다(monday에서 온 날짜 등).
+    """
+    if asset.pm_records.exclude(id=record.id).exists() or asset.pm_date != record.pm_date:
+        return
+    old = asset.history.filter(history_date__lt=record.created_at).order_by("-history_date", "-history_id").first()
+    asset.pm_date, asset.pm_status = (old.pm_date, old.pm_status) if old else (None, "")
+    asset.save()
+
+
 def refresh_asset_pm(asset):
     """가장 최근 PM 기록을 장비의 PM 날짜/상태/부품 상태로 반영한다."""
     latest = asset.pm_records.order_by("-pm_date", "-id").first()

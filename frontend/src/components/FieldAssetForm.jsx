@@ -2,12 +2,10 @@ import { useEffect, useState } from 'react';
 import { X, Save, Trash2 } from 'lucide-react';
 import ModelPicker from './ModelPicker';
 import { refreshModelChoices } from './modelChoices';
-import { FIELD_STATUSES, HEALTH_VALUES, IPMI_STATUSES, PARTS, PM_STATUSES } from './fieldAssetConstants';
+import { FIELD_STATUSES, IPMI_STATUSES, PARTS } from './fieldAssetConstants';
 
 const inputCls = 'w-full border border-slate-300 rounded-lg px-2.5 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500';
 const labelCls = 'block text-xs font-bold text-slate-600 mb-1';
-const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });
-const currentUser = () => { try { return localStorage.getItem('itam_user') || ''; } catch { return ''; } };
 
 const EMPTY = {
   hostname: '', complex: '', site_group: '', product: '', status: '가동', model_name: '', serial_number: '',
@@ -102,7 +100,7 @@ export default function FieldAssetForm({ asset, options, onCancel, onSave }) {
             <textarea value={form.note ?? ''} onChange={set('note')} rows={3} className={inputCls} />
           </div>
           <p className="text-xs text-slate-500 bg-slate-50 rounded-lg p-2.5">
-            PM 날짜·결과·부품 상태는 장비 상세의 <b>점검 기록 추가</b>로 입력합니다. 가장 최근 기록이 목록에 반영됩니다.
+            PM은 <b>PM 현황</b> 탭에서 등록합니다. 부품 상태는 목록에서 장비를 체크하고 <b>한꺼번에 바꾸기</b>로 고칩니다.
             {!isNew && asset.monday_item_id && <> 이 장비는 저장 후 monday CSV를 다시 가져와도 덮어쓰지 않습니다.</>}
             {!isNew && asset.rack && <> 랙에 배치된 장비라 호스트명·모델·상태·S/N·IP는 랙 장비({asset.rack.path})에도 함께 바뀝니다.</>}
           </p>
@@ -122,75 +120,11 @@ export default function FieldAssetForm({ asset, options, onCancel, onSave }) {
   );
 }
 
-// PM 점검 기록 입력 (상세 패널 안)
-export function PMRecordForm({ asset, onCancel, onSave }) {
-  const [form, setForm] = useState({
-    pm_date: today(), pm_status: '완료', worker: currentUser(), note: '',
-    health: Object.fromEntries(PARTS.map(([k]) => [k, asset.health?.[k] || '정상'])),
-  });
-  const [saving, setSaving] = useState(false);
-  const setHealth = (k, v) => setForm(prev => ({ ...prev, health: { ...prev.health, [k]: v } }));
-  const submit = (e) => {
-    e.preventDefault();
-    setSaving(true);
-    Promise.resolve(onSave(form)).finally(() => setSaving(false));
-  };
-  const tone = { '정상': 'bg-emerald-600 text-white', Fault: 'bg-red-600 text-white', Disable: 'bg-slate-500 text-white' };
-
-  return (
-    <form onSubmit={submit} className="border border-blue-200 bg-blue-50/40 rounded-xl p-3 mb-3 space-y-3">
-      <div className="grid grid-cols-3 gap-2">
-        <div>
-          <label className={labelCls}>점검일 *</label>
-          <input type="date" required value={form.pm_date} onChange={(e) => setForm({ ...form, pm_date: e.target.value })} className={inputCls} />
-        </div>
-        <div>
-          <label className={labelCls}>결과</label>
-          <select value={form.pm_status} onChange={(e) => setForm({ ...form, pm_status: e.target.value })} className={inputCls}>
-            {PM_STATUSES.map(v => <option key={v}>{v}</option>)}
-          </select>
-        </div>
-        <div>
-          <label className={labelCls}>작업자</label>
-          <input value={form.worker} onChange={(e) => setForm({ ...form, worker: e.target.value })} className={inputCls} />
-        </div>
-      </div>
-      <div>
-        <label className={labelCls}>부품 상태</label>
-        <div className="grid grid-cols-2 gap-1.5">
-          {PARTS.map(([k, label]) => (
-            <div key={k} className="flex items-center justify-between bg-white border border-slate-200 rounded-lg px-2 py-1">
-              <span className="text-[11px] font-bold text-slate-600 w-10">{label}</span>
-              <div className="flex gap-0.5">
-                {HEALTH_VALUES.map(v => (
-                  <button type="button" key={v} onClick={() => setHealth(k, v)}
-                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${form.health[k] === v ? tone[v] : 'text-slate-400 hover:bg-slate-100'}`}>
-                    {v === 'Disable' ? '미사용' : v}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-      <div>
-        <label className={labelCls}>작업 내용</label>
-        <textarea rows={3} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} className={inputCls}
-          placeholder="예: 디스크 2번 교체, 캐시 배터리 경고 확인" />
-      </div>
-      <div className="flex justify-end gap-2">
-        <button type="button" onClick={onCancel} className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-600 hover:bg-slate-100">취소</button>
-        <button type="submit" disabled={saving} className="px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40">기록 저장</button>
-      </div>
-    </form>
-  );
-}
-
 // PM 점검 기록 목록 (최신순)
 export function PMRecordList({ records, onDelete }) {
   if (records === null) return <p className="text-sm text-slate-400">불러오는 중...</p>;
   if (records.length === 0) {
-    return <p className="text-sm text-slate-400 bg-slate-50 rounded-lg p-3 border border-slate-100">아직 MiSM에 입력한 점검 기록이 없습니다. (monday에서 가져온 PM 날짜는 위 '현재 PM 상태'에 있습니다)</p>;
+    return <p className="text-sm text-slate-400 bg-slate-50 rounded-lg p-3 border border-slate-100">아직 MiSM에 입력한 점검 기록이 없습니다. (monday에서 가져온 날짜는 위 '최근 PM'에 있습니다)</p>;
   }
   return (
     <ol className="space-y-2">

@@ -176,3 +176,26 @@ def asset_changed(asset, before, source='edit', user=None):
                 _log(inc, f"H/W 현황에서 정상으로 바뀌어 자동 완료({how})", user if getattr(user, 'is_authenticated', False) else None)
                 out['closed'].append(inc.id)
     return out
+
+
+def pm_needs_check(asset, pm_date, result, note, done, user=None):
+    """PM 결과가 '확인 필요'인데 asset_changed 가 남긴 건·기록이 없으면 (부품·상태를 따로 고르지 않은 때) 유지보수 건으로 잇는다 (2026-12-29 박정식).
+    진행 중 건이 있으면 기록 한 줄, 없으면 'PM (후속 조치)' 새 건 + 장비 상태 '확인 필요'. 지난 날짜로 넣은 기록은 건을 만들지 않는다.
+    done: asset_changed 가 돌려준 값 (채워서 돌려줌)"""
+    from .models import Incident
+    asset.refresh_from_db()
+    if result != '확인 필요' or done['created'] or done['logged'] or asset.pm_date != pm_date:
+        return done
+    user = user if getattr(user, 'is_authenticated', False) else None
+    text = f"PM 점검 기록({pm_date}) 결과: 확인 필요{' · ' + note if note else ''}"
+    inc = asset.incidents.filter(status__in=OPEN).order_by('-id').first()
+    if inc:
+        _log(inc, text, user)
+        return {**done, 'logged': inc.id}
+    inc = Incident.objects.create(kind='PM', title=f'{asset.hostname} PM 확인 필요'[:200], status='IN_PROGRESS',
+                                  occurred_on=pm_date, asset_name=asset.hostname, field_asset=asset, cause='ETC',
+                                  auto_created=True, created_by=user)
+    _log(inc, text, user)
+    apply_incident(inc, user)
+    asset.refresh_from_db()
+    return {**done, 'created': inc.id}
