@@ -3,18 +3,23 @@
 구매 사양의 서버 한 줄(모델·CPU 수·NIC·HBA·GPU)이 그 모델의 슬롯에 들어가는지 본다.
   - 전용 NIC 슬롯(OCP 3.0·rNDC·FlexibleLOM)은 PCIe 슬롯과 따로 세고, NIC를 먼저 넣는다.
   - 나머지 NIC·HBA·GPU는 PCIe 슬롯에 넣는다. GPU는 x16 전체 높이(FH) 슬롯에만 넣는다.
+  - RAID 카드는 입력받지 않고 모델로 추정한다 (raid_ocp, 2026-12-29). 추정이라 RAID 때문에 모자라면 막지 않고 warn.
+  - 결과 place: 카드마다 어느 슬롯 형태로 사야 하는지 (화면 안내)
   - 두 번째 CPU가 있어야 쓰는 슬롯은 CPU 수가 1이면 빼고 센다.
   - 라이저 구성이 여러 개면 앞에서부터 맞춰 보고, 들어가는 첫 구성을 알려 준다.
 결과 level: ok(들어감) / warn(넘치지만 슬롯 정보가 '확인 필요') / error(넘침, PPT 만들기 막음) / unknown(슬롯 정보 없음)
 """
 import re
 
+from catalog import disk_types
 from assets.services import ValidationError
 
 LANES = ('x1', 'x4', 'x8', 'x16')
 HEIGHTS = ('FH', 'LP', '')
 NIC_KINDS = ('OCP 3.0', 'rNDC', 'FlexibleLOM', 'OCP 2.0')
 STATUSES = ('DRAFT', 'CHECK', 'OK')
+RAID_OWN_SLOT = ('DL20GEN11', 'DL20GEN12')   # OCP형 RAID가 내부 전용 슬롯(OROC)에 들어가는 모델 (Gen12는 Gen11과 같다고 봄)
+NO_RAID = 'RAID 불가'   # 라이저 구성 이름에 이 글자가 있으면 RAID 카드를 함께 못 쓰는 구성 (화면에서 고쳐도 남도록 이름에 적음)
 
 
 def norm_model(v):
@@ -61,8 +66,35 @@ def _nic_slots(slots, one_cpu):
     return [s for s in slots or [] if not (one_cpu and s.get('cpu2'))]
 
 
-def check(spec, cpu_qty, nics, hbas, gpus):
+def needs_raid(disks):
+    """RAID 카드가 필요한 서버로 볼지. 디스크가 부팅용 M.2(BOSS·NS204)뿐이면 자체 컨트롤러라 RAID 카드 없음"""
+    kinds = [disk_types.classify(str(p.get('type') or '')) for p in disks if str(p.get('type') or '').strip()]
+    return not kinds or any(k != 'M.2' for k in kinds)
+
+
+def raid_ocp(spec):
+    """RAID 카드가 차지하는 OCP 슬롯 수 추정. HPE Gen11·Gen12는 OCP형(MR216i-o 등) 1장,
+    그 밖(Dell PERC 등)은 전용 슬롯이라 0"""
+    key = norm_model(spec.model)
+    return int(str(spec.maker).upper() == 'HPE' and key.endswith(('GEN11', 'GEN12')) and key not in RAID_OWN_SLOT)
+
+
+def _place(parts, r, raid, own):
+    """카드별 자리 [{part, qty, slot}]. NIC는 적은 순서대로 전용 슬롯(OCP 등)부터. own: RAID 카드가 OCP를 쓰지 않을 때 자리 이름 (카드가 없으면 빈 글자)"""
+    kind = str(r.get('nic_kind') or 'OCP').replace(' 3.0', '').replace(' 2.0', '')
+    left, out = r['nic_slot_used'] - r['raid'], []
+    for key, label in (('nics', 'NIC'), ('hbas', 'HBA'), ('gpus', 'GPU')):
+        for p in parts[key]:
+            n = _count([p])
+            a = min(n, left) if key == 'nics' else 0
+            left -= a
+            out += [{'part': f"{label} {p['model']}", 'qty': q, 'slot': s} for q, s in ((a, kind), (n - a, 'PCIe')) if q]
+    return out + ([{'part': 'RAID (추정)', 'qty': 1, 'slot': 'OCP' if raid else own}] if raid or own else [])
+
+
+def check(spec, cpu_qty, nics, hbas, gpus, raid=0):
     """spec: ServerSlotSpec 또는 같은 키를 가진 dict. 카드 수는 서버 1대 기준.
+    raid: OCP 슬롯을 먼저 차지하는 RAID 카드 수.
     라이저 구성에 nic_slots가 있으면 그 구성에서는 그것을 전용 NIC 슬롯으로 쓴다 (예: FlexibleLOM 라이저)"""
     get = spec.get if isinstance(spec, dict) else (lambda k, d=None: getattr(spec, k, d))
     one_cpu = cpu_qty is not None and cpu_qty < 2
@@ -73,20 +105,22 @@ def check(spec, cpu_qty, nics, hbas, gpus):
     for c in get('configs') or []:
         slots = [s for s in (c.get('slots') or []) if not (one_cpu and s.get('cpu2'))]
         nic_slots = _nic_slots(c['nic_slots'] if 'nic_slots' in c else base_nic, one_cpu)
-        in_nic = min(nics, len(nic_slots))
+        in_nic = min(nics, max(0, len(nic_slots) - raid))
         tries.append((c.get('name') or '', slots, nic_slots, in_nic, nics - in_nic + hbas + gpus))
     max_pcie = max((len(t[1]) for t in tries), default=0)
     out = {'pcie_max': max_pcie, 'config': '', 'status': status}
 
     for name, slots, nic_slots, in_nic, need in tries:
-        if not _fit(slots, gpus, need - gpus):
+        if raid > len(nic_slots) or not _fit(slots, gpus, need - gpus):
             continue
         parts = [f'PCIe {need}/{len(slots)}']
         if nic_slots:
-            parts.append(f"{nic_slots[0].get('kind')} {in_nic}/{len(nic_slots)}")
+            parts.append(f"{nic_slots[0].get('kind')} {raid + in_nic}/{len(nic_slots)}")
         if len(tries) > 1 and (need or in_nic):
             parts.append(f'라이저: {name}')
-        out.update(level='ok', config=name, pcie_need=need, nic_slot_used=in_nic, nic_slot_total=len(nic_slots),
+        out.update(level='ok', config=name, pcie_need=need, nic_slot_used=raid + in_nic, nic_slot_total=len(nic_slots),
+                   nic_kind=nic_slots[0].get('kind') if nic_slots else '', raid=raid,
+                   riser=name if len(tries) > 1 else '', use=' · '.join(parts[:2 if nic_slots else 1]),
                    text=' · '.join(parts) + (' (슬롯 정보 확인 필요)' if status == 'CHECK' else ''))
         return out
 
@@ -138,7 +172,22 @@ def check_item(item, index):
     if s is None:
         return {'level': 'unknown', 'text': f"'{item.get('model')}' 슬롯 정보가 없어 검사하지 못함 (기준정보 > PCIe 슬롯에서 추가)",
                 'pcie_need': nics + hbas + gpus}
-    return check(s, _num(d.get('cpu_qty')), nics, hbas, gpus)
+    has_raid = needs_raid(parts['disks'])
+    cpu, raid = _num(d.get('cpu_qty')), raid_ocp(s) if has_raid else 0
+    r = check(s, cpu, nics, hbas, gpus, raid)
+    if raid and r['level'] != 'ok':
+        base = check(s, cpu, nics, hbas, gpus)
+        if base['level'] != 'ok':
+            return base          # RAID와 상관없이 모자람
+        r.update(level='warn', text='RAID 카드가 OCP 슬롯을 쓰면 ' + r['text'] + '. RAID를 빼거나 전용 슬롯에 넣으면 장착 가능')
+        return r
+    if r['level'] == 'ok':
+        own = ('전용 (PERC)' if str(s.maker).upper() == 'DELL' else '전용 슬롯') if has_raid else ''
+        r['place'] = _place(parts, r, raid, own)
+        if has_raid and NO_RAID in r['config']:
+            r['note'] = '이 라이저 구성에는 RAID 카드를 넣을 수 없음. 카드를 줄이거나 다른 모델 검토'
+            r.update(level='warn', text=f"{r['text']} · {r['note']}")
+    return r
 
 
 def check_items(items, index=None):

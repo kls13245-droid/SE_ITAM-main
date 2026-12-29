@@ -992,7 +992,7 @@ class SlotCheckTest(ReviewBase):
     def test_nic_goes_to_ocp_first_and_cpu2_slots_drop_with_one_cpu(self):
         idx = self.slots.Index.from_db()
         ok = self.slots.check_item(self.server('DL380 Gen12', 2, nics=4, hbas=2), idx)
-        self.assertEqual((ok['level'], ok['nic_slot_used'], ok['pcie_need']), ('ok', 2, 4))
+        self.assertEqual((ok['level'], ok['nic_slot_used'], ok['pcie_need']), ('ok', 2, 5))   # OCP 2개 = RAID(추정) 1 + NIC 1
         self.assertIn('+2차 라이저', ok['text'])        # 1차 라이저 3슬롯으로는 모자라 2차 라이저가 필요
         over = self.slots.check_item(self.server('DL380 Gen12', 1, nics=3, hbas=4), idx)
         self.assertEqual(over['level'], 'error')
@@ -1012,6 +1012,53 @@ class SlotCheckTest(ReviewBase):
         self.assertEqual((r['level'], r['nic_slot_used'], r['pcie_need']), ('ok', 1, 8))
         r = self.slots.check_item(self.server('SR650 V3', 2, hbas=1, maker='LENOVO'), idx)
         self.assertEqual(r['level'], 'unknown')
+
+    def test_place_tells_card_form_without_input(self):
+        """종류·수량만 넣으면 OCP형·PCIe형을 알려 준다. 실제 견적·납품 구성과 같은지"""
+        idx = self.slots.Index.from_db()
+
+        def run(model, nics, hbas=0, maker='HPE', cpu=1):
+            r = self.slots.check_item(self.server(model, cpu, nics=nics, hbas=hbas, maker=maker), idx)
+            return r, {(p['part'].split()[0], p['slot']): p['qty'] for p in r.get('place', [])}
+        # 납품 DB 서버: OCP NIC 1 · PCIe NIC 1 · HBA 1 · MR216i-o, 2차 라이저
+        r, p = run('DL320 Gen12', 2, 1)
+        self.assertEqual(p, {('NIC', 'OCP'): 1, ('NIC', 'PCIe'): 1, ('HBA', 'PCIe'): 1, ('RAID', 'OCP'): 1})
+        self.assertEqual((r['riser'], r['use']), ('2차 라이저 추가', 'PCIe 2/2 · OCP 3.0 2/2'))
+        # ADMS DB 견적: OCP NIC 1 · HBA 2 · MR216i-o
+        self.assertEqual(run('DL320 Gen12', 1, 2)[1], {('NIC', 'OCP'): 1, ('HBA', 'PCIe'): 2, ('RAID', 'OCP'): 1})
+        # 납품 Control 서버: RAID는 내부 전용 슬롯
+        self.assertEqual(run('DL20 Gen11', 2)[1], {('NIC', 'OCP'): 1, ('NIC', 'PCIe'): 1, ('RAID', '전용 슬롯'): 1})
+        self.assertEqual(run('R470', 2, 1, 'DELL')[1],
+                         {('NIC', 'OCP'): 1, ('NIC', 'PCIe'): 1, ('HBA', 'PCIe'): 1, ('RAID', '전용 (PERC)'): 1})
+        # RAID 추정 때문에만 모자라면 경고, RAID와 상관없이 모자라면 막음
+        r, _ = run('DL360 Gen12', 1, 2)
+        self.assertEqual(r['level'], 'warn')
+        self.assertIn('RAID', r['text'])
+        self.assertEqual(run('DL320 Gen12', 2, 3)[0]['level'], 'error')
+
+    def test_place_dell_quote(self):
+        """Dell 견적(2025-12, 티앤아이) 구성: M.2만 있으면 RAID 없음, R660xs는 LOM 때문에 PCIe부터, R470 4슬롯은 RAID 불가"""
+        idx = self.slots.Index.from_db()
+
+        def run(model, cpu, disk, nics, hbas=0, gpus=0, maker='DELL'):
+            it = self.server(model, cpu, nics=nics, hbas=hbas, gpus=gpus, maker=maker)
+            it['data']['disks'] = [{'type': disk, 'size': 480, 'unit': 'GB', 'qty': 2}]
+            r = self.slots.check_item(it, idx)
+            return r, {(p['part'].split()[0], p['slot']): p['qty'] for p in r.get('place', [])}
+        r, p = run('R660', 2, 'M.2', 2, 2)
+        self.assertEqual((r['level'], p), ('ok', {('NIC', 'OCP'): 1, ('NIC', 'PCIe'): 1, ('HBA', 'PCIe'): 2}))
+        self.assertEqual(run('R360', 1, 'SSD', 2)[1], {('NIC', 'PCIe'): 2, ('RAID', '전용 (PERC)'): 1})
+        self.assertEqual(run('R760', 2, 'M.2', 1, gpus=2)[1], {('NIC', 'OCP'): 1, ('GPU', 'PCIe'): 2})
+        r, p = run('R660xs', 1, 'M.2', 2)
+        self.assertEqual((r['level'], r['riser'], p), ('ok', 'LP 2개 (R1a+R2d)', {('NIC', 'PCIe'): 2}))
+        self.assertIn('LOM 빼고', run('R660xs', 1, 'M.2', 3)[0]['riser'])
+        self.assertEqual(run('R660xs', 1, 'M.2', 4)[0]['level'], 'error')
+        r, p = run('R470', 1, 'SSD', 2, 2)
+        self.assertEqual((r['level'], p[('NIC', 'OCP')]), ('warn', 1))
+        self.assertIn('RAID', r['note'])
+        self.assertEqual(run('R470', 1, 'M.2', 2, 2)[0]['level'], 'ok')
+        # HPE도 M.2만 있으면 RAID가 OCP를 쓰지 않는다
+        self.assertEqual(run('DL320 Gen12', 1, 'M.2', 2, 2, maker='HPE')[1], {('NIC', 'OCP'): 2, ('HBA', 'PCIe'): 2})
 
     def test_calc_shows_result_and_generate_is_blocked(self):
         r = self.json('post', f'{self.url}calc/', {'items': [self.server('DL360 Gen10', 2, nics=1, hbas=5)]})
