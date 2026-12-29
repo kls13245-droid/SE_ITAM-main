@@ -218,6 +218,28 @@ def _os_match(o, ln):
     return False
 
 
+def _srv_name(t):
+    """서버 이름 비교용: 띄어쓰기·기호·'서버' 글자를 뺀 대문자 ('ADMS DB-A' → 'ADMSDBA')"""
+    return re.sub(r'[\s\-_./()]+|서버|SERVER', '', (t or '').upper())
+
+
+def _name_fits(group, o):
+    name = _srv_name(group.label)
+    return bool(name) and name in _srv_name(o.name)
+
+
+def _pair_doubt(group, servers):
+    """이름이 맞는 서버를 두고 다른 서버와 짝지어진 묶음 → 확인 문구 (없으면 '')"""
+    paired = list(group.spec_items.all())
+    ids = {o.id for o in paired}
+    odd = [o for o in paired if not _name_fits(group, o)]
+    better = [o for o in servers if o.id not in ids and _name_fits(group, o) and (not o.model or same_model(o.model, group.desc))]
+    if not odd or not better:
+        return ''
+    names = lambda xs: ', '.join(o.name or o.model for o in xs)  # noqa: E731
+    return f"{group.label}: 짝지은 서버({names(odd)})와 이름이 다릅니다. 이름이 맞는 서버: {names(better)} — 줄 보기에서 확인해 주세요"
+
+
 def auto_map(quote, blanks_only=False):
     """견적 줄·서버 묶음 ↔ 구매 사양 줄. blanks_only: 이미 짝이 있는 것은 그대로 두고 빈 것만"""
     items = [o for o in _live_items(quote.round).values() if _purchasable(o)]
@@ -226,22 +248,25 @@ def auto_map(quote, blanks_only=False):
     lines = list(quote.lines.select_related('group').order_by('order'))
     taken = set(quote.groups.filter(kind='server', spec_items__isnull=False).values_list('spec_items', flat=True)) if blanks_only else set()
     # 1) 서버 묶음 ↔ 서버 줄 (모델 + CPU 모델, 같은 사양이 여러 줄이면 묶음 수량만큼 순서대로)
-    for g in quote.groups.filter(kind='server').order_by('order'):
-        if blanks_only and g.spec_items.exists():
-            continue
-        cpu = next((ln.part_key.split(':', 1)[1] for ln in lines if ln.group_id == g.id and ln.category == 'cpu'), '')
-        name = re.sub(r'\s+|서버|SERVER', '', (g.label or '').upper())
+    #    이름이 맞는 서버를 모든 묶음에 먼저 주고 (긴 이름부터), 모자란 만큼만 남은 서버로 채운다 (2026-12-29 강재규)
+    todo = [g for g in quote.groups.filter(kind='server').order_by('order') if not (blanks_only and g.spec_items.exists())]
+    picks = {g.id: [] for g in todo}
+    for named in (True, False):
+        for g in sorted(todo, key=lambda g: -len(_srv_name(g.label))) if named else todo:
+            cpu = next((ln.part_key.split(':', 1)[1] for ln in lines if ln.group_id == g.id and ln.category == 'cpu'), '')
 
-        def fits(o, need_cpu=True):
-            ok_model = same_model(o.model, g.desc) or same_model(o.model, g.label)
-            ok_cpu = cpu and _cpu(str((o.data or {}).get('cpu') or '')) == cpu
-            return o.id not in taken and (ok_model or not o.model) and (ok_cpu or not need_cpu)
-        cands = [o for o in servers if fits(o)] or [o for o in servers if fits(o, False) and same_model(o.model, g.desc)]
-        if name:
-            cands.sort(key=lambda o: 0 if name and name in (o.name or '').upper().replace('-', '') else 1)
-        pick = cands[:int(g.qty or 1)]
-        g.spec_items.set(pick)
-        taken.update(o.id for o in pick)
+            def fits(o, need_cpu=True):
+                ok_model = same_model(o.model, g.desc) or same_model(o.model, g.label)
+                ok_cpu = cpu and _cpu(str((o.data or {}).get('cpu') or '')) == cpu
+                return o.id not in taken and (ok_model or not o.model) and (ok_cpu or not need_cpu)
+            cands = [o for o in servers if fits(o)] or [o for o in servers if fits(o, False) and same_model(o.model, g.desc)]
+            if named:
+                cands = [o for o in cands if _name_fits(g, o)]
+            pick = cands[:max(0, int(g.qty or 1) - len(picks[g.id]))]
+            picks[g.id] += pick
+            taken.update(o.id for o in pick)
+    for g in todo:
+        g.spec_items.set(picks[g.id])
     others = [o for o in items if o.block != 'server']
     # 2) 서버 밖 줄
     group_hit = {}
@@ -732,6 +757,9 @@ def _quote_calc(quote, snap, live):
         n = g.spec_items.count()
         if n != int(g.qty or 1):
             warnings.append(f'{g.label or g.desc[:20]}: 견적은 {g.qty:g}대인데 구매 사양 서버는 {n}대가 짝지어짐')
+        doubt = _pair_doubt(g, [o for o in live.values() if o.block == 'server' and _purchasable(o)])
+        if doubt:
+            warnings.append(doubt)
     mapped_groups = {g.id for g in quote.groups.filter(kind='server') if g.spec_items.exists()}
     unmapped = []
     for ln in lines:
