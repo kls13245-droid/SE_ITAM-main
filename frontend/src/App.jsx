@@ -1209,7 +1209,7 @@ export default function App() {
               focusId={searchFocus?.view === 'quotes' ? searchFocus.id : null} newFor={searchFocus?.view === 'quotes' ? searchFocus.newFor : null} />
           ) : view === 'partprices' ? (
             <PartPrices showToast={showToast} />
-          ) : ['prespec', 'stdspec', 'sitecapa'].includes(view) ? (
+          ) : ['prespec', 'stdspec', 'equipcapa', 'sitecapa'].includes(view) ? (
             <PreSpec key={view} view={view} showToast={showToast} askDelete={askDelete} onOpenQuote={(id) => openFocus({ view: 'quotes', id })} onView={(v) => { setView(v); setSearchTerm(''); }} />
           ) : view === 'reviews' ? (
             <ReviewDocs key={searchFocus?.view === 'reviews' ? searchFocus.n : 'rev'} showToast={showToast} askDelete={askDelete} pick={reviewPick} onPick={setReviewPick}

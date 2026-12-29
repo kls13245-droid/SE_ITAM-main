@@ -1,6 +1,6 @@
 """가견적 산출서 엑셀 (2026-12-28)
 
-시트: 가견적 산출서(요약·줄별 금액·합계) / 단가 근거(부품별 단가·기준일·공급사·찾은 방법) / capa 확인
+시트: 가견적 산출서(요약·줄별 금액·합계) / 단가 근거(부품별 단가·기준일·공급사·찾은 방법) / 설비 capa(설비별 용량·서버·디스크 제안) / 랙·전력 확인
 맨 위에 '기존 견적 단가로 낸 예상 금액 — 공급사 견적이 아님'을 적어 둔다.
 """
 import io
@@ -71,6 +71,8 @@ def build(p, detail):
             ('사이트', ' '.join(x for x in (detail.get('site_name'), p.building) if x) or '-'), ('제품', p.product or '-'),
             ('구분', p.kind or '-'), ('PJT 코드', p.pjt_code or '(발급 전)'),
             ('표준사양서', detail.get('standard_label') or '-'),
+            ('설비 capa', (f"{detail.get('equip_capa_title')} · 설비 {((detail.get('sizing') or {}).get('totals') or {}).get('equip', 0)}대 · "
+                         f"{((detail.get('sizing') or {}).get('totals') or {}).get('tb', 0):,.2f}TB") if detail.get('equip_capa_title') else '-'),
             ('단가 기준', f"{p.get_price_basis_display()} · 예비율 {p.contingency:g}% · 기준일 {str(est.get('made_at', ''))[:10]}"),
             ('상태', p.get_status_display())]
     r = 4
@@ -148,8 +150,51 @@ def build(p, detail):
             r += 1
     w2.freeze_panes = 'A2'
 
-    # capa
-    w3 = wb.create_sheet('capa 확인')
+    # 설비 capa · 산정
+    sizing = detail.get('sizing') or {}
+    w4 = wb.create_sheet('설비 capa')
+    for i, w in enumerate([28, 8, 14, 14, 10, 16, 30], 1):
+        w4.column_dimensions[get_column_letter(i)].width = w
+    w4['A1'] = f"설비 capa: {detail.get('equip_capa_title') or '(고르지 않음)'}"
+    w4['A1'].font = Font(bold=True, size=13)
+    for c, h in enumerate(['설비 이름', '대수', '1일 데이터(GB)', '보관일', '1대당(GB)', '필요 용량(GB)', '비고'], 1):
+        x = w4.cell(3, c, h)
+        x.font, x.fill, x.border, x.alignment = Font(bold=True), HEAD, BOX, CENTER
+    r = 4
+    from .sizing import row_gb
+    for row in (p.equip_capa.rows if p.equip_capa_id else []):
+        each = row_gb(row)
+        for c, v in enumerate([row.get('name'), row.get('count'), row.get('daily'), row.get('days'), each,
+                               (row.get('count') or 0) * each, row.get('note')], 1):
+            x = w4.cell(r, c, v)
+            x.border = BOX
+            if c in (5, 6):
+                x.number_format = '#,##0.0'
+        r += 1
+    t = sizing.get('totals') or {}
+    w4.cell(r, 1, '합계').font = Font(bold=True)
+    w4.cell(r, 2, t.get('equip', 0)).font = Font(bold=True)
+    w4.cell(r, 6, t.get('gb', 0)).font = Font(bold=True)
+    w4.cell(r, 6).number_format = '#,##0.0'
+    r += 2
+    w4.cell(r, 1, f"필요 usable {sizing.get('need_usable_tb', 0):,.2f}TB (여유율 {p.margin:g}%)").font = Font(bold=True)
+    r += 1
+    for c, h in enumerate(['장비', '항목', '지금', '제안', '', '근거'], 1):
+        if h:
+            x = w4.cell(r, c, h)
+            x.font, x.fill, x.border = Font(bold=True), HEAD, BOX
+    r += 1
+    for it in sizing.get('items') or []:
+        for c, v in enumerate([it['name'], '대수' if it['kind'] == 'server' else '디스크 개수(대당)', it['current'], it['suggest'], None, it['text']], 1):
+            if v is not None:
+                w4.cell(r, c, v).border = BOX
+        r += 1
+    for n in sizing.get('notes') or []:
+        w4.cell(r, 1, n).font = Font(color='7F7F7F')
+        r += 1
+
+    # 랙·전력
+    w3 = wb.create_sheet('랙·전력 확인')
     for i, w in enumerate([16, 14, 14, 18], 1):
         w3.column_dimensions[get_column_letter(i)].width = w
     w3['A1'] = capa.get('text', '')
