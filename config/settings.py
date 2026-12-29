@@ -238,6 +238,8 @@ TEAM_BOARD_URL = os.environ.get(
     'https://raw.githubusercontent.com/kls13245-droid/se_itam-main/team-board/team_board.json')
 # 사내 입고 첨부(셋업 정보·Parts·납품확인서): ADDFILES_ROOT/intake/<종류>/<연도>/ (2026-12-15)
 INTAKE_FILES_ROOT = Path(os.environ.get('ITAM_INTAKE_FILES_ROOT', ADDFILES_ROOT / 'intake'))
+# 장애·유지보수 서비스 레포트: ADDFILES_ROOT/service_report/<연도>/ (2026-12-29)
+SERVICE_REPORT_ROOT = Path(os.environ.get('ITAM_SERVICE_REPORT_ROOT', ADDFILES_ROOT / 'service_report'))
 
 # 화면에서 템플릿을 올리지 않았을 때 쓸 투자심의 PPT 템플릿 경로 (선택)
 REVIEW_PPT_TEMPLATE = os.environ.get('REVIEW_PPT_TEMPLATE', '')

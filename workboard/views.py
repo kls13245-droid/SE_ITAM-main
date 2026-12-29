@@ -12,7 +12,7 @@
    logs:[{id,taskId,who,text,at}]}   (logs는 최신순)
 
 MiSM 상태 → 칸
-  장애·유지보수 Incident.status   WAIT→대기, IN_PROGRESS→진행, HOLD→보류, DONE→완료(올해 완료일만)
+  장애·유지보수 Incident.status   RECEIVED·WAIT→대기, IN_PROGRESS→진행, HOLD→보류, DONE→완료(올해 완료일만), CANCELED는 뺀다
   셋업          ServerAsset.status WAIT(입고 대기)→대기, SETUP(셋업 진행)→진행, HOLD(셋업 보류)→보류,
                 OPER(납품/운영)→완료 — 단 올해 셋업을 마친 장비(setup_done_on)만. 운영 장비 전체·장애·유휴는 뺀다
   심의          ReviewCase.STATUS_STAGE  WAIT→대기, PROGRESS→진행, DONE→완료
@@ -69,7 +69,7 @@ ITAM_TYPES = [
     {'key': 'setup', 'label': '셋업'},
     {'key': 'review', 'label': '심의'},
 ]
-INCIDENT_COL = {'WAIT': 'wait', 'IN_PROGRESS': 'doing', 'HOLD': 'hold', 'DONE': 'done'}
+INCIDENT_COL = {'RECEIVED': 'wait', 'WAIT': 'wait', 'IN_PROGRESS': 'doing', 'HOLD': 'hold', 'DONE': 'done'}
 SETUP_COL = {'WAIT': 'wait', 'SETUP': 'doing', 'HOLD': 'hold', 'OPER': 'done'}
 REVIEW_COL = {'WAIT': 'wait', 'PROGRESS': 'doing', 'DONE': 'done'}
 # 끌어 놓기: 칸 → 원래 메뉴의 상태 값. 여기 없는 칸으로는 옮길 수 없다.
@@ -85,7 +85,7 @@ def _incidents(today):
     kinds = dict(Incident.KIND_CHOICES)
     statuses = dict(Incident.STATUS_CHOICES)
     qs = Incident.objects.select_related('created_by', 'field_asset').exclude(
-        status='DONE', done_on__lt=today.replace(month=1, day=1)).exclude(status='DONE', done_on__isnull=True)
+        status='DONE', done_on__lt=today.replace(month=1, day=1)).exclude(status='DONE', done_on__isnull=True).exclude(status='CANCELED')
     tasks, logs = [], []
     for inc in qs:
         tid = f'inc-{inc.id}'
@@ -95,7 +95,7 @@ def _incidents(today):
             'sub': kinds.get(inc.kind, inc.kind), 'state_label': statuses.get(inc.status, inc.status),
             'title': inc.title, 'who': inc.created_by.username if inc.created_by else '',
             'status': INCIDENT_COL.get(inc.status, 'doing'),
-            'date': f"발생 {_d(inc.occurred_on)}" + (f" · 완료 {_d(inc.done_on)}" if inc.done_on else ''),
+            'date': f"{inc.date_labels[0][:2]} {_d(inc.occurred_on)}" + (f" · 완료 {_d(inc.done_on)}" if inc.done_on else ''),
             'place': asset or '', 'note': '', 'link': '', 'due': '', 'blocked': False,
             'why': '', 'open': {'view': 'incidents', 'id': inc.id}, 'moves': MOVES['incident'],
             'createdAt': _ms(inc.created_at), 'updatedAt': _ms(inc.updated_at),
@@ -251,9 +251,10 @@ def move(request):
     with transaction.atomic():
         if kind == 'incident':
             inc = Incident.objects.select_for_update().get(id=int(pk))
-            for k, v in clean_incident({'status': target}, partial=True, current=inc).items():
-                setattr(inc, k, v)
-            inc.save()
+            if INCIDENT_COL.get(inc.status) != col:   # 같은 칸 안(예: 접수 → 대기)은 그대로 둔다
+                for k, v in clean_incident({'status': target}, partial=True, current=inc).items():
+                    setattr(inc, k, v)
+                inc.save()
         elif kind == 'setup':
             srv = ServerAsset.objects.select_for_update().get(id=int(pk))
             on_board = srv.status in ServerAsset.SETUP_STAGE or (srv.status == 'OPER' and srv.setup_done_on)

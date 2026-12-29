@@ -564,7 +564,7 @@ FIELD_ASSET_FIELDS = ('id', 'monday_item_id', 'hostname', 'hw_type', 'site_group
 def _open_incidents(ids=None):
     """장비별 진행 중 장애·유지보수 건 [{id, title, kind}] (2026-12-17: H/W 현황에 표시)"""
     from incidents.models import Incident
-    qs = Incident.objects.filter(status__in=('IN_PROGRESS', 'WAIT', 'HOLD'), field_asset__isnull=False)
+    qs = Incident.objects.filter(status__in=Incident.OPEN_STATUSES, field_asset__isnull=False)
     if ids is not None:
         qs = qs.filter(field_asset_id__in=ids)
     out = {}
