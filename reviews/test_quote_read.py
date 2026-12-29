@@ -82,6 +82,34 @@ class QuoteReadTest(SimpleTestCase):
         self.assertEqual(read_quote(f, 'ATOMS+Samsung Parts')['sheet'], 'ATOMS+Samsung Parts')
         self.assertEqual(read_quote(f)['sheet'], 'ATOMS')
 
+    def _renamed(self, *names):
+        import io
+        from openpyxl import load_workbook
+        wb = load_workbook(make_tni_wb(samsung=True))
+        for ws, name in zip(wb.worksheets, names):
+            ws.title = name
+        f = io.BytesIO()
+        wb.save(f)
+        return f
+
+    def test_sheet_name_with_spaces(self):
+        """시트 이름 끝에 공백이 있는 업체 파일: 공백이 잘린 이름으로도 찾는다 (2026-12-29)"""
+        f = self._renamed('케이스 1      ', '케이스 2      ')
+        self.assertEqual(quote_sheets(f), ['케이스 1      ', '케이스 2      '])
+        for name in ('케이스 2', '케이스 2      '):
+            q = read_quote(f, name)
+            self.assertEqual(q['sheet'], '케이스 2      ')
+            self.assertEqual(q['read_total'], TNI_SAMSUNG_TOTAL)
+        with self.assertRaisesMessage(QuoteFormatError, "'케이스 3' 시트가 없습니다."):
+            read_quote(f, '케이스 3')
+
+    def test_sheet_name_same_but_spaces(self):
+        """공백만 다른 시트가 둘이면 아무거나 고르지 않는다. 똑같은 이름은 그대로 찾는다"""
+        f = self._renamed('안 ', '안  ')
+        self.assertEqual(read_quote(f, '안  ')['read_total'], TNI_SAMSUNG_TOTAL)
+        with self.assertRaises(QuoteFormatError):
+            read_quote(f, '안')
+
     def test_default_sheet_skips_non_quote(self):
         import io
         from openpyxl import load_workbook

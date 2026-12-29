@@ -123,13 +123,23 @@ def quote_sheets(fileobj):
     return out
 
 
+def _find_sheet(wb, sheet):
+    """시트 이름 찾기. 똑같은 이름이 먼저, 없으면 앞뒤·연속 공백을 무시하고 하나로 정해질 때만 (업체 파일 예 '케이스 2      ')"""
+    if sheet in wb.sheetnames:
+        return sheet
+    same = [n for n in wb.sheetnames if _text(n) == _text(sheet)]
+    if len(same) == 1:
+        return same[0]
+    if same:
+        raise QuoteFormatError(f"'{sheet}' 시트가 공백만 다른 이름으로 {len(same)}개 있습니다. 엑셀에서 시트 이름을 다르게 바꿔 주세요.")
+    raise QuoteFormatError(f"'{sheet}' 시트가 없습니다. (이 파일의 시트: {', '.join(_text(n) for n in wb.sheetnames[:8])})")
+
+
 def read_quote(fileobj, sheet=None):
     """sheet를 안 주면 읽을 수 있는 첫 시트 (심의 사양 시트 등 견적서가 아닌 시트는 건너뜀)"""
     wb = _open(fileobj)
     if sheet:
-        if sheet not in wb.sheetnames:
-            raise QuoteFormatError(f"'{sheet}' 시트가 없습니다.")
-        return _read_sheet(wb[sheet])
+        return _read_sheet(wb[_find_sheet(wb, sheet)])
     for ws in wb.worksheets:
         try:
             return _read_sheet(ws)
