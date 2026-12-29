@@ -80,6 +80,9 @@ def case_dict(c, outputs=False):
         d['quote']['unmapped'] = unmapped_brief(c) if c.pk and c.input_mode == 'FORM' else []
         d['outputs'] = [output_dict(o) for o in c.outputs.select_related('created_by')[:20]]
         d['next_version'] = next_version(c)   # 다음 'PPT·엑셀 만들기' 버전 (수정본 표시 옆 안내)
+        # 설계 › 가SPEC에서 넘긴 건 (2026-12-29): 탭 이름·견적 카드의 '가견적 대비'에 씀
+        from presales.services import prespec_brief
+        d['prespec'] = prespec_brief(c) if c.pk else None
         try:   # 추진 구분 자동값 (비워 두면 이 값, 2026-12-17)
             from .services import case_items
             from .spec import purchase_kind

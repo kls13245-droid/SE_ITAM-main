@@ -208,7 +208,8 @@ def ps_detail(p):
     return {**ps_summary(p, (est.get('totals') or {}).get('total')), 'lines': p.lines or [], 'estimate': est,
             'estimate_live': not (p.status != 'DRAFT' and p.estimate),
             'capa': cp.check(p.lines or [], p.site, p.building),
-            'sizing': sz.suggest(p.lines or [], p.equip_capa.rows if p.equip_capa_id else [], p.margin)}
+            'sizing': sz.suggest(p.lines or [], p.equip_capa.rows if p.equip_capa_id else [], p.margin),
+            'actual': actual_quotes(p)}
 
 
 def _apply_fields(p, data):
@@ -335,6 +336,48 @@ def hand_over(p, data, user=None):
         p.pjt_code = rows[0].code if rows else p.pjt_code
     p.save()
     return p
+
+
+# ---------------------------------------------------------------------------
+# 가SPEC ↔ 넘긴 심의건 견적 (2026-12-29): 가견적과 실제 견적을 서로 보여 줌
+#   비교 기준 = 가견적 공급가 합계(예비비 전, VAT 별도) ↔ 견적 비교 합계(VAT 별도, 구매 사양과 짝지은 줄)
+#   예비비까지 더한 가견적(total) 안에 들어오는지도 같이
+# ---------------------------------------------------------------------------
+def prespec_brief(case):
+    """심의건 상세용: 이 심의건을 만든 가SPEC과 넘길 때 남긴 가견적"""
+    p = case.prespecs.order_by('-handed_at').first()
+    if not p:
+        return None
+    t = (p.estimate or {}).get('totals') or {}
+    return {'id': p.id, 'no': p.no, 'title': p.title, 'supply': t.get('supply'), 'total': t.get('total'),
+            'contingency': p.contingency, 'basis': p.get_price_basis_display(),
+            'made_at': str((p.estimate or {}).get('made_at') or '')[:10],
+            'coverage': ((p.estimate or {}).get('coverage') or {}).get('rate')}
+
+
+def diff(est_supply, est_total, actual):
+    if not est_supply or actual is None:
+        return None
+    pct = round((actual - est_supply) / est_supply * 100, 1)
+    return {'amount': round(actual - est_supply), 'pct': pct, 'within': bool(est_total and actual <= est_total)}
+
+
+def actual_quotes(p):
+    """가SPEC 상세용: 넘긴 심의건의 마지막 회차 견적 (공급사·비교 합계·채택) + 가견적 대비"""
+    if not p.case_id:
+        return None
+    from reviews.quote_service import round_summary
+    rnd = p.case.quote_rounds.order_by('-no').first()
+    t = (p.estimate or {}).get('totals') or {}
+    out = {'case': p.case_id, 'round': None, 'quotes': [], 'supply': t.get('supply'), 'total': t.get('total')}
+    if not rnd:
+        return out
+    s = round_summary(rnd)
+    out['round'] = {'no': rnd.no, 'stage': rnd.get_stage_display() if hasattr(rnd, 'get_stage_display') else ''}
+    for q in s['quotes']:
+        out['quotes'].append({'vendor': q['vendor'], 'maker': q['maker'], 'total': q['total'], 'adopted': q['adopted'],
+                              'quote_date': q['quote_date'], 'diff': diff(t.get('supply'), t.get('total'), q['total'])})
+    return out
 
 
 # ---------------------------------------------------------------------------

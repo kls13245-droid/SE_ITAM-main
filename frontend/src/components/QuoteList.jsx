@@ -51,7 +51,7 @@ const deleteRequest = (c, showToast, onDone) => ({
 });
 
 // focusId: 전체 검색·장애 건에서 연 견적 건 / newFor: 장애 건에서 '파츠 견적 등록' {id, title}
-export default function QuoteList({ showToast, focusId = null, newFor = null, onOpenIncident }) {
+export default function QuoteList({ showToast, focusId = null, newFor = null, onOpenIncident, onOpenPrespec }) {
   const [items, setItems] = useState(null);
   const [sites, setSites] = useState({});   // 사업장 약어·'사업장 라인' → 이름
   const [q, setQ] = useState('');
@@ -79,7 +79,7 @@ export default function QuoteList({ showToast, focusId = null, newFor = null, on
   };
   const pickFilter = (k, v) => { setFilter(f => ({ ...f, [k]: v, ...(k === 'quarter' && { month: '' }), ...(k === 'site' && { line: '' }) })); setLimit(PAGE); };
 
-  if (openId) return <QuoteCase id={openId} showToast={showToast} onOpenIncident={onOpenIncident} onBack={() => { setOpenId(null); load(); }} />;
+  if (openId) return <QuoteCase id={openId} showToast={showToast} onOpenIncident={onOpenIncident} onOpenPrespec={onOpenPrespec} onBack={() => { setOpenId(null); load(); }} />;
   return (
     <div className="flex-1 min-w-0 space-y-4">
       <div className="flex flex-wrap items-end gap-3">
@@ -241,7 +241,7 @@ function NewQuoteCase({ onClose, onCreated, showToast, newFor }) {
   );
 }
 
-function QuoteCase({ id, showToast, onBack, onOpenIncident }) {
+function QuoteCase({ id, showToast, onBack, onOpenIncident, onOpenPrespec }) {
   const [c, setC] = useState(null);
   const [tab, setTab] = useState(null);
   const [pjts, setPjts] = useState(null);   // 편집 중인 PJT 목록
@@ -313,13 +313,16 @@ function QuoteCase({ id, showToast, onBack, onOpenIncident }) {
       {deleting && <DeleteConfirmModal onClose={() => setDeleting(false)} request={deleteRequest(c, showToast, onBack)} />}
       {editing && <EditCase c={c} onClose={() => setEditing(false)} showToast={showToast} onSaved={(nc) => { setC(nc); setEditing(false); }} />}
       {!isParts && <div className="flex gap-1 border-b border-slate-200" role="tablist">
-        {[['spec', '요청 사양', ClipboardList], ['quote', '견적', Receipt]].map(([k, label, Icon]) => (
+        {[['spec', c.prespec ? '가견적 사양' : '요청 사양', ClipboardList], ['quote', '견적', Receipt]].map(([k, label, Icon]) => (
           <button key={k} role="tab" aria-selected={shown === k} onClick={() => go(k)}
             className={`inline-flex items-center gap-1.5 px-4 py-2 text-sm font-bold rounded-t-lg border-b-2 ${shown === k ? 'border-violet-600 text-violet-700 bg-violet-50' : 'border-transparent text-slate-500 hover:bg-slate-50'}`}>
             <Icon size={14} /> {label}{k === 'spec' && <span className="text-xs font-normal text-slate-400">({c.item_count}줄)</span>}
           </button>
         ))}
-        <span className="ml-auto self-center text-xs text-slate-400">요청 사양은 나중에 'SPEC 산정' 메뉴로 옮겨집니다.</span>
+        {c.prespec
+          ? <button className="ml-auto self-center text-xs text-indigo-700 hover:underline inline-flex items-center gap-1" onClick={() => onOpenPrespec?.(c.prespec.id)}
+            title="이 건을 만든 가SPEC 열기">가SPEC <b className="font-mono">{c.prespec.no}</b>에서 넘김{c.prespec.supply ? <> · 가견적 공급가 <b>{Math.round(c.prespec.supply).toLocaleString('ko-KR')}</b> (예비비 {c.prespec.contingency}% 포함 {Math.round(c.prespec.total || 0).toLocaleString('ko-KR')})</> : ''} ↗</button>
+          : <span className="ml-auto self-center text-xs text-slate-400">요청 사양은 나중에 'SPEC 산정' 메뉴로 옮겨집니다.</span>}
       </div>}
       {shown === 'spec'
         ? <SpecEditor ref={editorRef} c={c} showToast={showToast} onCaseChanged={(nc) => nc && setC(nc)} />

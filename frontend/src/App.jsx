@@ -1205,12 +1205,12 @@ export default function App() {
               else { setView(o.view); setSearchTerm(''); }
             }} />
           ) : view === 'quotes' ? (
-            <QuoteList key={searchFocus?.view === 'quotes' ? searchFocus.n : 'quotes'} showToast={showToast} onOpenIncident={(id) => openFocus({ view: 'incidents', id })}
+            <QuoteList key={searchFocus?.view === 'quotes' ? searchFocus.n : 'quotes'} showToast={showToast} onOpenIncident={(id) => openFocus({ view: 'incidents', id })} onOpenPrespec={(id) => openFocus({ view: 'prespec', id })}
               focusId={searchFocus?.view === 'quotes' ? searchFocus.id : null} newFor={searchFocus?.view === 'quotes' ? searchFocus.newFor : null} />
           ) : view === 'partprices' ? (
             <PartPrices showToast={showToast} />
           ) : ['prespec', 'stdspec', 'equipcapa', 'sitecapa'].includes(view) ? (
-            <PreSpec key={view} view={view} showToast={showToast} askDelete={askDelete} onOpenQuote={(id) => openFocus({ view: 'quotes', id })} onView={(v) => { setView(v); setSearchTerm(''); }} />
+            <PreSpec key={searchFocus?.view === 'prespec' ? `${view}-${searchFocus.n}` : view} view={view} focusId={searchFocus?.view === 'prespec' ? searchFocus.id : null} showToast={showToast} askDelete={askDelete} onOpenQuote={(id) => openFocus({ view: 'quotes', id })} onView={(v) => { setView(v); setSearchTerm(''); }} />
           ) : view === 'reviews' ? (
             <ReviewDocs key={searchFocus?.view === 'reviews' ? searchFocus.n : 'rev'} showToast={showToast} askDelete={askDelete} pick={reviewPick} onPick={setReviewPick}
               focusId={searchFocus?.view === 'reviews' ? searchFocus.id : null} />

@@ -223,7 +223,7 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
                 )}
                 <div className="flex flex-wrap gap-3 items-stretch">
                   {sum?.quotes.map(q => (
-                    <QuoteCard key={q.id} q={q} busy={busy} onAdopt={() => adopt(q)} onDelete={() => delQuote(q)}
+                    <QuoteCard key={q.id} q={q} pre={c.prespec} busy={busy} onAdopt={() => adopt(q)} onDelete={() => delQuote(q)}
                       others={sum.quotes.filter(x => x.id !== q.id)} onMerge={(ids) => merge(q, ids)} onUnmerge={unmerge}
                       unmapped={sum.unmapped_lines?.[q.id] || []} onPair={() => { setPairOnly(true); setLinesOf(q.id); }}
                       onLines={() => { setPairOnly(false); setLinesOf(linesOf === q.id ? null : q.id); }} open={linesOf === q.id} />
@@ -250,7 +250,7 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
   );
 }
 
-function QuoteCard({ q, unmapped, onPair, busy, onAdopt, onDelete, onLines, open, others, onMerge, onUnmerge }) {
+function QuoteCard({ q, pre, unmapped, onPair, busy, onAdopt, onDelete, onLines, open, others, onMerge, onUnmerge }) {
   const [showUn, setShowUn] = useState(true);   // 짝 없는 줄 목록
   const [picking, setPicking] = useState(null);   // 합칠 견적 고르기: Set(id) | null
   const merged = q.parts?.length > 1;
@@ -274,6 +274,16 @@ function QuoteCard({ q, unmapped, onPair, busy, onAdopt, onDelete, onLines, open
       </div>
       <div className="mt-2 text-sm"><span className="text-slate-500">비교 합계</span> <b className="text-slate-800">{won(q.total)}</b> <span className="text-xs text-slate-600">VAT 별도</span>
         <span className="text-xs text-slate-500"> · VAT 포함 {won(q.total_vat)}</span></div>
+      {pre?.supply > 0 && q.total > 0 && (() => {
+        // 가SPEC에서 넘긴 건 (2026-12-29): 가견적 공급가(예비비 전) 대비, 예비비 포함 가견적 안인지
+        const pct = ((q.total - pre.supply) / pre.supply) * 100;
+        const within = pre.total && q.total <= pre.total;
+        return (
+          <div className={`mt-1 text-xs rounded px-2 py-1 inline-flex flex-wrap items-center gap-1 ${within ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-800'}`}
+            title={`가SPEC ${pre.no} 가견적 공급가 ${won(pre.supply)} · 예비비 ${pre.contingency}% 포함 ${won(pre.total)} (${pre.basis}, ${pre.made_at})`}>
+            가견적 대비 <b>{pct >= 0 ? '+' : ''}{pct.toFixed(1)}%</b> ({pct >= 0 ? '+' : ''}{won(q.total - pre.supply)}) · {within ? '예비비 안' : '예비비 넘음'}
+          </div>);
+      })()}
       <div className="text-xs text-slate-500">
         견적서에 적힌 합계 {q.stated_total == null ? '없음' : <>{won(q.stated_total)} <b className={q.stated_vat === '' ? 'text-red-600' : 'text-slate-600'}>{VAT_LABEL[q.stated_vat] ?? ''}</b>
           {['incl', 'mixed'].includes(q.stated_vat) && ` (VAT 별도 ${won(q.stated_supply)})`}</>}</div>
