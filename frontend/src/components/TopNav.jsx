@@ -94,7 +94,7 @@ export default function TopNav({ activeView, onOpen, onLogout, search, user, ass
                 onMouseEnter={hasSubs ? () => openNow(top.key) : undefined} onMouseLeave={hasSubs ? closeSoon : undefined}
                 onFocus={hasSubs ? () => openNow(top.key) : undefined}
                 onBlur={hasSubs ? (e) => { if (!e.currentTarget.contains(e.relatedTarget)) closeSoon(); } : undefined}>
-                <button onClick={() => (hasSubs ? openNow(top.key) : go(top.subs[0].tabs[0].view))}
+                <button onClick={() => (top.home ? go(top.home) : hasSubs ? openNow(top.key) : go(top.subs[0].tabs[0].view))}
                   aria-current={on ? 'page' : undefined} aria-haspopup={hasSubs ? 'menu' : undefined} aria-expanded={hasSubs ? open : undefined}
                   className={`h-14 px-2.5 xl:px-3 text-[15px] whitespace-nowrap border-b-2 -mb-px transition-colors flex items-center gap-1.5 ${on ? 'font-semibold' : 'border-transparent text-slate-700 hover:text-slate-900'}`}
                   style={on ? { color: ACCENT, borderColor: ACCENT } : (open ? { borderColor: '#CBD5E1' } : undefined)}>

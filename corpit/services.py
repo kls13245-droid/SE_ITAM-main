@@ -215,7 +215,9 @@ def update_asset(asset, data, user):
     _check_keys(asset, asset.mgmt_no, asset.serial_number)
     if 'size_u' in data and asset.rack is None:
         asset.size_u = to_pos_int(data['size_u'], '크기(U)') or 1
-    asset.save()
+    # 고치기는 기본·사양·담당 칸만 저장한다 — 오래된 객체로 불러도 상태·위치·랙을 되돌리지 않게 (2026-12-29)
+    asset.save(update_fields=[*EDITABLE, 'purchased_on', 'warranty_until', 'pm_cycle_months', 'serial_number',
+                              'mgmt_no', 'size_u', 'updated_at'])
     return asset
 
 
@@ -506,3 +508,79 @@ def people():
 
 def teams():
     return sorted(t for t in set(A.objects.values_list('team', flat=True)) if t)
+
+
+# ---------------------------------------------------------------------------
+# 현황 · 외주 연락처 (2026-12-29 박정식)
+# ---------------------------------------------------------------------------
+VENDOR_FIELDS = ('company', 'sales_name', 'sales_phone', 'maint_name', 'maint_phone', 'note')
+
+
+def vendor_dict(v):
+    d = {f: getattr(v, f) for f in ('id', 'category', *VENDOR_FIELDS, 'order')}
+    d['updated_on'] = timezone.localtime(v.updated_at).date().isoformat() if v.updated_at else ''   # 한국 시각 날짜
+    d['updated_by'] = _name(v.updated_by) if v.updated_by else ''
+    return d
+
+
+def vendors():
+    from .models import CorpVendor
+    return [vendor_dict(v) for v in CorpVendor.objects.select_related('updated_by')]
+
+
+def save_vendor(v, data, user):
+    from .models import CorpVendor
+    v = v or CorpVendor(order=(CorpVendor.objects.aggregate(m=Max('order'))['m'] or 0) + 10)
+    if 'category' in data or not v.id:
+        v.category = _s(data.get('category'))
+    if not v.category:
+        raise ValidationError('항목 이름(예: 서버, NETWORK, GW)을 넣어 주세요.')
+    if CorpVendor.objects.exclude(id=v.id).filter(category__iexact=v.category).exists():
+        raise ValidationError(f'{v.category} 항목이 이미 있습니다.')
+    for f in VENDOR_FIELDS:
+        if f in data:
+            setattr(v, f, _s(data[f]))
+    v.updated_by = _user(user)
+    v.save()
+    return v
+
+
+@transaction.atomic
+def move_vendor(v, direction):
+    from .models import CorpVendor
+    rows = list(CorpVendor.objects.select_for_update())
+    i = next(k for k, x in enumerate(rows) if x.id == v.id)
+    j = i - 1 if direction == 'up' else i + 1
+    if 0 <= j < len(rows):
+        rows[i], rows[j] = rows[j], rows[i]
+    for k, x in enumerate(rows, start=1):
+        if x.order != k * 10:
+            x.order = k * 10
+            x.save(update_fields=['order'])
+
+
+def home_summary(on=None):
+    """현황 숫자 · 위치별 현황. H/W 경고(alerts)는 수집 방식(제조사 관리 도구 API·SNMP)이 정해지면 채운다 — 지금은 빈 목록."""
+    on = on or today()
+    counts = {k: 0 for k, _ in A.STATUS_CHOICES}
+    pm = {'over': 0, 'due': 0}
+    places = {loc.id: {**location_dict(loc), 'servers': 0, 'racked': 0, 'pcs': 0, 'stock': 0}
+              for loc in L.objects.all()}
+    for a in A.objects.select_related('location').prefetch_related('pms', 'events'):
+        counts[a.status] += 1
+        st = pm_state(a, on)
+        if st in pm:
+            pm[st] += 1
+        p = places.get(a.location_id)
+        if p is None:
+            continue
+        if a.status == A.INSERVICE:
+            p['servers'] += 1
+            p['racked'] += 1 if a.rack_id else 0
+        elif a.status == A.ASSIGNED:
+            p['pcs'] += 1
+        elif a.status == A.STOCK:
+            p['stock'] += 1
+    return {'counts': counts, 'pm': pm, 'places': [p for p in places.values() if p['is_active'] or
+                                                    p['servers'] or p['pcs'] or p['stock']],
+            'alerts': [], 'alerts_ready': False, 'vendors': vendors()}
