@@ -12,10 +12,11 @@ from django.middleware.csrf import get_token
 from django.views.decorators.csrf import ensure_csrf_cookie
 
 from catalog.spec_norm import check_note
+from .pm import pm_info, set_target
 from .models import Building, Campus, FieldAsset, PMRecord, Rack, ServerAsset, UserSetting
 from .services import (
     ValidationError, clean_field_asset, clean_health, field_template_csv, import_field_assets, parse_csv,
-    place_field_assets, rack_link, rack_servers_by_field_asset, refresh_asset_pm, sync_rack_server,
+    place_field_assets, rack_link, rack_servers_by_field_asset, refresh_asset_pm, sync_rack_server, undo_asset_pm,
     template_csv, to_int, validate_import, validate_server_payload, _parse_date, ip_warnings,
     move_check, rack_label, guess_size_u, linked_field_asset, linked_rack_servers, delete_with_reason,
     ensure_field_asset,
@@ -556,7 +557,7 @@ def import_servers(request):
 # ---------------------------------------------------------------------------
 FIELD_ASSET_FIELDS = ('id', 'monday_item_id', 'hostname', 'hw_type', 'site_group', 'complex', 'product', 'status',
                       'model_name', 'serial_number', 'ipmi_ip', 'public_ip', 'private_ip', 'ipmi_status',
-                      'pm_date', 'pm_status', 'warranty_end', 'health', 'note', 'imported_at',
+                      'pm_date', 'pm_status', 'pm_basis', 'pm_cycle', 'pm_plan_date', 'warranty_end', 'health', 'note', 'imported_at',
                       'locally_modified')
 
 
@@ -580,6 +581,7 @@ def field_assets(request):
     for i in items:
         i['rack'] = rack_link(placed.get(i['id']))
         i['open_incidents'] = open_incs.get(i['id'], [])
+        i['pm'] = pm_info(i['pm_basis'], i['pm_cycle'], i['pm_date'], i['pm_plan_date'])
         i['size_u_guess'] = guess_size_u(i['model_name'])   # 직접 배치 창에서 차지할 높이 (2026-12-16)
         i['model_check'] = check_note(i['model_name'], i['hw_type'])   # 표준으로 못 맞춘 모델명 (2026-12-21)
     last = max((i['imported_at'] for i in items if i['imported_at']), default=None)
@@ -591,6 +593,7 @@ def field_asset_dict(asset):
     d = {f: getattr(asset, f) for f in FIELD_ASSET_FIELDS}
     d['rack'] = rack_link(rack_servers_by_field_asset({asset.id}).get(asset.id))
     d['open_incidents'] = _open_incidents({asset.id}).get(asset.id, [])
+    d['pm'] = pm_info(asset.pm_basis, asset.pm_cycle, asset.pm_date, asset.pm_plan_date)
     d['size_u_guess'] = guess_size_u(asset.model_name)   # 직접 배치 창에서 차지할 높이 (2026-12-16)
     d['model_check'] = check_note(asset.model_name, asset.hw_type)
     return d
@@ -600,6 +603,11 @@ def field_asset_dict(asset):
 def add_field_asset(request):
     asset = FieldAsset.objects.create(**clean_field_asset(body(request)))
     return JsonResponse(field_asset_dict(asset))
+
+
+def pm_needs_check(*args):
+    from incidents.sync import pm_needs_check as run
+    return run(*args)
 
 
 def _incident_sync():
@@ -719,11 +727,34 @@ def bulk_update_field_assets(request):
                                         worker=worker, note=note, created_by=request.user)
                 refresh_asset_pm(asset)
             r = asset_changed(asset, before, 'pm' if pm else 'bulk', request.user)
+            if pm:
+                r = pm_needs_check(asset, pm_date, pm_status, note, r, request.user)
             created += [r['created']] if r['created'] else []
             logged += [r['logged']] if r['logged'] else []
             closed += r['closed']
     return JsonResponse({'updated': len(assets), 'items': [field_asset_dict(a) for a in assets],
                          'incident_sync': {'created': created, 'logged': logged, 'closed': closed}})
+
+
+@api('POST')
+def set_field_asset_pm_target(request):
+    """PM 현황: 고른 장비의 PM 대상·일정 지정 (2026-12-29 박정식).
+    body: {ids, basis: 'CONTRACT'|'SALES'|'' (비대상), cycle: MONTH|QUARTER|HALF|YEAR, plan_date} — 보낸 항목만 바꿈. 전부 되거나 전부 취소"""
+    data = body(request)
+    try:
+        ids = sorted({int(i) for i in data.get('ids') or []})
+    except (TypeError, ValueError):
+        raise ValidationError('장비 목록이 올바르지 않습니다.')
+    if not ids:
+        raise ValidationError('장비를 하나 이상 골라 주세요.')
+    if len(ids) > BULK_LIMIT:
+        raise ValidationError(f'한 번에 {BULK_LIMIT}대까지 지정할 수 있습니다.')
+    assets = list(FieldAsset.objects.filter(id__in=ids))
+    if len(assets) != len(ids):
+        raise ValidationError('고른 장비 중 일부가 없어졌습니다. 새로고침 후 다시 골라 주세요.')
+    with transaction.atomic():
+        set_target(assets, data, _parse_date)
+    return JsonResponse({'updated': len(assets), 'items': [field_asset_dict(a) for a in assets]})
 
 
 @api('POST')
@@ -828,7 +859,8 @@ def field_asset_pm_records(request, asset_id):
                 note=(data.get('note') or '').strip(), created_by=request.user,
             )
             refresh_asset_pm(asset)
-            asset_changed(asset, before, 'pm', request.user)   # PM 후 불량이면 장애·유지보수 보고에 자동 등록
+            r = asset_changed(asset, before, 'pm', request.user)   # PM 후 불량이면 장애·유지보수 보고에 자동 등록
+            pm_needs_check(asset, pm_date, status, (data.get('note') or '').strip(), r, request.user)
     return JsonResponse({
         'asset': field_asset_dict(asset),
         'records': [pm_record_dict(r) for r in asset.pm_records.select_related('created_by')],
@@ -839,8 +871,10 @@ def field_asset_pm_records(request, asset_id):
 def delete_pm_record(request, record_id):
     record = PMRecord.objects.select_related('asset').get(id=record_id)
     asset = record.asset
-    record.delete()
-    refresh_asset_pm(asset)  # 남은 기록 중 최신 것을 다시 반영
+    with transaction.atomic():
+        undo_asset_pm(asset, record)
+        record.delete()
+        refresh_asset_pm(asset)  # 남은 기록 중 최신 것을 다시 반영
     return JsonResponse({'asset': field_asset_dict(asset)})
 
 

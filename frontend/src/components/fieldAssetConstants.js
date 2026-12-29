@@ -15,4 +15,14 @@ export const PARTS = [['cpu', 'CPU'], ['memory', 'MEM'], ['network', 'NET'], ['d
 export const FIELD_STATUSES = ['가동', 'Setup 전', '운영 전환', '확인 필요', 'Parts 교체 필요', '유휴 서버 전환', '사용불가', '폐기'];
 export const IPMI_STATUSES = ['접속 가능', '접속 불가', '확인 필요', 'IP 없음'];
 export const PM_STATUSES = ['완료', '확인 필요', '미사용'];
+export const PM_BASES = [['CONTRACT', '유지보수 계약'], ['SALES', '영업 판단']];   // 비어 있으면 비대상 (assets/pm.py)
+export const PM_CYCLES = [['MONTH', '월별'], ['QUARTER', '분기별'], ['HALF', '반기별'], ['YEAR', '연별']];
 export const HEALTH_VALUES = ['정상', 'Fault', 'Disable'];
+
+// 장애·유지보수 보고 연동 결과 안내 (2026-12-17)
+export const syncText = (s) => {
+  if (!s) return '';
+  const n = (v) => (Array.isArray(v) ? v.length : v ? 1 : 0);
+  const bits = [n(s.created) && `장애 자동 등록 ${n(s.created)}건`, n(s.logged) && `진행 중 건에 기록 ${n(s.logged)}건`, n(s.closed) && `자동 완료 ${n(s.closed)}건`].filter(Boolean);
+  return bits.length ? ` (장애·유지보수: ${bits.join(', ')})` : '';
+};

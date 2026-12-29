@@ -3,7 +3,8 @@ import { X, ClipboardCheck, Loader2, Search, Check, Plus } from 'lucide-react';
 import { FIELD_STATUSES, HEALTH_VALUES, IPMI_STATUSES, PARTS, PM_STATUSES } from './fieldAssetConstants';
 
 /*
- * 서버 여러 대 한꺼번에 바꾸기 (PM 때 여러 대를 한 번에 점검한 경우)
+ * 서버 여러 대 한꺼번에 바꾸기
+ *  (2026-12-29 박정식) mode 'info' = H/W 현황의 정보 바꾸기, 'pm' = PM 현황의 PM 등록 (점검 기록 + 장비별 상태만)
  *  - PM 점검 기록: 고른 서버 모두에 같은 점검일·결과·작업자·내용으로 기록을 넣는다.
  *    부품 상태는 고른 부품만 바꾸고, '그대로'인 부품은 서버마다 지금 값을 유지한다.
  *  - 장비별 상태 (2026-12-17 강민수): 고른 장비마다 상태가 다를 수 있어 상태·IPMI·부품 상태는 한 줄씩 고친다.
@@ -84,12 +85,13 @@ const IP_COLS = [['ipmi_ip', 'IPMI IP'], ['public_ip', 'Public IP'], ['private_i
 const rowOf = (a) => ({ hostname: a.hostname || '', ipmi_ip: a.ipmi_ip || '', public_ip: a.public_ip || '', private_ip: a.private_ip || '', status: a.status || '', ipmi_status: a.ipmi_status || '', health: Object.fromEntries(PARTS.map(([k]) => [k, (a.health || {})[k] || ''])) });
 
 // 줄마다 장애·유지보수 보고에 어떻게 반영될지 (서버 incidents/sync.asset_changed 와 같은 규칙)
-function syncHint(a, r) {
+function syncHint(a, r, pmResult = '') {
   const before = rowOf(a);
   const newBad = PARTS.filter(([k]) => BAD.includes(r.health[k]) && !BAD.includes(before.health[k]));
   const problem = PROBLEM.includes(r.status) && !PROBLEM.includes(before.status);
   const open = a.open_incidents || [];
   if (newBad.length || problem) return open.length ? { cls: 'text-amber-700', text: `기록 추가 #${open[0].id}` } : { cls: 'text-red-700', text: '장애 새로 등록' };
+  if (pmResult === '확인 필요') return open.length ? { cls: 'text-amber-700', text: `기록 추가 #${open[0].id}` } : { cls: 'text-red-700', text: '장애 새로 등록' };
   const ok = r.status === '가동' && !PARTS.some(([k]) => BAD.includes(r.health[k]));
   const wasBad = before.status !== '가동' || PARTS.some(([k]) => BAD.includes(before.health[k]));
   if (ok && wasBad && open.length) return { cls: 'text-emerald-700', text: '자동 등록 건 완료' };
@@ -102,7 +104,8 @@ const countValues = (list, key) => {
   return [...m.entries()].sort((x, y) => x[0].localeCompare(y[0], 'ko', { numeric: true }));
 };
 
-export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) {
+export default function FieldAssetBulk({ assets, pool = [], mode = 'info', onCancel, onSave }) {
+  const doPm = mode === 'pm';
   // 고를 값: 지금 H/W 현황에 있는 값 (현장·단지·제품은 서버·스토리지 전체, Model 은 고른 장비와 같은 종류만)
   const pickValues = useMemo(() => {
     const types = new Set(assets.map(a => (a.hw_type === 'storage' ? 'storage' : 'server')));
@@ -110,12 +113,12 @@ export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) 
     return { site_group: countValues(pool, 'site_group'), complex: countValues(pool, 'complex'),
       product: countValues(pool, 'product'), model_name: countValues(sameType, 'model_name') };
   }, [assets, pool]);
-  const [doPm, setDoPm] = useState(true);
   const [pm, setPm] = useState({ pm_date: today(), pm_status: '완료', worker: currentUser(), note: '' });
   const [on, setOn] = useState({}); // 바꿀 항목 체크
   const [fields, setFields] = useState({ hw_type: '스토리지' });
   const [rows, setRows] = useState(() => Object.fromEntries(assets.map(a => [a.id, rowOf(a)])));  // 장비별 상태
   const [saving, setSaving] = useState(false);
+  const ipCols = doPm ? [] : IP_COLS;   // PM 등록 때는 이름·IP 를 고치지 않음
 
   useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape') onCancel(); };
@@ -158,7 +161,7 @@ export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) 
   }, [assets, pool, rows]);
   const nameBlocked = Object.values(nameIssue).some(x => x?.block);
   const renamed = Object.values(perAsset).filter(d => 'hostname' in d).length;
-  const hints = assets.map(a => syncHint(a, rows[a.id]));
+  const hints = assets.map(a => syncHint(a, rows[a.id], doPm ? pm.pm_status : ''));
   const willCreate = hints.filter(h => h?.text === '장애 새로 등록').length;
   const willLog = hints.filter(h => h?.text.startsWith('기록 추가')).length;
   const willClose = hints.filter(h => h?.text === '자동 등록 건 완료').length;
@@ -178,7 +181,7 @@ export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) 
   const submit = (e) => {
     e.preventDefault();
     if (nothing || nameBlocked) return;
-    if (!window.confirm(`서버 ${assets.length}대에 아래 내용을 적용할까요?\n\n${summary.join('\n')}`)) return;
+    if (!window.confirm(`${assets.length}대에 아래 내용을 적용할까요?\n\n${summary.join('\n')}`)) return;
     setSaving(true);
     Promise.resolve(onSave({ ids: assets.map(a => a.id), fields: chosenFields, per_asset: perAsset, pm: doPm ? { ...pm, health: {} } : null }))
       .finally(() => setSaving(false));
@@ -189,7 +192,7 @@ export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) 
       <form onSubmit={submit} className="bg-white rounded-2xl shadow-2xl w-full max-w-7xl max-h-[94vh] flex flex-col">
         <div className="p-5 border-b border-slate-100 flex items-start justify-between">
           <div>
-            <h3 className="text-lg font-bold text-slate-800 flex items-center"><ClipboardCheck size={18} className="mr-2 text-blue-600" /> 서버 {assets.length}대 한꺼번에 바꾸기</h3>
+            <h3 className="text-lg font-bold text-slate-800 flex items-center"><ClipboardCheck size={18} className="mr-2 text-blue-600" /> {doPm ? `PM 등록 · ${assets.length}대` : `서버 ${assets.length}대 한꺼번에 바꾸기`}</h3>
             <p className="text-xs text-slate-500 mt-1 max-h-12 overflow-y-auto font-mono">{assets.map(a => a.hostname).join(', ')}</p>
           </div>
           <button type="button" onClick={onCancel} className="p-1 rounded hover:bg-slate-100"><X size={18} /></button>
@@ -197,12 +200,9 @@ export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) 
 
         <div className="p-5 overflow-y-auto space-y-5">
           {/* PM 점검 기록 */}
-          <section className={`border rounded-xl p-4 ${doPm ? 'border-blue-200 bg-blue-50/40' : 'border-slate-200'}`}>
-            <label className="flex items-center gap-2 font-bold text-sm text-slate-800 mb-3 cursor-pointer">
-              <input type="checkbox" checked={doPm} onChange={(e) => setDoPm(e.target.checked)} /> PM 점검 기록 추가
-              <span className="font-normal text-xs text-slate-500">고른 서버 모두에 점검 기록이 한 건씩 들어갑니다 (부품 상태는 아래 장비별 표의 값)</span>
-            </label>
-            {doPm && (
+          {doPm && (
+            <section className="border rounded-xl p-4 border-blue-200 bg-blue-50/40">
+              <div className="font-bold text-sm text-slate-800 mb-3">점검 기록 <span className="font-normal text-xs text-slate-500">고른 장비 모두에 한 건씩 들어갑니다 · 장비마다 다른 상태는 아래 표에서</span></div>
               <div className="space-y-3">
                 <div className="grid grid-cols-3 gap-2">
                   <div>
@@ -226,13 +226,13 @@ export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) 
                     placeholder="예: 정기 PM, 펌웨어 점검, 로그 확인" />
                 </div>
               </div>
-            )}
-          </section>
+            </section>
+          )}
 
           {/* 장비별 상태 (2026-12-17) */}
           <section className="border border-slate-200 rounded-xl p-4">
             <div className="flex items-center justify-between mb-1">
-              <div className="font-bold text-sm text-slate-800">장비별 상태 <span className="font-normal text-xs text-slate-500">지금 값이 채워져 있습니다 · 호스트명·IP도 고칠 수 있음 · 바꾼 칸만 저장</span></div>
+              <div className="font-bold text-sm text-slate-800">장비별 상태 <span className="font-normal text-xs text-slate-500">지금 값이 채워져 있습니다{doPm ? '' : ' · 호스트명·IP도 고칠 수 있음'} · 바꾼 칸만 저장</span></div>
               <button type="button" onClick={resetRows} disabled={!changedRows} className="text-[11px] font-bold text-slate-500 hover:bg-slate-100 px-1.5 py-0.5 rounded disabled:opacity-30">처음 값으로</button>
             </div>
             <p className="text-xs text-slate-400 mb-2">부품이 Fault·미사용이 되거나 상태가 확인 필요·Parts 교체 필요·사용불가가 되면 <b className="text-slate-500">장애·유지보수 보고</b>에 자동 등록됩니다.</p>
@@ -241,7 +241,7 @@ export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) 
                 <thead className="bg-slate-50 text-slate-500 sticky top-0 z-10">
                   <tr>
                     <th className="text-left px-2 py-1.5">호스트명</th>
-                    {IP_COLS.map(([k, l]) => <th key={k} className="px-1 py-1.5 min-w-[8.5rem]">{l}</th>)}
+                    {ipCols.map(([k, l]) => <th key={k} className="px-1 py-1.5 min-w-[8.5rem]">{l}</th>)}
                     <th className="px-1 py-1.5 w-36">상태</th>
                     <th className="px-1 py-1.5 w-24">IPMI</th>
                     {PARTS.map(([k, l]) => <th key={k} className="px-0.5 py-1.5 w-[4.25rem]">{l}</th>)}
@@ -249,7 +249,7 @@ export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) 
                   </tr>
                   <tr className="bg-blue-50/70 border-t border-slate-200">
                     <td className="px-2 py-1 font-bold text-blue-700">전체 적용</td>
-                    {IP_COLS.map(([k]) => <td key={k} />)}
+                    {ipCols.map(([k]) => <td key={k} />)}
                     <td className="px-1 py-1"><select aria-label="전체 상태" value="" onChange={(e) => setAll('status', e.target.value)} className={cellCls}><option value="">—</option>{FIELD_STATUSES.map(v => <option key={v}>{v}</option>)}</select></td>
                     <td className="px-1 py-1"><select aria-label="전체 IPMI" value="" onChange={(e) => setAll('ipmi_status', e.target.value)} className={cellCls}><option value="">—</option>{IPMI_STATUSES.map(v => <option key={v}>{v}</option>)}</select></td>
                     {PARTS.map(([k, l]) => (
@@ -265,12 +265,12 @@ export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) 
                     return (
                       <tr key={a.id} className="border-t border-slate-100" data-host={a.hostname}>
                         <td className="px-1 py-1 min-w-[10rem]">
-                          <input aria-label={`${a.hostname} 호스트명`} value={r.hostname} onChange={(e) => setCell(a.id, 'hostname', e.target.value)}
+                          {doPm ? <span className="px-1 font-mono text-slate-700">{a.hostname}</span> : <input aria-label={`${a.hostname} 호스트명`} value={r.hostname} onChange={(e) => setCell(a.id, 'hostname', e.target.value)}
                             title={nameIssue[a.id]?.text || (r.hostname.trim() !== b.hostname ? `원래 이름: ${b.hostname}` : '')}
-                            className={`${cellCls} font-mono text-slate-700${nameIssue[a.id]?.block ? ' ring-2 ring-red-400 bg-red-50' : nameIssue[a.id] ? ' ring-2 ring-orange-300 bg-orange-50' : r.hostname.trim() !== b.hostname ? ' ring-2 ring-amber-400 bg-amber-50' : ''}`} />
-                          {nameIssue[a.id] && <div className={`text-[10.5px] mt-0.5 ${nameIssue[a.id].block ? 'text-red-600' : 'text-orange-600'}`}>{nameIssue[a.id].text}</div>}
+                            className={`${cellCls} font-mono text-slate-700${nameIssue[a.id]?.block ? ' ring-2 ring-red-400 bg-red-50' : nameIssue[a.id] ? ' ring-2 ring-orange-300 bg-orange-50' : r.hostname.trim() !== b.hostname ? ' ring-2 ring-amber-400 bg-amber-50' : ''}`} />}
+                          {!doPm && nameIssue[a.id] && <div className={`text-[10.5px] mt-0.5 ${nameIssue[a.id].block ? 'text-red-600' : 'text-orange-600'}`}>{nameIssue[a.id].text}</div>}
                         </td>
-                        {IP_COLS.map(([k, l]) => (
+                        {ipCols.map(([k, l]) => (
                           <td key={k} className="px-1 py-1"><input aria-label={`${a.hostname} ${l}`} value={r[k]} onChange={(e) => setCell(a.id, k, e.target.value)}
                             title={r[k].trim() !== b[k] ? `원래 값: ${b[k] || '(비어 있음)'}` : ''} placeholder="-"
                             className={`${cellCls} font-mono${r[k].trim() !== b[k] ? ' ring-2 ring-amber-400 bg-amber-50' : ''}`} /></td>
@@ -295,7 +295,7 @@ export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) 
           </section>
 
           {/* 정보 변경 */}
-          <section className="border border-slate-200 rounded-xl p-4">
+          {!doPm && <section className="border border-slate-200 rounded-xl p-4">
             <div className="font-bold text-sm text-slate-800 mb-1">정보 변경 <span className="font-normal text-xs text-slate-500">체크한 항목만 고른 서버 모두 같은 값으로 바뀝니다</span></div>
             <p className="text-xs text-slate-400 mb-3">호스트명·IP는 위 장비별 표에서 줄마다, S/N은 한 대씩 고쳐 주세요.</p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-2">
@@ -320,7 +320,7 @@ export default function FieldAssetBulk({ assets, pool = [], onCancel, onSave }) 
                 </div>
               ))}
             </div>
-          </section>
+          </section>}
         </div>
 
         <div className="p-4 border-t border-slate-100 flex items-center justify-between gap-2">

@@ -2,7 +2,7 @@ import {
   ServerCog, Gavel, FileCheck2, ShoppingCart, PackagePlus, Warehouse, Truck, Wrench, Tags, Hourglass, KeyRound,
   Receipt, CircleDollarSign, GitCompareArrows, Server, HardDrive, Building2, TriangleAlert,
   House, SquareKanban, PencilRuler, HardHat, Database, Building, ArrowLeftRight, Laptop, CalendarCheck, LayoutDashboard,
-  Calculator, ClipboardList, LayoutTemplate, Gauge, Factory,
+  Calculator, ClipboardCheck, ClipboardList, LayoutTemplate, Gauge, Factory,
 } from 'lucide-react';
 
 /*
@@ -46,8 +46,8 @@ export const NAV = [
       { key: 'stock', icon: Warehouse, tone: 'orange', label: '사내 재고', desc: '사내 전산 › 입출고·재고와 같은 화면', tabs: [{ view: 'stock' }] },
       { key: 'deliv', icon: Truck, tone: 'sky', label: '납품', desc: '발주·납품 비교', tabs: [{ view: 'receiving', label: '발주·납품 비교', icon: GitCompareArrows }] },
       {
-        key: 'maint', icon: Wrench, tone: 'amber', label: '유지보수', desc: 'H/W·사이트 현황, 장애·유지보수 보고', tabs: [
-          ...HW_TABS, { view: 'topology', label: '사이트 현황', icon: Building2 },
+        key: 'maint', icon: Wrench, tone: 'amber', label: '유지보수', desc: 'H/W·PM·사이트 현황, 장애·유지보수 보고', tabs: [
+          ...HW_TABS, { view: 'pmstatus', label: 'PM 현황', icon: ClipboardCheck }, { view: 'topology', label: '사이트 현황', icon: Building2 },
           { view: 'incidents', label: '장애·유지보수 보고', icon: TriangleAlert },
         ],
       },

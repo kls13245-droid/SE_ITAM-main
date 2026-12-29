@@ -52,6 +52,7 @@ urlpatterns = [
     path('api/field-assets/import/template/', views.field_assets_template, name='field_assets_template'),
     path('api/field-assets/add/', views.add_field_asset, name='add_field_asset'),
     path('api/field-assets/bulk/', views.bulk_update_field_assets, name='bulk_update_field_assets'),
+    path('api/field-assets/pm-target/', views.set_field_asset_pm_target, name='set_field_asset_pm_target'),
     path('api/field-assets/bulk-delete/', views.bulk_delete_field_assets, name='bulk_delete_field_assets'),
     path('api/field-assets/place/', views.place_field_assets_view, name='place_field_assets'),
     path('api/field-assets/place-manual/', views.place_field_assets_manual_view, name='place_field_assets_manual'),

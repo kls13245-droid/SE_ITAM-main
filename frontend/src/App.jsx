@@ -24,6 +24,7 @@ import { apiFetch, apiJson, jsonBody, loadCsrfToken, setCsrfToken } from './api/
 import ImportCsvModal from './components/ImportCsvModal';
 import DeliveryDocsModal from './components/DeliveryDocsModal';
 import FieldAssets from './components/FieldAssets';
+import PMStatus from './components/PMStatus';
 import ReviewDocs from './components/ReviewDocs';
 import QuoteList from './components/QuoteList';
 import MasterData from './components/MasterData';
@@ -1217,6 +1218,9 @@ export default function App() {
           ) : view === 'master' ? (
             <MasterData key={searchFocus?.view === 'master' ? searchFocus.n : 'master'} showToast={showToast} askDelete={askDelete}
               {...(searchFocus?.view === 'master' ? { initialTab: searchFocus.tab, initialSub: searchFocus.sub || 'pjt', initialQ: searchFocus.q } : {})} />
+          ) : view === 'pmstatus' ? (
+            <PMStatus showToast={showToast}
+              onOpenIncident={(id) => { setSearchFocus((f) => ({ view: 'incidents', id, n: (f?.n || 0) + 1 })); setView('incidents'); setSearchTerm(''); }} />
           ) : view === 'field' || view === 'storage' ? (
             <FieldAssets hwType={view === 'storage' ? 'storage' : 'server'} onHwType={(t) => setView(t === 'storage' ? 'storage' : 'field')} siteData={siteData}
               onOpenIncident={(id) => { setSearchFocus((f) => ({ view: 'incidents', id, n: (f?.n || 0) + 1 })); setView('incidents'); setSearchTerm(''); }}

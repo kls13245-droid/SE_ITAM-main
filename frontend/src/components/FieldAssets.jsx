@@ -2,13 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   MapPin, Search, Upload, Download, X, ExternalLink, AlertTriangle, CheckCircle,
-  Wrench, Wifi, ClipboardList, Server, HardDrive, ChevronUp, ChevronDown, Plus, Pencil, Trash2, LayoutGrid, ClipboardCheck, ListChecks,
+  Wrench, Wifi, Server, HardDrive, ChevronUp, ChevronDown, Plus, Pencil, Trash2, LayoutGrid, ClipboardCheck, ListChecks,
 } from 'lucide-react';
 import { apiJson, jsonBody, API_BASE_URL } from '../api/client';
-import FieldAssetForm, { PMRecordForm, PMRecordList } from './FieldAssetForm';
+import FieldAssetForm from './FieldAssetForm';
 import FieldAssetBulk from './FieldAssetBulk';
 import PlaceModal from './PlaceModal';
-import { PARTS, STATUS_STYLE } from './fieldAssetConstants';
+import { PARTS, STATUS_STYLE, syncText } from './fieldAssetConstants';
 import '@fontsource/ibm-plex-sans-kr/400.css';
 import '@fontsource/ibm-plex-sans-kr/500.css';
 import '@fontsource/ibm-plex-sans-kr/600.css';
@@ -23,22 +23,17 @@ const ATTENTION_STATUSES = ['확인 필요', 'Parts 교체 필요', '사용불�
 
 const faultParts = (a) => PARTS.filter(([k]) => a.health?.[k] === 'Fault').map(([, label]) => label);
 
-// 줄 왼쪽 상태 표시등 (랙 앞 LED처럼): 부품 Fault > 점검 필요·PM 미완료 > 미사용 > 정상
+// 줄 왼쪽 상태 표시등 (랙 앞 LED처럼): 부품 Fault > 미사용 > 점검 필요 > 정상 (PM 은 'PM 현황' 탭에서, 2026-12-29 박정식)
 const NO_SITE = '__no_site__'; // '현장 전체 선택'에서 현장이 비어 있는 서버
 const OFF_STATUSES = ['유휴 서버 전환', '폐기'];
-// MiSM에서 새로 등록해 PM을 한 번도 안 한 장비 (랙에 추가·사내 입고 등) — 'PM 미완료'로 치지 않음 (2026-12-24 강민수)
-//   monday에서 온 장비는 PM 상태가 비어 있으면 지금처럼 PM 미완료
-const pmNone = (a) => !a.monday_item_id && !(a.pm_status || '').trim() && !a.pm_date;
-const pmUndone = (a) => a.pm_status !== '완료' && !pmNone(a);
 const ledOf = (a) => {
   const faults = faultParts(a);
   if (faults.length) return { color: '#D9362B', label: `부품 Fault: ${faults.join(', ')}` };
   if (OFF_STATUSES.includes(a.status) || a.pm_status === '미사용') return { color: '#9AA5B1', label: '미사용' };
   if (ATTENTION_STATUSES.includes(a.status)) return { color: '#E0A100', label: `점검 필요: ${a.status}` };
-  if (pmUndone(a)) return { color: '#E0A100', label: 'PM 미완료' };
-  return { color: '#2F9E6E', label: pmNone(a) ? '정상 · PM 기록 없음 (새로 등록)' : '정상' };
+  return { color: '#2F9E6E', label: '정상' };
 };
-const LED_LEGEND = [['#2F9E6E', '정상'], ['#E0A100', 'PM 미완료·점검 필요'], ['#D9362B', '부품 Fault'], ['#9AA5B1', '미사용']];
+const LED_LEGEND = [['#2F9E6E', '정상'], ['#E0A100', '점검 필요'], ['#D9362B', '부품 Fault'], ['#9AA5B1', '미사용']];
 
 const QUICK_FILTERS = {
   all: { label: '전체', icon: Server, test: () => true, tone: 'text-slate-800' },
@@ -46,13 +41,12 @@ const QUICK_FILTERS = {
   attention: { label: '점검 필요', icon: AlertTriangle, test: a => ATTENTION_STATUSES.includes(a.status), tone: 'text-red-600', hint: '확인 필요 · Parts 교체 · 사용불가' },
   fault: { label: '부품 Fault', icon: Wrench, test: a => faultParts(a).length > 0, tone: 'text-pink-600' },
   ipmi: { label: 'IPMI 접속 불가', icon: Wifi, test: a => a.ipmi_status === '접속 불가', tone: 'text-amber-600' },
-  pm: { label: 'PM 미완료', icon: ClipboardList, test: pmUndone, tone: 'text-blue-600', hint: 'PM 상태가 완료가 아닌 장비 (새로 등록해 PM 기록이 없는 장비는 빼고)' },
 };
 
 const COLUMNS = [
   ['hostname', 'Hostname'], ['site_group', '현장'], ['complex', '단지'], ['product', '제품'], ['status', '상태'],
   ['model_name', 'Model'], ['serial_number', 'S/N'], ['ipmi_ip', 'IPMI IP'], ['public_ip', 'Public IP'],
-  ['private_ip', 'Private IP'], ['ipmi_status', 'IPMI'], ['pm_date', 'PM 날짜'], ['health', '부품'], ['note', '비고'],
+  ['private_ip', 'Private IP'], ['ipmi_status', 'IPMI'], ['health', '부품'], ['note', '비고'],
 ];
 
 const uniq = (items, key) => [...new Set(items.map(i => i[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko'));
@@ -125,7 +119,7 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusId]);
 
-  // 서버가 돌려준 장비 한 대를 목록에 반영 (추가/수정/PM 기록 후)
+  // 서버가 돌려준 장비 한 대를 목록에 반영 (추가/수정 후)
   const applyAsset = (asset) => setData(prev => ({
     ...prev,
     items: prev.items.some(a => a.id === asset.id)
@@ -329,8 +323,8 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
               </span>
             )}
           </h2>
-          <p className="text-slate-500 text-xs mt-0.5" title={`고객사 현장에 설치된 ${HW_LABEL[hwType]}와 PM 현황입니다. 여러 대를 체크하면 한꺼번에 PM 기록·정보를 바꿀 수 있습니다.`}>
-            마지막 CSV 등록 <b>{fmtDateTime(data.last_imported_at)}</b> · 여러 대를 체크하면 한꺼번에 PM 기록·정보를 바꿀 수 있습니다
+          <p className="text-slate-500 text-xs mt-0.5" title={`고객사 현장에 설치된 ${HW_LABEL[hwType]}입니다. 여러 대를 체크하면 한꺼번에 정보를 바꿀 수 있습니다.`}>
+            마지막 CSV 등록 <b>{fmtDateTime(data.last_imported_at)}</b> · 여러 대를 체크하면 한꺼번에 정보를 바꿀 수 있습니다 · PM은 <b>PM 현황</b> 탭에서 관리합니다
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -358,7 +352,7 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
       </div>
 
       {/* 요약 카드 (누르면 해당 장비만 보기) */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2">
         {Object.entries(QUICK_FILTERS).map(([key, f]) => {
           const Icon = f.icon;
           return (
@@ -412,7 +406,7 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
             {checkedBySite.slice(0, 3).map(([k, n]) => `${k} ${n}`).join(', ')}{checkedBySite.length > 3 ? ` 외 ${checkedBySite.length - 3}곳` : ''}
           </span>
           <button onClick={() => setBulkOpen(true)} className="px-3 py-1.5 rounded-lg bg-white text-blue-700 text-xs font-bold flex items-center hover:bg-blue-50">
-            <ClipboardCheck size={14} className="mr-1.5" /> 한꺼번에 바꾸기 (PM 기록 · 정보)
+            <ClipboardCheck size={14} className="mr-1.5" /> 한꺼번에 바꾸기
           </button>
           <button onClick={() => setOnlyChecked(v => !v)} aria-pressed={showOnlyChecked}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center border ${showOnlyChecked ? 'bg-blue-800 border-blue-300 text-white' : 'border-blue-300 text-white hover:bg-blue-500'}`}
@@ -496,7 +490,6 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
                     <td className="px-2 py-1 font-mono whitespace-nowrap">{a.public_ip}</td>
                     <td className="px-2 py-1 font-mono whitespace-nowrap">{a.private_ip}</td>
                     <td className={`px-2 py-1 whitespace-nowrap font-bold ${IPMI_STYLE[a.ipmi_status] || ''}`}>{a.ipmi_status}</td>
-                    <td className="px-2 py-1 font-mono whitespace-nowrap">{a.pm_date}</td>
                     <td className="px-2 py-1 whitespace-nowrap">
                       {faults.length
                         ? <span className="text-red-600 font-bold">⚠ {faults.join(', ')}</span>
@@ -515,7 +508,7 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
       {/* 화면 전체(사이드바 포함) 위에 띄우기 위해 body에 렌더링 */}
       {selected && !formAsset && createPortal(
         <DetailPanel asset={selected} onClose={() => setSelectedId(null)} onEdit={() => setFormAsset(selected)} onOpenRack={onOpenRack}
-          onDelete={() => deleteAsset(selected)} onAssetChanged={applyAsset} showToast={showToast} onOpenIncident={onOpenIncident} />, document.body)}
+          onDelete={() => deleteAsset(selected)} onOpenIncident={onOpenIncident} />, document.body)}
       {formAsset && createPortal(
         <FieldAssetForm asset={formAsset} options={options} onCancel={() => setFormAsset(null)} onSave={saveAsset} />, document.body)}
       {bulkOpen && createPortal(<FieldAssetBulk assets={checkedAssets} pool={data.items} onCancel={() => setBulkOpen(false)} onSave={saveBulk} />, document.body)}
@@ -531,32 +524,7 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
   );
 }
 
-// 장애·유지보수 보고 연동 결과 안내 (2026-12-17)
-const syncText = (s) => {
-  if (!s) return '';
-  const n = (v) => (Array.isArray(v) ? v.length : v ? 1 : 0);
-  const bits = [n(s.created) && `장애 자동 등록 ${n(s.created)}건`, n(s.logged) && `진행 중 건에 기록 ${n(s.logged)}건`, n(s.closed) && `자동 완료 ${n(s.closed)}건`].filter(Boolean);
-  return bits.length ? ` (장애·유지보수: ${bits.join(', ')})` : '';
-};
-
-function DetailPanel({ asset: a, onClose, onEdit, onDelete, onAssetChanged, showToast, onOpenRack, onOpenIncident }) {
-  const [records, setRecords] = useState(null);
-  const [adding, setAdding] = useState(false);
-  useEffect(() => {
-    apiJson(`/api/field-assets/${a.id}/pm/`)
-      .then(r => setRecords(r.records))
-      .catch(err => { showToast(err.message, 'error'); setRecords([]); });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [a.id]);
-  const addRecord = (form) => apiJson(`/api/field-assets/${a.id}/pm/`, jsonBody('POST', form))
-    .then(r => { setRecords(r.records); onAssetChanged(r.asset); setAdding(false); showToast(`PM 점검 기록을 추가했습니다.${r.asset.open_incidents?.length > (a.open_incidents?.length || 0) ? ' 장애·유지보수 보고에 자동 등록했습니다.' : ''}`); })
-    .catch(err => showToast(err.message, 'error'));
-  const deleteRecord = (rec) => {
-    if (!window.confirm(`${rec.pm_date} 점검 기록을 삭제할까요?`)) return;
-    apiJson(`/api/field-assets/pm/delete/${rec.id}/`, { method: 'DELETE' })
-      .then(r => { setRecords(prev => prev.filter(x => x.id !== rec.id)); onAssetChanged(r.asset); showToast('기록을 삭제했습니다.'); })
-      .catch(err => showToast(err.message, 'error'));
-  };
+function DetailPanel({ asset: a, onClose, onEdit, onDelete, onOpenRack, onOpenIncident }) {
   useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
@@ -622,8 +590,8 @@ function DetailPanel({ asset: a, onClose, onEdit, onDelete, onAssetChanged, show
             <dl>{row('IPMI IP', a.ipmi_ip, true)}{row('IPMI 상태', a.ipmi_status)}{row('Public IP', a.public_ip, true)}{row('Private IP', a.private_ip, true)}</dl>
           </section>
           <section>
-            <h4 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-1">현재 PM 상태</h4>
-            <dl>{row('PM 날짜', a.pm_date)}{row('PM 상태', a.pm_status)}{row('워런티 종료', a.warranty_end)}</dl>
+            <h4 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-1">부품 상태 · 워런티</h4>
+            <dl>{row('워런티 종료', a.warranty_end)}</dl>
             <div className="grid grid-cols-3 gap-2 mt-3">
               {PARTS.map(([k, label]) => {
                 const v = a.health?.[k] || '';
@@ -636,18 +604,6 @@ function DetailPanel({ asset: a, onClose, onEdit, onDelete, onAssetChanged, show
                 );
               })}
             </div>
-          </section>
-          <section>
-            <div className="flex items-center justify-between mb-2">
-              <h4 className="text-xs font-bold text-slate-400 uppercase tracking-widest">PM 점검 기록</h4>
-              {!adding && (
-                <button onClick={() => setAdding(true)} className="text-xs font-bold text-blue-600 hover:text-blue-800 flex items-center">
-                  <Plus size={12} className="mr-0.5" /> 점검 기록 추가
-                </button>
-              )}
-            </div>
-            {adding && <PMRecordForm asset={a} onCancel={() => setAdding(false)} onSave={addRecord} />}
-            <PMRecordList records={records} onDelete={deleteRecord} />
           </section>
           <section>
             <h4 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-1">비고</h4>
