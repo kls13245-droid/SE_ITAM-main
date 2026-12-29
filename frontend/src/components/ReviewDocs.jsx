@@ -513,7 +513,7 @@ function CaseDetail({ c, hasTemplate, showToast, onChanged, onDelete, onCopied, 
   // 견적 비교 (2026-12-11): 업체 견적서를 심의 구조로 나눠 비교·채택 → 비용 표 단가·금액
   const [quotes, setQuotes] = useState(false);
   const refresh = useCallback(() => apiJson(`/api/reviews/${c.id}/`).then(d => { onChanged(d); return d; }), [c.id, onChanged]);
-  const closeQuotes = () => { setQuotes(false); refresh().catch(() => {}); };   // 채택·회차가 바뀌었을 수 있어 다시 읽음
+  const closeQuotes = () => { setQuotes(false); setSpecKey(k => k + 1); refresh().catch(() => {}); };   // 채택·회차·구매 사양(견적에서 스토리지 추가)이 바뀌었을 수 있어 다시 읽음
   const [missingGen, setMissingGen] = useState(null);   // 만들기 전 확인: 채택 견적에 단가가 없는 줄 (2026-12-22)
   // 만들기 전 확인 (2026-12-11): 마지막으로 만든 뒤 올린 수정본에 ITAM과 다른 값이 있으면 먼저 보여 줌
   const [pendingGen, setPendingGen] = useState(null);

@@ -40,6 +40,7 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
   const [linesOf, setLinesOf] = useState(null);   // 줄 보기 중인 견적서 id
   const [pairOnly, setPairOnly] = useState(false); // 줄 보기에서 짝 없는 줄만
   const [prices, setPrices] = useState(false);
+  const [addSpec, setAddSpec] = useState(null);   // 구매 사양에 스토리지 추가: 견적에서 읽은 초안
   const [adminAsk, setAdminAsk] = useState(null); // 심의가 끝난 건: 관리자 확인 뒤 다시 할 일 (retry)
   const [pending, setPending] = useState(null);   // 올리기: {file, sheets, sheet, vendor}
 
@@ -117,6 +118,11 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
   const setMaker = (line, status, note) => run(`maker${line}`, async () => {
     setSum(await apiJson(`/api/reviews/quote-lines/${line}/maker/`, jsonBody('PUT', { status, note }))); return true;
   }, status ? '확인 결과를 저장했습니다.' : '확인 결과를 지웠습니다.');
+  const openAdd = (line) => run(`add${line}`, async () => setAddSpec(await apiJson(`/api/reviews/quote-lines/${line}/add-spec/`)));
+  const saveAdd = (line, values) => run(`add${line}`, async () => {
+    setSum(await apiJson(`/api/reviews/quote-lines/${line}/add-spec/`, jsonBody('POST', values)));
+    setAddSpec(null); setLinesOf(null); await loadRounds(rid);
+  }, '구매 사양에 스토리지를 추가하고 이 회차에서 짝지었습니다.');
   const delQuote = (q) => {
     const more = q.parts?.length > 1 ? ` 합친 견적 ${q.parts.length}건과 원본 파일이 모두 지워집니다.` : ' 서버에 저장한 원본 파일도 지웁니다.';
     if (!window.confirm(`${q.vendor} 견적서(${q.file_name})를 지울까요?${more}`)) return;
@@ -230,11 +236,13 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
                     <button onClick={() => newRound(round?.stage || 'SPEC')} className="ml-auto px-3 py-1 rounded-lg bg-white border border-amber-300 font-bold">새 회차 만들기</button>
                   </div>
                 )}
+                {sum?.round.added?.length > 0 && <div className="text-xs text-slate-600">
+                  {sum.round.added.map((a, i) => <div key={i}>회차를 만든 뒤 견적서 {a.row}행에서 추가한 구매 사양: <b>{a.name}{a.name !== a.model && ` (${a.model})`}</b> · {a.by} {a.on}</div>)}</div>}
                 <div className="flex flex-wrap gap-3 items-stretch">
                   {sum?.quotes.map(q => (
                     <QuoteCard key={q.id} q={q} pre={c.prespec} rows={sum.rows} busy={busy} onAdopt={() => adopt(q)} onDelete={() => delQuote(q)}
                       others={sum.quotes.filter(x => x.id !== q.id)} onMerge={(ids) => merge(q, ids)} onUnmerge={unmerge}
-                      unmapped={sum.unmapped_lines?.[q.id] || []} onRefill={() => refill(q)} onPair={() => { setPairOnly(true); setLinesOf(q.id); }}
+                      unmapped={sum.unmapped_lines?.[q.id] || []} onRefill={() => refill(q)} onAddSpec={openAdd} onPair={() => { setPairOnly(true); setLinesOf(q.id); }}
                       onLines={() => { setPairOnly(false); setLinesOf(linesOf === q.id ? null : q.id); }} open={linesOf === q.id} />
                   ))}
                   {uploadCard}
@@ -250,16 +258,17 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
       </div>
   );
   const pricesBox = prices && <DirectPrices onClose={() => { setPrices(false); loadSum(); }} showToast={showToast} />;
-  if (embedded) return <div className="flex-1 flex flex-col min-h-[600px]">{body}{pricesBox}{adminBox}</div>;
+  const addBox = addSpec && <AddStorage d={addSpec} busy={busy} onSave={saveAdd} onClose={() => setAddSpec(null)} />;
+  if (embedded) return <div className="flex-1 flex flex-col min-h-[600px]">{body}{pricesBox}{addBox}{adminBox}</div>;
   return createPortal(
     <div className="fixed inset-0 z-[100] bg-slate-900/40 flex" role="dialog" aria-modal="true" aria-label="견적 비교">
-      {body}{pricesBox}{adminBox}
+      {body}{pricesBox}{addBox}{adminBox}
     </div>,
     document.body,
   );
 }
 
-function QuoteCard({ q, pre, rows, unmapped, onPair, onRefill, busy, onAdopt, onDelete, onLines, open, others, onMerge, onUnmerge }) {
+function QuoteCard({ q, pre, rows, unmapped, onPair, onRefill, onAddSpec, busy, onAdopt, onDelete, onLines, open, others, onMerge, onUnmerge }) {
   const [showUn, setShowUn] = useState(true);   // 짝 없는 줄 목록
   const [picking, setPicking] = useState(null);   // 합칠 견적 고르기: Set(id) | null
   const merged = q.parts?.length > 1;
@@ -324,7 +333,9 @@ function QuoteCard({ q, pre, rows, unmapped, onPair, onRefill, busy, onAdopt, on
             <li key={u.id} className="py-1.5">
               <div className="flex gap-2"><span className="flex-1 min-w-0 font-medium text-slate-800">{u.desc || u.part_no}{u.qty != null && ` × ${u.qty}`}</span>
                 <b className="tabular-nums whitespace-nowrap">{won(u.amount)}</b></div>
-              <div className="text-amber-900">{u.reason}</div>
+              <div className="flex items-center gap-2 text-amber-900"><span className="flex-1">{u.reason}</span>
+                {u.can_add && <button onClick={() => onAddSpec(u.id)} disabled={!!busy} title="견적서에서 읽은 값을 확인한 뒤 심의 구매 사양에 넣고, 이 회차에서 바로 짝짓습니다"
+                  className="px-2 py-0.5 rounded bg-violet-600 text-white font-bold whitespace-nowrap disabled:opacity-40">구매 사양에 추가</button>}</div>
               <div className="text-slate-500">{[merged && u.sheet, `${u.row}행`, u.category, u.group && `묶음 ${u.group}`].filter(Boolean).join(' · ')}</div>
             </li>))}</ul>}
         </div>
@@ -682,6 +693,59 @@ function LinesPane({ qid, noPair = false, only = null, onAll, parts: srcParts = 
             })}
           </tbody>
         </table>
+      </div>
+    </div>
+  );
+}
+
+// 견적서 스토리지 줄 → 구매 사양에 추가 (2026-12-29 강재규): 견적에서 읽은 값을 사람이 확인·수정한 뒤 넣음
+const DISK_TYPES = ['M.2', 'NVMe', 'SSD', 'HDD'];
+function AddStorage({ d, onSave, onClose, busy }) {
+  const [v, setV] = useState({ name: '', usage: '', maker: d.maker, model: d.model, qty: d.qty, project: d.projects[0]?.id ?? null,
+    disks: d.disks.length ? d.disks : [{ type: '', size: '', unit: 'TB', count: '' }] });
+  const set = (k, x) => setV(s => ({ ...s, [k]: x }));
+  const setDisk = (i, k, x) => setV(s => ({ ...s, disks: s.disks.map((dk, j) => (j === i ? { ...dk, [k]: x } : dk)) }));
+  const box = 'mt-1 w-full border border-slate-300 rounded px-2 py-1.5 text-sm text-slate-800';
+  const small = 'w-full border border-slate-300 rounded px-1.5 py-1 text-sm';
+  const field = (k, label, more = {}) => <label className="text-xs text-slate-600">{label}<input value={v[k] ?? ''} onChange={e => set(k, e.target.value)} className={box} {...more} /></label>;
+  const models = d.makers[v.maker] || [];
+  return (
+    <div className="fixed inset-0 z-[110] bg-slate-900/30 flex items-center justify-center" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-label="구매 사양에 스토리지 추가" className="bg-white rounded-2xl shadow-2xl p-5 w-[760px] max-w-[95vw] max-h-[92vh] overflow-auto" onClick={e => e.stopPropagation()}>
+        <div className="text-base font-bold text-slate-800">구매 사양에 스토리지 추가</div>
+        <p className="text-sm text-slate-600 mt-1">심의 구매 사양이 바뀝니다. 견적서에서 읽은 값이니 확인하고 고쳐 주세요. 추가한 사람과 날짜가 남습니다.</p>
+        {d.has_storage.length > 0 && <p className="mt-2 text-sm text-amber-800 flex gap-1"><AlertTriangle size={15} className="mt-0.5 shrink-0" />이미 구매 사양에 스토리지가 있습니다: {d.has_storage.join(', ')}. 같은 장비면 추가하지 말고 줄 보기에서 짝을 골라 주세요.</p>}
+        {d.checks.map(t => <p key={t} className="mt-2 text-sm text-amber-800 flex gap-1"><AlertTriangle size={15} className="mt-0.5 shrink-0" />{t}. 업체에 확인해 주세요.</p>)}
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mt-3">
+          {field('maker', '제조사', { list: 'add-sto-maker' })}{field('model', '모델 (필수)', { list: 'add-sto-model' })}{field('qty', '수량', { type: 'number', min: 1 })}
+          {field('name', '장비명', { placeholder: '예: ADMS-STG' })}{field('usage', '용도')}
+          {d.projects.length > 0 && <label className="text-xs text-slate-600">과제<select value={v.project ?? ''} onChange={e => set('project', Number(e.target.value))} className={box}>
+            {d.projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>}
+          <datalist id="add-sto-maker">{Object.keys(d.makers).map(m => <option key={m} value={m} />)}</datalist>
+          <datalist id="add-sto-model">{models.map(m => <option key={m} value={m} />)}</datalist>
+        </div>
+        {models.length > 0 && v.model && !models.includes(v.model) && <p className="mt-1 text-xs text-amber-700">기준정보 모델 목록에 없는 이름입니다. 목록에 같은 모델이 있으면 골라 주세요.</p>}
+        <table className="w-full mt-4 text-sm"><thead className="text-xs text-slate-600 text-left"><tr>{['디스크 종류', '크기', '단위', '개수', 'Usable', '단위', ''].map((h, i) => <th key={i} className={`font-normal pr-2 pb-1 whitespace-nowrap ${[0, 2, 5].includes(i) ? 'min-w-[88px]' : ''}`}>{h}</th>)}</tr></thead>
+          <tbody>{v.disks.map((dk, i) => (
+            <tr key={i}>
+              <td className="pr-2 pb-1"><select aria-label="디스크 종류" value={dk.type || ''} onChange={e => setDisk(i, 'type', e.target.value)} className={small}><option value="">선택</option>{DISK_TYPES.map(t => <option key={t}>{t}</option>)}</select></td>
+              <td className="pr-2 pb-1"><input aria-label="크기" value={dk.size ?? ''} onChange={e => setDisk(i, 'size', e.target.value)} className={small} /></td>
+              <td className="pr-2 pb-1"><select aria-label="크기 단위" value={dk.unit || 'TB'} onChange={e => setDisk(i, 'unit', e.target.value)} className={small}><option>TB</option><option>GB</option></select></td>
+              <td className="pr-2 pb-1"><input aria-label="개수" value={dk.count ?? ''} onChange={e => setDisk(i, 'count', e.target.value)} className={small} /></td>
+              <td className="pr-2 pb-1"><input aria-label="Usable" value={dk.usable_in ?? ''} onChange={e => setDisk(i, 'usable_in', e.target.value)} className={small} /></td>
+              <td className="pr-2 pb-1"><select aria-label="Usable 단위" value={dk.usable_unit || 'TB'} onChange={e => setDisk(i, 'usable_unit', e.target.value)} className={small}><option>TB</option><option>GB</option></select></td>
+              <td className="pb-1">{v.disks.length > 1 && <button title="디스크 줄 삭제" onClick={() => set('disks', v.disks.filter((_, j) => j !== i))} className="p-1 text-slate-500 hover:text-red-600"><Trash2 size={14} /></button>}</td>
+            </tr>))}</tbody></table>
+        <button onClick={() => set('disks', [...v.disks, { type: '', size: '', unit: 'TB', count: '' }])} className="text-xs text-violet-700 font-bold">+ 디스크 줄</button>
+        <div className="mt-3 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-700">
+          <div className="font-bold">견적서 내용</div>
+          <div>{d.desc} · {won(d.amount)}원 (VAT 별도)</div>
+          {d.notes.map(n => <div key={n.row}>{n.row}행 · {n.text}{n.qty != null && ` × ${n.qty}`}</div>)}
+        </div>
+        <div className="flex justify-end gap-2 mt-4">
+          <Btn onClick={onClose}>취소</Btn>
+          <button onClick={() => onSave(d.line, v)} disabled={!!busy || !String(v.model).trim() || !(Number(v.qty) > 0)} className="px-4 py-1.5 rounded-lg bg-violet-600 text-white text-sm font-bold disabled:opacity-50">{busy ? '추가 중…' : '구매 사양에 추가'}</button>
+        </div>
       </div>
     </div>
   );

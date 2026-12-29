@@ -80,6 +80,7 @@ urlpatterns = [
     path('api/reviews/quotes/<int:quote_id>/unmerge/', qv.quote_unmerge, name='quote_unmerge'),
     path('api/reviews/quotes/<int:quote_id>/lines/', qv.quote_lines, name='quote_lines'),
     path('api/reviews/quote-lines/<int:line_id>/', qv.line_update, name='quote_line_update'),
+    path('api/reviews/quote-lines/<int:line_id>/add-spec/', qv.line_add_spec, name='quote_line_add_spec'),
     path('api/reviews/quote-lines/<int:line_id>/maker/', qv.line_maker, name='quote_line_maker'),
     path('api/reviews/quotes/<int:quote_id>/refill/', qv.quote_refill, name='quote_refill'),
     path('api/reviews/quote-groups/<int:group_id>/', qv.group_update, name='quote_group_update'),
