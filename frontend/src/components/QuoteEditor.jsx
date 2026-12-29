@@ -142,7 +142,8 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
             <label className="text-xs text-slate-500">시트 (안)
               <select value={pending.sheet} onChange={e => setPending(p => ({ ...p, sheet: e.target.value }))}
                 className="mt-1 w-full border border-slate-200 rounded-lg px-2 py-1.5 text-sm">
-                {pending.sheets.map(s => <option key={s}>{s}</option>)}
+                {/* value 필수: 없으면 브라우저가 시트 이름 끝 공백을 잘라 보내 시트를 못 찾는다 */}
+                {pending.sheets.map(s => <option key={s} value={s}>{s.trim()}</option>)}
               </select>
             </label>
           )}
