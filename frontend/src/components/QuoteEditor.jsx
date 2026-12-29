@@ -224,7 +224,7 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
                 )}
                 <div className="flex flex-wrap gap-3 items-stretch">
                   {sum?.quotes.map(q => (
-                    <QuoteCard key={q.id} q={q} pre={c.prespec} busy={busy} onAdopt={() => adopt(q)} onDelete={() => delQuote(q)}
+                    <QuoteCard key={q.id} q={q} pre={c.prespec} rows={sum.rows} busy={busy} onAdopt={() => adopt(q)} onDelete={() => delQuote(q)}
                       others={sum.quotes.filter(x => x.id !== q.id)} onMerge={(ids) => merge(q, ids)} onUnmerge={unmerge}
                       unmapped={sum.unmapped_lines?.[q.id] || []} onPair={() => { setPairOnly(true); setLinesOf(q.id); }}
                       onLines={() => { setPairOnly(false); setLinesOf(linesOf === q.id ? null : q.id); }} open={linesOf === q.id} />
@@ -251,7 +251,7 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
   );
 }
 
-function QuoteCard({ q, pre, unmapped, onPair, busy, onAdopt, onDelete, onLines, open, others, onMerge, onUnmerge }) {
+function QuoteCard({ q, pre, rows, unmapped, onPair, busy, onAdopt, onDelete, onLines, open, others, onMerge, onUnmerge }) {
   const [showUn, setShowUn] = useState(true);   // 짝 없는 줄 목록
   const [picking, setPicking] = useState(null);   // 합칠 견적 고르기: Set(id) | null
   const merged = q.parts?.length > 1;
@@ -284,6 +284,20 @@ function QuoteCard({ q, pre, unmapped, onPair, busy, onAdopt, onDelete, onLines,
             title={`가SPEC ${pre.no} 가견적 공급가 ${won(pre.supply)} · 예비비 ${pre.contingency}% 포함 ${won(pre.total)} (${pre.basis}, ${pre.made_at})`}>
             가견적 대비 <b>{pct >= 0 ? '+' : ''}{pct.toFixed(1)}%</b> ({pct >= 0 ? '+' : ''}{won(q.total - pre.supply)}) · {within ? '예비비 안' : '예비비 넘음'}
           </div>);
+      })()}
+      {pre?.subtotals && q.total > 0 && (() => {
+        // 구역별 차이 (2026-12-29): 이 견적의 구역 금액 ↔ 가견적 구역 소계
+        const by = {};
+        (rows || []).forEach((r) => { const a = r.amounts?.[q.id]; if (a && r.block) by[r.block] = (by[r.block] || 0) + a; });
+        const names = { server: '서버', storage: '스토리지', etc: 'ETC', nw: 'NW', license: 'License' };
+        const chips = Object.entries(names).filter(([b]) => pre.subtotals[b] > 0 && by[b] > 0)
+          .map(([b, label]) => [label, ((by[b] - pre.subtotals[b]) / pre.subtotals[b]) * 100]);
+        if (!chips.length) return null;
+        return (
+          <div className="mt-1 flex flex-wrap gap-1">{chips.map(([label, v]) => (
+            <span key={label} title="이 견적 구역 금액 ↔ 가견적 구역 소계"
+              className={`text-[11px] rounded px-1.5 py-0.5 ${Math.abs(v) >= 20 ? 'bg-rose-50 text-rose-700' : Math.abs(v) >= 10 ? 'bg-amber-50 text-amber-700' : 'bg-slate-100 text-slate-600'}`}>
+              {label} {v >= 0 ? '+' : ''}{v.toFixed(0)}%</span>))}</div>);
       })()}
       <div className="text-xs text-slate-500">
         견적서에 적힌 합계 {q.stated_total == null ? '없음' : <>{won(q.stated_total)} <b className={q.stated_vat === '' ? 'text-red-600' : 'text-slate-600'}>{VAT_LABEL[q.stated_vat] ?? ''}</b>

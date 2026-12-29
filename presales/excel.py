@@ -74,6 +74,8 @@ def build(p, detail):
             ('설비 capa', (f"{detail.get('equip_capa_title')} · 설비 {((detail.get('sizing') or {}).get('totals') or {}).get('equip', 0)}대 · "
                          f"{((detail.get('sizing') or {}).get('totals') or {}).get('tb', 0):,.2f}TB") if detail.get('equip_capa_title') else '-'),
             ('단가 기준', f"{p.get_price_basis_display()} · 예비율 {p.contingency:g}% · 기준일 {str(est.get('made_at', ''))[:10]}"),
+            ('실적 보정 가견적', (f"{(detail.get('calibrated') or {}).get('total', 0):,.0f}원 (채택 견적 {(detail.get('calibrated') or {}).get('n')}건 기준, 참고)"
+                              if detail.get('calibrated') else '채택 견적이 쌓이면 표시')),
             ('상태', p.get_status_display())]
     r = 4
     for k, v in info:

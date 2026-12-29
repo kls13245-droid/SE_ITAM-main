@@ -413,3 +413,81 @@ class QuoteLinkTest(TestCase):
         # 넘기지 않은 심의건은 prespec 없음
         other = ReviewCase.objects.create(title='직접')
         self.assertIsNone(self.client.get(f'/api/reviews/{other.id}/').json()['prespec'])
+
+
+@override_settings(QUOTE_FILES_ROOT=TMP)
+class CalibrationTest(TestCase):
+    """구역별 차이 + 실적 보정 (12/29)"""
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        self.user = User.objects.create_user('c', password='p')
+        qs.add_price_quotes(make_tni_wb(), 'TNI_견적_20260616.xlsx')   # 가견적 단가
+        # 테스트 견적서는 사양(DB·KVM 2줄)보다 줄이 훨씬 많아 짝 없는 줄 제외 기준·비율 범위를 풀어 둠
+        from unittest import mock
+        for name, val in (('CAL_UNMAPPED', 1.0), ('CAL_RANGE', (0, 99)), ('CAL_BLOCK_RANGE', (0, 99))):
+            patcher = mock.patch.object(sv, name, val)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def handed(self, title):
+        p = sv.create_ps({'title': title, 'lines': [DB, KVM], 'contingency': 10})
+        sv.hand_over(p, {}, user=self.user)
+        p.refresh_from_db()
+        rnd = qs.create_round(p.case, user=self.user)
+        q = qs.add_quote(rnd, make_tni_wb(), 'tni.xlsx', user=self.user)
+        qs.adopt(q)
+        return p
+
+    def test_block_split_and_rows(self):
+        p = self.handed('A')
+        a = sv.actual_quotes(p)
+        blocks = {r['block']: r for r in a['quotes'][0]['blocks']}
+        self.assertIn('server', blocks)
+        self.assertEqual(blocks['server']['est'], round(p.estimate['subtotals']['server']))
+        self.assertIsNotNone(blocks['server']['pct'])
+        self.assertEqual(sv.block_rows({'server': 100}, {'server': 120, 'unmapped': 5})[1]['label'], '짝 없는 줄')
+
+    def test_calibration_and_default_contingency(self):
+        from django.core.cache import cache
+        self.assertEqual(sv.calibration()['n'], 0)
+        self.handed('A')
+        cache.clear()
+        c1 = sv.calibration()
+        self.assertEqual(c1["n"], 1, c1)
+        self.assertIsNone(c1['suggest_contingency'])         # 2건 미만이면 추천 안 함
+        self.assertIn('server', c1['blocks'])
+        self.handed('B')
+        cache.clear()
+        c2 = sv.calibration()
+        self.assertEqual(c2['n'], 2)
+        self.assertTrue(5 <= c2['suggest_contingency'] <= 30)
+        # 새 가SPEC은 추천 예비율이 기본값, 직접 넣으면 그 값
+        self.assertEqual(sv.create_ps({'title': 'C'}).contingency, c2['suggest_contingency'])
+        self.assertEqual(sv.create_ps({'title': 'D', 'contingency': 7}).contingency, 7)
+        # 보정 가견적 = 소계 × 구역 비율
+        est = {'subtotals': {'server': 1000, 'etc': 0}, 'contingency': 10}
+        cal = {'n': 2, 'overall': 1.1, 'blocks': {'server': {'ratio': 0.8}}}
+        self.assertEqual(sv.calibrated(est, cal), {'supply': 800, 'total': 880, 'by_block': {'server': {'ratio': 0.8, 'amount': 800}}, 'n': 2})
+        self.assertIsNone(sv.calibrated(est, {'n': 0}))
+        # 자기 자신은 표본에서 뺌
+        p = PreSpec.objects.get(title='A')
+        cache.clear()
+        self.assertEqual(sv.ps_detail(p)['calibration']['n'], 1)
+
+
+class CalibrationGuardTest(TestCase):
+    def test_skip_unreliable(self):
+        from unittest import mock
+        from django.core.cache import cache
+        cache.clear()
+        case = ReviewCase.objects.create(title='x')
+        PreSpec.objects.create(no='PS-26-901', title='a', case=case, estimate={'subtotals': {'server': 100}, 'totals': {}})
+        from reviews.models import Quote
+        fake_q = mock.Mock(vendor='V', id=1, round=None)
+        with mock.patch.object(Quote.objects, 'filter') as f, mock.patch('reviews.quote_service.round_summary', return_value={}), \
+                mock.patch.object(sv, 'block_split', return_value={1: {'server': 100, 'unmapped': 50}}):
+            f.return_value.select_related.return_value.first.return_value = fake_q
+            c = sv._calibration()
+        self.assertEqual(c['n'], 0)
+        self.assertTrue(c['skipped'][0]['reason'].startswith('짝 없는 줄'))

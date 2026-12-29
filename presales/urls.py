@@ -4,6 +4,7 @@ from . import views
 
 urlpatterns = [
     path('api/presales/meta/', views.meta, name='presales_meta'),
+    path('api/presales/calibration/', views.calibration, name='presales_calibration'),
     path('api/presales/standards/', views.standards, name='presales_standards'),
     path('api/presales/standards/<int:std_id>/', views.standard, name='presales_standard'),
     path('api/presales/capa/', views.capa, name='presales_capa'),

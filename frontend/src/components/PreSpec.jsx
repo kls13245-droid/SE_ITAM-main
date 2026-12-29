@@ -379,8 +379,25 @@ function SizingPanel({ sizing, capas, capaId, margin, onCapa, onMargin, onApply,
 }
 
 /* ================= 실제 견적 (넘긴 심의건) ================= */
+const pctTxt = (v) => (v == null ? '-' : `${v >= 0 ? '+' : ''}${v}%`);
+function BlockDiff({ rows }) {
+  if (!rows?.length) return null;
+  return (
+    <table className="text-xs w-full mt-1.5">
+      <thead className="text-slate-400"><tr><th className="text-left font-normal">구역</th><th className="text-right font-normal">가견적</th><th className="text-right font-normal">견적</th><th className="text-right font-normal">차이</th></tr></thead>
+      <tbody>{rows.map((r) => (
+        <tr key={r.block} className="border-t border-slate-100">
+          <td className="py-0.5">{r.label}</td><td className="text-right tabular-nums">{r.est ? won(r.est) : '-'}</td><td className="text-right tabular-nums">{won(r.actual)}</td>
+          <td className={`text-right font-semibold tabular-nums ${r.pct == null ? 'text-slate-400' : Math.abs(r.pct) >= 20 ? 'text-rose-700' : Math.abs(r.pct) >= 10 ? 'text-amber-700' : 'text-emerald-700'}`}>{r.block === 'unmapped' ? '사양 밖' : pctTxt(r.pct)}</td>
+        </tr>))}</tbody>
+    </table>
+  );
+}
+
 function ActualPanel({ actual, onOpenQuote }) {
+  const [sel, setSel] = useState(null);
   if (!actual) return null;
+  const pickIdx = sel ?? Math.max(0, actual.quotes.findIndex((q) => q.adopted));
   return (
     <div className="bg-white border border-violet-200 rounded-xl p-4">
       <div className="flex items-center justify-between mb-2">
@@ -392,19 +409,49 @@ function ActualPanel({ actual, onOpenQuote }) {
         : (<>
           <p className="text-xs text-slate-500 mb-1.5">{actual.round?.no}차 {actual.round?.stage} · 가견적 공급가 {won(actual.supply)} (예비비 포함 {won(actual.total)}) 대비</p>
           <ul className="space-y-1">{actual.quotes.map((q, i) => (
-            <li key={i} className={`flex items-center gap-2 text-sm rounded-lg px-2 py-1.5 ${q.adopted ? 'bg-emerald-50 ring-1 ring-emerald-200' : 'bg-slate-50'}`}>
+            <li key={i} onClick={() => setSel(i)} title="구역별 차이 보기"
+              className={`flex items-center gap-2 text-sm rounded-lg px-2 py-1.5 cursor-pointer ${q.adopted ? 'bg-emerald-50 ring-1 ring-emerald-200' : 'bg-slate-50'} ${pickIdx === i ? 'outline outline-2 outline-violet-300' : ''}`}>
               <span className="font-semibold text-slate-700 truncate">{q.vendor || '공급사 모름'}{q.adopted && <span className="ml-1 text-[10px] font-bold text-emerald-700">채택</span>}</span>
               <span className="ml-auto tabular-nums">{won(q.total)}</span>
               {q.diff && <span className={`text-xs font-bold tabular-nums w-16 text-right ${q.diff.within ? 'text-emerald-700' : 'text-rose-700'}`}>{q.diff.pct >= 0 ? '+' : ''}{q.diff.pct}%</span>}
             </li>))}</ul>
-          <p className="text-[11px] text-slate-400 mt-1.5">초록 = 예비비 포함 가견적 안, 빨강 = 넘음. 견적 합계는 구매 사양과 짝지은 줄 기준(VAT 별도)입니다.</p>
+          <div className="mt-2 rounded-lg border border-slate-100 p-2">
+            <div className="text-xs font-semibold text-slate-600">구역별 차이 · {actual.quotes[pickIdx]?.vendor}</div>
+            <BlockDiff rows={actual.quotes[pickIdx]?.blocks} />
+          </div>
+          <p className="text-[11px] text-slate-400 mt-1.5">초록 = 예비비 포함 가견적 안, 빨강 = 넘음. 견적 합계는 구매 사양과 짝지은 줄 기준(VAT 별도)입니다. 공급사를 누르면 구역별 차이가 바뀝니다.</p>
         </>)}
     </div>
   );
 }
 
 /* ================= 가견적 요약 · 랙·전력 ================= */
-function EstimatePanel({ est, capa, basis, contingency, onBasis, onCont, bases, disabled, live }) {
+function CalBox({ cal, calibrated, contingency, onCont, disabled }) {
+  if (!cal) return null;
+  const skipped = cal.skipped?.length ? <div className="text-[11px] text-slate-500 mt-1" title={cal.skipped.map((x) => `${x.no} ${x.vendor}: ${x.reason}`).join('\n')}>표본에서 뺀 채택 견적 {cal.skipped.length}건 (짝 없는 줄이 많거나 차이가 너무 큼)</div> : null;
+  if (!cal.n) return <div className="mt-2"><p className="text-[11px] text-slate-400">실적 보정: 넘긴 가SPEC의 채택 견적이 쌓이면 보정 가견적과 추천 예비율을 보여 줍니다.</p>{skipped}</div>;
+  const sug = cal.suggest_contingency;
+  return (
+    <div className="mt-3 rounded-lg bg-violet-50 border border-violet-100 p-2.5 text-xs">
+      <div className="flex justify-between items-baseline">
+        <span className="font-semibold text-violet-900">실적 보정 가견적</span>
+        <span className="font-bold text-violet-900 tabular-nums text-sm">{won(calibrated?.total)}</span>
+      </div>
+      <div className="text-violet-800/80 mt-0.5">채택 견적 {cal.n}건 기준 · 실제 견적 = 가견적 × {cal.overall} (중앙값){calibrated ? ` · 공급가 ${won(calibrated.supply)}` : ''}</div>
+      {Object.keys(cal.blocks || {}).length > 0 && (
+        <div className="flex flex-wrap gap-1 mt-1">{Object.entries(cal.blocks).map(([b, x]) => (
+          <span key={b} className="bg-white rounded px-1.5 py-0.5 text-violet-800">{x.label} ×{x.ratio} <span className="text-violet-400">({x.n})</span></span>))}</div>)}
+      {sug != null
+        ? <div className="flex items-center gap-2 mt-1.5"><span className="text-violet-900">추천 예비율 <b>{sug}%</b></span>
+          {Number(contingency) !== sug && !disabled && <button className="ml-auto text-[11px] font-semibold text-white rounded px-2 py-0.5" style={{ background: ACCENT }} onClick={() => onCont(String(sug))}>적용</button>}
+          {Number(contingency) === sug && <span className="ml-auto text-[11px] text-violet-600">적용됨</span>}</div>
+        : <div className="text-violet-700/70 mt-1">추천 예비율은 채택 견적이 {cal.min_samples}건 이상 모이면 계산합니다.</div>}
+      {skipped}
+    </div>
+  );
+}
+
+function EstimatePanel({ est, capa, basis, contingency, onBasis, onCont, bases, disabled, live, cal, calibrated }) {
   if (!est) return null;
   const t = est.totals, cov = est.coverage;
   return (
@@ -434,6 +481,7 @@ function EstimatePanel({ est, capa, basis, contingency, onBasis, onCont, bases, 
             {cov.missing > 0 && `단가 없는 줄 ${cov.missing}개 — 대당 단가를 직접 넣거나 파츠 단가에 견적서를 올려 주세요. `}
             {cov.old > 0 && `${est.old_days}일 넘은 단가 ${cov.old}줄.`}</p>}
           <p className="text-[11px] text-slate-400 mt-1.5">기존 견적서 단가로 낸 예상 금액입니다 (공급사 견적 아님). 금액 옆 표시를 누르면 부품별 근거가 보입니다.</p>
+          <CalBox cal={cal} calibrated={calibrated} contingency={contingency} onCont={onCont} disabled={disabled} />
         </div>
       </div>
       {capa && (
@@ -567,13 +615,14 @@ function PreSpecDetail({ id, meta, master, onBack, onList, showToast, askDelete,
   const [est, setEst] = useState(null);
   const [capa, setCapa] = useState(null);
   const [sizing, setSizing] = useState(null);
+  const [cal, setCal] = useState(null);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState('');
   const [hand, setHand] = useState(false);
   const timer = useRef(null);
 
   const apply = useCallback((d) => {
-    setP(d); setLines(d.lines || []); setEst(d.estimate); setCapa(d.capa); setSizing(d.sizing); setDirty(false);
+    setP(d); setLines(d.lines || []); setEst(d.estimate); setCapa(d.capa); setSizing(d.sizing); setCal({ cal: d.calibration, calibrated: d.calibrated }); setDirty(false);
     setForm({ title: d.title, line_code: d.line_code, site: d.site, building: d.building, product: d.product, kind: d.kind, pjt_code: d.pjt_code, note: d.note, price_basis: d.price_basis, contingency: d.contingency, equip_capa: d.equip_capa || '', margin: d.margin });
   }, []);
   // 알림(showToast)이 뜰 때마다 App이 새 함수를 넘겨도 다시 불러오지 않게 (다시 불러오면 저장 전 고친 내용이 지워짐)
@@ -589,7 +638,7 @@ function PreSpecDetail({ id, meta, master, onBack, onList, showToast, askDelete,
     clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       apiJson(`/api/presales/${p.id}/estimate/`, jsonBody('POST', { lines, price_basis: form.price_basis, contingency: form.contingency, site: form.site, building: form.building, equip_capa: form.equip_capa || null, margin: form.margin }))
-        .then((r) => { setEst(r.estimate); setCapa(r.capa); setSizing(r.sizing); }).catch(() => {});
+        .then((r) => { setEst(r.estimate); setCapa(r.capa); setSizing(r.sizing); setCal({ cal: r.calibration, calibrated: r.calibrated }); }).catch(() => {});
     }, 600);
     return () => clearTimeout(timer.current);
   }, [lines, form.price_basis, form.contingency, form.site, form.building, form.equip_capa, form.margin, dirty, locked, p]);
@@ -687,7 +736,8 @@ function PreSpecDetail({ id, meta, master, onBack, onList, showToast, askDelete,
           <SizingPanel sizing={sizing} capas={meta?.equip_capas} capaId={form.equip_capa} margin={form.margin} disabled={locked}
             onCapa={(v) => edit('equip_capa', v)} onMargin={(v) => edit('margin', v)} onApply={applySizing} />
           <EstimatePanel est={est} capa={capa} basis={form.price_basis} contingency={form.contingency} bases={meta?.bases || []}
-            onBasis={(v) => edit('price_basis', v)} onCont={(v) => edit('contingency', v.replace(/[^\d.]/g, ''))} disabled={locked} live={p.estimate_live} />
+            onBasis={(v) => edit('price_basis', v)} onCont={(v) => edit('contingency', v.replace(/[^\d.]/g, ''))} disabled={locked} live={p.estimate_live}
+            cal={cal?.cal} calibrated={cal?.calibrated} />
         </div>
       </div>
       {hand && <HandOver p={{ ...p, lines }} onClose={() => setHand(false)} showToast={showToast}

@@ -29,6 +29,11 @@ from .models import EquipCapa, PreSpec, StandardSpec
 
 
 @api('GET')
+def calibration(request):
+    return JsonResponse(sv.calibration())
+
+
+@api('GET')
 def meta(request):
     return JsonResponse(sv.meta())
 
@@ -69,7 +74,8 @@ def recalc(request, ps_id):
     if 'equip_capa' in d:
         eq = EquipCapa.objects.get(id=int(d['equip_capa'])) if d['equip_capa'] else None
     margin = sv._num(d.get('margin'))
-    return JsonResponse({'estimate': pricing.estimate(lines, basis, p.contingency if cont is None else cont),
+    est = pricing.estimate(lines, basis, p.contingency if cont is None else cont)
+    return JsonResponse({'estimate': est, **sv.cal_block(est, p.id),
                          'capa': cp.check(lines, site, building),
                          'sizing': sz.suggest(lines, eq.rows if eq else [], p.margin if margin is None else margin)})
 
