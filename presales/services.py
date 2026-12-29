@@ -9,7 +9,8 @@ from assets.site_standard import SITE_STANDARD
 
 from . import capa as cp
 from . import pricing
-from .models import PreSpec, SiteCapa, StandardSpec
+from . import sizing as sz
+from .models import EquipCapa, PreSpec, SiteCapa, StandardSpec
 
 SITE_CODES = {s['code']: s for s in SITE_STANDARD}
 KINDS = ['신규', '증설', '업그레이드', '교체']
@@ -41,8 +42,21 @@ def clean_lines(rows):
             raise ValidationError('단가는 0 이상이어야 합니다.')
         if price:
             it['unit_price'] = round(price)
+        if it['block'] == 'server' and isinstance(raw, dict):   # 설비 capa → 서버 대수 (설비 N대당 1대)
+            per = _num(raw.get('per_equip'))
+            if per is not None and per < 0:
+                raise ValidationError("'설비 N대당 1대'는 0보다 커야 합니다.")
+            if per:
+                it['per_equip'] = per
+                base = _num(raw.get('base_qty'))
+                it['base_qty'] = int(base) if base else int(it.get('qty') or 1)
+                if raw.get('per_equip_even') is True:
+                    it['per_equip_even'] = True
         out.append(it)
     return out
+
+
+SCALE_KEYS = ('unit_price', 'per_equip', 'base_qty', 'per_equip_even')   # 가SPEC에만 쓰는 칸 (넘길 때 뺌)
 
 
 def lines_from_case(case):
@@ -166,6 +180,7 @@ def ps_summary(p, est_total=None):
         'kind': p.kind, 'pjt_code': p.pjt_code, 'status': p.status, 'status_label': p.get_status_display(),
         'price_basis': p.price_basis, 'price_basis_label': p.get_price_basis_display(), 'contingency': p.contingency,
         'standard': p.standard_id, 'standard_label': str(p.standard) if p.standard_id else '',
+        'equip_capa': p.equip_capa_id, 'equip_capa_title': p.equip_capa.title if p.equip_capa_id else '', 'margin': p.margin,
         'case': p.case_id, 'case_title': p.case.title if p.case_id else '', 'note': p.note,
         'handed_at': p.handed_at.isoformat() if p.handed_at else None,
         'updated_at': p.updated_at.isoformat() if p.updated_at else None,
@@ -178,7 +193,7 @@ def ps_summary(p, est_total=None):
 
 def ps_list():
     """목록: 확정한 건은 확정 금액, 작성 중인 건은 지금 단가로 계산한 금액 (단가 표는 기준마다 한 번만 읽음)"""
-    qs = PreSpec.objects.select_related('standard', 'case', 'created_by')
+    qs = PreSpec.objects.select_related('standard', 'case', 'created_by', 'equip_capa')
     books, out = {}, []
     for p in qs:
         total = None
@@ -192,7 +207,8 @@ def ps_detail(p):
     est = p.estimate if p.status != 'DRAFT' and p.estimate else pricing.estimate(p.lines or [], p.price_basis, p.contingency)
     return {**ps_summary(p, (est.get('totals') or {}).get('total')), 'lines': p.lines or [], 'estimate': est,
             'estimate_live': not (p.status != 'DRAFT' and p.estimate),
-            'capa': cp.check(p.lines or [], p.site, p.building)}
+            'capa': cp.check(p.lines or [], p.site, p.building),
+            'sizing': sz.suggest(p.lines or [], p.equip_capa.rows if p.equip_capa_id else [], p.margin)}
 
 
 def _apply_fields(p, data):
@@ -209,6 +225,13 @@ def _apply_fields(p, data):
         p.kind = _t(data['kind'], 20)
     if 'note' in data:
         p.note = _t(data['note'])
+    if 'equip_capa' in data:
+        p.equip_capa = EquipCapa.objects.get(id=int(data['equip_capa'])) if data['equip_capa'] else None
+    if 'margin' in data:
+        v = _num(data['margin'])
+        if v is None or v < 0 or v >= 90:
+            raise ValidationError('여유율은 0~90(%) 사이로 넣어 주세요.')
+        p.margin = v
     if 'price_basis' in data:
         if data['price_basis'] not in dict(PreSpec.BASIS_CHOICES):
             raise ValidationError('단가 기준이 올바르지 않습니다.')
@@ -227,6 +250,8 @@ def create_ps(data, user=None):
     from reviews.models import ReviewCase
     p = PreSpec(no=next_no(), created_by=user if user and user.is_authenticated else None)
     _apply_fields(p, {'title': data.get('title'), **{k: data[k] for k in data if k != 'title'}})
+    if data.get('equip_capa'):
+        p.equip_capa = EquipCapa.objects.get(id=int(data['equip_capa']))
     if data.get('standard'):
         s = StandardSpec.objects.get(id=int(data['standard']))
         p.standard, p.lines = s, list(s.lines or [])
@@ -301,7 +326,7 @@ def hand_over(p, data, user=None):
         if p.line_name:
             case.line = p.line_name[:100]
             case.save()
-    rows_for_case = [{k: v for k, v in it.items() if k != 'unit_price'} for it in p.lines]
+    rows_for_case = [{k: v for k, v in it.items() if k not in SCALE_KEYS} for it in p.lines]
     save_items(case, rows_for_case)
     if not p.estimate:
         p.estimate = pricing.estimate(p.lines, p.price_basis, p.contingency)
@@ -313,7 +338,149 @@ def hand_over(p, data, user=None):
 
 
 # ---------------------------------------------------------------------------
-# 사이트 capa
+# 설비 capa
+# ---------------------------------------------------------------------------
+MAX_EQUIP_ROWS = 300
+
+
+def clean_equip_rows(rows):
+    if not isinstance(rows, list) or len(rows) > MAX_EQUIP_ROWS:
+        raise ValidationError(f'설비 줄은 {MAX_EQUIP_ROWS}개까지입니다.')
+    out = []
+    for i, r in enumerate(rows, 1):
+        if not isinstance(r, dict):
+            raise ValidationError(f'{i}번째 설비 줄 형식이 잘못되었습니다.')
+        row = {'name': _t(r.get('name'), 150), 'note': _t(r.get('note'), 200)}
+        for k in ('count', 'gb', 'daily', 'days'):
+            raw = r.get(k)
+            if raw in (None, ''):
+                continue
+            v = _num(raw)
+            if v is None or v < 0:
+                raise ValidationError(f"{i}번째 설비 줄({row['name'] or '이름 없음'})의 숫자가 올바르지 않습니다.")
+            row[k] = int(v) if k in ('count', 'days') else round(v, 3)
+        if not row['name'] and not row.get('count'):
+            continue   # 빈 줄
+        if not row['name']:
+            raise ValidationError(f'{i}번째 설비 줄에 설비 이름을 넣어 주세요.')
+        out.append(row)
+    return out
+
+
+MAX_STATS = 5000
+
+
+def clean_stats(stats):
+    """설비 × STEP 실적 [{equip, step, lots, wafers, defects}] — 같은 설비·STEP이 또 나오면 더함"""
+    if not isinstance(stats, list) or len(stats) > MAX_STATS:
+        raise ValidationError(f'실적은 {MAX_STATS}줄까지입니다.')
+    merged = {}
+    for i, r in enumerate(stats, 1):
+        if isinstance(r, (list, tuple)):
+            r = dict(zip(('equip', 'step', 'lots', 'wafers', 'defects'), r))
+        if not isinstance(r, dict):
+            raise ValidationError(f'실적 {i}번째 줄 형식이 잘못되었습니다.')
+        eq, st = _t(r.get('equip'), 50), _t(r.get('step'), 50)
+        if not eq:
+            raise ValidationError(f'실적 {i}번째 줄에 EQUIP ID가 없습니다.')
+        nums = []
+        for k in ('lots', 'wafers', 'defects'):
+            v = _num(str(r.get(k) if r.get(k) is not None else 0).replace(',', ''))
+            if v is None or v < 0:
+                raise ValidationError(f'실적 {i}번째 줄({eq} {st})의 {k.upper()} 수가 올바르지 않습니다.')
+            nums.append(int(v))
+        m = merged.setdefault((eq, st), {'equip': eq, 'step': st, 'lots': 0, 'wafers': 0, 'defects': 0})
+        m['lots'] += nums[0]
+        m['wafers'] += nums[1]
+        m['defects'] += nums[2]
+    return list(merged.values())
+
+
+def clean_basis(basis):
+    if not isinstance(basis, dict):
+        raise ValidationError('용량 기준 형식이 잘못되었습니다.')
+    out = {}
+    for k, lo in (('period_days', 0.0001), ('days', 0)):
+        if k in basis and basis[k] not in (None, ''):
+            v = _num(basis[k])
+            if v is None or v < lo:
+                raise ValidationError('집계 기간·보관일은 0보다 큰 숫자로 넣어 주세요.')
+            out[k] = v if k == 'period_days' else int(v)
+    types = {}
+    for t, p in (basis.get('types') or {}).items():
+        if not isinstance(p, dict):
+            continue
+        types[_t(t, 50)] = {}
+        for k in ('mb_wafer', 'kb_defect', 'mb_lot'):
+            if p.get(k) not in (None, ''):
+                v = _num(p[k])
+                if v is None or v < 0:
+                    raise ValidationError(f'{t} 단위 용량이 올바르지 않습니다.')
+                types[_t(t, 50)][k] = v
+    out['types'] = types
+    return out
+
+
+def eq_dict(e, full=False):
+    site = SITE_CODES.get(e.site)
+    d = {'id': e.id, 'title': e.title, 'line_code': e.line_code, 'line_name': e.line_name, 'site': e.site,
+         'site_name': site['name'] if site else '', 'building': e.building, 'product': e.product, 'note': e.note,
+         'totals': sz.totals(e.rows), 'updated_at': e.updated_at.isoformat() if e.updated_at else None,
+         'updated_by': e.updated_by.username if e.updated_by_id else ''}
+    if full:
+        d['rows'] = [{**r, 'gb_each': round(sz.row_gb(r), 3)} for r in e.rows or []]
+        d['prespecs'] = [{'id': p.id, 'no': p.no, 'title': p.title} for p in e.prespecs.all()]
+        d['stats'] = e.stats or []
+        d['stat_summary'] = sz.derive(e.stats, e.basis)[1] if e.stats else None
+        d['basis'] = sz.full_basis(e.basis, e.stats or [])
+    return d
+
+
+def eq_list():
+    return [eq_dict(e) for e in EquipCapa.objects.select_related('updated_by')]
+
+
+def save_eq(e, data, user=None):
+    if 'title' in data:
+        e.title = _t(data['title'], 200)
+    if not e.title:
+        raise ValidationError('이름을 넣어 주세요.')
+    if 'line_code' in data:
+        e.line_code, e.line_name = _line_name(data['line_code'])
+    if 'site' in data or 'building' in data:
+        e.site, e.building = _site(data.get('site', e.site), data.get('building', e.building))
+    for f, n in (('product', 50),):
+        if f in data:
+            setattr(e, f, _t(data[f], n))
+    if 'note' in data:
+        e.note = _t(data['note'])
+    if 'stats' in data:
+        e.stats = clean_stats(data['stats'] or [])
+    if 'basis' in data:
+        e.basis = clean_basis(data['basis'] or {})
+    manual = [r for r in (data['rows'] if 'rows' in data else (e.rows or [])) if not (isinstance(r, dict) and r.get('src') == 'data')]
+    if 'rows' in data or 'stats' in data or 'basis' in data:
+        derived = sz.derive(e.stats, e.basis)[0] if e.stats else []
+        e.rows = derived + clean_equip_rows(manual)   # 실적에서 만든 줄은 저장할 때마다 다시 계산, 직접 넣은 줄은 그대로
+    e.updated_by = user if user and user.is_authenticated else None
+    e.save()
+    return e
+
+
+def create_eq(data, user=None):
+    from .sample_equip import SAMPLE_STATS, SAMPLE_TITLE
+    e = EquipCapa()
+    if data.get('sample'):   # 설비 × STEP 집계 샘플 (임시값)
+        data = {'title': SAMPLE_TITLE, 'stats': SAMPLE_STATS, 'basis': {}, **{k: v for k, v in data.items() if k != 'sample'}}
+    if data.get('copy_from'):
+        src = EquipCapa.objects.get(id=int(data['copy_from']))
+        e.rows, e.product, e.line_code, e.line_name = list(src.rows or []), src.product, src.line_code, src.line_name
+        e.stats, e.basis = list(src.stats or []), dict(src.basis or {})
+    return save_eq(e, {'rows': e.rows, **data}, user)
+
+
+# ---------------------------------------------------------------------------
+# 랙·전력 확인 (사이트 capa)
 # ---------------------------------------------------------------------------
 def save_capa(data, user=None):
     from datetime import date
@@ -345,6 +512,61 @@ def save_capa(data, user=None):
 
 
 # ---------------------------------------------------------------------------
+# 이미 했던 기록 → 칸 자동완성·'기록에서 추가' (12/29)
+# 심의 구매 사양(전체 심의건) + 표준사양서 + 가SPEC 줄에서 같은 장비(구역·유형·제조사·모델·Spec)를 묶어 최근 것부터
+# ---------------------------------------------------------------------------
+HISTORY_PER_BLOCK = 300
+_DROP = ('id', 'project', 'from_source', 'unit_price', 'per_equip', 'base_qty', 'per_equip_even')
+
+
+def _sig(it):
+    d = it.get('data') or {}
+    b = it.get('block')
+    extra = ''
+    if b in ('etc', 'nw'):
+        extra = str(d.get('spec') or '')
+    elif b == 'license':
+        extra = f"{d.get('version') or ''}|{d.get('edition') or ''}"
+    elif b == 'storage':
+        extra = '|'.join(f"{x.get('type')}{x.get('size')}{x.get('unit')}" for x in d.get('disks') or [])
+    elif b == 'server':
+        extra = f"{d.get('cpu') or ''}|{d.get('mem') or ''}"
+    return (b, str(it.get('kind') or '').strip().upper(), str(it.get('maker') or '').strip().upper(),
+            str(it.get('model') or '').strip().upper(), extra.strip().upper())
+
+
+def history():
+    from reviews.models import SpecItem
+    out, seen = {}, {}
+
+    def add(it, src):
+        if not it.get('block') or not (it.get('model') or it.get('maker')):
+            return
+        k = _sig(it)
+        if k in seen:
+            seen[k]['count'] += 1
+            return
+        lst = out.setdefault(it['block'], [])
+        if len(lst) >= HISTORY_PER_BLOCK:
+            return
+        t = {'kind': it.get('kind') or '', 'maker': it.get('maker') or '', 'model': it.get('model') or '',
+             'data': {k2: v for k2, v in (it.get('data') or {}).items() if k2 not in ('vm_win', 'vm_linux')},
+             'src': src, 'count': 1}
+        seen[k] = t
+        lst.append(t)
+    for p in PreSpec.objects.order_by('-updated_at')[:200]:
+        for it in p.lines or []:
+            add(it, f'가SPEC {p.no}')
+    for s in StandardSpec.objects.order_by('-updated_at')[:200]:
+        for it in s.lines or []:
+            add(it, f'표준사양서 {s.product} {s.name}')
+    items = SpecItem.objects.select_related('case').order_by('-case__updated_at', 'order')[:5000]
+    for x in items:
+        add({'block': x.block, 'kind': x.kind, 'maker': x.maker, 'model': x.model, 'data': x.data or {}}, f'심의 {x.case.title}'[:120])
+    return out
+
+
+# ---------------------------------------------------------------------------
 # 화면용 목록
 # ---------------------------------------------------------------------------
 def meta():
@@ -364,7 +586,7 @@ def meta():
         'products': products, 'kinds': KINDS,
         'cpus': list(CpuSpec.objects.order_by('name').values_list('name', flat=True)),
         'server_models': sorted({re.sub(r'\s+', ' ', m).strip() for m in ServerSlotSpec.objects.values_list('model', flat=True) if m}),
-        'standards': std_list(), 'cases': list(cases),
+        'standards': std_list(), 'cases': list(cases), 'equip_capas': eq_list(), 'history': history(),
         'bases': [{'key': k, 'label': v} for k, v in PreSpec.BASIS_CHOICES],
         'old_days': pricing.OLD_DAYS,
     }

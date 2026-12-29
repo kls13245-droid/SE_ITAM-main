@@ -9,7 +9,9 @@ POST           /api/presales/<id>/hand-over/          H/W Spec 산정으로 넘�
 GET            /api/presales/<id>/excel/              가견적 산출서 엑셀
 GET/POST       /api/presales/standards/               표준사양서 목록 / 만들기 {product, name, from_case|from_prespec|from_std|lines}
 GET/PUT/DELETE /api/presales/standards/<id>/
-GET/PUT        /api/presales/capa/                    사이트 capa 전체 / 저장 {site, building, free_u …}
+GET/PUT        /api/presales/capa/                    랙·전력 확인 전체 / 저장 {site, building, free_u …}
+GET/POST       /api/presales/equip-capa/              설비 capa 목록 / 만들기 {title, line_code, site, building, product, rows[], copy_from}
+GET/PUT/DELETE /api/presales/equip-capa/<id>/         설비 capa 자세히 / 고치기 / 지우기(관리자 확인)
 """
 from urllib.parse import quote
 
@@ -22,7 +24,8 @@ from . import capa as cp
 from . import excel as xl
 from . import pricing
 from . import services as sv
-from .models import PreSpec, StandardSpec
+from . import sizing as sz
+from .models import EquipCapa, PreSpec, StandardSpec
 
 
 @api('GET')
@@ -62,8 +65,13 @@ def recalc(request, ps_id):
     if basis not in dict(PreSpec.BASIS_CHOICES):
         raise ValidationError('단가 기준이 올바르지 않습니다.')
     cont = sv._num(d.get('contingency'))
+    eq = p.equip_capa
+    if 'equip_capa' in d:
+        eq = EquipCapa.objects.get(id=int(d['equip_capa'])) if d['equip_capa'] else None
+    margin = sv._num(d.get('margin'))
     return JsonResponse({'estimate': pricing.estimate(lines, basis, p.contingency if cont is None else cont),
-                         'capa': cp.check(lines, site, building)})
+                         'capa': cp.check(lines, site, building),
+                         'sizing': sz.suggest(lines, eq.rows if eq else [], p.margin if margin is None else margin)})
 
 
 @api('POST', 'DELETE')
@@ -114,3 +122,23 @@ def capa(request):
         row = sv.save_capa(body(request), user=request.user)
         return JsonResponse({'row': row, 'sites': cp.all_capa()})
     return JsonResponse({'sites': cp.all_capa()})
+
+
+@api('GET', 'POST')
+def equip_capas(request):
+    if request.method == 'POST':
+        e = sv.create_eq(body(request), user=request.user)
+        return JsonResponse({'equip_capa': sv.eq_dict(e, full=True), 'items': sv.eq_list()}, status=201)
+    return JsonResponse({'items': sv.eq_list()})
+
+
+@api('GET', 'PUT', 'DELETE')
+def equip_capa(request, eq_id):
+    e = EquipCapa.objects.get(id=eq_id)
+    if request.method == 'PUT':
+        sv.save_eq(e, body(request), user=request.user)
+    elif request.method == 'DELETE':
+        require_admin_confirm(request)
+        e.delete()
+        return JsonResponse({'items': sv.eq_list()})
+    return JsonResponse({'equip_capa': sv.eq_dict(e, full=True)})
