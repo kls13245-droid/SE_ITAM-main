@@ -27,7 +27,7 @@ def itam_counts(year, kind):
     """ITAM에 입력된 건만으로 센 (진행 중, 완료, 보류 및 대기)"""
     qs = Incident.objects.filter(kind=kind, occurred_on__year=year)
     return (qs.filter(status='IN_PROGRESS').count(), qs.filter(status='DONE').count(),
-            qs.filter(status__in=['WAIT', 'HOLD']).count())
+            qs.filter(status__in=['RECEIVED', 'WAIT', 'HOLD']).count())   # 접수 = 아직 시작 전이라 대기 쪽. 취소는 세지 않음 (2026-12-29)
 
 
 def counts(year):
@@ -70,7 +70,7 @@ def report_incidents(report_date):
     """주간보고에 넣을 건: 끝나지 않은 건 + 최근 7일 안에 끝난 건 ('주간보고에서 빼기'는 제외)"""
     since = report_date - timedelta(days=RECENT_DAYS)
     items = []
-    for inc in Incident.objects.filter(hide_in_report=False, occurred_on__lte=report_date).prefetch_related('logs'):
+    for inc in Incident.objects.filter(hide_in_report=False, occurred_on__lte=report_date).exclude(status='CANCELED').prefetch_related('logs'):
         if inc.status == 'DONE' and not (inc.done_on and inc.done_on >= since):
             continue
         items.append(inc)
@@ -95,6 +95,11 @@ def incident_lines(inc, report_date):
         _op(f" {inc.title} | ", bold=True),
         _op(STATUS_LABEL.get(inc.status, inc.status), bold=True, color=STATUS_COLOR),
     ]}]
+    # 장애 내용 4칸: 적은 칸만 '현상: …' 한 줄, 여러 줄이면 나머지는 한 단 들여서 (2026-12-29)
+    for field, label in Incident.DETAIL_FIELDS:
+        texts = [t.strip() for t in getattr(inc, field).splitlines() if t.strip()]
+        for n, t in enumerate(texts):
+            lines.append({'type': 'list', 'indent': 2 if n else 1, 'ops': [_op(t if n else f'{label}: {t}')]})
     since = report_date - timedelta(days=RECENT_DAYS)
     recent = False
     for log in inc.logs.all():

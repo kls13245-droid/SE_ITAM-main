@@ -4,7 +4,7 @@
    H/W 현황 장비와 연결되고 원인이 있는 건이
    - 진행 중·대기·보류: 장비 상태를 문제 상태로 (H/W Parts 불량 → 'Parts 교체 필요', F/W(펌웨어)·그 밖 → '확인 필요'),
      불량 부품은 부품 상태 Fault. 처음 바꿀 때 장비의 원래 상태를 건에 적어 둠(asset_status_before)
-   - 완료: 같은 장비에 진행 중인 다른 건이 없으면 상태를 원래 값(없으면 '가동')으로, 이 건의 부품은 정상으로
+   - 완료·취소: 같은 장비에 진행 중인 다른 건이 없으면 상태를 원래 값(없으면 '가동')으로, 이 건의 부품은 정상으로
      (다른 진행 중 건이 같은 부품을 잡고 있으면 그대로)
    바꾼 내용은 건의 진행 기록 한 줄과 장비 변경 이력에 남김.
 
@@ -26,10 +26,12 @@ from django.utils import timezone
 
 from assets.models import FieldAsset
 
+from .models import Incident
+
 PART_LABEL = {'cpu': 'CPU', 'memory': 'Memory', 'network': 'Network', 'disk': 'Disk', 'fans': 'Fan', 'cache_battery': 'Cache Battery'}
 PROBLEM_STATUSES = ('Parts 교체 필요', '확인 필요', '사용불가')
 BAD_HEALTH = ('Fault', 'Disable')
-OPEN = ('IN_PROGRESS', 'WAIT', 'HOLD')
+OPEN = Incident.OPEN_STATUSES   # 접수 포함. 완료·취소는 끝난 건
 
 
 def problem_status(cause):
@@ -102,7 +104,7 @@ def apply_incident(inc, user=None, old_parts=None):
         for p in set(old_parts or []) - set(inc.parts or []) - held:   # 건에서 뺀 부품은 정상으로
             if health.get(p) == 'Fault':
                 health[p] = '정상'
-    else:  # 완료
+    else:  # 완료·취소
         for p in set(inc.parts or []) | set(old_parts or []):
             if p not in held and health.get(p) in BAD_HEALTH:
                 health[p] = '정상'
@@ -118,7 +120,7 @@ def apply_incident(inc, user=None, old_parts=None):
     if not changes:
         return ''
     text = f"H/W 현황 자동 반영: {' · '.join(changes)}"
-    _save_asset(asset, f"장애·유지보수 #{inc.id} {'완료' if inc.status == 'DONE' else '진행'}: {' · '.join(changes)}")
+    _save_asset(asset, f"장애·유지보수 #{inc.id} {inc.get_status_display() if inc.status in ('DONE', 'CANCELED') else '진행'}: {' · '.join(changes)}")
     _log(inc, text, user)
     return text
 

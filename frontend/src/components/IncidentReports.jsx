@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Plus, Search, FileText, Loader2, X, Save, Trash2, Pencil, ArrowUp, ArrowDown, Copy, EyeOff, RefreshCw } from 'lucide-react';
-import { apiJson, jsonBody } from '../api/client';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Plus, Search, FileText, Loader2, X, Save, Trash2, Pencil, ArrowUp, ArrowDown, Copy, EyeOff, RefreshCw, Paperclip, Download } from 'lucide-react';
+import { API_BASE_URL, apiJson, jsonBody } from '../api/client';
 import MenuIcon from './MenuIcon';
+
+// (2026-12-29 박정식) 유형별 날짜 이름, 접수·취소, 내용 4칸(현상·원인·조치·재발방지대책), 서비스 레포트 첨부
 
 /*
  * 장애·유지보수 보고
@@ -17,9 +20,47 @@ const KIND_STYLE = {
   PM: 'bg-sky-50 text-sky-700 border-sky-200',
   MAINT: 'bg-amber-50 text-amber-700 border-amber-200',
 };
-const STATUSES = [['IN_PROGRESS', '진행 중'], ['WAIT', '대기'], ['HOLD', '보류'], ['DONE', '완료']];
+const STATUSES = [['RECEIVED', '접수'], ['IN_PROGRESS', '진행 중'], ['WAIT', '대기'], ['HOLD', '보류'], ['DONE', '완료'], ['CANCELED', '취소']];
+const OPEN = ['RECEIVED', 'IN_PROGRESS', 'WAIT', 'HOLD'];
+// 날짜 칸은 같고 이름만 다르다 (서버 Incident.DATE_LABELS)
+const dateLabels = (kind) => (kind === 'MAINT' ? ['접수일', '진행일', '완료일'] : ['발생일', '조치일', '완료일']);
+const DETAILS = [['symptom', '현상', '예: 7F 서버 PSU 1번 LED 적색 점등'], ['cause_text', '원인', '예: PSU 노후로 인한 전원부 불량'], ['action_text', '조치', '예: PSU 교체 후 정상 동작 확인'], ['prevention', '재발방지대책', '예: 예비 PSU 확보, 분기 PM 때 전원부 점검 추가']];
+const FILE_TYPES = '.pdf,.jpg,.jpeg,.png,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.hwp,.hwpx,.txt,.zip,.msg,.eml';   // 서버 incidents/storage.py 와 같게
+const MAX_MB = 19;
+const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
+
+// 서비스 레포트를 하나씩 올린다. 돌려주는 값: { inc: 마지막 응답, failed: [이유] }
+async function uploadReports(id, files) {
+  let inc = null;
+  const failed = [];
+  for (const file of files) {
+    const body = new FormData();
+    body.append('file', file);
+    try { inc = await apiJson(`/api/incidents/${id}/files/`, { method: 'POST', body }); }
+    catch (err) { failed.push(err.status === 413 ? `${file.name}: 파일이 너무 큽니다` : err.message); }
+  }
+  return { inc, failed };
+}
+
+function FilePick({ onPick, busy, showToast }) {
+  const ref = useRef(null);
+  const pick = (e) => {
+    const all = [...e.target.files], ok = all.filter((f) => f.size <= MAX_MB * 1048576);
+    if (ok.length < all.length) showToast(`한 파일은 ${MAX_MB}MB까지 올릴 수 있습니다: ${all.filter((f) => !ok.includes(f)).map((f) => f.name).join(', ')}`, 'error');
+    e.target.value = '';
+    if (ok.length) onPick(ok);
+  };
+  return (
+    <>
+      <input ref={ref} type="file" multiple accept={FILE_TYPES} className="hidden" onChange={pick} aria-label="서비스 레포트 파일" />
+      <button type="button" className={btnGhost} onClick={() => ref.current.click()} disabled={busy}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Paperclip size={14} />} 파일 고르기</button>
+    </>
+  );
+}
 const STATUS_LABEL = Object.fromEntries(STATUSES);
 const STATUS_STYLE = {
+  RECEIVED: 'bg-cyan-50 text-cyan-800 border-cyan-200',
+  CANCELED: 'bg-white text-slate-500 border-slate-300 line-through',
   IN_PROGRESS: 'bg-blue-50 text-blue-700 border-blue-200',
   WAIT: 'bg-slate-100 text-slate-600 border-slate-200',
   HOLD: 'bg-slate-100 text-slate-600 border-slate-200',
@@ -36,7 +77,7 @@ const today = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 const md = (v) => (v ? `${v.slice(5, 7)}/${v.slice(8, 10)}` : '');
-const EMPTY = { kind: 'FAULT', title: '', status: 'IN_PROGRESS', occurred_on: today(), asset_name: '', field_asset_id: '', hide_in_report: false, first_log: '', cause: '', parts: [] };
+const EMPTY = { kind: 'FAULT', title: '', status: 'IN_PROGRESS', occurred_on: today(), action_on: '', done_on: '', symptom: '', cause_text: '', action_text: '', prevention: '', asset_name: '', field_asset_id: '', hide_in_report: false, first_log: '', cause: '', parts: [] };
 // 원인 (2026-12-17): H/W 현황 장비와 연결되면 진행 중 동안 장비 상태를 바꾼다 (서버 incidents/sync.py)
 const CAUSES = [['HW', 'H/W Parts 불량'], ['FW', 'F/W(펌웨어)'], ['OS', 'OS 문제'], ['SW', '제품·SW'], ['NET', '네트워크'], ['ETC', '기타']];
 const CAUSE_LABEL = Object.fromEntries(CAUSES);
@@ -48,17 +89,17 @@ function Badge({ cls, children }) {
 }
 
 function Modal({ title, onClose, children, wide }) {
-  return (
+  // body 에 그린다: 화면 안에 그리면 긴 창의 제목·닫기 버튼이 상단 메뉴에 가려짐 (2026-12-29)
+  return createPortal(
     <div className="fixed inset-0 bg-slate-900/40 z-50 flex items-center justify-center p-4" onMouseDown={onClose}>
       <div className={`bg-white rounded-xl shadow-xl w-full ${wide ? 'max-w-4xl' : 'max-w-xl'} max-h-[90vh] flex flex-col`} onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between px-5 py-3 border-b">
           <h3 className="font-bold text-slate-800">{title}</h3>
-          <button onClick={onClose} className="p-1 rounded hover:bg-slate-100"><X size={18} /></button>
+          <button onClick={onClose} aria-label="닫기" className="p-1 rounded hover:bg-slate-100"><X size={18} /></button>
         </div>
         <div className="overflow-y-auto p-5">{children}</div>
       </div>
-    </div>
-  );
+    </div>, document.body);
 }
 
 const COUNT_COLS = [['in_progress', '진행 중'], ['done', '완료'], ['waiting', '보류 및 대기']];
@@ -136,6 +177,11 @@ function IncidentForm({ initial, fieldAssets, onClose, onSaved, showToast }) {
   const [form, setForm] = useState(initial);
   const [saving, setSaving] = useState(false);
   const isNew = !initial.id;
+  const [files, setFiles] = useState([]);   // 저장할 때 함께 올릴 서비스 레포트
+  const [firstDate, actionDate, doneDate] = dateLabels(form.kind);
+  // 유형을 바꿔도 이미 적은 글은 숨기지 않는다 (모르게 저장되거나 사라지지 않도록)
+  const showDetails = form.kind !== 'MAINT' || DETAILS.some(([k]) => (form[k] || '').trim());
+  const showFirstLog = isNew && (form.kind === 'MAINT' || form.first_log.trim());
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
 
   // 관련 장비: 서버는 서버끼리, 스토리지는 스토리지끼리 (2026-12-18 강민수)
@@ -158,7 +204,7 @@ function IncidentForm({ initial, fieldAssets, onClose, onSaved, showToast }) {
   const linked = fieldAssets.find((a) => a.id === Number(form.field_asset_id));
   const noCause = !form.cause && form.kind === 'MAINT';
   const syncNote = !form.field_asset_id ? '' : noCause ? '유지보수 건은 원인을 고를 때만 H/W 현황 상태가 바뀝니다'
-    : form.status === 'DONE' ? `저장하면 ${linked?.hostname || '장비'} 상태를 원래대로(가동) 되돌립니다 (다른 진행 중 건이 없을 때)`
+    : !OPEN.includes(form.status) ? `저장하면 ${linked?.hostname || '장비'} 상태를 원래대로(가동) 되돌립니다 (다른 진행 중 건이 없을 때)`
     : `저장하면 ${linked?.hostname || '장비'} 상태 → ${willStatus(form.cause)}${!form.cause ? ` (원인이 비어 있어 ${/F\s*\/\s*W|펌웨어|firmware/i.test(form.title) ? 'F/W(펌웨어)' : '기타'}로 저장)` : ''}${form.cause === 'HW' && form.parts?.length ? `, ${form.parts.map((p) => HW_PARTS.find(([k]) => k === p)?.[1]).join('·')} → Fault` : ''}`;
 
   const save = () => {
@@ -167,7 +213,12 @@ function IncidentForm({ initial, fieldAssets, onClose, onSaved, showToast }) {
     delete payload.logs;
     if (!isNew) delete payload.first_log;
     apiJson(isNew ? '/api/incidents/' : `/api/incidents/${form.id}/`, jsonBody(isNew ? 'POST' : 'PUT', payload))
-      .then((d) => { showToast(isNew ? '건을 추가했습니다.' : '저장했습니다.'); onSaved(d); })
+      .then(async (d) => {
+        const { failed } = await uploadReports(d.id, files);
+        if (failed.length) showToast(`건은 저장했지만 서비스 레포트 ${failed.length}개를 올리지 못했습니다. ${failed.join(' / ')}`, 'error');
+        else showToast(`${isNew ? '건을 추가했습니다.' : '저장했습니다.'}${files.length ? ` 서비스 레포트 ${files.length}개를 올렸습니다.` : ''}`);
+        onSaved(d);
+      })
       .catch((err) => showToast(err.message, 'error'))
       .finally(() => setSaving(false));
   };
@@ -175,23 +226,26 @@ function IncidentForm({ initial, fieldAssets, onClose, onSaved, showToast }) {
   return (
     <Modal title={isNew ? '새 장애·유지보수 건' : '건 수정'} onClose={onClose} wide>
       {/* 2026-12-09: 창을 넓히고(max-w-4xl) 유형·상태·발생일·완료일을 한 줄에, 첫 진행 기록 칸을 크게 */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         <label className="text-sm text-slate-600">유형
           <select className={input} value={form.kind} onChange={set('kind')}>{KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
         </label>
         <label className="text-sm text-slate-600">상태
           <select className={input} value={form.status} onChange={set('status')}>{STATUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
         </label>
-        <label className="text-sm text-slate-600">발생일
+        <label className="text-sm text-slate-600">{firstDate}
           <input type="date" className={input} value={form.occurred_on || ''} onChange={set('occurred_on')} />
         </label>
-        <label className="text-sm text-slate-600">완료일
+        <label className="text-sm text-slate-600">{actionDate}
+          <input type="date" className={input} value={form.action_on || ''} onChange={set('action_on')} />
+        </label>
+        <label className="text-sm text-slate-600">{doneDate}
           <input type="date" className={input} value={form.done_on || ''} onChange={set('done_on')} disabled={form.status !== 'DONE'} />
         </label>
-        <label className="text-sm text-slate-600 col-span-2 md:col-span-4">제목 <span className="text-slate-400">(주간보고에 '[장애] 제목 | 상태'로 나갑니다)</span>
+        <label className="text-sm text-slate-600 col-span-2 md:col-span-5">제목 <span className="text-slate-400">(주간보고에 '[{{ FAULT: '장애', PM: 'PM', MAINT: '유지보수' }[form.kind]}] 제목 | 상태'로 나갑니다)</span>
           <input className={input} value={form.title} onChange={set('title')} placeholder="예: 7F 서버 PSU 불량" autoFocus />
         </label>
-        <div className="text-sm text-slate-600 col-span-2 md:col-span-4">관련 장비 <span className="text-slate-400">(종류를 고르고 H/W 현황의 호스트명을 고르면 연결됩니다)</span>
+        <div className="text-sm text-slate-600 col-span-2 md:col-span-5">관련 장비 <span className="text-slate-400">(종류를 고르고 H/W 현황의 호스트명을 고르면 연결됩니다)</span>
           <div className="flex gap-2 mt-1">
             <div className="flex shrink-0 rounded-lg border border-slate-200 bg-slate-100 p-0.5" role="radiogroup" aria-label="장비 종류">
               {[['server', '서버'], ['storage', '스토리지']].map(([t, l]) => (
@@ -209,9 +263,9 @@ function IncidentForm({ initial, fieldAssets, onClose, onSaved, showToast }) {
           </datalist>
           {form.field_asset_id ? <span className="text-xs text-emerald-600">H/W 현황과 연결됨{linked ? ` · 지금 상태: ${linked.status || '-'}` : ''}</span> : null}
         </div>
-        <div className="col-span-2 md:col-span-4 border border-slate-200 rounded-lg p-3 bg-slate-50/60">
-          <div className="text-sm text-slate-600 mb-1.5">원인</div>
-          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="원인">
+        <div className="col-span-2 md:col-span-5 border border-slate-200 rounded-lg p-3 bg-slate-50/60">
+          <div className="text-sm text-slate-600 mb-1.5">원인 구분 <span className="text-slate-400">(H/W 현황의 장비 상태와 연결됩니다)</span></div>
+          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="원인 구분">
             {[['', '선택 안 함'], ...CAUSES].map(([v, l]) => (
               <button type="button" key={v || 'none'} role="radio" aria-checked={(form.cause || '') === v}
                 onClick={() => setForm((f) => ({ ...f, cause: v, parts: v === 'HW' ? f.parts || [] : [] }))}
@@ -232,12 +286,29 @@ function IncidentForm({ initial, fieldAssets, onClose, onSaved, showToast }) {
           )}
           {syncNote && <p className="mt-2 text-xs text-blue-700">↻ {syncNote}</p>}
         </div>
-        {isNew && (
-          <label className="text-sm text-slate-600 col-span-2 md:col-span-4">첫 진행 기록 <span className="text-slate-400">(선택, 발생일 날짜로 들어갑니다)</span>
-            <textarea className={`${input} resize-y min-h-[12rem]`} rows={10} value={form.first_log} onChange={set('first_log')} placeholder="예: 벤더 RMA 접수" />
+        {showDetails && (
+          <div className="col-span-2 md:col-span-5 grid md:grid-cols-2 gap-3">
+            {DETAILS.map(([k, l, ph], i) => (
+              <label key={k} className="text-sm text-slate-600"><b className="text-slate-700">{i + 1}. {l}</b>
+                <textarea className={`${input} mt-1 resize-y`} rows={4} value={form[k] || ''} onChange={set(k)} placeholder={ph} />
+              </label>
+            ))}
+          </div>
+        )}
+        {showFirstLog && (
+          <label className="text-sm text-slate-600 col-span-2 md:col-span-5">첫 진행 기록 <span className="text-slate-400">(선택, {firstDate} 날짜로 들어갑니다)</span>
+            <textarea className={`${input} resize-y min-h-[8rem]`} rows={6} value={form.first_log} onChange={set('first_log')} placeholder="예: 벤더 RMA 접수" />
           </label>
         )}
-        <label className="text-sm text-slate-600 col-span-2 md:col-span-4 flex items-center gap-2">
+        <div className="col-span-2 md:col-span-5 border border-slate-200 rounded-lg p-3">
+          <div className="flex flex-wrap items-center gap-2 text-sm text-slate-600">서비스 레포트 <span className="text-slate-400">(여러 개 가능, 한 파일 {MAX_MB}MB까지)</span>
+            <span className="ml-auto"><FilePick busy={saving} showToast={showToast} onPick={(fs) => setFiles((x) => [...x, ...fs])} /></span></div>
+          {files.length > 0 && <ul className="mt-2 space-y-1">{files.map((f, i) => (
+            <li key={i} className="flex items-center gap-2 text-sm bg-slate-50 rounded px-2 py-1"><Paperclip size={13} className="text-slate-400 shrink-0" /><span className="truncate">{f.name}</span><span className="text-xs text-slate-500 shrink-0">{fmtSize(f.size)}</span>
+              <button type="button" className="ml-auto p-1 rounded hover:bg-slate-200" aria-label={`${f.name} 빼기`} onClick={() => setFiles((x) => x.filter((_, j) => j !== i))}><X size={14} /></button></li>))}</ul>}
+          {!isNew && initial.files?.length > 0 && <p className="mt-2 text-xs text-slate-500">이미 올린 파일 {initial.files.length}개는 건 상세에서 받거나 지울 수 있습니다.</p>}
+        </div>
+        <label className="text-sm text-slate-600 col-span-2 md:col-span-5 flex items-center gap-2">
           <input type="checkbox" checked={!!form.hide_in_report} onChange={set('hide_in_report')} /> 주간보고에 넣지 않기
         </label>
       </div>
@@ -254,7 +325,7 @@ function IncidentForm({ initial, fieldAssets, onClose, onSaved, showToast }) {
 // ---------------------------------------------------------------------------
 // 건 상세 (진행 기록)
 // ---------------------------------------------------------------------------
-function IncidentDetail({ id, onClose, onChanged, onEdit, onDelete, showToast, onOpenQuote, onNewQuote }) {
+function IncidentDetail({ id, askDelete, onClose, onChanged, onEdit, onDelete, showToast, onOpenQuote, onNewQuote }) {
   const [inc, setInc] = useState(null);
   const [draft, setDraft] = useState({ date: today(), text: '', level: 1 });
   const [editing, setEditing] = useState(null);
@@ -275,6 +346,18 @@ function IncidentDetail({ id, onClose, onChanged, onEdit, onDelete, showToast, o
     [ids[i], ids[j]] = [ids[j], ids[i]];
     run(apiJson(`/api/incidents/${id}/logs/reorder/`, jsonBody('POST', { ids })));
   };
+  const [uploading, setUploading] = useState(false);
+  const addFiles = async (files) => {
+    setUploading(true);
+    const { inc: d, failed } = await uploadReports(id, files);
+    setUploading(false);
+    if (d) { setInc(d); onChanged(); }
+    if (failed.length) showToast(failed.join(' / '), 'error'); else showToast(`서비스 레포트 ${files.length}개를 올렸습니다.`);
+  };
+  const delFile = (f) => askDelete({
+    title: '서비스 레포트 삭제', target: f.name, url: `/api/incidents/files/${f.id}/`, warnings: ['서버 보관소의 파일도 함께 지워집니다.'],
+    onDone: (d) => { setInc(d); onChanged(); showToast('서비스 레포트를 삭제했습니다.'); },
+  });
   const setStatus = (status) => run(apiJson(`/api/incidents/${id}/`, jsonBody('PUT', { status })));
 
   if (!inc) return <Modal title="불러오는 중" onClose={onClose}><Loader2 className="animate-spin text-slate-400" /></Modal>;
@@ -285,7 +368,7 @@ function IncidentDetail({ id, onClose, onChanged, onEdit, onDelete, showToast, o
         <select className="border border-slate-200 rounded-lg px-2 py-1 text-sm" value={inc.status} onChange={(e) => setStatus(e.target.value)} disabled={busy}>
           {STATUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </select>
-        <span className="text-sm text-slate-500">발생 {inc.occurred_on}{inc.done_on ? ` · 완료 ${inc.done_on}` : ''}</span>
+        <span className="text-sm text-slate-500">{[inc.occurred_on, inc.action_on, inc.done_on].map((v, i) => v && `${dateLabels(inc.kind)[i]} ${v}`).filter(Boolean).join(' · ')}</span>
         {inc.asset_name && <span className="text-sm text-slate-500">· 장비 {inc.asset_name}{inc.field_asset_id && inc.asset_status ? ` (H/W 현황: ${inc.asset_status})` : ''}</span>}
         {inc.cause && <Badge cls="bg-violet-50 text-violet-700 border-violet-200">{CAUSE_LABEL[inc.cause]}{inc.parts?.length ? ` · ${inc.parts.map((p) => HW_PARTS.find(([k]) => k === p)?.[1] || p).join('·')}` : ''}</Badge>}
         {inc.auto_created && <Badge cls="bg-slate-100 text-slate-600 border-slate-200">H/W 현황에서 자동 등록</Badge>}
@@ -304,6 +387,27 @@ function IncidentDetail({ id, onClose, onChanged, onEdit, onDelete, showToast, o
         ))}
         <button className="text-xs text-blue-700 hover:underline inline-flex items-center gap-1" onClick={() => onNewQuote?.({ id: inc.id, title: inc.title })}><Plus size={12} /> 파츠 견적 등록</button>
       </div>
+
+      <div className="flex flex-wrap items-center gap-2 mb-4 text-sm">
+        <span className="text-xs font-semibold text-slate-500">서비스 레포트</span>
+        {inc.files.map((f) => (
+          <span key={f.id} className="inline-flex items-center rounded-lg border border-slate-200 max-w-full">
+            <a href={`${API_BASE_URL}/api/incidents/files/${f.id}/`} title={`내려받기${f.created_by ? ` · 올린 사람 ${f.created_by}` : ''}`} className="px-2.5 py-1 inline-flex items-center gap-1.5 hover:bg-slate-50 rounded-l-lg min-w-0">
+              <Download size={13} className="text-blue-600 shrink-0" /><b className="text-slate-800 truncate">{f.name}</b><span className="text-xs text-slate-500 shrink-0">{fmtSize(f.size)}</span></a>
+            <button onClick={() => delFile(f)} aria-label={`${f.name} 삭제`} className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-r-lg"><Trash2 size={13} /></button>
+          </span>
+        ))}
+        <FilePick busy={uploading} showToast={showToast} onPick={addFiles} />
+      </div>
+
+      {(inc.kind !== 'MAINT' || DETAILS.some(([k]) => inc[k])) && (
+        <dl className="grid md:grid-cols-2 gap-2 mb-4">
+          {DETAILS.map(([k, l], i) => (
+            <div key={k} className="border border-slate-200 rounded-lg p-3 text-sm"><dt className="font-bold text-slate-700 mb-1">{i + 1}. {l}</dt>
+              <dd className={`whitespace-pre-wrap ${inc[k] ? 'text-slate-800' : 'text-slate-400'}`}>{inc[k] || '아직 적지 않았습니다.'}</dd></div>
+          ))}
+        </dl>
+      )}
 
       <div className="text-xs font-semibold text-slate-500 mb-2">진행 기록 <span className="font-normal">(주간보고에서 최근 7일 기록은 초록 배경으로 표시됩니다)</span></div>
       <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 mb-4">
@@ -389,7 +493,7 @@ export default function IncidentReports({ showToast, askDelete, focusId = null, 
   const load = () => {
     const p = new URLSearchParams({ year });
     if (kind) p.set('kind', kind);
-    if (status) p.set('status', status === 'OPEN' ? 'IN_PROGRESS,WAIT,HOLD' : status);
+    if (status) p.set('status', status === 'OPEN' ? OPEN.join(',') : status);
     if (q.trim()) p.set('q', q.trim());
     return apiJson(`/api/incidents/?${p}`).then(setData).catch((err) => showToast(err.message, 'error')).finally(() => setLoading(false));
   };
@@ -400,7 +504,7 @@ export default function IncidentReports({ showToast, askDelete, focusId = null, 
 
   const del = (inc) => askDelete({
     title: '장애·유지보수 건 삭제', target: inc.title,
-    warnings: ['진행 기록도 함께 지워집니다.'],
+    warnings: ['진행 기록과 서비스 레포트 파일도 함께 지워집니다.'],
     url: `/api/incidents/${inc.id}/`,
     onDone: () => { setDetailId(null); load(); showToast('삭제했습니다.'); },
   });
@@ -434,7 +538,7 @@ export default function IncidentReports({ showToast, askDelete, focusId = null, 
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-slate-500 text-xs">
             <tr><th className="text-left px-3 py-2 w-24">유형</th><th className="text-left px-3 py-2">제목</th><th className="text-left px-3 py-2 w-40">장비</th>
-              <th className="px-3 py-2 w-20">상태</th><th className="px-3 py-2 w-24">발생</th><th className="px-3 py-2 w-28">최근 기록</th></tr>
+              <th className="px-3 py-2 w-20">상태</th><th className="px-3 py-2 w-24">발생·접수</th><th className="px-3 py-2 w-28">최근 기록</th></tr>
           </thead>
           <tbody>
             {loading && <tr><td colSpan={6} className="p-6 text-center"><Loader2 className="animate-spin inline text-slate-400" /></td></tr>}
@@ -446,7 +550,8 @@ export default function IncidentReports({ showToast, askDelete, focusId = null, 
                 <td className="px-3 py-2"><Badge cls={KIND_STYLE[i.kind]}>{KIND_LABEL[i.kind]}</Badge></td>
                 <td className="px-3 py-2 font-medium text-slate-800">{i.title} {i.hide_in_report && <EyeOff size={12} className="inline text-slate-400" title="주간보고 제외" />}
                   {i.cause && <span className="ml-1.5 text-[11px] font-bold text-violet-600">{CAUSE_LABEL[i.cause]}</span>}
-                  {i.auto_created && <span className="ml-1.5 text-[11px] text-slate-400" title="H/W 현황에서 자동 등록">↻ 자동</span>}</td>
+                  {i.auto_created && <span className="ml-1.5 text-[11px] text-slate-400" title="H/W 현황에서 자동 등록">↻ 자동</span>}
+                  {i.file_count > 0 && <span className="ml-1.5 text-[11px] text-slate-500 whitespace-nowrap" title="서비스 레포트"><Paperclip size={11} className="inline" /> {i.file_count}</span>}</td>
                 <td className="px-3 py-2 text-slate-500 truncate max-w-40">{i.asset_name}</td>
                 <td className="px-3 py-2 text-center"><Badge cls={STATUS_STYLE[i.status]}>{STATUS_LABEL[i.status]}</Badge></td>
                 <td className="px-3 py-2 text-center text-slate-500 tabular-nums">{md(i.occurred_on)}</td>
@@ -459,8 +564,8 @@ export default function IncidentReports({ showToast, askDelete, focusId = null, 
 
       {form && <IncidentForm initial={form} fieldAssets={fieldAssets} showToast={showToast} onClose={() => setForm(null)}
         onSaved={(d) => { setForm(null); load(); setDetailId(d.id); }} />}
-      {detailId && !form && <IncidentDetail onOpenQuote={onOpenQuote} onNewQuote={onNewQuote} id={detailId} showToast={showToast} onClose={() => setDetailId(null)} onChanged={load}
-        onEdit={(inc) => setForm({ ...EMPTY, ...inc, field_asset_id: inc.field_asset_id || '', done_on: inc.done_on || '' })} onDelete={del} />}
+      {detailId && !form && <IncidentDetail askDelete={askDelete} onOpenQuote={onOpenQuote} onNewQuote={onNewQuote} id={detailId} showToast={showToast} onClose={() => setDetailId(null)} onChanged={load}
+        onEdit={(inc) => setForm({ ...EMPTY, ...inc, field_asset_id: inc.field_asset_id || '', action_on: inc.action_on || '', done_on: inc.done_on || '' })} onDelete={del} />}
       {panel === 'report' && <ReportTextPanel showToast={showToast} onClose={() => setPanel(null)} />}
     </div>
   );

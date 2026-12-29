@@ -1,13 +1,14 @@
 from django.db import transaction
 from django.db.models import Count, Max, Q
-from django.http import JsonResponse
+from django.http import FileResponse, Http404, JsonResponse
 from django.utils import timezone
 
 from assets.models import FieldAsset
 from assets.services import ValidationError, _parse_date
 from assets.views import api, body, error, require_admin_confirm
 from . import report
-from .models import Incident, IncidentLog, ReportBaseline
+from .models import Incident, IncidentFile, IncidentLog, ReportBaseline
+from .storage import EXTENSIONS, MAX_MB
 from .sync import apply_incident
 
 KINDS = dict(Incident.KIND_CHOICES)
@@ -26,11 +27,17 @@ def log_dict(log):
             'created_by': log.created_by.username if log.created_by else '', 'created_at': _dt(log.created_at)}
 
 
+def file_dict(f):
+    return {'id': f.id, 'name': f.file_name, 'size': f.size, 'created_at': _dt(f.created_at),
+            'created_by': f.created_by.username if f.created_by else ''}
+
+
 def incident_dict(inc, logs=True):
     d = {
         'id': inc.id, 'kind': inc.kind, 'kind_label': KINDS.get(inc.kind, inc.kind), 'title': inc.title,
         'status': inc.status, 'status_label': STATUSES.get(inc.status, inc.status),
-        'occurred_on': _dt(inc.occurred_on), 'done_on': _dt(inc.done_on), 'asset_name': inc.asset_name,
+        'occurred_on': _dt(inc.occurred_on), 'action_on': _dt(inc.action_on), 'done_on': _dt(inc.done_on),
+        **{f: getattr(inc, f) for f, _ in Incident.DETAIL_FIELDS}, 'asset_name': inc.asset_name,
         'field_asset_id': inc.field_asset_id,
         'field_asset': ({'id': inc.field_asset.id, 'hostname': inc.field_asset.hostname,
                          'site_group': inc.field_asset.site_group} if inc.field_asset_id else None),
@@ -43,12 +50,14 @@ def incident_dict(inc, logs=True):
     }
     if logs:
         d['logs'] = [log_dict(l) for l in inc.logs.all()]
+        d['files'] = [file_dict(f) for f in inc.files.select_related('created_by')]
         from reviews.quote_service import parts_state, quote_brief   # 이 건으로 받은 파츠 견적 (2026-12-22)
         d['part_quotes'] = [{'id': c.id, 'title': c.title, 'state': parts_state(c), **quote_brief(c)}
                             for c in inc.part_cases.prefetch_related('quote_rounds__quotes').order_by('id')]
     else:
         d['log_count'] = getattr(inc, 'log_count', None)
         d['last_log_date'] = _dt(getattr(inc, 'last_log_date', None))
+        d['file_count'] = getattr(inc, 'file_count', None)
     return d
 
 
@@ -77,8 +86,14 @@ def clean_incident(data, partial=False, current=None):
         if status not in STATUSES:
             raise ValidationError(f"상태는 {', '.join(STATUSES.values())} 중 하나여야 합니다.")
         out['status'] = status
+    first, second, third = Incident(kind=out.get('kind') or (current.kind if current else 'FAULT')).date_labels
     if 'occurred_on' in data or not partial:
-        out['occurred_on'] = _parse_date(str(data.get('occurred_on') or ''), '발생일') or timezone.localdate()
+        out['occurred_on'] = _parse_date(str(data.get('occurred_on') or ''), first) or timezone.localdate()
+    if 'action_on' in data:
+        out['action_on'] = _parse_date(str(data.get('action_on') or ''), second)
+    for f, _ in Incident.DETAIL_FIELDS:
+        if f in data:
+            out[f] = str(data.get(f) or '').strip()
     if 'done_on' in data:
         out['done_on'] = _parse_date(str(data.get('done_on') or ''), '완료일')
     if 'asset_name' in data:
@@ -118,7 +133,13 @@ def clean_incident(data, partial=False, current=None):
         out['done_on'] = None
     occurred = out.get('occurred_on', current.occurred_on if current else None)
     if out.get('done_on') and occurred and out['done_on'] < occurred:
-        raise ValidationError('완료일이 발생일보다 빠릅니다.')
+        raise ValidationError(f'{third}이 {first}보다 빠릅니다.')
+    action = out['action_on'] if 'action_on' in out else (current.action_on if current else None)
+    if action and occurred and action < occurred:
+        raise ValidationError(f'{second}이 {first}보다 빠릅니다.')
+    end = out['done_on'] if 'done_on' in out else (current.done_on if current else None)
+    if action and end and end < action:
+        raise ValidationError(f'{third}이 {second}보다 빠릅니다.')
     return out
 
 
@@ -162,10 +183,10 @@ def incidents(request):
     if not year.isdigit():
         return error('연도는 숫자로 보내 주세요.')
     qs = (Incident.objects.select_related('field_asset', 'created_by')
-          .annotate(log_count=Count('logs'), last_log_date=Max('logs__date')))
+          .annotate(log_count=Count('logs', distinct=True), file_count=Count('files', distinct=True), last_log_date=Max('logs__date')))
     if year != '0':
-        # 그 해에 생긴 건 + 그 전에 생겨 아직 안 끝난 건
-        qs = qs.filter(Q(occurred_on__year=int(year)) | Q(occurred_on__year__lt=int(year), done_on__isnull=True)
+        # 그 해에 생긴 건 + 그 전에 생겨 아직 안 끝난 건 (취소는 끝난 건)
+        qs = qs.filter(Q(occurred_on__year=int(year)) | Q(occurred_on__year__lt=int(year), done_on__isnull=True, status__in=Incident.OPEN_STATUSES)
                        | Q(done_on__year=int(year)))
     for key in ('kind', 'status'):
         v = request.GET.get(key)
@@ -175,7 +196,8 @@ def incidents(request):
         qs = qs.filter(field_asset_id=request.GET['field_asset'])
     q = (request.GET.get('q') or '').strip()
     if q:
-        qs = qs.filter(Q(title__icontains=q) | Q(asset_name__icontains=q) | Q(logs__text__icontains=q)).distinct()
+        qs = qs.filter(Q(title__icontains=q) | Q(asset_name__icontains=q) | Q(logs__text__icontains=q)
+                       | Q(symptom__icontains=q) | Q(cause_text__icontains=q) | Q(action_text__icontains=q) | Q(prevention__icontains=q)).distinct()
     y = int(year) if year != '0' else timezone.localdate().year
     return JsonResponse({
         'items': [incident_dict(i, logs=False) for i in qs],
@@ -201,12 +223,59 @@ def incident_detail(request, incident_id):
     elif request.method == 'DELETE':
         admin = require_admin_confirm(request)
         with transaction.atomic():
-            if inc.status != 'DONE' and inc.field_asset_id and inc.cause:   # 진행 중 건을 지우면 장비 상태도 되돌림
+            if inc.status in Incident.OPEN_STATUSES and inc.field_asset_id and inc.cause:   # 진행 중 건을 지우면 장비 상태도 되돌림
                 inc.status = 'DONE'
                 apply_incident(inc, request.user)
+            stored = [f.file for f in inc.files.all()]
             inc.delete()
+            transaction.on_commit(lambda: [f.delete(save=False) for f in stored])   # 보관소의 서비스 레포트도
         return JsonResponse({'message': 'Deleted', 'approved_by': admin.username})
     return JsonResponse(incident_dict(inc))
+
+
+def _check_report(f):
+    if not f:
+        raise ValidationError('올릴 파일을 골라 주세요.')
+    ext = f.name.rsplit('.', 1)[-1].lower() if '.' in f.name else ''
+    if ext not in EXTENSIONS:
+        raise ValidationError(f"서비스 레포트로 올릴 수 없는 형식입니다: {f.name} (가능: {', '.join(EXTENSIONS)})")
+    if f.size > MAX_MB * 1024 * 1024:
+        raise ValidationError(f'파일이 너무 큽니다: {f.name} (한 파일 {MAX_MB}MB까지)')
+    if not f.size:
+        raise ValidationError(f'빈 파일입니다: {f.name}')
+
+
+@api('POST')
+def incident_files(request, incident_id):
+    """서비스 레포트 올리기 (multipart: file 하나)"""
+    inc = Incident.objects.get(id=incident_id)
+    f = request.FILES.get('file')
+    _check_report(f)
+    rec = IncidentFile(incident=inc, file_name=f.name[-255:], size=f.size, created_by=request.user)
+    try:
+        rec.file.save(f.name, f, save=False)
+    except OSError as e:
+        raise ValidationError(f'서버 보관소에 저장하지 못했습니다. 관리자에게 알려 주세요. ({e.strerror or e})')
+    rec.save()
+    inc.save(update_fields=['updated_at'])
+    return JsonResponse(incident_dict(Incident.objects.get(id=inc.id)), status=201)
+
+
+@api('GET', 'DELETE')
+def incident_file_detail(request, file_id):
+    """서비스 레포트 내려받기 / 지우기 (관리자 확인)"""
+    rec = IncidentFile.objects.get(id=file_id)
+    if request.method == 'GET':
+        try:
+            return FileResponse(rec.file.open('rb'), as_attachment=True, filename=rec.file_name)
+        except FileNotFoundError:
+            raise Http404
+    admin = require_admin_confirm(request)
+    inc_id, stored = rec.incident_id, rec.file
+    with transaction.atomic():
+        rec.delete()
+        transaction.on_commit(lambda: stored.delete(save=False))
+    return JsonResponse({**incident_dict(Incident.objects.get(id=inc_id)), 'approved_by': admin.username})
 
 
 @api('POST')
