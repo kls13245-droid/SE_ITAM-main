@@ -209,7 +209,12 @@ def ps_detail(p):
             'estimate_live': not (p.status != 'DRAFT' and p.estimate),
             'capa': cp.check(p.lines or [], p.site, p.building),
             'sizing': sz.suggest(p.lines or [], p.equip_capa.rows if p.equip_capa_id else [], p.margin),
-            'actual': actual_quotes(p)}
+            'actual': actual_quotes(p), **cal_block(est, p.id)}
+
+
+def cal_block(est, exclude=None):
+    cal = calibration(exclude)
+    return {'calibration': cal, 'calibrated': calibrated(est, cal)}
 
 
 def _apply_fields(p, data):
@@ -250,6 +255,10 @@ def _apply_fields(p, data):
 def create_ps(data, user=None):
     from reviews.models import ReviewCase
     p = PreSpec(no=next_no(), created_by=user if user and user.is_authenticated else None)
+    if 'contingency' not in data:   # 실적 보정: 채택 견적이 2건 이상 모이면 추천 예비율을 새 가SPEC 기본값으로
+        sug = calibration().get('suggest_contingency')
+        if sug is not None:
+            p.contingency = sug
     _apply_fields(p, {'title': data.get('title'), **{k: data[k] for k in data if k != 'title'}})
     if data.get('equip_capa'):
         p.equip_capa = EquipCapa.objects.get(id=int(data['equip_capa']))
@@ -350,6 +359,7 @@ def prespec_brief(case):
         return None
     t = (p.estimate or {}).get('totals') or {}
     return {'id': p.id, 'no': p.no, 'title': p.title, 'supply': t.get('supply'), 'total': t.get('total'),
+            'subtotals': (p.estimate or {}).get('subtotals') or {},
             'contingency': p.contingency, 'basis': p.get_price_basis_display(),
             'made_at': str((p.estimate or {}).get('made_at') or '')[:10],
             'coverage': ((p.estimate or {}).get('coverage') or {}).get('rate')}
@@ -360,6 +370,135 @@ def diff(est_supply, est_total, actual):
         return None
     pct = round((actual - est_supply) / est_supply * 100, 1)
     return {'amount': round(actual - est_supply), 'pct': pct, 'within': bool(est_total and actual <= est_total)}
+
+
+BLOCK_NAMES = {'server': '서버', 'storage': '스토리지', 'etc': 'ETC', 'nw': 'NW', 'license': 'License'}
+
+
+def block_split(summary):
+    """견적 회차 비교표 → {견적 id: {구역: 금액}} (구매 사양과 짝지은 줄만, 짝 없는 줄은 'unmapped')"""
+    out = {q['id']: {} for q in summary['quotes']}
+    for r in summary['rows']:
+        b = r.get('block') or ('unmapped' if r.get('category') == 'unmapped' else '')
+        if not b:
+            continue
+        for qid, amt in (r.get('amounts') or {}).items():
+            if amt:
+                qid = int(qid)
+                out.setdefault(qid, {})[b] = out.setdefault(qid, {}).get(b, 0) + amt
+    return out
+
+
+def block_rows(est_sub, act):
+    """구역별 가견적 ↔ 견적 [{block, label, est, actual, pct}]"""
+    rows = []
+    for b, label in BLOCK_NAMES.items():
+        e, a = (est_sub or {}).get(b) or 0, (act or {}).get(b) or 0
+        if not e and not a:
+            continue
+        rows.append({'block': b, 'label': label, 'est': round(e), 'actual': round(a),
+                     'pct': round((a - e) / e * 100, 1) if e else None})
+    if (act or {}).get('unmapped'):
+        rows.append({'block': 'unmapped', 'label': '짝 없는 줄', 'est': 0, 'actual': round(act['unmapped']), 'pct': None})
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# 실적 보정 (2026-12-29): 채택 견적 ÷ 가견적 비율을 모아 다음 가견적에 반영
+#   구역 비율 = 채택 견적 구역 금액 ÷ 가견적 구역 소계 (둘 다 있는 구역만), 가SPEC마다 하나씩 → 중앙값
+#   보정 가견적 = Σ 구역 소계 × 구역 중앙값 (구역 표본이 없으면 전체 중앙값, 그것도 없으면 1)
+#   추천 예비율 = (전체 비율 − 1)의 80% 지점을 올림, 5~30% 사이 (표본 2건 이상일 때)
+#   믿기 어려운 견적은 표본에서 뺌: 짝 없는 줄이 견적의 20% 넘음, 전체 비율이 0.5~2 밖, 구역 비율이 0.3~3 밖(그 구역만)
+# ---------------------------------------------------------------------------
+CAL_MIN = 2
+CAL_UNMAPPED = 0.2
+CAL_RANGE = (0.5, 2.0)
+CAL_BLOCK_RANGE = (0.3, 3.0)
+
+
+def _median(xs):
+    xs = sorted(xs)
+    n = len(xs)
+    return (xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2) if n else None
+
+
+def _pct(xs, q):
+    xs = sorted(xs)
+    if not xs:
+        return None
+    k = (len(xs) - 1) * q
+    lo = int(k)
+    hi = min(lo + 1, len(xs) - 1)
+    return xs[lo] + (xs[hi] - xs[lo]) * (k - lo)
+
+
+def calibration(exclude=None):
+    """2분 캐시 (가SPEC 화면은 고칠 때마다 다시 계산하므로). 채택을 바꾸면 2분 안에 반영"""
+    from django.core.cache import cache
+    key = f'presales_cal_{exclude or 0}'
+    hit = cache.get(key)
+    if hit is None:
+        hit = _calibration(exclude)
+        cache.set(key, hit, 120)
+    return hit
+
+
+def _calibration(exclude=None):
+    from reviews.models import Quote
+    from reviews.quote_service import round_summary
+    samples, per_block, skipped = [], {}, []
+    qs_ = PreSpec.objects.filter(case__isnull=False).exclude(estimate={}).select_related('case')
+    if exclude:
+        qs_ = qs_.exclude(id=exclude)
+    for p in qs_:
+        q = Quote.objects.filter(round__case=p.case, adopted=True, merged_into__isnull=True).select_related('round').first()
+        if not q:
+            continue
+        summ = round_summary(q.round)
+        act = block_split(summ).get(q.id, {})
+        sub = (p.estimate or {}).get('subtotals') or {}
+        est_sum = sum(sub.get(b) or 0 for b in act if b in sub and (sub.get(b) or 0) > 0)
+        act_sum = sum(v for b, v in act.items() if b in sub and (sub.get(b) or 0) > 0)
+        if not est_sum:
+            continue
+        ratio = act_sum / est_sum
+        um = act.get('unmapped') or 0
+        if um > CAL_UNMAPPED * (act_sum + um):
+            skipped.append({'no': p.no, 'vendor': q.vendor, 'reason': f'짝 없는 줄 {um / (act_sum + um):.0%}'})
+            continue
+        if not CAL_RANGE[0] <= ratio <= CAL_RANGE[1]:
+            skipped.append({'no': p.no, 'vendor': q.vendor, 'reason': f'차이가 너무 큼 (×{ratio:.2f})'})
+            continue
+        samples.append({'no': p.no, 'id': p.id, 'vendor': q.vendor, 'ratio': round(ratio, 3), 'est': round(est_sum), 'actual': round(act_sum)})
+        for b, e in sub.items():
+            if e and act.get(b) and CAL_BLOCK_RANGE[0] <= act[b] / e <= CAL_BLOCK_RANGE[1]:
+                per_block.setdefault(b, []).append(act[b] / e)
+    ratios = [x['ratio'] for x in samples]
+    overall = _median(ratios)
+    suggest = None
+    if len(ratios) >= CAL_MIN:
+        import math
+        dev = (_pct(ratios, 0.8) - 1) * 100
+        suggest = int(min(30, max(5, math.ceil(dev))))
+    return {'n': len(samples), 'overall': round(overall, 3) if overall else None,
+            'blocks': {b: {'ratio': round(_median(v), 3), 'n': len(v), 'label': BLOCK_NAMES.get(b, b)} for b, v in per_block.items()},
+            'suggest_contingency': suggest, 'samples': samples[:20], 'skipped': skipped[:20], 'min_samples': CAL_MIN}
+
+
+def calibrated(est, cal):
+    """가견적 소계 × 구역 보정 비율 → {supply, total(예비비 포함), by_block}"""
+    if not cal or not cal.get('n'):
+        return None
+    sub = est.get('subtotals') or {}
+    by, supply = {}, 0
+    for b, v in sub.items():
+        if not v:
+            continue
+        r = (cal['blocks'].get(b) or {}).get('ratio') or cal.get('overall') or 1
+        by[b] = {'ratio': r, 'amount': round(v * r)}
+        supply += v * r
+    cont = est.get('contingency') or 0
+    return {'supply': round(supply), 'total': round(supply * (1 + cont / 100)), 'by_block': by, 'n': cal['n']}
 
 
 def actual_quotes(p):
@@ -373,10 +512,13 @@ def actual_quotes(p):
     if not rnd:
         return out
     s = round_summary(rnd)
+    split = block_split(s)
+    sub = (p.estimate or {}).get('subtotals') or {}
     out['round'] = {'no': rnd.no, 'stage': rnd.get_stage_display() if hasattr(rnd, 'get_stage_display') else ''}
     for q in s['quotes']:
         out['quotes'].append({'vendor': q['vendor'], 'maker': q['maker'], 'total': q['total'], 'adopted': q['adopted'],
-                              'quote_date': q['quote_date'], 'diff': diff(t.get('supply'), t.get('total'), q['total'])})
+                              'quote_date': q['quote_date'], 'diff': diff(t.get('supply'), t.get('total'), q['total']),
+                              'blocks': block_rows(sub, split.get(q['id']))})
     return out
 
 
