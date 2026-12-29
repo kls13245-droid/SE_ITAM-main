@@ -109,6 +109,14 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
       setSum(await apiJson(`/api/reviews/quotes/${p.id}/unmerge/`, jsonBody('POST', {}))); setLinesOf(null); await loadRounds(rid);
     }, '합치기를 풀었습니다.');
   };
+  const refill = (q) => run(`refill${q.id}`, async () => {
+    const d = await apiJson(`/api/reviews/quotes/${q.id}/refill/`, jsonBody('POST', {}));
+    setSum(d.summary); setLinesOf(null);
+    showToast(d.filled ? `빈 짝 ${d.filled}개를 찾아 넣었습니다.` : '새로 찾은 짝이 없습니다. 줄 보기에서 직접 골라 주세요.');
+  });
+  const setMaker = (line, status, note) => run(`maker${line}`, async () => {
+    setSum(await apiJson(`/api/reviews/quote-lines/${line}/maker/`, jsonBody('PUT', { status, note }))); return true;
+  }, status ? '확인 결과를 저장했습니다.' : '확인 결과를 지웠습니다.');
   const delQuote = (q) => {
     const more = q.parts?.length > 1 ? ` 합친 견적 ${q.parts.length}건과 원본 파일이 모두 지워집니다.` : ' 서버에 저장한 원본 파일도 지웁니다.';
     if (!window.confirm(`${q.vendor} 견적서(${q.file_name})를 지울까요?${more}`)) return;
@@ -226,13 +234,13 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
                   {sum?.quotes.map(q => (
                     <QuoteCard key={q.id} q={q} pre={c.prespec} rows={sum.rows} busy={busy} onAdopt={() => adopt(q)} onDelete={() => delQuote(q)}
                       others={sum.quotes.filter(x => x.id !== q.id)} onMerge={(ids) => merge(q, ids)} onUnmerge={unmerge}
-                      unmapped={sum.unmapped_lines?.[q.id] || []} onPair={() => { setPairOnly(true); setLinesOf(q.id); }}
+                      unmapped={sum.unmapped_lines?.[q.id] || []} onRefill={() => refill(q)} onPair={() => { setPairOnly(true); setLinesOf(q.id); }}
                       onLines={() => { setPairOnly(false); setLinesOf(linesOf === q.id ? null : q.id); }} open={linesOf === q.id} />
                   ))}
                   {uploadCard}
                 </div>
                 {linesOf && <LinesPane key={linesOf} noPair={isParts} qid={linesOf} only={pairOnly ? sum?.unmapped?.[linesOf] || [] : null} onAll={() => setPairOnly(false)} parts={sum?.quotes.find(q => q.id === linesOf)?.parts || []} showToast={showToast} onChanged={loadSum} onAdmin={(retry) => setAdminAsk({ retry })} />}
-                {sum && sum.quotes.length > 0 && <PartsCheck quotes={sum.quotes} />}
+                {sum && sum.quotes.length > 0 && <PartsCheck quotes={sum.quotes} onSave={setMaker} busy={busy} />}
                 {sum && sum.quotes.length > 0 && <CompareTable sum={sum} isParts={isParts} />}
                 {round && !round.adopted && round.quote_count === 0 && (
                   <div className="text-right"><button onClick={delRound} className="text-xs text-slate-400 hover:text-red-600 inline-flex items-center gap-1"><Trash2 size={12} /> 이 회차 지우기</button></div>
@@ -251,7 +259,7 @@ export default function QuoteEditor({ c, beforeLoad, onClose, showToast, embedde
   );
 }
 
-function QuoteCard({ q, pre, rows, unmapped, onPair, busy, onAdopt, onDelete, onLines, open, others, onMerge, onUnmerge }) {
+function QuoteCard({ q, pre, rows, unmapped, onPair, onRefill, busy, onAdopt, onDelete, onLines, open, others, onMerge, onUnmerge }) {
   const [showUn, setShowUn] = useState(true);   // 짝 없는 줄 목록
   const [picking, setPicking] = useState(null);   // 합칠 견적 고르기: Set(id) | null
   const merged = q.parts?.length > 1;
@@ -309,7 +317,8 @@ function QuoteCard({ q, pre, rows, unmapped, onPair, busy, onAdopt, onDelete, on
         <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs">
           <div className="flex items-center gap-2">
             <button onClick={() => setShowUn(v => !v)} aria-expanded={showUn} className="font-bold text-amber-900">짝 없는 줄 {unmapped.length}개 {showUn ? '접기' : '보기'}</button>
-            <button onClick={onPair} className="ml-auto px-2 py-0.5 rounded border border-amber-400 bg-white text-amber-900 font-bold">짝 지정하기</button>
+            <button onClick={onRefill} disabled={!!busy} title="직접 고른 짝은 그대로 두고, 비어 있는 짝만 지금 구매 사양에서 다시 찾습니다" className="ml-auto px-2 py-0.5 rounded border border-amber-400 bg-white text-amber-900 font-bold disabled:opacity-40">빈 짝 다시 찾기</button>
+            <button onClick={onPair} className="px-2 py-0.5 rounded border border-amber-400 bg-white text-amber-900 font-bold">짝 지정하기</button>
           </div>
           {showUn && <ul className="mt-1 divide-y divide-amber-200/70 max-h-60 overflow-y-auto">{unmapped.map(u => (
             <li key={u.id} className="py-1.5">
@@ -365,18 +374,55 @@ function QuoteCard({ q, pre, rows, unmapped, onPair, busy, onAdopt, onDelete, on
 }
 
 // 견적서 디스크·메모리 확인 (2026-12-22): 요약줄과 상세 품목줄의 디스크 종류가 다른 것, 서버 SSD·RAM의 삼성 제조 근거
-function PartsCheck({ quotes }) {
+// 확인 결과 (2026-12-29): 삼성 제조 확인·예외 인정(근거 필수)이면 끝, 교체 요청은 삼성 제품 견적을 다시 받을 때까지 '확인 필요'에 남음
+const MAKER = { samsung: '삼성 제조 확인', exempt: '예외 인정', replace: '교체 요청' };
+const MAKER_NOTE = { samsung: '업체 회신: 삼성 제조 제품으로 납품', exempt: 'UDIMM 전용 서버, HPE 품목에 삼성 표기 제품 없음', replace: '' };
+
+function MakerCell({ r, onSave, busy }) {
+  const [v, setV] = useState(null);   // 고치는 중: {status, note}
+  const mc = r.maker_check || {};
+  if (!r.need_maker) return <span className="text-emerald-700">{r.samsung || '제한 없음'}</span>;
+  if (!v) return (
+    <div>
+      <div className="flex items-center gap-2">
+        <span className={`font-semibold ${r.open ? 'text-amber-700' : 'text-emerald-700'}`}>{MAKER[mc.status] || '확인 필요'}</span>
+        <button onClick={() => setV({ status: mc.status || (r.udimm ? 'exempt' : 'samsung'), note: mc.status ? mc.note : MAKER_NOTE[r.udimm ? 'exempt' : 'samsung'] })}
+          className="px-2 py-0.5 rounded border border-slate-300 text-xs text-slate-700 hover:bg-slate-50">{mc.status ? '고치기' : '처리하기'}</button>
+      </div>
+      {mc.status && <div className="text-xs text-slate-500">{mc.note}{mc.note && ' · '}{mc.by} {mc.on}</div>}
+      {!mc.status && r.udimm && <div className="text-xs text-slate-500">UDIMM(소형 서버용)이라 예외 후보입니다.</div>}
+    </div>
+  );
+  const pick = (s) => setV(x => ({ status: s, note: !x.note || Object.values(MAKER_NOTE).includes(x.note) ? MAKER_NOTE[s] : x.note }));
+  return (
+    <div className="space-y-1.5">
+      <select aria-label="처리 결과" value={v.status} onChange={e => pick(e.target.value)} className="w-full border border-slate-300 rounded px-1.5 py-1 text-xs">
+        {Object.entries(MAKER).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+      <textarea aria-label="근거" value={v.note} maxLength={300} rows={2} onChange={e => setV(x => ({ ...x, note: e.target.value }))}
+        placeholder={v.status === 'replace' ? '요청 내용 (선택)' : '근거 (필수): 업체 회신, 예외 사유'} className="w-full border border-slate-300 rounded px-1.5 py-1 text-xs" />
+      <div className="flex gap-1.5 text-xs">
+        <button disabled={!!busy || (v.status !== 'replace' && !v.note.trim())} onClick={async () => { if (await onSave(r.line, v.status, v.note)) setV(null); }}
+          className="px-2 py-1 rounded bg-violet-600 text-white font-bold disabled:opacity-40">저장</button>
+        <button onClick={() => setV(null)} className="px-2 py-1 rounded border border-slate-200">취소</button>
+        {mc.status && <button onClick={async () => { if (await onSave(r.line, '', '')) setV(null); }} className="px-2 py-1 text-slate-500 underline">결과 지우기</button>}
+      </div>
+    </div>
+  );
+}
+
+function PartsCheck({ quotes, onSave, busy }) {
   const [all, setAll] = useState(false);
   const rows = quotes.flatMap(q => (q.disk_check || []).map(r => ({ ...r, quote: `${q.vendor} · ${q.sheet}` })));
   if (!rows.length) return null;
-  const bad = rows.filter(r => r.differs || r.need_maker);
+  const bad = rows.filter(r => r.differs || r.need_maker);   // 처리한 줄도 결과가 보이게 남김
   const shown = [...(all ? rows : bad)].sort((x, y) => y.differs - x.differs);   // 종류 다름을 위로
   return (
     <section className="bg-white rounded-xl border border-slate-200">
       <div className="px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
         <h3 className="font-bold text-slate-800">디스크·메모리 확인</h3>
         <span className="text-slate-600">요약줄과 종류 다름 <b className="text-red-700">{rows.filter(r => r.differs).length}</b></span>
-        <span className="text-slate-600">삼성 제조 확인 필요 <b className="text-amber-700">{rows.filter(r => r.need_maker).length}</b></span>
+        <span className="text-slate-600">삼성 제조 확인 필요 <b className="text-amber-700">{rows.filter(r => r.open).length}</b></span>
+        {rows.some(r => r.need_maker && !r.open) && <span className="text-slate-600">처리함 <b className="text-emerald-700">{rows.filter(r => r.need_maker && !r.open).length}</b></span>}
         <label className="ml-auto text-xs text-slate-600 flex items-center gap-1.5"><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> 문제 없는 줄도 보기</label>
       </div>
       {shown.length > 0 && (
@@ -384,7 +430,7 @@ function PartsCheck({ quotes }) {
           <table className="w-full text-sm min-w-[860px]">
             <thead className="bg-slate-50 text-slate-600 text-xs sticky top-0"><tr>
               <th className="text-left px-3 py-2 w-48">서버</th><th className="text-left px-3 py-2 w-36">요약줄</th><th className="text-left px-3 py-2">상세 품목줄</th>
-              <th className="text-left px-3 py-2 w-20">분류</th><th className="text-left px-3 py-2 w-28">요약줄 비교</th><th className="text-left px-3 py-2 w-32">삼성 제조</th></tr></thead>
+              <th className="text-left px-3 py-2 w-20">분류</th><th className="text-left px-3 py-2 w-28">요약줄 비교</th><th className="text-left px-3 py-2 w-72">삼성 제조</th></tr></thead>
             <tbody>{shown.map(r => (
               <tr key={r.line} className="border-t border-slate-100">
                 <td className="px-3 py-1.5"><div className="font-medium text-slate-800">{r.server}</div><div className="text-xs text-slate-500">{r.quote}</div></td>
@@ -392,12 +438,12 @@ function PartsCheck({ quotes }) {
                 <td className="px-3 py-1.5 text-slate-700">{r.desc}</td>
                 <td className="px-3 py-1.5 font-bold text-slate-800">{r.type || '확인'}</td>
                 <td className="px-3 py-1.5">{r.differs ? <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-red-50 text-red-700 whitespace-nowrap">종류 다름</span> : <span className="text-slate-500">{r.head ? '일치' : '-'}</span>}</td>
-                <td className="px-3 py-1.5">{r.need_maker ? <span className="text-amber-700 font-semibold">확인 필요</span> : <span className="text-emerald-700">{r.samsung || '제한 없음'}</span>}</td>
+                <td className="px-3 py-1.5"><MakerCell r={r} onSave={onSave} busy={busy} /></td>
               </tr>))}</tbody>
           </table>
         </div>
       )}
-      <p className="px-4 py-2 text-xs text-slate-500 border-t border-slate-100">분류는 상세 품목줄을 따릅니다. 서버의 SSD(M.2·NVMe 포함)와 RAM은 삼성 제조만 납품합니다. 스토리지와 HDD는 확인하지 않습니다.</p>
+      <p className="px-4 py-2 text-xs text-slate-500 border-t border-slate-100">분류는 상세 품목줄을 따릅니다. 서버의 SSD(M.2·NVMe 포함)와 RAM은 삼성 제조만 납품합니다. 스토리지와 HDD는 확인하지 않습니다. 처리 결과는 이 회차의 같은 부품에 함께 적용됩니다.</p>
     </section>
   );
 }
@@ -428,7 +474,12 @@ function CompareTable({ sum, isParts }) {
                 <td className="px-3 py-1.5 align-top truncate">{first && <><div className="font-medium text-slate-800 truncate" title={r.name}>{r.name}</div>
                   <div className="text-xs text-slate-400">{r.model}{r.qty != null && ` × ${r.qty}`}{r.spec_item === null && r.category !== 'unmapped' && !isParts && ' (지워짐)'}</div></>}</td>
                 <td className="px-3 py-1.5 text-slate-600 align-top">{CAT_LABEL[r.category] || r.category}
-                  {qs.filter(q => r.diffs?.[q.id]).map(q => <SpecDiff key={q.id} d={r.diffs[q.id]} vendor={two ? name(q) : ''} />)}</td>
+                  {qs.filter(q => r.diffs?.[q.id]).map(q => <SpecDiff key={q.id} d={r.diffs[q.id]} vendor={two ? name(q) : ''} />)}
+                  {qs.filter(q => r.includes?.[q.id]).map(q => (
+                    <div key={`in${q.id}`} className="mt-1 text-xs text-slate-500">{two && <div>{name(q)}</div>}
+                      {r.includes[q.id].map(x => <div key={x.row} className="pl-2">{x.row}행 · {x.name} × {x.qty} · {won(x.amount)}원</div>)}
+                      {(r.check[q.id] || []).map(t => <div key={t} className="pl-2 font-semibold text-amber-700">{t}</div>)}
+                    </div>))}</td>
                 {qs.map(q => {
                   const checks = r.check[q.id] || [];
                   return (

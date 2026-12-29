@@ -162,6 +162,31 @@ def _license_key(o):
     return spec.basis_of(item_dict(o)) or spec.basis_for(o.model, d.get('edition')) or ''
 
 
+# 랙 전원 품목 (2026-12-29 강재규): 심의는 Rack 한 줄(PDU는 PDU 칸)인데 견적서는 PDU·리셉터클을 따로 적는다 → Rack 줄에 합침
+_RACK_POWER = re.compile(r'\bPDU\b|RECEPTACLE|리셉터클|리셉타클|콘센트', re.I)
+_RACK_BODY = re.compile(r'\b\d{2}U\b', re.I)      # '42U Rack (PDU 포함)'은 랙 본체
+
+
+def is_rack_power(desc):
+    return bool(_RACK_POWER.search(desc or '')) and not _RACK_BODY.search(desc or '')
+
+
+def _etc_kind(o):
+    """ETC 줄이 PDU·Rack 중 무엇인지 (유형 칸 우선, 없으면 이름·모델). 아니면 ''"""
+    if o.block != 'etc':
+        return ''
+    kind = (o.kind or '').upper()
+    if kind in ('KVM', 'SAN'):
+        return ''
+    words = f'{kind} {o.name} {o.model}'.upper()
+    return 'PDU' if 'PDU' in words else 'RACK' if 'RACK' in words else ''
+
+
+def _rack_power_item(items):
+    """랙 전원 품목이 들어갈 구매 사양 줄: PDU 줄이 따로 있으면 거기, 없으면 Rack 줄"""
+    return next((o for k in ('PDU', 'RACK') for o in items if _etc_kind(o) == k), None)
+
+
 def _item_match(o, text_):
     """견적 줄(또는 묶음) 글자 ↔ ETC·NW·License·스토리지 사양 줄"""
     up = (text_ or '').upper()
@@ -172,8 +197,6 @@ def _item_match(o, text_):
         for w in ('KVM', 'RACK', 'PDU'):
             if w in up and w in words:
                 return True
-        if 'PDU' in up and 'RACK' in words:   # PDU는 Rack 줄 Spec에 들어감
-            return True
     if o.block == 'license':
         if 'ROSE' in up and 'ROSE' in words:
             return ('MIRROR' in up) == ('MIRROR' in words)
@@ -195,14 +218,17 @@ def _os_match(o, ln):
     return False
 
 
-def auto_map(quote):
+def auto_map(quote, blanks_only=False):
+    """견적 줄·서버 묶음 ↔ 구매 사양 줄. blanks_only: 이미 짝이 있는 것은 그대로 두고 빈 것만"""
     items = [o for o in _live_items(quote.round).values() if _purchasable(o)]
     items.sort(key=lambda o: (o.order, o.id))
     servers = [o for o in items if o.block == 'server']
     lines = list(quote.lines.select_related('group').order_by('order'))
-    taken = set()
+    taken = set(quote.groups.filter(kind='server', spec_items__isnull=False).values_list('spec_items', flat=True)) if blanks_only else set()
     # 1) 서버 묶음 ↔ 서버 줄 (모델 + CPU 모델, 같은 사양이 여러 줄이면 묶음 수량만큼 순서대로)
     for g in quote.groups.filter(kind='server').order_by('order'):
+        if blanks_only and g.spec_items.exists():
+            continue
         cpu = next((ln.part_key.split(':', 1)[1] for ln in lines if ln.group_id == g.id and ln.category == 'cpu'), '')
         name = re.sub(r'\s+|서버|SERVER', '', (g.label or '').upper())
 
@@ -231,6 +257,8 @@ def auto_map(quote):
     for ln in lines:
         if not _priced(ln) or (ln.group and ln.group.kind == 'server' and ln.category not in ('os', 'oracle')):
             continue
+        if blanks_only and (ln.spec_item_id or ln.target_group_id):
+            continue
         if ln.category in ('memory', 'disk'):        # 교체 부품 → 같은 부품을 가진 서버 묶음이 하나면 거기
             gs = server_keys.get(ln.part_key, set())
             if len(gs) == 1:
@@ -246,6 +274,8 @@ def auto_map(quote):
         elif ln.category == 'controller':
             stos = [o for o in others if o.block == 'storage']
             hit = next((o for o in stos if _item_match(o, ln.desc)), None) or (stos[0] if len(stos) == 1 else None)
+        elif is_rack_power(ln.desc):
+            hit = _rack_power_item(others)
         else:
             hit = next((o for o in others if _item_match(o, ln.desc)), None)
         if not hit and ln.group_id in group_hit:
@@ -265,6 +295,57 @@ def _check_item(quote, spec_item_id):
     if not o:
         raise ValidationError('이 심의건의 구매 사양 줄이 아닙니다.')
     return o
+
+
+def refill(quote):
+    """빈 짝 다시 찾기 (2026-12-29): 사람이 고른 짝은 그대로 두고 비어 있는 줄·서버 묶음만. → 새로 짝지은 수"""
+    if quote.merged_into_id:
+        raise ValidationError('합쳐진 견적은 대표 견적에서 해 주세요.')
+
+    def count():
+        return (quote.lines.exclude(spec_item=None, target_group=None).count()
+                + quote.groups.filter(kind='server', spec_items__isnull=False).distinct().count())
+    before = count()
+    with transaction.atomic():
+        auto_map(quote, blanks_only=True)
+    return count() - before
+
+
+def _fill_rack_power(line):
+    """Rack 본체 줄에 Rack 사양을 고르면 같은 묶음의 짝 없는 PDU·리셉터클도 같이"""
+    if not line.spec_item or _etc_kind(line.spec_item) != 'RACK' or is_rack_power(line.desc):
+        return
+    items = [o for o in _live_items(line.quote.round).values() if _purchasable(o)]
+    to = next((o for o in items if _etc_kind(o) == 'PDU'), line.spec_item)
+    for ln in line.quote.lines.filter(group=line.group_id, spec_item=None, head=False, category='item'):
+        if is_rack_power(ln.desc):
+            ln.spec_item = to
+            ln.save(update_fields=['spec_item'])
+
+
+# 삼성 제조 확인 뒤 처리 (2026-12-29 강재규): 품명에 삼성 근거가 없는 줄을 업체에 확인한 결과
+MAKER_STATUS = {'samsung': '삼성 제조 확인', 'exempt': '예외 인정', 'replace': '교체 요청'}
+
+
+@transaction.atomic
+def set_maker_check(line, status, note='', user=None):
+    """확인 결과 저장. 같은 회차의 같은 부품(P/N·내역이 같은 서버 줄)에 함께 적용. status ''이면 지움. → 적용한 줄 수"""
+    status, note = str(status or ''), str(note or '').strip()[:300]
+    if status and status not in MAKER_STATUS:
+        raise ValidationError('처리 결과 값이 올바르지 않습니다.')
+    if line.category not in ('memory', 'disk'):
+        raise ValidationError('메모리·디스크 줄에만 넣을 수 있습니다.')
+    if status in ('samsung', 'exempt') and not note:
+        raise ValidationError('근거를 적어 주세요. (예: 업체 회신 내용, 예외 사유)')
+    val = {'status': status, 'note': note, 'by': user.username if user else '',
+           'on': timezone.localdate().isoformat()} if status else {}
+    n = 0
+    for ln in QuoteLine.objects.select_for_update().filter(quote__round_id=line.quote.round_id, category=line.category, desc=line.desc,
+                                                           part_no=line.part_no):
+        ln.maker_check = val
+        ln.save(update_fields=['maker_check'])
+        n += 1
+    return n
 
 
 def line_mem(ln):
@@ -312,6 +393,8 @@ def set_line(line, category=None, spec_item_id=..., target_group_id=..., mem=...
             line.target_group = g
             line.warn = ''
     line.save()
+    if spec_item_id is not ... and line.spec_item_id:
+        _fill_rack_power(line)
     return line
 
 
@@ -616,6 +699,13 @@ def _quote_calc(quote, snap, live):
             if ls:
                 r[cat] = sum(ln.amount_supply for ln in ls)
                 r['source'] = 'quote'
+                if _etc_kind(o) == 'RACK':
+                    if len(ls) > 1:
+                        r['includes'] = [{'row': ln.row, 'name': ln.desc, 'qty': ln.qty, 'amount': ln.amount_supply} for ln in ls]
+                    want = (_num((o.data or {}).get('pdu_qty')) or 0) * qty
+                    got = sum(ln.qty or 0 for ln in ls if re.search(r'\bPDU\b', ln.desc, re.I) and is_rack_power(ln.desc))
+                    if want and got and want != got:
+                        r['check'].append(f'PDU 수량: 요청 {want:g}개 / 견적 {got:g}개')
                 if key == 'win_vl' and any(is_oem({'desc': ln.desc}) for ln in ls):
                     r['check'].append(VL_WARN)
             elif o.block == 'license' and key in DIRECT_KEYS:
@@ -633,6 +723,11 @@ def _quote_calc(quote, snap, live):
         res[sid] = r
     # 경고: 합계, 묶음 수량, 매핑 안 된 줄
     warnings += _total_warnings(quote)
+    snap_ids = {s['id'] for s in snap}
+    late = [ln for sid, ls in by_item.items() if sid not in snap_ids for ln in ls]
+    if late:
+        warnings.append(f'회차를 만든 뒤 추가한 구매 사양과 짝지은 줄 {len(late)}개 (합 {sum(_line_total(ln) for ln in late):,.0f}, VAT 별도)'
+                        ' — 이 회차 표와 PPT 비용 표에 들어가지 않습니다. 새 회차를 만들어 다시 올려 주세요')
     for g in quote.groups.filter(kind='server').prefetch_related('spec_items'):
         n = g.spec_items.count()
         if n != int(g.qty or 1):
@@ -715,7 +810,7 @@ def round_summary(rnd):
         for cat in _line_cat(base):
             row = {'spec_item': s['id'] if o else None, 'name': s.get('name') or s.get('model') or '',
                    'block': s['block'], 'model': s.get('model') or '', 'qty': s.get('qty'), 'category': cat,
-                   'amounts': {}, 'source': {}, 'check': {}, 'diffs': {}}
+                   'amounts': {}, 'source': {}, 'check': {}, 'diffs': {}, 'includes': {}}
             for q in quotes:
                 r = calc[q.id][0].get(s['id'], {})
                 row['amounts'][q.id] = _cat_amount(r, cat)
@@ -724,6 +819,8 @@ def round_summary(rnd):
                 if cat in ('mainboard', 'controller', 'item', 'os', 'oracle'):
                     checks = list(r.get('check', [])) + checks
                 row['check'][q.id] = checks
+                if r.get('includes'):
+                    row['includes'][q.id] = r['includes']
                 if cat in r.get('diffs', {}):
                     row['diffs'][q.id] = r['diffs'][cat]
             rows.append(row)
