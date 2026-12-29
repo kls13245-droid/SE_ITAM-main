@@ -15,6 +15,7 @@ from assets.services import ValidationError
 from assets.views import AdminConfirmError, api, body, require_admin_confirm
 from catalog.models import DirectPrice
 from . import quote_service as qs
+from . import quote_add_storage
 from . import spec
 from .models import Quote, QuoteGroup, QuoteLine, QuoteRound, ReviewCase
 from .quote_read import quote_sheets
@@ -205,6 +206,18 @@ def quote_refill(request, quote_id):
     n = qs.refill(q)
     _touch(q.round.case_id)
     return JsonResponse({'filled': n, 'summary': qs.round_summary(q.round)})
+
+
+@api('GET', 'POST')
+def line_add_spec(request, line_id):
+    """견적서의 스토리지 줄 → 구매 사양에 추가. GET: 견적에서 읽은 초안, POST: 확인한 값으로 추가하고 이 회차에서 짝지음"""
+    ln = QuoteLine.objects.select_related('quote__round__case').get(id=line_id)
+    case = _case_of(ln.quote)
+    if request.method == 'GET':
+        return JsonResponse(quote_add_storage.draft(ln))
+    _guard(request, case)
+    quote_add_storage.add(ln, body(request), request.user)
+    return _changed(QuoteRound.objects.get(pk=ln.quote.round_id))
 
 
 @api('PUT')

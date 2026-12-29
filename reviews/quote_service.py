@@ -31,6 +31,7 @@ from .models import Quote, QuoteGroup, QuoteLine, QuoteRound, SpecItem
 from .quote_classify import classify, is_oem, part_key
 from .quote_date import price_date
 from .quote_read import read_quote
+from .quote_add_storage import model_text, same_storage
 from .services import case_items, item_dict
 
 SERVER_CATS = ('mainboard', 'cpu', 'memory', 'disk', 'gpu', 'service')
@@ -238,6 +239,16 @@ def _pair_doubt(group, servers):
         return ''
     names = lambda xs: ', '.join(o.name or o.model for o in xs)  # noqa: E731
     return f"{group.label}: 짝지은 서버({names(odd)})와 이름이 다릅니다. 이름이 맞는 서버: {names(better)} — 줄 보기에서 확인해 주세요"
+
+
+def _storage_doubt(o, lines):
+    """스토리지가 하나뿐이면 모델이 달라도 짝짓는다 → 모델이 다르면 확인 문구 (2026-12-29 강재규)"""
+    texts = [ln.desc for ln in lines if ln.category == 'controller' and ln.amount_supply]
+    heads = [f'{ln.group.label} {ln.group.desc}' for ln in lines if ln.group]
+    seen = [t for t in texts if model_text(t)]
+    if not o.model or not seen or any(same_storage(o.model, t) for t in texts + heads):
+        return ''
+    return f'스토리지 모델 확인: 요청 {o.model} / 견적 {seen[0][:60]}'
 
 
 def auto_map(quote, blanks_only=False):
@@ -712,6 +723,10 @@ def _quote_calc(quote, snap, live):
                     r['check'].append(LUMP_WARN)
                     if LUMP_WARN not in warnings:
                         warnings.append(LUMP_WARN)
+                doubt = _storage_doubt(o, ls)
+                if doubt:
+                    r['check'].append(doubt)
+                    warnings.append(doubt)
                 n = max(1, len((o.data or {}).get('disks') or []))
                 r['sto_disks'] = [r['disk']] + [0] * (n - 1)
                 r['source'] = 'quote'
@@ -805,6 +820,7 @@ def _unmapped_dict(ln, names):
     else:
         why = '구매 사양에서 같은 모델·품목을 찾지 못함'
     return {'id': ln.id, 'row': ln.row, 'part_no': ln.part_no, 'desc': ln.desc, 'qty': ln.qty, 'amount': round(_line_total(ln), 2),
+            'can_add': ln.category == 'controller',
             'category': ln.get_category_display(), 'group': (g.label or g.desc[:40]) if g else '',
             'sheet': names.get(ln.src_quote_id or ln.quote_id, ''), 'reason': why}
 
@@ -897,7 +913,9 @@ def round_dict(rnd):
     return {'id': rnd.id, 'case': rnd.case_id, 'no': rnd.no, 'stage': rnd.stage, 'stage_label': _stage_label(rnd, rnd.case),
             'note': rnd.note, 'requested_on': rnd.requested_on.isoformat() if rnd.requested_on else '',
             'created_at': rnd.created_at.isoformat(), 'adopted': rnd.quotes.filter(adopted=True).exists(),
-            'quote_count': visible_quotes(rnd).count()}
+            'quote_count': visible_quotes(rnd).count(),
+            'added': [{'name': s.get('name') or s.get('model') or '', 'model': s.get('model') or '', **s['added']}
+                      for s in rnd.spec_snapshot if s.get('added')]}
 
 
 def adopted_quote(case):
