@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, Plus, Upload, Download, Trash2, CheckCircle2, Circle, ListTree, Wallet, AlertTriangle, FileSpreadsheet, Combine, Split } from 'lucide-react';
+import { X, Loader2, Plus, Upload, Download, Trash2, CheckCircle2, Circle, ListTree, Wallet, AlertTriangle, FileSpreadsheet, Combine, Split, ChevronRight } from 'lucide-react';
 import { API_BASE_URL, apiJson, jsonBody } from '../api/client';
 import { Btn, Center, Warn } from './diagramUi';
 import FileButton from './FileButton';
@@ -546,11 +546,32 @@ function MemCell({ ln, onSave }) {
   );
 }
 
+// 분류 고르기 목록을 쓰임별로 묶음 (2026-12-29 강재규)
+const CAT_GROUPS = [['서버 부품', ['mainboard', 'cpu', 'memory', 'disk', 'gpu', 'service']], ['스토리지', ['controller']],
+  ['랙·네트워크·S/W', ['item', 'os', 'oracle']], ['금액에 넣지 않음', ['note']]];
+
+// 견적서 소제목('** RACK', '** KVM스위치')으로 줄을 묶음: 줄마다 {head: 묶음 머리 id, sub: 소제목 줄 id}. 소제목이 없는 줄은 sub 없음
+const isSub = (ln) => !ln.head && ln.category === 'note' && /^\s*\*\*/.test(ln.desc || '');
+function lineTree(lines) {
+  const at = {}, subs = {}, heads = {};
+  let head = null, sub = null;
+  lines.forEach(ln => {
+    if (ln.head) { head = ln; sub = null; heads[ln.id] = []; }
+    else if (head && ln.group !== head.group) { head = null; sub = null; }
+    if (isSub(ln)) { sub = ln; subs[ln.id] = []; }
+    at[ln.id] = { head: ln.head ? null : head?.id, sub: isSub(ln) ? null : sub?.id };
+    if (!ln.head && head) heads[head.id].push(ln);
+    if (!isSub(ln) && !ln.head && sub) subs[sub.id].push(ln);
+  });
+  return { at, subs, heads };
+}
+
 function LinesPane({ qid, noPair = false, only = null, onAll, parts: srcParts = [], showToast, onChanged, onAdmin }) {
   const merged = srcParts.length > 1;   // 합친 견적이면 줄마다 원래 견적서(시트) 표시
   const srcName = Object.fromEntries(srcParts.map(p => [p.id, p.sheet || p.file_name]));
   const src = (x) => (merged ? srcName[x.src_quote ?? qid] || '' : '');
   const [d, setD] = useState(null);
+  const [shut, setShut] = useState(() => new Set());   // 접은 묶음 머리·소제목 줄 id
   const load = useCallback(() => apiJson(`/api/reviews/quotes/${qid}/lines/`).then(setD).catch(err => showToast(err.message, 'error')), [qid, showToast]);
   useEffect(() => { load(); }, [load]);
   const groups = useMemo(() => Object.fromEntries((d?.groups || []).map(g => [g.id, g])), [d]);
@@ -561,7 +582,19 @@ function LinesPane({ qid, noPair = false, only = null, onAll, parts: srcParts = 
     try { await apiJson(url, jsonBody('PUT', payload)); await load(); onChanged(); }
     catch (err) { if (err.adminRequired) onAdmin(() => save(url, payload)); else showToast(err.message, 'error'); }
   };
+  const tree = useMemo(() => lineTree(d?.lines || []), [d]);
   if (!d) return <div className="bg-white rounded-xl border border-slate-200 p-6 text-center"><Loader2 className="animate-spin inline text-violet-500" /></div>;
+  const flip = (id) => setShut(s => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const heads = Object.keys(tree.heads).map(Number);
+  const shown = only ? d.lines.filter(ln => only.includes(ln.id))
+    : d.lines.filter(ln => !shut.has(tree.at[ln.id].head) && !shut.has(tree.at[ln.id].sub));
+  // 묶음 안에서 짝이 필요한데 없는 줄 수 (접어도 보이게)
+  const noMate = (list) => (noPair ? 0 : list.filter(ln => ln.category !== 'note' && ln.amount_supply && !ln.spec_item && !ln.target_group
+    && !(groups[ln.group]?.kind === 'server' && !['os', 'oracle'].includes(ln.category))).length);
+  const toggle = (id, label) => (only ? label : (
+    <button onClick={() => flip(id)} aria-expanded={!shut.has(id)} className="inline-flex items-center gap-1 text-left hover:text-violet-700">
+      <ChevronRight size={14} className={`shrink-0 transition-transform ${shut.has(id) ? '' : 'rotate-90'}`} />{label}</button>));
+  const lack = (list) => noMate(list) > 0 && <span className="ml-2 text-xs font-semibold text-amber-700">짝 없음 {noMate(list)}</span>;
   return (
     <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">
       {only && <div className="flex flex-wrap items-center gap-2 text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
@@ -585,6 +618,9 @@ function LinesPane({ qid, noPair = false, only = null, onAll, parts: srcParts = 
           </div>
         ))}
       </div>}
+      {!only && heads.length > 0 && <div className="flex justify-end gap-2 text-xs">
+        <button onClick={() => setShut(new Set(heads))} className="px-2 py-1 rounded border border-slate-200 text-slate-600 hover:bg-slate-50">모두 접기</button>
+        <button onClick={() => setShut(new Set())} className="px-2 py-1 rounded border border-slate-200 text-slate-600 hover:bg-slate-50">모두 펼치기</button></div>}
       <div className="overflow-x-auto">
         <table className="w-full text-xs">
           <thead className="bg-slate-100 text-slate-600"><tr>
@@ -593,7 +629,20 @@ function LinesPane({ qid, noPair = false, only = null, onAll, parts: srcParts = 
             <th className="px-2 py-1.5 text-left">분류</th>{!noPair && <th className="px-2 py-1.5 text-left">짝 (구매 사양 / 교체 대상)</th>}
           </tr></thead>
           <tbody>
-            {(only ? d.lines.filter(ln => only.includes(ln.id)) : d.lines).map(ln => {
+            {shown.map(ln => {
+              if (isSub(ln)) {   // 견적서 소제목: 품목이 아니므로 분류·짝 칸 없이 소계만
+                const kids = tree.subs[ln.id] || [];
+                return (
+                  <tr key={ln.id} className="border-t border-slate-200 bg-violet-50/60 text-slate-700">
+                    {merged && <td className="px-2 py-1.5 text-violet-600">{src(ln)}</td>}
+                    <td className="px-2 py-1.5 text-slate-400">{ln.row}</td><td /><td />
+                    <td className="px-2 py-1.5 font-bold" colSpan={2}>{toggle(ln.id, ln.desc.replace(/^[\s*]+/, '').trim())}
+                      <span className="ml-2 font-normal text-slate-500">{kids.filter(k => k.category !== 'note').length}개 품목</span>{lack(kids)}</td>
+                    <td /><td className="px-2 py-1.5 text-right tabular-nums font-bold whitespace-nowrap">{won(kids.reduce((a, k) => a + (k.category === 'note' ? 0 : k.amount_supply || 0), 0))}</td>
+                    <td className="px-2 py-1.5 text-slate-500">소계</td>{!noPair && <td />}
+                  </tr>
+                );
+              }
               const g = groups[ln.group];
               const inServer = g?.kind === 'server' && !['os', 'oracle'].includes(ln.category);
               const parts = !inServer && ['memory', 'disk'].includes(ln.category);
@@ -603,14 +652,14 @@ function LinesPane({ qid, noPair = false, only = null, onAll, parts: srcParts = 
                   <td className="px-2 py-1">{ln.row}</td>
                   <td className="px-2 py-1 max-w-[140px] truncate" title={g?.label || g?.desc}>{ln.head ? '' : (g?.label || g?.desc || '')}</td>
                   <td className="px-2 py-1 whitespace-nowrap">{ln.label}</td>
-                  <td className="px-2 py-1 max-w-[380px] truncate" title={ln.desc}>{ln.desc}</td>
+                  <td className={`px-2 py-1 max-w-[380px] truncate ${!only && tree.at[ln.id].sub ? 'pl-7' : ''}`} title={ln.desc}>{ln.head ? <>{toggle(ln.id, ln.desc)}{lack(tree.heads[ln.id] || [])}</> : ln.desc}</td>
                   <td className="px-2 py-1">{ln.mem && <MemCell ln={ln} onSave={(mem) => save(`/api/reviews/quote-lines/${ln.id}/`, { mem })} />}</td>
                   <td className="px-2 py-1 text-right">{ln.qty ?? ''}</td>
                   <td className="px-2 py-1 text-right tabular-nums whitespace-nowrap">{won(ln.amount_supply)}{ln.per_unit && <span className="text-slate-400" title="대당 금액"> /대</span>}</td>
                   <td className="px-2 py-1">{ln.head ? <span className="text-slate-400">묶음 머리</span> : (
                     <select value={ln.category} onChange={e => save(`/api/reviews/quote-lines/${ln.id}/`, { category: e.target.value })}
                       className={`border rounded px-1 py-0.5 ${ln.category !== ln.auto_category ? 'border-amber-400 bg-amber-50' : 'border-slate-200'}`}>
-                      {d.categories.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                      {CAT_GROUPS.map(([gl, ks]) => <optgroup key={gl} label={gl}>{d.categories.filter(([k]) => ks.includes(k)).map(([k, label]) => <option key={k} value={k}>{label}</option>)}</optgroup>)}
                     </select>)}</td>
                   {!noPair && <td className="px-2 py-1">
                     {ln.head || ln.category === 'note' ? null : inServer ? <span className="text-slate-400">서버 묶음</span> : parts ? (
