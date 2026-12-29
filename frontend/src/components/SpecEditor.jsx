@@ -129,9 +129,14 @@ const SLOT_SHORT = { ok: '장착 가능', warn: '확인 필요', error: '슬롯 
 function SlotBadge({ r }) {
   if (!r) return <span className="text-slate-300">-</span>;
   return (
-    <div className={`border rounded px-1.5 py-1 text-[11px] leading-snug w-44 whitespace-normal ${SLOT_STYLE[r.level]}`} title={r.text}>
+    <div className={`border rounded px-1.5 py-1 text-[11px] leading-snug w-52 whitespace-normal ${SLOT_STYLE[r.level]}`} title={r.text}>
       <div className="font-bold">{SLOT_SHORT[r.level]}</div>
-      <div>{r.text}</div>
+      {r.place ? (<>
+        {r.place.map((p, i) => <div key={i} className="flex justify-between gap-2"><span>{p.part} × {p.qty}</span><b className="whitespace-nowrap">{p.slot}</b></div>)}
+        {r.riser && <div className="mt-0.5 pt-0.5 border-t border-current/20">필요 라이저: <b>{r.riser}</b></div>}
+        <div className="opacity-75">사용 {r.use}{r.status === 'CHECK' && ' (슬롯 정보 확인 필요)'}</div>
+        {r.note && <div className="mt-0.5 font-bold">{r.note}</div>}
+      </>) : <div>{r.text}</div>}
     </div>
   );
 }
@@ -913,7 +918,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
         <table className="text-xs">
           <thead className="bg-white border-b border-slate-300"><tr>
             {projHead('server')}{['', '기존/신규', '장비명', '제조사', '모델', '수량', 'OS', '장비 구분', 'CPU', '클럭 / 코어', 'CPU 수', '메모리', '수', 'Total',
-              'Disk (종류 · 크기 · 단위 · 수)', 'HBA (제품 · 수)', 'NIC (종류 · 수)', 'GPU (제품 · 수)', 'PCIe 슬롯 (1대 기준)', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
+              'Disk (종류 · 크기 · 단위 · 수)', 'HBA (제품 · 수)', 'NIC (종류 · 수)', 'GPU (제품 · 수)', '장착 위치 (1대 기준)', 'PPT 용도', '비고', ''].map((h, i) => <th key={i} className={th}>{h}</th>)}
           </tr></thead>
           <tbody>
             {servers.map((it, n) => {
@@ -982,7 +987,7 @@ const SpecEditor = forwardRef(function SpecEditor({ c, showToast, onCaseChanged,
               {it.name || '(장비명 없음)'} · {it.model}: {calcOf[it._k].slots.text}</div>
           ))}
           <div className="text-slate-500">빨간 줄은 PPT 만들기가 막힙니다. NIC는 OCP 같은 전용 NIC 슬롯부터 채우고, GPU는 x16 전체 높이 슬롯에만 넣어 셉니다.
-            노란 줄은 슬롯 정보가 '확인 필요'라 경고만 합니다. 슬롯 정보는 기준정보 메뉴 › 'PCIe 슬롯'에서 고칠 수 있습니다.</div>
+            노란 줄은 슬롯 정보나 RAID 자리를 확인해야 하는 것이라 경고만 합니다. 슬롯 정보는 기준정보 메뉴 › 'PCIe 슬롯'에서 고칠 수 있습니다.</div>
         </div>
       )}
 
