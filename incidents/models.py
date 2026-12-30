@@ -5,6 +5,11 @@ from simple_history.models import HistoricalRecords
 from .storage import report_storage, upload_to
 
 
+def user_name(user):
+    """화면에 보일 계정 이름: 등록된 실명(성+이름), 없으면 아이디 (corpit 과 같은 순서)"""
+    return (f'{user.last_name}{user.first_name}'.strip() or user.username) if user else ''
+
+
 class Incident(models.Model):
     """장애·PM 후속 조치·유지보수 한 건. 주간보고의 '[장애] 제목 | 상태' 한 줄이 된다."""
     KIND_CHOICES = [('FAULT', '장애'), ('PM', 'PM (후속 조치)'), ('MAINT', '유지 보수')]
@@ -15,8 +20,14 @@ class Incident(models.Model):
     OPEN_STATUSES = ('RECEIVED', 'IN_PROGRESS', 'WAIT', 'HOLD')
     # 유형마다 날짜 이름이 다름 (칸은 같음): 장애·PM = 발생일·조치일·완료일, 유지보수 = 접수일·진행일·완료일
     DATE_LABELS = {'MAINT': ('접수일', '진행일', '완료일')}
-    # 장애·PM 내용 4칸 (필드, 이름)
-    DETAIL_FIELDS = (('symptom', '현상'), ('cause_text', '원인'), ('action_text', '조치'), ('prevention', '재발방지대책'))
+    # 내용 칸 (필드, 이름). 적은 칸만 주간보고 글에 나간다. 재발방지대책은 장애·PM 만
+    # (2026-12-30 박정식) 이전 유지보수 웹페이지 양식을 합침: 접수 내용·결과, 완료조건·접수 정보. 유지보수 화면은 접수 내용·조치만
+    DETAIL_FIELDS = (('intake_text', '접수 내용'), ('symptom', '현상'), ('cause_text', '원인'), ('action_text', '조치'),
+                     ('result_text', '결과'), ('prevention', '재발방지대책'))
+    CHECKS = (('RECEIVE', '접수'), ('CAUSE', '원인 분석'), ('ACTION', '조치'), ('RESULT', '결과정리'))   # 완료조건
+    CHARGE_CHOICES = [('PAID', '유상'), ('FREE', '무상')]
+    # 글자 칸 (필드, 이름, 최대 길이)
+    INTAKE_FIELDS = (('receiver', '접수자', 50), ('requester', '요청자', 100), ('pjt_code', '프로젝트 코드', 60))
     # 원인 (2026-12-17 강민수: H/W 현황과 연동). H/W 현황 장비와 연결된 건이면 진행 중 동안 장비 상태를 바꿈 (incidents/sync.py)
     CAUSE_CHOICES = [('HW', 'H/W Parts 불량'), ('FW', 'F/W(펌웨어)'), ('OS', 'OS 문제'), ('SW', '제품·SW'), ('NET', '네트워크'), ('ETC', '기타')]
 
@@ -26,6 +37,15 @@ class Incident(models.Model):
     occurred_on = models.DateField(verbose_name="발생일 (유지보수: 접수일)")
     action_on = models.DateField(null=True, blank=True, verbose_name="조치일 (유지보수: 진행일)")
     done_on = models.DateField(null=True, blank=True, verbose_name="완료일")
+    checks = models.JSONField(default=list, blank=True, verbose_name="완료조건")   # 끝낸 CHECKS 키
+    receiver = models.CharField(max_length=50, blank=True, default='', verbose_name="접수자")
+    received_on = models.DateField(null=True, blank=True, verbose_name="접수일 (장애·PM)")   # 유지보수는 occurred_on 이 접수일
+    pjt_code = models.CharField(max_length=60, blank=True, default='', db_index=True, verbose_name="프로젝트 코드")
+    requester = models.CharField(max_length=100, blank=True, default='', verbose_name="요청자")
+    charge = models.CharField(max_length=5, choices=CHARGE_CHOICES, blank=True, default='', verbose_name="유무상")
+    due_on = models.DateField(null=True, blank=True, verbose_name="납기일")
+    intake_text = models.TextField(blank=True, default='', verbose_name="접수 내용")
+    result_text = models.TextField(blank=True, default='', verbose_name="결과")
     symptom = models.TextField(blank=True, default='', verbose_name="현상")
     cause_text = models.TextField(blank=True, default='', verbose_name="원인 내용")
     action_text = models.TextField(blank=True, default='', verbose_name="조치")
@@ -62,6 +82,7 @@ class IncidentLog(models.Model):
     date = models.DateField(null=True, blank=True, verbose_name="날짜")
     text = models.TextField(verbose_name="내용")
     level = models.PositiveSmallIntegerField(default=1, verbose_name="들여쓰기 (1~3)")
+    assignee = models.CharField(max_length=50, blank=True, default='', verbose_name="담당자")   # 비어 있으면 입력자를 보여 준다 (예전 기록·자동 기록)
     order = models.PositiveIntegerField(default=0, verbose_name="순서")
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name='+', verbose_name="입력자")

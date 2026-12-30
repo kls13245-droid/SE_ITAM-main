@@ -12,7 +12,7 @@ class IncidentLogInline(admin.TabularInline):
 
 @admin.register(Incident)
 class IncidentAdmin(SimpleHistoryAdmin):
-    list_display = ('title', 'kind', 'status', 'occurred_on', 'action_on', 'done_on', 'asset_name', 'hide_in_report')
+    list_display = ('title', 'kind', 'status', 'pjt_code', 'due_on', 'occurred_on', 'action_on', 'done_on', 'asset_name', 'hide_in_report')
     list_filter = ('kind', 'status', 'hide_in_report')
     search_fields = ('title', 'asset_name')
     inlines = [IncidentLogInline]

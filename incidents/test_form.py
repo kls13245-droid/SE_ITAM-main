@@ -5,6 +5,7 @@ import shutil
 import tempfile
 from datetime import date
 
+from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, override_settings
 
@@ -24,6 +25,10 @@ class FormTest(Base):
     def tearDownClass(cls):
         super().tearDownClass()
         shutil.rmtree(TMP, ignore_errors=True)
+
+    def setUp(self):
+        super().setUp()
+        shutil.rmtree(TMP, ignore_errors=True)   # 앞 시험이 올린 파일이 남지 않게
 
     def put(self, inc, **kw):
         return self.j('put', f"/api/incidents/{inc['id']}/", kw)
@@ -52,6 +57,60 @@ class FormTest(Base):
         self.assertIn('    - 현상: 포트 다운\n        - 통신 끊김\n    - 조치: 포트 교체\n    - 재발방지대책: 예비 포트 확보', text)
         self.assertNotIn('원인:', text)
         self.assertEqual(len(self.c.get('/api/incidents/?year=2026&q=예비 포트').json()['items']), 1)
+
+    def test_intake_form(self):
+        """이전 유지보수 웹페이지 양식 (2026-12-30)"""
+        inc = self.make(receiver=' 홍길동 ', received_on='2026-11-13', pjt_code=' h26-demo01-adc60-51 ',
+                        requester='김고객', charge='유상', due_on='2026-11-20', checks=['CAUSE', 'RECEIVE'], intake_text='전원 이상 신고', result_text='정상 확인', first_log='')
+        self.assertEqual((inc['receiver'], inc['pjt_code'], inc['charge'], inc['checks'], inc['received_on'], inc['due_on']),
+                         ('홍길동', 'H26-DEMO01-ADC60-51', 'PAID', ['RECEIVE', 'CAUSE'], '2026-11-13', '2026-11-20'))
+        got = self.c.get('/api/incidents/?year=2026&q=ADC60').json()
+        self.assertEqual(len(got['items']), 1)
+        self.assertIn('    - 접수 내용: 전원 이상 신고\n    - 결과: 정상 확인', report.preview_text(date(2026, 11, 14)))
+        task = next(t for t in self.c.get('/api/workboard/').json()['tasks'] if t['id'] == f"inc-{inc['id']}")
+        self.assertEqual(task['due'], '2026-11-20')
+        for bad in ({'charge': 'X'}, {'checks': ['X']}, {'checks': 'RECEIVE'}, {'due_on': 'abc'}, {'receiver': 'x' * 51}):
+            self.assertEqual(self.put(inc, **bad).status_code, 400, bad)
+        r = self.put(inc, kind='MAINT', occurred_on='2026-11-12')          # 유지보수의 접수일은 하나
+        self.assertEqual(r.json()['received_on'], '2026-11-12')
+
+    def test_list_has_logs_for_every_kind(self):
+        for kind in ('FAULT', 'PM', 'MAINT'):
+            inc = self.make(kind=kind, title=kind, first_log='')
+            for text, level in (('부품 발주', 1), ('입고 확인', 2)):
+                self.j('post', f"/api/incidents/{inc['id']}/logs/", {'text': text, 'date': '2026-11-14', 'level': level})
+            self.up(inc)
+        items = self.c.get('/api/incidents/?year=2026').json()['items']
+        self.assertEqual(len(items), 3)
+        for i in items:
+            self.assertEqual([(l['text'], l['level'], l['created_by']) for l in i['logs']], [('부품 발주', 1, 'se'), ('입고 확인', 2, 'se')])
+            self.assertEqual((i['log_count'], i['file_count'], i['last_log_date']), (2, 1, '2026-11-14'))
+
+    def test_log_assignee(self):
+        inc = self.make(first_log='처음 기록')
+        self.assertEqual(inc['logs'][0]['assignee'], 'se')                      # 담당자를 안 적으면 작성 계정
+        r = self.j('post', f"/api/incidents/{inc['id']}/logs/", {'text': '부품 교체', 'assignee': ' 담당A '})
+        log = r.json()['logs'][1]
+        self.assertEqual((log['assignee'], log['created_by']), ('담당A', 'se'))
+        url = f"/api/incidents/logs/{log['id']}/"
+        self.assertEqual(self.j('put', url, {'assignee': '담당B'}).json()['logs'][1]['assignee'], '담당B')
+        self.assertEqual(self.j('put', url, {'text': '교체 완료'}).json()['logs'][1]['assignee'], '담당B')   # 다른 칸만 고치면 그대로
+        self.assertEqual(self.j('put', url, {'assignee': ''}).json()['logs'][1]['assignee'], 'se')
+        self.assertEqual(self.j('put', url, {'assignee': 'x' * 51}).status_code, 400)
+        self.j('put', url, {'assignee': '담당B'})
+        self.assertEqual(self.c.get('/api/incidents/?year=2026').json()['me'], 'se')
+        User.objects.filter(username='se').update(last_name='홍', first_name='길동')   # 실명이 있으면 실명
+        got = self.c.get('/api/incidents/?year=2026').json()
+        self.assertEqual((got['me'], [l['assignee'] for l in got['items'][0]['logs']]), ('홍길동', ['홍길동', '담당B']))
+        self.assertEqual(len(self.c.get('/api/incidents/?year=2026&q=담당B').json()['items']), 1)
+
+    def test_pjt_code_required(self):
+        r = self.j('post', '/api/incidents/', {'title': '코드 없음'})
+        self.assertEqual((r.status_code, r.json()['error']), (400, '프로젝트 코드를 입력해 주세요.'))
+        inc = self.make()
+        self.assertEqual(self.put(inc, pjt_code='').status_code, 400)
+        old = Incident.objects.create(title='예전 건', occurred_on=date(2026, 11, 1))
+        self.assertEqual(self.put({'id': old.id}, status='DONE').status_code, 200)
 
     def test_received_and_canceled_counts(self):
         a, b = self.make(status='접수'), self.make(title='취소될 건')

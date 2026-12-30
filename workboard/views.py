@@ -34,7 +34,7 @@ from django.utils import timezone
 from assets.models import ServerAsset
 from assets.views import api, body
 from assets.services import ValidationError
-from incidents.models import Incident, IncidentLog
+from incidents.models import Incident, IncidentLog, user_name
 from incidents.views import clean_incident
 from reviews.models import ReviewCase
 
@@ -96,7 +96,7 @@ def _incidents(today):
             'title': inc.title, 'who': inc.created_by.username if inc.created_by else '',
             'status': INCIDENT_COL.get(inc.status, 'doing'),
             'date': f"{inc.date_labels[0][:2]} {_d(inc.occurred_on)}" + (f" · 완료 {_d(inc.done_on)}" if inc.done_on else ''),
-            'place': asset or '', 'note': '', 'link': '', 'due': '', 'blocked': False,
+            'place': asset or '', 'note': '', 'link': '', 'due': inc.due_on.isoformat() if inc.due_on else '', 'blocked': False,
             'why': '', 'open': {'view': 'incidents', 'id': inc.id}, 'moves': MOVES['incident'],
             'createdAt': _ms(inc.created_at), 'updatedAt': _ms(inc.updated_at),
         })
@@ -106,7 +106,7 @@ def _incidents(today):
     rows = sorted(rows, key=lambda l: (l.date or timezone.localdate(l.created_at), l.created_at), reverse=True)[:300]
     for log in rows:
         logs.append({'id': f'incl-{log.id}', 'taskId': f'inc-{log.incident_id}',
-                     'who': log.created_by.username if log.created_by else '',
+                     'who': log.assignee or user_name(log.created_by),
                      'text': log.text, 'at': _ms(log.created_at),
                      'date': _d(log.date)})
     return tasks, logs
