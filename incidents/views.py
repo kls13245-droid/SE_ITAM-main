@@ -7,7 +7,7 @@ from assets.models import FieldAsset
 from assets.services import ValidationError, _parse_date
 from assets.views import api, body, error, require_admin_confirm
 from . import report
-from .models import Incident, IncidentFile, IncidentLog, ReportBaseline
+from .models import Incident, IncidentFile, IncidentLog, ReportBaseline, user_name
 from .storage import EXTENSIONS, MAX_MB
 from .sync import apply_incident
 
@@ -24,6 +24,7 @@ def _dt(v):
 
 def log_dict(log):
     return {'id': log.id, 'date': _dt(log.date), 'text': log.text, 'level': log.level, 'order': log.order,
+            'assignee': log.assignee or user_name(log.created_by),
             'created_by': log.created_by.username if log.created_by else '', 'created_at': _dt(log.created_at)}
 
 
@@ -37,7 +38,9 @@ def incident_dict(inc, logs=True):
         'id': inc.id, 'kind': inc.kind, 'kind_label': KINDS.get(inc.kind, inc.kind), 'title': inc.title,
         'status': inc.status, 'status_label': STATUSES.get(inc.status, inc.status),
         'occurred_on': _dt(inc.occurred_on), 'action_on': _dt(inc.action_on), 'done_on': _dt(inc.done_on),
-        **{f: getattr(inc, f) for f, _ in Incident.DETAIL_FIELDS}, 'asset_name': inc.asset_name,
+        **{f: getattr(inc, f) for f, _ in Incident.DETAIL_FIELDS}, **{f: getattr(inc, f) for f, _, _ in Incident.INTAKE_FIELDS},
+        'checks': inc.checks or [], 'charge': inc.charge, 'due_on': _dt(inc.due_on),
+        'received_on': _dt(inc.occurred_on if inc.kind == 'MAINT' else inc.received_on), 'asset_name': inc.asset_name,
         'field_asset_id': inc.field_asset_id,
         'field_asset': ({'id': inc.field_asset.id, 'hostname': inc.field_asset.hostname,
                          'site_group': inc.field_asset.site_group} if inc.field_asset_id else None),
@@ -48,8 +51,8 @@ def incident_dict(inc, logs=True):
         'created_by': inc.created_by.username if inc.created_by else '',
         'created_at': _dt(inc.created_at), 'updated_at': _dt(inc.updated_at),
     }
+    d['logs'] = [log_dict(l) for l in inc.logs.all()]   # 목록에서도 펼쳐 볼 수 있게 함께 보낸다 (2026-12-30)
     if logs:
-        d['logs'] = [log_dict(l) for l in inc.logs.all()]
         d['files'] = [file_dict(f) for f in inc.files.select_related('created_by')]
         from reviews.quote_service import parts_state, quote_brief   # 이 건으로 받은 파츠 견적 (2026-12-22)
         d['part_quotes'] = [{'id': c.id, 'title': c.title, 'state': parts_state(c), **quote_brief(c)}
@@ -91,6 +94,32 @@ def clean_incident(data, partial=False, current=None):
         out['occurred_on'] = _parse_date(str(data.get('occurred_on') or ''), first) or timezone.localdate()
     if 'action_on' in data:
         out['action_on'] = _parse_date(str(data.get('action_on') or ''), second)
+    for f, label, size in Incident.INTAKE_FIELDS:
+        if f in data:
+            out[f] = ' '.join(str(data.get(f) or '').split())
+            if len(out[f]) > size:
+                raise ValidationError(f'{label}은(는) {size}자까지 쓸 수 있습니다.')
+    if 'pjt_code' in out:
+        out['pjt_code'] = out['pjt_code'].upper()
+    # 프로젝트 코드는 반드시 입력. 예전 건·자동 등록 건(코드 없음)은 다른 칸만 고칠 수 있게 두고, 넣은 코드를 비우는 것은 막는다
+    if not out.get('pjt_code') and (not partial or ('pjt_code' in out and current and current.pjt_code)):
+        raise ValidationError('프로젝트 코드를 입력해 주세요.')
+    if 'charge' in data:
+        charge = str(data.get('charge') or '').strip()
+        charge = {v: k for k, v in Incident.CHARGE_CHOICES}.get(charge, charge.upper())
+        if charge and charge not in dict(Incident.CHARGE_CHOICES):
+            raise ValidationError('유무상은 유상·무상 중에서 골라 주세요.')
+        out['charge'] = charge
+    if 'checks' in data:
+        keys, got = [k for k, _ in Incident.CHECKS], data.get('checks') or []
+        if not isinstance(got, list) or any(k not in keys for k in got):
+            raise ValidationError('완료조건 값이 올바르지 않습니다.')
+        out['checks'] = [k for k in keys if k in got]
+    for f, label in (('received_on', '접수일'), ('due_on', '납기일')):
+        if f in data:
+            out[f] = _parse_date(str(data.get(f) or ''), label)
+    if (out.get('kind') or (current.kind if current else 'FAULT')) == 'MAINT':
+        out['received_on'] = None   # 유지보수의 접수일은 occurred_on 하나만 쓴다
     for f, _ in Incident.DETAIL_FIELDS:
         if f in data:
             out[f] = str(data.get(f) or '').strip()
@@ -148,10 +177,14 @@ def clean_log(data, partial=False):
     if 'text' in data or not partial:
         text = str(data.get('text') or '').strip()
         if not text:
-            raise ValidationError('진행 내용을 입력해 주세요.')
+            raise ValidationError('후속 조치 내용을 입력해 주세요.')
         out['text'] = text
     if 'date' in data:
         out['date'] = _parse_date(str(data.get('date') or ''), '진행 기록')
+    if 'assignee' in data:
+        out['assignee'] = str(data.get('assignee') or '').strip()
+        if len(out['assignee']) > 50:
+            raise ValidationError('담당자는 50자까지 쓸 수 있습니다.')
     if 'level' in data or not partial:
         try:
             level = int(data.get('level') or 1)
@@ -183,7 +216,7 @@ def incidents(request):
     if not year.isdigit():
         return error('연도는 숫자로 보내 주세요.')
     qs = (Incident.objects.select_related('field_asset', 'created_by')
-          .annotate(log_count=Count('logs', distinct=True), file_count=Count('files', distinct=True), last_log_date=Max('logs__date')))
+          .annotate(log_count=Count('logs', distinct=True), file_count=Count('files', distinct=True), last_log_date=Max('logs__date')).prefetch_related('logs__created_by'))
     if year != '0':
         # 그 해에 생긴 건 + 그 전에 생겨 아직 안 끝난 건 (취소는 끝난 건)
         qs = qs.filter(Q(occurred_on__year=int(year)) | Q(occurred_on__year__lt=int(year), done_on__isnull=True, status__in=Incident.OPEN_STATUSES)
@@ -196,10 +229,12 @@ def incidents(request):
         qs = qs.filter(field_asset_id=request.GET['field_asset'])
     q = (request.GET.get('q') or '').strip()
     if q:
-        qs = qs.filter(Q(title__icontains=q) | Q(asset_name__icontains=q) | Q(logs__text__icontains=q)
+        qs = qs.filter(Q(title__icontains=q) | Q(asset_name__icontains=q) | Q(logs__text__icontains=q) | Q(logs__assignee__icontains=q)
+                       | Q(pjt_code__icontains=q) | Q(requester__icontains=q) | Q(intake_text__icontains=q) | Q(result_text__icontains=q)
                        | Q(symptom__icontains=q) | Q(cause_text__icontains=q) | Q(action_text__icontains=q) | Q(prevention__icontains=q)).distinct()
     y = int(year) if year != '0' else timezone.localdate().year
     return JsonResponse({
+        'me': user_name(request.user),   # 접수자·후속 조치 담당자 기본값
         'items': [incident_dict(i, logs=False) for i in qs],
         'counts': report.counts(y), 'year': y,
     })

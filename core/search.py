@@ -36,7 +36,7 @@ def _group(key, label, qs, make):
 def _incidents(q):
     from incidents.models import Incident
     qs = (Incident.objects.filter(Q(title__icontains=q) | Q(asset_name__icontains=q) | Q(logs__text__icontains=q)
-                                   | Q(symptom__icontains=q) | Q(cause_text__icontains=q) | Q(action_text__icontains=q))
+                                   | Q(pjt_code__icontains=q) | Q(symptom__icontains=q) | Q(cause_text__icontains=q) | Q(action_text__icontains=q))
           .distinct().order_by('-occurred_on', '-id'))
 
     def make(i):

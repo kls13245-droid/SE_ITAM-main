@@ -28,7 +28,7 @@ class IncidentApiTest(TestCase):
                                        HTTP_X_CSRFTOKEN=self.token)
 
     def make(self, **kw):
-        data = {'kind': 'FAULT', 'title': '스위치 포트 불량', 'occurred_on': '2026-11-13', 'first_log': '현장 확인'}
+        data = {'pjt_code': 'H26-DEMO01-ADC60-51', 'kind': 'FAULT', 'title': '스위치 포트 불량', 'occurred_on': '2026-11-13', 'first_log': '현장 확인'}
         data.update(kw)
         r = self.j('post', '/api/incidents/', data)
         self.assertEqual(r.status_code, 201, r.content)
@@ -58,9 +58,9 @@ class IncidentApiTest(TestCase):
         self.assertIsNone(r.json()['done_on'])
 
     def test_validation(self):
-        self.assertEqual(self.j('post', '/api/incidents/', {'title': ''}).status_code, 400)
-        self.assertEqual(self.j('post', '/api/incidents/', {'title': 'a', 'kind': 'X'}).status_code, 400)
-        r = self.j('post', '/api/incidents/', {'title': 'a', 'status': 'DONE', 'occurred_on': '2026-11-10',
+        self.assertEqual(self.j('post', '/api/incidents/', {'pjt_code': 'H26-DEMO01-ADC60-51', 'title': ''}).status_code, 400)
+        self.assertEqual(self.j('post', '/api/incidents/', {'pjt_code': 'H26-DEMO01-ADC60-51', 'title': 'a', 'kind': 'X'}).status_code, 400)
+        r = self.j('post', '/api/incidents/', {'pjt_code': 'H26-DEMO01-ADC60-51', 'title': 'a', 'status': 'DONE', 'occurred_on': '2026-11-10',
                                                 'done_on': '2026-11-01'})
         self.assertEqual(r.status_code, 400)
 
@@ -152,7 +152,7 @@ class HwLinkTest(TestCase):
 
     # 건 → 장비
     def test_hw_incident_marks_asset_and_restores_on_done(self):
-        r = self.j('post', '/api/incidents/', {'kind': 'FAULT', 'title': 'DB01 디스크', 'occurred_on': '2026-12-17',
+        r = self.j('post', '/api/incidents/', {'pjt_code': 'H26-DEMO01-ADC60-51', 'kind': 'FAULT', 'title': 'DB01 디스크', 'occurred_on': '2026-12-17',
                                               'field_asset_id': self.a.id, 'cause': 'HW', 'parts': ['disk']})
         self.assertEqual(r.status_code, 201, r.content)
         inc = r.json()
@@ -167,7 +167,7 @@ class HwLinkTest(TestCase):
         self.assertEqual(a.health['disk'], '정상')
 
     def test_os_incident_check_needed_and_restores_previous_status(self):
-        r = self.j('post', '/api/incidents/', {'kind': 'FAULT', 'title': 'OS 부팅 불가', 'occurred_on': '2026-12-17',
+        r = self.j('post', '/api/incidents/', {'pjt_code': 'H26-DEMO01-ADC60-51', 'kind': 'FAULT', 'title': 'OS 부팅 불가', 'occurred_on': '2026-12-17',
                                               'field_asset_id': self.d.id, 'cause': 'OS', 'parts': ['disk']})
         inc = r.json()
         self.assertEqual(inc['parts'], [])   # H/W 아니면 부품 비움
@@ -176,9 +176,9 @@ class HwLinkTest(TestCase):
         self.assertEqual(self.fresh(self.d).status, '유휴 서버 전환')   # 원래 상태로
 
     def test_other_open_incident_keeps_problem(self):
-        i1 = self.j('post', '/api/incidents/', {'kind': 'FAULT', 'title': '디스크', 'occurred_on': '2026-12-17',
+        i1 = self.j('post', '/api/incidents/', {'pjt_code': 'H26-DEMO01-ADC60-51', 'kind': 'FAULT', 'title': '디스크', 'occurred_on': '2026-12-17',
                                                'field_asset_id': self.a.id, 'cause': 'HW', 'parts': ['disk']}).json()
-        self.j('post', '/api/incidents/', {'kind': 'FAULT', 'title': '팬', 'occurred_on': '2026-12-17',
+        self.j('post', '/api/incidents/', {'pjt_code': 'H26-DEMO01-ADC60-51', 'kind': 'FAULT', 'title': '팬', 'occurred_on': '2026-12-17',
                                           'field_asset_id': self.a.id, 'cause': 'HW', 'parts': ['fans']})
         self.j('put', f"/api/incidents/{i1['id']}/", {'status': 'DONE'})
         a = self.fresh(self.a)
@@ -187,14 +187,14 @@ class HwLinkTest(TestCase):
         self.assertEqual(a.health['fans'], 'Fault')
 
     def test_incident_without_cause_changes_nothing(self):
-        self.j('post', '/api/incidents/', {'kind': 'MAINT', 'title': '정기 작업', 'occurred_on': '2026-12-17',
+        self.j('post', '/api/incidents/', {'pjt_code': 'H26-DEMO01-ADC60-51', 'kind': 'MAINT', 'title': '정기 작업', 'occurred_on': '2026-12-17',
                                           'field_asset_id': self.a.id})
         self.assertEqual(self.fresh(self.a).status, '가동')
 
     def test_bad_cause_or_part(self):
-        r = self.j('post', '/api/incidents/', {'kind': 'FAULT', 'title': 'x', 'occurred_on': '2026-12-17', 'cause': 'ZZ'})
+        r = self.j('post', '/api/incidents/', {'pjt_code': 'H26-DEMO01-ADC60-51', 'kind': 'FAULT', 'title': 'x', 'occurred_on': '2026-12-17', 'cause': 'ZZ'})
         self.assertEqual(r.status_code, 400)
-        r = self.j('post', '/api/incidents/', {'kind': 'FAULT', 'title': 'x', 'occurred_on': '2026-12-17', 'cause': 'HW', 'parts': ['gpu']})
+        r = self.j('post', '/api/incidents/', {'pjt_code': 'H26-DEMO01-ADC60-51', 'kind': 'FAULT', 'title': 'x', 'occurred_on': '2026-12-17', 'cause': 'HW', 'parts': ['gpu']})
         self.assertEqual(r.status_code, 400)
 
     # 장비 → 건
@@ -271,7 +271,7 @@ class HwLinkTest(TestCase):
 class CauseFwTest(HwLinkTest):
     """F/W(펌웨어) 원인 (2026-12-18 강민수: 스토리지 F/W 장애)"""
     def test_fw_cause_marks_check_needed(self):
-        r = self.j('post', '/api/incidents/', {'kind': 'FAULT', 'title': 'PureStorage F/W 장애', 'occurred_on': '2026-12-18',
+        r = self.j('post', '/api/incidents/', {'pjt_code': 'H26-DEMO01-ADC60-51', 'kind': 'FAULT', 'title': 'PureStorage F/W 장애', 'occurred_on': '2026-12-18',
                                               'field_asset_id': self.a.id, 'cause': 'FW', 'parts': ['disk']})
         self.assertEqual(r.status_code, 201, r.content)
         self.assertEqual((r.json()['cause'], r.json()['cause_label'], r.json()['parts']), ('FW', 'F/W(펌웨어)', []))
