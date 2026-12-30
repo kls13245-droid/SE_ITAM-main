@@ -391,8 +391,6 @@ function IncidentForm({ initial, fieldAssets, onClose, onSaved, showToast }) {
 // ---------------------------------------------------------------------------
 function IncidentDetail({ id, meName = '', askDelete, onClose, onChanged, onEdit, onDelete, showToast, onOpenQuote, onNewQuote }) {
   const [inc, setInc] = useState(null);
-  const [draft, setDraft] = useState({ date: today(), text: '', level: 1, assignee: null });   // assignee null = 아직 안 고침 → 내 이름
-  const [editing, setEditing] = useState(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -400,16 +398,6 @@ function IncidentDetail({ id, meName = '', askDelete, onClose, onChanged, onEdit
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = (p) => { setBusy(true); return p.then((d) => { setInc(d); onChanged(); return d; }).catch((err) => showToast(err.message, 'error')).finally(() => setBusy(false)); };
-  const addLog = () => run(apiJson(`/api/incidents/${id}/logs/`, jsonBody('POST', { ...draft, assignee: draft.assignee ?? meName }))).then((d) => d && setDraft((x) => ({ ...x, text: '' })));
-  const saveLog = () => run(apiJson(`/api/incidents/logs/${editing.id}/`, jsonBody('PUT', editing))).then(() => setEditing(null));
-  const delLog = (log) => run(apiJson(`/api/incidents/logs/${log.id}/`, { method: 'DELETE' }));
-  const move = (i, dir) => {
-    const ids = inc.logs.map((l) => l.id);
-    const j = i + dir;
-    if (j < 0 || j >= ids.length) return;
-    [ids[i], ids[j]] = [ids[j], ids[i]];
-    run(apiJson(`/api/incidents/${id}/logs/reorder/`, jsonBody('POST', { ids })));
-  };
   const [uploading, setUploading] = useState(false);
   const addFiles = async (files) => {
     setUploading(true);
@@ -488,61 +476,75 @@ function IncidentDetail({ id, meName = '', askDelete, onClose, onChanged, onEdit
       </dl>
 
       <div className="text-xs font-semibold text-slate-500 mb-2">후속 조치 <span className="font-normal">(주간보고에서 최근 7일 기록은 초록 배경으로 표시됩니다)</span></div>
-      <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 mb-4">
-        {inc.logs.length === 0 && <div className="p-3 text-sm text-slate-400">아직 후속 조치가 없습니다.</div>}
-        {inc.logs.map((log, i) => (editing?.id === log.id ? (
-          <div key={log.id} className="p-2 flex flex-wrap gap-2 items-start bg-blue-50/40">
-            <input type="date" className="border border-slate-200 rounded px-2 py-1 text-sm" value={editing.date || ''} onChange={(e) => setEditing({ ...editing, date: e.target.value })} />
-            <select className="border border-slate-200 rounded px-2 py-1 text-sm" value={editing.level} onChange={(e) => setEditing({ ...editing, level: Number(e.target.value) })}>
-              {[1, 2, 3].map((n) => <option key={n} value={n}>들여쓰기 {n}</option>)}
-            </select>
-            <input className="w-24 border border-slate-200 rounded px-2 py-1 text-sm" aria-label="담당자 고치기" maxLength={50} value={editing.assignee} placeholder="담당자" onChange={(e) => setEditing({ ...editing, assignee: e.target.value })} />
-            <textarea className="flex-1 min-w-48 border border-slate-200 rounded px-2 py-1 text-sm" rows={2} value={editing.text} onChange={(e) => setEditing({ ...editing, text: e.target.value })} />
-            <button className={btnPrimary} onClick={saveLog} disabled={busy}><Save size={14} /></button>
-            <button className={btnGhost} onClick={() => setEditing(null)}><X size={14} /></button>
-          </div>
-        ) : (
-          <div key={log.id} className="p-2 flex items-start gap-2 group text-sm">
-            <span className="text-slate-400 w-12 shrink-0 tabular-nums">{md(log.date)}</span>
-            <span className="flex-1 whitespace-pre-wrap" style={{ paddingLeft: `${(log.level - 1) * 1.25}rem` }}>{log.level > 1 ? '└ ' : ''}{log.text}</span>
-            <span className="text-xs text-slate-600 shrink-0 max-w-32 truncate" title={`담당자 ${log.assignee || '-'}${log.created_by && log.created_by !== log.assignee ? ` · 작성 ${log.created_by}` : ''}`}>{log.assignee && <><span className="text-slate-400">담당</span> {log.assignee}</>}</span>
-            <span className="flex gap-0.5 opacity-0 group-hover:opacity-100 shrink-0">
-              <button className="p-1 hover:bg-slate-100 rounded" onClick={() => move(i, -1)} title="위로"><ArrowUp size={14} /></button>
-              <button className="p-1 hover:bg-slate-100 rounded" onClick={() => move(i, 1)} title="아래로"><ArrowDown size={14} /></button>
-              <button className="p-1 hover:bg-slate-100 rounded" onClick={() => setEditing({ ...log })} title="고치기"><Pencil size={14} /></button>
-              <button className="p-1 hover:bg-red-50 text-red-500 rounded" onClick={() => delLog(log)} title="지우기"><Trash2 size={14} /></button>
-            </span>
-          </div>
-        )))}
-      </div>
-
-      <div className="flex flex-wrap gap-2 items-start">
-        <input type="date" className="border border-slate-200 rounded-lg px-2 py-2 text-sm" value={draft.date} onChange={(e) => setDraft({ ...draft, date: e.target.value })} />
-        <select className="border border-slate-200 rounded-lg px-2 py-2 text-sm" value={draft.level} onChange={(e) => setDraft({ ...draft, level: Number(e.target.value) })}>
-          {[1, 2, 3].map((n) => <option key={n} value={n}>들여쓰기 {n}</option>)}
-        </select>
-        <input className="w-24 border border-slate-200 rounded-lg px-2 py-2 text-sm" aria-label="담당자" maxLength={50} value={draft.assignee ?? meName} placeholder="담당자" onChange={(e) => setDraft({ ...draft, assignee: e.target.value })} />
-        <textarea className="flex-1 min-w-48 border border-slate-200 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500" rows={2} value={draft.text} placeholder="후속 조치 내용 (예: 교체 부품 입고, 금일 교체 예정)"
-          onChange={(e) => setDraft({ ...draft, text: e.target.value })}
-          onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && draft.text.trim()) addLog(); }} />
-        <button className={btnPrimary} onClick={addLog} disabled={busy || !draft.text.trim()}><Plus size={14} /> 추가</button>
-      </div>
+      <FollowUps id={id} logs={inc.logs} meName={meName} showToast={showToast} onChanged={(d) => { setInc(d); onChanged(); }} alwaysAdd />
     </Modal>
   );
 }
 
-// 목록에서 펼친 후속 조치 (읽기만, 상세와 같은 모양: 날짜 · 들여쓴 내용 · 담당자)
-function LogList({ logs }) {
+// 후속 조치 보기·추가·고치기·순서·지우기. 건 상세와 목록에서 펼친 자리가 같이 쓴다 (2026-12-31 박정식)
+//  - alwaysAdd: 입력 줄을 늘 보인다(상세). 목록에서는 [후속 조치 추가]를 누르면 보이고, startAdding 이면 바로 보인다
+function FollowUps({ id, logs, meName = '', showToast, onChanged, alwaysAdd = false, startAdding = false }) {
+  const [draft, setDraft] = useState({ date: today(), text: '', level: 1, assignee: null });   // assignee null = 아직 안 고침 → 내 이름
+  const [editing, setEditing] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(alwaysAdd || startAdding);
+  // 실패하면 undefined 를 돌려주어 쓰던 글이 그대로 남는다
+  const run = (p) => { setBusy(true); return p.then((d) => { onChanged(d); return d; }).catch((err) => { showToast(err.message, 'error'); }).finally(() => setBusy(false)); };
+  const add = () => !busy && draft.text.trim() && run(apiJson(`/api/incidents/${id}/logs/`, jsonBody('POST', { ...draft, assignee: draft.assignee ?? meName }))).then((d) => d && setDraft((x) => ({ ...x, text: '' })));
+  const save = () => !busy && editing.text.trim() && run(apiJson(`/api/incidents/logs/${editing.id}/`, jsonBody('PUT', editing))).then((d) => d && setEditing(null));
+  const remove = (log) => window.confirm(`후속 조치를 지울까요?\n${log.text}`) && run(apiJson(`/api/incidents/logs/${log.id}/`, { method: 'DELETE' }));
+  const move = (i, dir) => {
+    const ids = logs.map((l) => l.id);
+    [ids[i], ids[i + dir]] = [ids[i + dir], ids[i]];
+    run(apiJson(`/api/incidents/${id}/logs/reorder/`, jsonBody('POST', { ids })));
+  };
+  const small = 'border border-slate-200 rounded-lg px-2 py-1.5 text-sm bg-white';
+  const icon = 'p-1 rounded text-slate-500 hover:bg-slate-100 disabled:opacity-30';
+  // 날짜 · 들여쓰기 · 담당자 · 내용 (추가와 고치기가 같은 모양)
+  const fields = (v, set, submit, suffix = '') => (
+    <>
+      <input type="date" className={small} aria-label={`날짜${suffix}`} value={v.date || ''} onChange={(e) => set({ ...v, date: e.target.value })} />
+      <select className={small} aria-label={`들여쓰기${suffix}`} value={v.level} onChange={(e) => set({ ...v, level: Number(e.target.value) })}>
+        {[1, 2, 3].map((n) => <option key={n} value={n}>들여쓰기 {n}</option>)}
+      </select>
+      <input className={`${small} w-24`} aria-label={`담당자${suffix}`} maxLength={50} value={v.assignee ?? meName} placeholder="담당자" onChange={(e) => set({ ...v, assignee: e.target.value })} />
+      <textarea className={`${small} flex-1 min-w-48 outline-none focus:ring-2 focus:ring-blue-500`} aria-label={`후속 조치 내용${suffix}`} rows={2} value={v.text} placeholder="후속 조치 내용 (예: 교체 부품 입고, 금일 교체 예정)"
+        onChange={(e) => set({ ...v, text: e.target.value })}
+        onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) submit(); }} />
+    </>
+  );
   return (
-    <ul className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100">
-      {logs.map((l) => (
-        <li key={l.id} className="p-2 flex items-start gap-2 text-sm">
-          <span className="text-slate-500 w-12 shrink-0 tabular-nums">{md(l.date)}</span>
-          <span className="flex-1 min-w-0 whitespace-pre-wrap break-words" style={{ paddingLeft: `${(l.level - 1) * 1.25}rem` }}>{l.level > 1 ? '└ ' : ''}{l.text}</span>
-          <span className="text-xs text-slate-600 shrink-0 max-w-32 truncate" title={`담당자 ${l.assignee || '-'}${l.created_by && l.created_by !== l.assignee ? ` · 작성 ${l.created_by}` : ''}`}>{l.assignee && <><span className="text-slate-400">담당</span> {l.assignee}</>}</span>
-        </li>
-      ))}
-    </ul>
+    <div>
+      <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 bg-white">
+        {logs.length === 0 && <div className="p-3 text-sm text-slate-500">아직 후속 조치가 없습니다.</div>}
+        {logs.map((log, i) => (editing?.id === log.id ? (
+          <div key={log.id} className="p-2 flex flex-wrap gap-2 items-start bg-blue-50/40">
+            {fields(editing, setEditing, save, ' 고치기')}
+            <button className={btnPrimary} onClick={save} disabled={busy || !editing.text.trim()}><Save size={14} /> 저장</button>
+            <button className={btnGhost} onClick={() => setEditing(null)}>취소</button>
+          </div>
+        ) : (
+          <div key={log.id} className="p-2 flex items-start gap-2 text-sm">
+            <span className="text-slate-500 w-12 shrink-0 tabular-nums">{md(log.date)}</span>
+            <span className="flex-1 min-w-0 whitespace-pre-wrap break-words" style={{ paddingLeft: `${(log.level - 1) * 1.25}rem` }}>{log.level > 1 ? '└ ' : ''}{log.text}</span>
+            <span className="text-xs text-slate-600 shrink-0 max-w-32 truncate" title={`담당자 ${log.assignee || '-'}${log.created_by && log.created_by !== log.assignee ? ` · 작성 ${log.created_by}` : ''}`}>{log.assignee && <><span className="text-slate-400">담당</span> {log.assignee}</>}</span>
+            <span className="flex gap-0.5 shrink-0">
+              <button className={icon} onClick={() => move(i, -1)} disabled={busy || i === 0} title="위로" aria-label="위로"><ArrowUp size={14} /></button>
+              <button className={icon} onClick={() => move(i, 1)} disabled={busy || i === logs.length - 1} title="아래로" aria-label="아래로"><ArrowDown size={14} /></button>
+              <button className={icon} onClick={() => setEditing({ ...log })} disabled={busy} title="고치기" aria-label={`${log.text} 고치기`}><Pencil size={14} /></button>
+              <button className="p-1 rounded text-red-500 hover:bg-red-50 disabled:opacity-30" onClick={() => remove(log)} disabled={busy} title="지우기" aria-label={`${log.text} 지우기`}><Trash2 size={14} /></button>
+            </span>
+          </div>
+        )))}
+      </div>
+      {adding ? (
+        <div className="mt-2 flex flex-wrap gap-2 items-start">
+          {fields(draft, setDraft, add)}
+          <button className={btnPrimary} onClick={add} disabled={busy || !draft.text.trim()}><Plus size={14} /> 추가</button>
+          {!alwaysAdd && <button className={btnGhost} onClick={() => { setAdding(false); setDraft((x) => ({ ...x, text: '' })); }}>닫기</button>}
+        </div>
+      ) : <button className={`${btnGhost} mt-2`} onClick={() => setAdding(true)}><Plus size={14} /> 후속 조치 추가</button>}
+    </div>
   );
 }
 
@@ -595,11 +597,15 @@ export default function IncidentReports({ showToast, askDelete, focusId = null, 
   useEffect(() => { const t = setTimeout(load, q ? 250 : 0); return () => clearTimeout(t); }, [year, kind, status, q]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { apiJson('/api/field-assets/').then((d) => setFieldAssets(d.items || [])).catch(() => {}); }, []);
 
-  // 목록에서 후속 조치 펼치기 (2026-12-30)
+  // 목록에서 후속 조치 펼치기 (2026-12-30). 없는 건도 펼쳐서 바로 넣을 수 있다 (12-31)
   const [opened, setOpened] = useState(() => new Set());
-  const withLogs = data.items.filter((i) => i.logs?.length);
-  const allOpen = withLogs.length > 0 && withLogs.every((i) => opened.has(i.id));
-  const toggleRow = (rowId) => setOpened((x) => { const n = new Set(x); if (!n.delete(rowId)) n.add(rowId); return n; });
+  const [justOpened, setJustOpened] = useState(null);   // 하나만 펼쳤을 때 후속 조치가 없으면 입력 줄을 바로 연다
+  const allOpen = data.items.length > 0 && data.items.every((i) => opened.has(i.id));
+  const toggleRow = (rowId) => { setJustOpened(rowId); setOpened((x) => { const n = new Set(x); if (!n.delete(rowId)) n.add(rowId); return n; }); };
+  const toggleAll = () => { setJustOpened(null); setOpened(allOpen ? new Set() : new Set(data.items.map((i) => i.id))); };
+  // 목록을 다시 부르지 않고 그 건의 후속 조치만 바꾼다 (펼친 자리·스크롤 유지)
+  const setLogs = (d) => setData((x) => ({ ...x, items: x.items.map((i) => (i.id === d.id
+    ? { ...i, logs: d.logs, log_count: d.logs.length, last_log_date: d.logs.map((l) => l.date || '').sort().at(-1) || null } : i)) }));
 
   const years = useMemo(() => { const y = new Date().getFullYear(); return [y, y - 1, y - 2].map(String); }, []);
 
@@ -633,7 +639,7 @@ export default function IncidentReports({ showToast, askDelete, focusId = null, 
           <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
           <input className="w-full border border-slate-200 rounded-lg pl-8 pr-3 py-1.5 text-sm bg-white" placeholder="제목·장비·프로젝트 코드·후속 조치·담당자 검색" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
-        <button className={btnGhost} disabled={!withLogs.length} onClick={() => setOpened(allOpen ? new Set() : new Set(withLogs.map((i) => i.id)))}><ChevronsUpDown size={14} /> {allOpen ? '모두 접기' : '모두 펼치기'}</button>
+        <button className={btnGhost} disabled={!data.items.length} onClick={toggleAll}><ChevronsUpDown size={14} /> {allOpen ? '모두 접기' : '모두 펼치기'}</button>
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
@@ -650,9 +656,9 @@ export default function IncidentReports({ showToast, askDelete, focusId = null, 
             {data.items.map((i) => (
               <Fragment key={i.id}>
               <tr className="border-t border-slate-100 hover:bg-blue-50/40 cursor-pointer" onClick={() => setDetailId(i.id)}>
-                <td className="pl-2" onClick={(e) => { if (i.logs?.length) { e.stopPropagation(); toggleRow(i.id); } }}>
-                  {i.logs?.length > 0 && <button aria-expanded={opened.has(i.id)} aria-label={`${i.title} 후속 조치 ${opened.has(i.id) ? '접기' : '펼치기'}`} className="p-1.5 rounded hover:bg-slate-200 text-slate-600">
-                    <ChevronRight size={16} className={`transition-transform ${opened.has(i.id) ? 'rotate-90' : ''}`} /></button>}
+                <td className="pl-2" onClick={(e) => { e.stopPropagation(); toggleRow(i.id); }}>
+                  <button aria-expanded={opened.has(i.id)} aria-label={`${i.title} 후속 조치 ${opened.has(i.id) ? '접기' : '펼치기'}`} className="p-1.5 rounded hover:bg-slate-200 text-slate-600">
+                    <ChevronRight size={16} className={`transition-transform ${opened.has(i.id) ? 'rotate-90' : ''}`} /></button>
                 </td>
                 <td className="px-3 py-2"><Badge cls={KIND_STYLE[i.kind]}>{KIND_LABEL[i.kind]}</Badge></td>
                 <td className="px-3 py-2 font-medium text-slate-800">{i.title} {i.hide_in_report && <EyeOff size={12} className="inline text-slate-400" title="주간보고 제외" />}
@@ -663,12 +669,13 @@ export default function IncidentReports({ showToast, askDelete, focusId = null, 
                 <td className="px-3 py-2 text-slate-500 truncate max-w-40">{i.asset_name}</td>
                 <td className="px-3 py-2 text-center"><Badge cls={STATUS_STYLE[i.status]}>{STATUS_LABEL[i.status]}</Badge></td>
                 <td className="px-3 py-2 text-center text-slate-500 tabular-nums">{md(i.occurred_on)}</td>
-                <td className="px-3 py-2 text-center text-slate-500 tabular-nums">{md(i.last_log_date)} <span className="text-xs text-slate-400">({i.log_count})</span></td>
+                <td className="px-3 py-2 text-center text-slate-500 tabular-nums">{i.log_count > 0 ? <>{md(i.last_log_date)} <span className="text-xs text-slate-400">({i.log_count})</span></>
+                  : <button className="text-xs text-blue-700 hover:underline" aria-label={`${i.title} 후속 조치 넣기`} onClick={(e) => { e.stopPropagation(); if (!opened.has(i.id)) toggleRow(i.id); }}>없음 · 넣기</button>}</td>
               </tr>
-              {opened.has(i.id) && i.logs?.length > 0 && (
+              {opened.has(i.id) && (
                 <tr className="bg-slate-50"><td /><td colSpan={6} className="px-3 pt-1 pb-3">
                   <div className="text-xs font-semibold text-slate-500 mb-1">후속 조치</div>
-                  <LogList logs={i.logs} />
+                  <FollowUps id={i.id} logs={i.logs || []} meName={data.me} showToast={showToast} onChanged={setLogs} startAdding={justOpened === i.id && !i.logs?.length} />
                 </td></tr>
               )}
               </Fragment>
