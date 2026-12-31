@@ -46,7 +46,7 @@ def _incidents(q):
             hint = _snip(log.text, q) if log else ''
         sub = ' · '.join(x for x in (i.get_kind_display(), i.get_status_display(), i.occurred_on.isoformat(), i.asset_name) if x)
         return {'id': i.id, 'title': i.title, 'sub': sub, 'hint': hint, 'open': {'view': 'incidents', 'id': i.id}}
-    return _group('incidents', '장애·유지보수 보고', qs, make)
+    return _group('incidents', '장애·유지보수', qs, make)
 
 
 def _reviews(q):

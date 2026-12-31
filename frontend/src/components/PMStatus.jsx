@@ -12,7 +12,7 @@ import MenuIcon from './MenuIcon';
  *  - 위쪽 [전체 | PM 대상 | PM 완료 | PM 미완료]. 비대상은 '전체'에서 PM 구분 필터로 본다
  *  - 전체에서 장비를 골라 구분(유지보수 계약·영업 판단·비대상)·주기·예정일을 묶어서 지정
  *  - 완료·미완료는 서버(assets/pm.py)가 달력 기간으로 계산: 이번 기간(월·분기·반기·연)에 PM 기록이 있으면 완료
- *  - PM 결과가 확인 필요이거나 부품이 불량이면 장애·유지보수 보고에 'PM (후속 조치)' 건이 생기고, 줄의 배지로 바로 연다
+ *  - PM 결과가 확인 필요이거나 부품이 불량이면 장애·유지보수에 'PM (후속 조치)' 건이 생기고, 줄의 배지로 바로 연다
  */
 const BASE_LABEL = Object.fromEntries(PM_BASES);
 const CYCLE_LABEL = Object.fromEntries(PM_CYCLES);

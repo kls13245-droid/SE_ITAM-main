@@ -19,7 +19,7 @@ export const PM_BASES = [['CONTRACT', '유지보수 계약'], ['SALES', '영업 
 export const PM_CYCLES = [['MONTH', '월별'], ['QUARTER', '분기별'], ['HALF', '반기별'], ['YEAR', '연별']];
 export const HEALTH_VALUES = ['정상', 'Fault', 'Disable'];
 
-// 장애·유지보수 보고 연동 결과 안내 (2026-12-17)
+// 장애·유지보수 연동 결과 안내 (2026-12-17)
 export const syncText = (s) => {
   if (!s) return '';
   const n = (v) => (Array.isArray(v) ? v.length : v ? 1 : 0);

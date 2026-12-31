@@ -7,7 +7,7 @@ import MenuIcon from './MenuIcon';
 // (2026-12-29 박정식) 유형별 날짜 이름, 접수·취소, 내용 4칸(현상·원인·조치·재발방지대책), 서비스 레포트 첨부
 
 /*
- * 장애·유지보수 보고
+ * 장애·유지보수
  *  - 장애 / PM(후속 조치) / 유지 보수 건을 입력하고 날짜별 진행 기록을 쌓는다.
  *  - '주간보고 글'은 주간보고의 [장애 및 유지보수] 섹션에 붙여 넣을 글을 만들어 준다 (복사해서 붙여 넣기).
  *  - 올해 건수 표(IncidentCountsTable)는 2026-12-09부터 대시보드에 있다 (처리율 카드의 「건수 수정」 창).
@@ -619,7 +619,7 @@ export default function IncidentReports({ showToast, askDelete, focusId = null, 
   return (
     <div className="w-full max-w-6xl mx-auto">
       <div className="flex flex-wrap items-center gap-2 mb-4">
-        <h2 className="text-xl font-bold text-slate-800 mr-auto flex items-center gap-2"><MenuIcon view="incidents" size={22} /> 장애·유지보수 보고</h2>
+        <h2 className="text-xl font-bold text-slate-800 mr-auto flex items-center gap-2"><MenuIcon view="incidents" size={22} /> 장애·유지보수</h2>
         <button className={btnGhost} onClick={() => setPanel('report')}><FileText size={14} /> 주간보고 글</button>
         <button className={btnPrimary} onClick={() => setForm({ ...EMPTY, occurred_on: today(), received_on: today(), receiver: data.me || '' })}><Plus size={14} /> 새 건</button>
       </div>
