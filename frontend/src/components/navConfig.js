@@ -41,20 +41,21 @@ export const NAV = [
     ],
   },
   {
-    key: 'ops', icon: HardHat, label: '유지보수', subs: [
+    // (2026-12-31 박정식) 상단·하위 '유지보수'를 누르면 장애·유지보수가 먼저 열린다
+    key: 'ops', icon: HardHat, label: '유지보수', home: 'incidents', subs: [
       { key: 'intake', icon: PackagePlus, tone: 'teal', label: '사내 입고', desc: '셋업 랙에 올려 셋업·MAC 기록', tabs: [{ view: 'intake' }] },
       { key: 'stock', icon: Warehouse, tone: 'orange', label: '사내 재고', desc: '사내 전산 › 입출고·재고와 같은 화면', tabs: [{ view: 'stock' }] },
       { key: 'deliv', icon: Truck, tone: 'sky', label: '납품', desc: '발주·납품 비교', tabs: [{ view: 'receiving', label: '발주·납품 비교', icon: GitCompareArrows }] },
       {
-        key: 'maint', icon: Wrench, tone: 'amber', label: '유지보수', desc: 'H/W·PM·사이트 현황, 장애·유지보수 보고', tabs: [
+        key: 'maint', icon: Wrench, tone: 'amber', label: '유지보수', desc: '장애·유지보수, H/W·PM·사이트 현황', tabs: [
+          { view: 'incidents', label: '장애·유지보수', icon: TriangleAlert },   // 맨 앞 탭 = 하위 메뉴를 눌렀을 때 여는 화면
           ...HW_TABS, { view: 'pmstatus', label: 'PM 현황', icon: ClipboardCheck }, { view: 'topology', label: '사이트 현황', icon: Building2 },
-          { view: 'incidents', label: '장애·유지보수 보고', icon: TriangleAlert },
         ],
       },
     ],
   },
   {
-    // home: 상단 '사내 전산'을 바로 누르면 여는 화면 (2026-12-29 박정식) — 다른 상단 메뉴는 펼침 메뉴만 연다
+    // home: 상단 '사내 전산'을 바로 누르면 여는 화면 (2026-12-29 박정식) — home 이 없는 상단 메뉴는 펼침 메뉴만 연다
     key: 'corpit', icon: Building, label: '사내 전산', home: 'corphome', subs: [
       { key: 'corphome', icon: LayoutDashboard, tone: 'teal', label: '현황', desc: '운영 현황·H/W 경고·외주 업체 연락처', tabs: [{ view: 'corphome' }] },
       { key: 'corpstock', icon: ArrowLeftRight, tone: 'orange', label: '입출고·재고', desc: '창고 재고·입고·출고(지급·투입·공급·폐기)', tabs: [{ view: 'corpstock' }] },

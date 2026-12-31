@@ -9,7 +9,7 @@ import { FIELD_STATUSES, HEALTH_VALUES, IPMI_STATUSES, PARTS, PM_STATUSES } from
  *    부품 상태는 고른 부품만 바꾸고, '그대로'인 부품은 서버마다 지금 값을 유지한다.
  *  - 장비별 상태 (2026-12-17 강민수): 고른 장비마다 상태가 다를 수 있어 상태·IPMI·부품 상태는 한 줄씩 고친다.
  *    맨 윗줄 「전체」에서 고르면 모든 줄에 같은 값이 들어가고, 그 뒤 줄마다 따로 바꿀 수 있다. 바꾼 칸만 보낸다.
- *    부품이 Fault·미사용이 되거나 상태가 문제 상태가 되면 장애·유지보수 보고에 자동 등록된다 (서버 incidents/sync.py).
+ *    부품이 Fault·미사용이 되거나 상태가 문제 상태가 되면 장애·유지보수에 자동 등록된다 (서버 incidents/sync.py).
  *  - 정보 변경: 체크한 항목만 고른 서버 모두 같은 값으로 바꾼다.
  */
 
@@ -84,7 +84,7 @@ const hTone = { '정상': 'text-emerald-700', Fault: 'bg-red-50 text-red-700 fon
 const IP_COLS = [['ipmi_ip', 'IPMI IP'], ['public_ip', 'Public IP'], ['private_ip', 'Private IP']];   // 2026-12-24 강민수
 const rowOf = (a) => ({ hostname: a.hostname || '', ipmi_ip: a.ipmi_ip || '', public_ip: a.public_ip || '', private_ip: a.private_ip || '', status: a.status || '', ipmi_status: a.ipmi_status || '', health: Object.fromEntries(PARTS.map(([k]) => [k, (a.health || {})[k] || ''])) });
 
-// 줄마다 장애·유지보수 보고에 어떻게 반영될지 (서버 incidents/sync.asset_changed 와 같은 규칙)
+// 줄마다 장애·유지보수에 어떻게 반영될지 (서버 incidents/sync.asset_changed 와 같은 규칙)
 function syncHint(a, r, pmResult = '') {
   const before = rowOf(a);
   const newBad = PARTS.filter(([k]) => BAD.includes(r.health[k]) && !BAD.includes(before.health[k]));
@@ -235,7 +235,7 @@ export default function FieldAssetBulk({ assets, pool = [], mode = 'info', onCan
               <div className="font-bold text-sm text-slate-800">장비별 상태 <span className="font-normal text-xs text-slate-500">지금 값이 채워져 있습니다{doPm ? '' : ' · 호스트명·IP도 고칠 수 있음'} · 바꾼 칸만 저장</span></div>
               <button type="button" onClick={resetRows} disabled={!changedRows} className="text-[11px] font-bold text-slate-500 hover:bg-slate-100 px-1.5 py-0.5 rounded disabled:opacity-30">처음 값으로</button>
             </div>
-            <p className="text-xs text-slate-400 mb-2">부품이 Fault·미사용이 되거나 상태가 확인 필요·Parts 교체 필요·사용불가가 되면 <b className="text-slate-500">장애·유지보수 보고</b>에 자동 등록됩니다.</p>
+            <p className="text-xs text-slate-400 mb-2">부품이 Fault·미사용이 되거나 상태가 확인 필요·Parts 교체 필요·사용불가가 되면 <b className="text-slate-500">장애·유지보수</b>에 자동 등록됩니다.</p>
             <div className="max-h-72 overflow-auto border border-slate-200 rounded-lg">
               <table className="w-full text-xs" aria-label="장비별 상태">
                 <thead className="bg-slate-50 text-slate-500 sticky top-0 z-10">

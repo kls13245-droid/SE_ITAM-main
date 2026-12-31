@@ -157,7 +157,7 @@ export default function FieldAssets({ hwType = 'server', onHwType, siteData = []
             `현장: ${checkedBySite.map(([k, n]) => `${k} ${n}대`).join(', ')}`,
             sum.pm_records ? `PM 점검 기록 ${sum.pm_records}건이 함께 삭제됩니다.` : 'PM 점검 기록은 없습니다.',
             ...(sum.rack_servers ? [`사이트 현황 랙의 같은 장비 ${sum.rack_servers}대도 함께 삭제됩니다: ${sum.rack_server_names.join(', ')}${sum.rack_servers > sum.rack_server_names.length ? ' …' : ''}`] : []),
-            ...(sum.incidents ? [`장애·유지보수 보고 ${sum.incidents}건은 남고, 장비 연결만 끊깁니다.`] : []),
+            ...(sum.incidents ? [`장애·유지보수 ${sum.incidents}건은 남고, 장비 연결만 끊깁니다.`] : []),
           ],
           onDone: (r) => {
             const gone = new Set(ids);

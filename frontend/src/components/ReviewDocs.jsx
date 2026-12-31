@@ -168,7 +168,7 @@ function Cases({ showToast, askDelete, pick, onPick, focusId }) {
   );
 }
 
-// 심의 전체 현황판 (장애·유지보수 보고의 건수 표와 같은 모양). 대시보드에 둔다.
+// 심의 전체 현황판 (장애·유지보수의 건수 표와 같은 모양). 대시보드에 둔다.
 // 칸을 누르면 onPick({ year: null(전체) | '2026' | ''(연도 없음), stage: null(총 건수) | 'WAIT' ... }) — 같은 칸을 다시 누르면 null
 const STAGE_STYLE = { WAIT: 'text-slate-700', PROGRESS: 'text-blue-700', DONE: 'text-emerald-700' };
 

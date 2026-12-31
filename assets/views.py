@@ -625,7 +625,7 @@ def update_field_asset(request, asset_id):
     with transaction.atomic():
         asset.save()
         sync_rack_server(asset)  # 랙에 배치된 장비면 랙 쪽 값도 같이 바꾼다
-        linked = asset_changed(asset, before, 'edit', request.user)   # 장애·유지보수 보고에 자동 등록/완료 (2026-12-17)
+        linked = asset_changed(asset, before, 'edit', request.user)   # 장애·유지보수에 자동 등록/완료 (2026-12-17)
     return JsonResponse({**field_asset_dict(asset), 'incident_sync': linked})
 
 
@@ -645,7 +645,7 @@ def bulk_update_field_assets(request):
       - fields: 보낸 항목만 고른 장비 모두 같은 값으로
       - per_asset: 장비마다 다른 상태·IPMI·부품 상태 (2026-12-17 강민수: 고른 장비마다 상태가 다를 수 있음)
       - pm.health: 보낸 부품만 그 값으로, 안 보낸 부품은 장비마다 지금 값(per_asset 로 바꾼 값 포함)
-    부품이 Fault 가 되거나 상태가 문제 상태가 되면 장애·유지보수 보고에 자동 등록 (incidents/sync.py)
+    부품이 Fault 가 되거나 상태가 문제 상태가 되면 장애·유지보수에 자동 등록 (incidents/sync.py)
     전부 성공하거나 전부 취소된다.
     """
     asset_changed, snapshot = _incident_sync()
@@ -859,7 +859,7 @@ def field_asset_pm_records(request, asset_id):
                 note=(data.get('note') or '').strip(), created_by=request.user,
             )
             refresh_asset_pm(asset)
-            r = asset_changed(asset, before, 'pm', request.user)   # PM 후 불량이면 장애·유지보수 보고에 자동 등록
+            r = asset_changed(asset, before, 'pm', request.user)   # PM 후 불량이면 장애·유지보수에 자동 등록
             pm_needs_check(asset, pm_date, status, (data.get('note') or '').strip(), r, request.user)
     return JsonResponse({
         'asset': field_asset_dict(asset),
